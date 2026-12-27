@@ -621,6 +621,22 @@ class TestPushGuardContracts:
         assert "GIT_ASKPASS" not in _PG.NO_PROMPT_ENV and "SSH_ASKPASS" not in _PG.NO_PROMPT_ENV
 
     @pytest.mark.parametrize(
+        ("wslenv", "expected"),
+        [
+            ("", "GCM_INTERACTIVE"),
+            ("PATH/l:USERPROFILE/p", "PATH/l:USERPROFILE/p:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE/u:PROBE", "PROBE:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE", "GCM_INTERACTIVE"),
+        ],
+    )
+    def test_a_probe_child_hands_gcm_interactive_to_a_windows_helper(
+        self, monkeypatch, wslenv, expected
+    ):
+        # WSL interop gives a Windows program only the Linux variables WSLENV names.
+        monkeypatch.setenv("WSLENV", wslenv)
+        assert _PG.child_env()["WSLENV"] == expected
+
+    @pytest.mark.parametrize(
         ("root", "expected"),
         [
             ("D:\\Win", "D:\\Win\\System32\\taskkill.exe"),

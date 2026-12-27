@@ -43,6 +43,16 @@ APP_NAME_RE = re.compile(rf"[a-z0-9][a-z0-9_-]{{0,{_MAX_GRANT_NAME_LEN - 1}}}")
 INSTALLED_AT_MAX_CHARS = 64
 
 
+class UnreadDenial(str):
+    """A refusal made because something could not be read: the app's install record, the
+    settings that hold the owner's trust, or the app admission policy.
+
+    It refuses like any other. The owner took nothing away, so whoever removes the app's
+    agent specs because of it copies them first (``bridges_agents._deregister_agents``).
+    The read that failed makes it, because a later one can work.
+    """
+
+
 def _builtin_manifest_sources() -> tuple[Path, ...]:
     """Return resolved builtin-manifest roots from core and the active edition.
 
@@ -550,7 +560,30 @@ def _trust_settings_of(config: Any) -> dict[str, object]:
         "names": copy.deepcopy(getattr(agent, "apps_trusted", [])),
         "repositories": copy.deepcopy(getattr(agent, "apps_trusted_repositories", {})),
         "local": copy.deepcopy(getattr(agent, "apps_trusted_local", [])),
+        # A config file, or its agent section, was there and did not read: the values
+        # above are then defaults, not what the owner set.
+        "unread": getattr(config, "_base_unreadable", False) is True
+        or getattr(config, "_overlay_unreadable", False) is True
+        or getattr(config, "_config_layer_unread", False) is True
+        or "agent" in (getattr(config, "_read_degraded_sections", None) or ()),
     }
+
+
+def _trust_unread(app_name: str) -> bool:
+    """Whether *app_name*'s missing trust may be a settings file that did not read.
+
+    Also when the trust is there on this second look: the first one failed then.
+    """
+    try:
+        settings = _trust_settings()
+        names = settings["names"]
+        return (
+            settings.get("unread") is True
+            or settings["allow_third_party"] is True
+            or (isinstance(names, list) and app_name in names)
+        )
+    except Exception:  # noqa: BLE001 - the settings cannot be loaded
+        return True
 
 
 def third_party_execution_allowed() -> bool:
@@ -690,12 +723,14 @@ def _repository_grant_denied_for_binding(
         # marker covers an empty coordinate without consulting mutable installed
         # metadata; that is what prevents an old name-only grant from authorising
         # a fresh same-name local takeover.
+        unread = False
         if repository is not None and repository.strip():
             repository_backed = True
         elif repository is not None and local_binding:
             return None
         else:
             repository_backed = True
+            unread = True  # until the record reads
             try:
                 from kiro_crew.apps.manager import get_app
                 from kiro_crew.apps.registry import resolve_installed_trust_repository
@@ -706,6 +741,7 @@ def _repository_grant_denied_for_binding(
                         installed, allow_registry_lookup=False
                     )
                     repository_backed = not resolved or bool(installed_repository)
+                    unread = False
             except Exception:  # noqa: BLE001 - unknown provenance must fail closed
                 # This helper is also called while classifying config-derived
                 # grant names for the dashboard snapshot.  Config values are
@@ -722,19 +758,19 @@ def _repository_grant_denied_for_binding(
             return None
         # No coordinates cross this boundary. Repository URLs may contain
         # userinfo credentials and this reason is returned and audited broadly.
-        if local_binding:
-            return (
-                "local-source execution trust does not cover repository-backed "
-                "code; refresh the app listing, review its current repository, "
-                "and grant trust again"
-            )
-        return (
-            "execution trust predates repository binding and is inactive for "
+        reason = (
+            "local-source execution trust does not cover repository-backed "
+            "code; refresh the app listing, review its current repository, "
+            "and grant trust again"
+            if local_binding
+            else "execution trust predates repository binding and is inactive for "
             "repository-backed code; refresh the app listing, review its current "
             "repository, and grant trust again"
         )
+        return UnreadDenial(reason) if unread else reason
 
     actual = repository
+    unread = False
     if actual is None:
         try:
             from kiro_crew.apps.manager import get_app
@@ -743,6 +779,7 @@ def _repository_grant_denied_for_binding(
             installed = get_app(app_name, grant_rows=False)
             if installed is None:
                 actual = ""
+                unread = True
             else:
                 resolved, actual = resolve_installed_trust_repository(
                     installed, allow_registry_lookup=False
@@ -752,6 +789,7 @@ def _repository_grant_denied_for_binding(
         except Exception:  # noqa: BLE001 - provenance failure must deny execution
             logger.warning("bound app trust provenance could not be resolved")
             actual = ""
+            unread = True
 
     try:
         # Deferred with the resolver above to avoid execution -> registry import
@@ -778,10 +816,11 @@ def _repository_grant_denied_for_binding(
     # credentials, and this denial is returned through APIs and logged by every
     # execution caller. The comparison above needs the exact values; the error
     # surface only needs the decision and remediation.
-    return (
+    reason = (
         "execution trust does not match the current code source; revoke the grant "
         "and review this source before granting it again"
     )
+    return UnreadDenial(reason) if unread else reason
 
 
 def _is_installed_source(app_name: str, repository: str) -> bool:
@@ -868,6 +907,8 @@ def _execution_admission(
         f"({_TRUST_SETTING_PATH}), or set {_ALLOW_ALL_SETTING_PATH}=true to allow "
         "every third-party app's Python, backend, and manifest shell code"
     )
+    if repository_denied is None and _trust_unread(app_name):
+        reason = UnreadDenial(reason)
     return reason, provenance
 
 

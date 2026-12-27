@@ -255,7 +255,7 @@ describe('KiroPrerequisiteGate', () => {
     const footer = await screen.findByTestId('gate-footer')
     const cls = footer.className.split(/\s+/)
     expect(cls).toEqual(expect.arrayContaining(['sticky', 'bottom-0', 'bg-card', 'sm:static']))
-    expect(footer.className).toContain('env(safe-area-inset-bottom)')
+    expect(footer.className).toContain('var(--safe-area-bottom)')
   })
 
   it.each([

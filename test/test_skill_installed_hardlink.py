@@ -139,7 +139,8 @@ class TestAHardlinkingInstallerStillLoads:
             # mtime tick at an equal size; pin that rather than racing the clock.
             record = install.dist_info / "RECORD"
             stat = record.stat()
-            os.utime(record, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+            # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+            os.utime(record, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
             assert loader.load_skill("pinned") is None
         finally:
             loader.close()

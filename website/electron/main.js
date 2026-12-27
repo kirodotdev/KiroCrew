@@ -81,6 +81,7 @@ const { initMochi, shutdownMochi, setMochiContentProtection } = require("./mochi
 const {
   borrowSessionToken, sessionCookieHeader, sessionPortShared, setSharedPortCheck,
 } = require("./gateway-session-token");
+const { sessionFetch } = require("./gateway-request");
 const { createAppWindowHost } = require("./app-window-host");
 const { clearCacheOnUpgrade } = require("./upgrade-cache");
 const { waitWhileGatewayStarts } = require("./gateway-wait");
@@ -1312,6 +1313,7 @@ app.whenReady().then(async () => {
       backendUrl: BACKEND_URL,
       fetchGatewayAuth: () => resolveGatewayAuth(BACKEND_URL),
       cookieHeader: sessionCookieHeader,
+      cookieFetchImpl: sessionFetch(electron.net),
       portShared: sessionPortShared,
       preloadPath: path.join(__dirname, "app-window-preload.js"),
       log: glog,

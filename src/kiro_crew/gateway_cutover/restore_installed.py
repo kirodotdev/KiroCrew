@@ -45,6 +45,15 @@ _REMOVAL_BUSY = {
     "error": "a worktree removal is in progress — retry once it has completed",
 }
 
+#: The way back on a from-source install (``install.sh`` builds ``.venv`` inside the
+#: clone), where the installed build is itself a checkout and ``service install`` would
+#: only write the same definition again.
+_SOURCE_CLONE_WAY_BACK = (
+    "If you installed Kiro Crew from that source clone, the clone is your installed "
+    "build: go back to it with Make live on the clone in Dev Fleet (or with Undo, "
+    "when the checkout Undo names is the clone)."
+)
+
 #: ``(pointer, definition, pinned, definition_is_installers, runs_a_checkout)``, read off
 #: the event loop.
 Snapshot = tuple["str | None", "str | None", bool, bool, bool]
@@ -216,8 +225,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "code": "restore_installed_is_a_checkout",
                 "error": (
                     f"refusing restore-installed: the service's own unit runs {program}, "
-                    "which is inside a Kiro Crew checkout, not an installed build. Run "
-                    "`kirocrew service install` from the installed build (not a worktree)"
+                    "which is inside a Kiro Crew checkout, not an installed build. "
+                    f"{_SOURCE_CLONE_WAY_BACK} If a worktree's own `kirocrew service "
+                    "install` wrote the unit, run `kirocrew service install` from the "
+                    "installed build instead"
                 ),
             }
         return None
@@ -321,9 +332,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "code": "restore_no_installer_record",
                 "error": (
                     "Restore installed build has no record of the installed build's "
-                    "launchd launcher (it was not captured, or was removed). "
-                    "Run `kirocrew service install` from the installed build (not a "
-                    "worktree) to rewrite the launcher"
+                    "launchd launcher (it was not captured, or was removed; a source "
+                    "install keeps none, because its launcher runs a checkout). "
+                    f"{_SOURCE_CLONE_WAY_BACK} Otherwise run `kirocrew service install` "
+                    "from the installed build (not a worktree) to rewrite the launcher"
                 ),
             }
         return record

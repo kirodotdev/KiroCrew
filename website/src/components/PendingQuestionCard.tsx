@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import QuestionCard from './QuestionCard'
 import CompactQuestionCard from './CompactQuestionCard'
 import ErrorNotice from './ErrorNotice'
@@ -75,7 +75,9 @@ export const questionKeyOf = (card: { ask_id?: string; serverCardId?: string; sl
 export function useQuestionRequest() {
   const [busyFor, setBusyFor] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
-  return { busyFor, setBusyFor, failure, setFailure }
+  /** The page the person had on screen, for a card that comes back. */
+  const page = useRef<{ id: string; page: number } | null>(null)
+  return { busyFor, setBusyFor, failure, setFailure, page }
 }
 
 /**
@@ -128,7 +130,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
      against the current ask makes a new card self-clearing, and also stops a
      stale in-flight response from locking it. */
   const own = useQuestionRequest()
-  const { busyFor, setBusyFor, failure, setFailure } = props.request ?? own
+  const { busyFor, setBusyFor, failure, setFailure, page: at } = props.request ?? own
   // Why the last answer / dismiss did NOT land, for the retryable branches
   // below. They used to keep the card with no message at all, so a user whose
   // answer had silently failed saw the same card and did not know to retry.
@@ -337,7 +339,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
         {/* Remount per card, a card with no ask by the server's name for it: one that
             takes another's place with the same questions waits to be read too. The
             stored answers come back with it. */}
-        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} />
+        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} at={at.current?.id === lockKey ? at.current.page : undefined} onPage={page => { at.current = { id: lockKey, page } }} />
         <div className="flex flex-col gap-1 pr-3 pb-2 pl-18 empty:hidden">
           {raisedBy && <div className="flex"><RaisedBy name={raisedBy} /></div>}
           {/* No hand-off: the card above holds the answers the failed request did not deliver.

@@ -78,8 +78,10 @@ CLICK_METHOD_APP_POST = "app_post"
 # The PRIVATE SkyLight path: clicks a window that is BEHIND other windows, without
 # raising it and without moving the pointer. The one method whose implementation
 # touches undocumented ABI, quarantined in ``macos_skylight``. Like ``global`` it
-# must be NAMED — ``auto`` never resolves onto it, because a private-API path should
-# never be reached by a model that did not ask for it.
+# must be NAMED — ``auto`` never resolves onto it, because a click has a public path to
+# fall back on. The keyboard verbs have no method to name and none that does not damage
+# text, so they borrow a window through the same module unasked
+# (``macos_skylight.key_window``).
 CLICK_METHOD_SKY_CLICK = "sky_click"
 CLICK_METHOD_GLOBAL = "global"
 CLICK_METHODS: tuple[str, ...] = (

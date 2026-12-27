@@ -124,10 +124,17 @@ def running_build() -> str:
     return _running_build
 
 
-def write_last_stop(names: list[str]) -> None:
-    """Write *names* with this build, or remove an earlier record when no chat is running."""
+def write_last_stop(names: list[str], *, woken: frozenset[str] = frozenset()) -> None:
+    """Write *names* with this build, or remove an earlier record when no chat is running.
+
+    *woken*: the chats among them whose cut turn the next start gives again with its
+    interrupted jobs (``interrupted_job_turns.saved_cut_wakes``). An update's resume
+    leaves them out; ``kirocrew resume`` still names them.
+    """
     if names:
-        record = {"names": names, "build": running_build()}
+        record: dict[str, object] = {"names": names, "build": running_build()}
+        if left_to_wake := [name for name in names if name in woken]:
+            record["woken"] = left_to_wake
         atomic_write(last_stop_path(), json.dumps(record), restrict_to_owner=True)
     else:
         last_stop_path().unlink(missing_ok=True)
@@ -263,13 +270,22 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     """
     try:
         slots = list(getattr(state, "_slots", {}).items())
+        from kiro_crew.dashboard import interrupted_job_turns  # it imports this module
+
         names = [n for n, _s in cut_slots(state)[0]]
         names += removed_install_slots(state, set(names))
         # Chats this boot took from the records and has not handed to a resume run
         # yet (held for the boot's MCP apply, or refused by a run already going).
         names += [n for n in getattr(state, "_boot_resume_held", ()) if n not in set(names)]
-        write = write_last_stop if stop else write_intent
-        await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
+        # A cut turn that names a chat's interrupted jobs is started again by the next
+        # start, from the record the stop saved before this: the automatic resume's text
+        # would name none of them. Only that resume leaves them out.
+        woken = await interrupted_job_turns.saved_cut_wakes(state)
+        if stop:
+            await asyncio.wait_for(asyncio.to_thread(write_last_stop, names, woken=woken), 5.0)
+        else:
+            resumed = [n for n in names if n not in woken]
+            await asyncio.wait_for(asyncio.to_thread(write_intent, resumed), 5.0)
     except Exception:
         logger.warning("Resume record (%s) failed", "stop" if stop else "restart", exc_info=True)
     try:
@@ -415,7 +431,9 @@ def take_stop_cut_by_update_ordered() -> list[str]:
     if found is None:
         return []
     mtime, record = found
-    names = _names_of(record)
+    # The chats the next start's wake gives their cut turn again (``write_last_stop``).
+    woken = set(_names_of({"names": record.get("woken")}))
+    names = [name for name in _names_of(record) if name not in woken]
     if record.get("boot_seen") is True or not names:
         return []
     stop_build = record.get("build")

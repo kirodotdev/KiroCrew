@@ -83,6 +83,13 @@ class BundleRefused(Exception):
         self.detail = detail
 
 
+class ProbeIncomplete(BundleRefused):
+    """:func:`missing_bases` could not read everything it needs, so it names nothing absent."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("probe_incomplete", detail)
+
+
 class Bundle(NamedTuple):
     """What travels to the host.
 
@@ -110,6 +117,11 @@ class Bundle(NamedTuple):
     #: The parts of the note's fill command as data (:func:`checked_fill`), or ``None`` when
     #: the note carries no command. Every value came from this gateway's own git reads.
     fill: Optional[dict] = None
+    #: Why the bundle cannot be sent (``bundle_too_large``'s detail), with ``data`` empty:
+    #: the caller first asks the host whether it keeps the commit or a better base.
+    too_large: str = ""
+    #: Whether this build ran ``fetch_bases``'s fetch: one ``up`` fetches at most once.
+    fill_ran: bool = False
 
 
 def is_public_remote(url: str) -> bool:
@@ -149,6 +161,26 @@ def _drain(pipe: Any, tail: bytearray) -> None:
             pass
 
 
+def _kept_lines(pipe: Any, keep: bytes, limit: int) -> bytes:
+    """The lines of *pipe* that start with *keep*, read to its end; at most *limit* bytes.
+
+    Every other line is read and dropped, so a listing that names many lines and keeps few
+    (``rev-list --boundary``) is bounded by what it keeps, not by what it prints.
+    """
+    kept = bytearray()
+    partial = b""
+    for chunk in iter(lambda: pipe.read1(1 << 16), b""):
+        lines = (partial + chunk).split(b"\n")
+        partial = lines.pop()
+        kept.extend(b"".join(line + b"\n" for line in lines if line.startswith(keep)))
+        # A line as long as the cap is over it, kept or not: nothing else would bound it.
+        if len(kept) >= limit or len(partial) >= limit:
+            return bytes((kept + partial)[:limit])
+    if partial.startswith(keep):
+        kept.extend(partial)
+    return bytes(kept[:limit])
+
+
 def _git(
     checkout: str,
     *args: str,
@@ -157,18 +189,23 @@ def _git(
     deadline: Optional[float] = None,
     budget: float = BUILD_SECS,
     transport: bool = False,
+    keep: bytes = b"",
+    wrap: tuple = (),
 ) -> tuple[int, bytes, bytes]:
     """Run one git call in *checkout*; return ``(code, stdout, stderr)``, stdout capped.
 
-    Stderr is read alongside stdout, and only its last 8 KiB are kept. A stdout longer than *limit* stops the call and comes back as *limit* + 1 bytes. A
-    call still running at *deadline* (``time.monotonic``) is refused as past *budget*
+    Stderr is read alongside stdout, and only its last 8 KiB are kept. A stdout longer
+    than *limit* stops the call and comes back as *limit* + 1 bytes; with *keep*, stdout is
+    only its lines that start with it (:func:`_kept_lines`), and the cap counts those
+    alone. A call still running at *deadline* (``time.monotonic``) is refused as past *budget*
     seconds. Either stop kills the call's whole session, so a sandbox launcher's forked
     git dies with it and both pipes close. A partial clone's git never fetches an object
     it lacks from a promisor remote (``GIT_NO_LAZY_FETCH``), and unless *transport* is
     set no transport may start at all (``GIT_ALLOW_PROTOCOL`` empty), which also holds on
     a git too old to read ``GIT_NO_LAZY_FETCH``: reading a checkout contacts no remote,
     an object it lacks reads as missing, and the one fetch is :func:`fill_missing`'s,
-    from the checked upstream.
+    from the checked upstream. *wrap* is an argv that execs git as its last words (the
+    fill's file-size limit, :func:`_size_limit`).
     """
     from kiro_crew.bounded_read import bounded_read
     from kiro_crew.sandbox import sandboxed_spawn_argv
@@ -182,7 +219,9 @@ def _git(
     if not git:
         raise BundleRefused("git_unavailable", "no trusted git on this computer")
     try:
-        argv, env, cleanup = sandboxed_spawn_argv([git, *args], "standard", env=git_command_env())
+        argv, env, cleanup = sandboxed_spawn_argv(
+            [*wrap, git, *args], "standard", env=git_command_env()
+        )
     except RuntimeError as exc:
         raise BundleRefused("git_unavailable", f"the sandbox could not start git ({exc})") from None
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -205,10 +244,12 @@ def _git(
             expired.set()
             platform_compat.kill_popen_tree(proc)
 
-        timer = threading.Timer(left, _expire)
+        # The timer runs to *end*, not for *left*: the env and the sandbox above took part of it.
+        timer = threading.Timer(max(0.0, end - time.monotonic()), _expire)
         timer.daemon = True
-        timer.start()
+        drained = False
         try:
+            timer.start()
             assert proc.stdout is not None and proc.stderr is not None
             if stdin:
                 # Written from a thread: a reply larger than the pipe holds (cat-file over
@@ -219,24 +260,40 @@ def _git(
             tail = bytearray()
             drain = threading.Thread(target=_drain, args=(proc.stderr, tail), daemon=True)
             drain.start()
-            out = bounded_read(proc.stdout, limit + 1)
+            drained = True
+            if keep:
+                out = _kept_lines(proc.stdout, keep, limit + 1)
+            else:
+                out = bounded_read(proc.stdout, limit + 1)
             if len(out) > limit:
                 platform_compat.kill_popen_tree(proc)
             proc.wait()
+            # Git has ended: the timer, which runs to the very deadline the join below is bound
+            # by, would otherwise call a finished git expired.
+            timer.cancel()
             # Within the deadline: a process git left behind (a shared ssh connection) may hold stderr.
             drain.join(max(0.0, min(5.0, end - time.monotonic())))
             err = bytes(tail)
         finally:
             timer.cancel()
+            if proc.returncode is None:
+                # Something above raised (a timer or a thread that could not start): the
+                # child is not left running behind the refusal.
+                platform_compat.kill_popen_tree(proc)
+                try:
+                    proc.wait()
+                except ChildProcessError:
+                    pass
             # Stderr is the drain's to close (:func:`_drain`), never this thread's.
-            for pipe in (proc.stdin, proc.stdout):
+            for pipe in (proc.stdin, proc.stdout, None if drained else proc.stderr):
                 if pipe is not None:
                     pipe.close()
         if expired.is_set():
             raise BundleRefused("git_failed", f"git did not finish within {budget} seconds")
         return proc.returncode, out, err
-    except OSError as exc:
-        raise BundleRefused("git_failed", f"git could not run ({exc.strerror or exc})") from None
+    except (OSError, RuntimeError) as exc:
+        reason = getattr(exc, "strerror", None) or exc
+        raise BundleRefused("git_failed", f"git could not run ({reason})") from None
     finally:
         if cleanup:
             try:
@@ -245,26 +302,88 @@ def _git(
                 pass
 
 
-def _text(checkout: str, *args: str, deadline: Optional[float] = None, limit: int = 1 << 20) -> str:
-    """The stripped stdout of one git call; refused when it fails or is over *limit* bytes."""
-    code, out, err = _git(checkout, *args, deadline=deadline, limit=limit)
+def _raw(
+    checkout: str,
+    *args: str,
+    deadline: Optional[float] = None,
+    limit: int = 1 << 20,
+    keep: bytes = b"",
+) -> bytes:
+    """The stdout of one git call as git wrote it; refused when it fails or is over *limit*."""
+    code, out, err = _git(checkout, *args, deadline=deadline, limit=limit, keep=keep)
     if len(out) > limit:
         raise BundleRefused("git_failed", "git's output is over the listing cap")
     if code != 0:
         raise BundleRefused("git_failed", err.decode("utf-8", "replace").strip()[-300:])
+    return out
+
+
+def _text(
+    checkout: str,
+    *args: str,
+    deadline: Optional[float] = None,
+    limit: int = 1 << 20,
+    keep: bytes = b"",
+) -> str:
+    """The stripped stdout of one git call; refused when it fails or is over *limit* bytes."""
+    out = _raw(checkout, *args, deadline=deadline, limit=limit, keep=keep)
     return out.decode("utf-8", "replace").strip()
 
 
-def check_checkout(checkout: str, commit: str, deadline: Optional[float] = None) -> None:
-    """Refuse unless *checkout* is a git top-level whose ``HEAD`` is *commit*."""
+def _config(
+    checkout: str, pattern: str, deadline: Optional[float], *, as_bool: bool = False
+) -> list[tuple[str, Optional[str]]]:
+    """``(key, value)`` of each config entry whose key matches *pattern*; ``None`` if valueless.
+
+    Read with ``-z``, so a value may hold a newline and a valueless key is told from an
+    empty one. *as_bool* has git read each value as it reads a boolean (``true`` or
+    ``false``; a valueless key is ``true``). Empty when git finds nothing (exit 1);
+    refused, never read as complete, when the output is over the cap or git fails another way.
+    """
+    args = ("config", "-z", *(("--bool",) if as_bool else ()), "--get-regexp", pattern)
+    code, out, err = _git(checkout, *args, deadline=deadline)
+    if len(out) > 1 << 20:
+        raise BundleRefused("git_failed", "git's output is over the listing cap")
+    if code == 1:
+        return []
+    if code != 0:
+        raise BundleRefused("git_failed", err.decode("utf-8", "replace").strip()[-300:])
+    entries: list[tuple[str, Optional[str]]] = []
+    for item in out.decode("utf-8", "replace").split("\0")[:-1]:
+        key, sep, value = item.partition("\n")
+        entries.append((key, value if sep else None))
+    return entries
+
+
+def check_checkout(checkout: str, commit: str, deadline: Optional[float] = None) -> str:
+    """Refuse unless *checkout* is a git top-level whose ``HEAD`` is *commit*; return its branch.
+
+    The branch is the one ``HEAD`` names, ``""`` when it is detached, and *commit* is that
+    branch's tip too: ``HEAD`` may switch between two reads, so the upstream read for this
+    branch (:func:`upstream`) is the upstream of a branch *commit* is on.
+    """
+    from kiro_crew.git_worktree_scope import git_path_output
+
     if not os.path.isdir(checkout):
         raise BundleRefused("checkout_not_git", "the checkout is not a directory")
-    top = _text(checkout, "rev-parse", "--show-toplevel", deadline=deadline)
+    # As git wrote it, less only its line end: a folder name may end in a space or hold a
+    # byte that is not UTF-8, and a stripped or replaced name is another folder.
+    top = git_path_output(
+        os.fsdecode(_raw(checkout, "rev-parse", "--show-toplevel", deadline=deadline))
+    )
     if os.path.realpath(top) != os.path.realpath(checkout):
         raise BundleRefused("checkout_not_git", "the path is not the top of a git checkout")
+    branch = _head_branch(checkout, deadline)
     head = _text(checkout, "rev-parse", "--verify", "HEAD^{commit}", deadline=deadline)
     if head != commit:
         raise BundleRefused("commit_mismatch", "the checkout's HEAD is not that commit")
+    if branch:
+        tip = _text(
+            checkout, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}", deadline=deadline
+        )
+        if tip != commit:
+            raise BundleRefused("commit_mismatch", "the checkout's branch moved during the check")
+    return branch
 
 
 def _remote_urls(checkout: str, deadline: Optional[float] = None) -> dict[str, str]:
@@ -273,12 +392,10 @@ def _remote_urls(checkout: str, deadline: Optional[float] = None) -> dict[str, s
     The URL is the one ``git fetch`` uses: the remote's first ``url`` with the checkout's
     ``url.<base>.insteadOf`` rewrites applied, as ``git remote get-url`` prints it.
     """
-    code, out, _err = _git(
-        checkout, "config", "--get-regexp", r"^remote\..*\.url$", deadline=deadline
-    )
+    from kiro_crew.git_worktree_scope import git_path_output
+
     names: list[str] = []
-    for line in out.decode("utf-8", "replace").splitlines() if code == 0 else []:
-        key, _, _url = line.partition(" ")
+    for key, _url in _config(checkout, r"^remote\..*\.url$", deadline):
         name = key[len("remote.") : -len(".url")]
         # A leading "-" would read as an option of `git remote get-url`.
         if _REMOTE_NAME_RE.match(name) and not name.startswith("-") and name not in names:
@@ -286,35 +403,37 @@ def _remote_urls(checkout: str, deadline: Optional[float] = None) -> dict[str, s
     urls: dict[str, str] = {}
     for name in names:
         code, out, _err = _git(checkout, "remote", "get-url", name, deadline=deadline)
-        lines = out.decode("utf-8", "replace").splitlines() if code == 0 else []
-        if lines and lines[0].strip():
-            urls[name] = lines[0].strip()
+        if len(out) > 1 << 20:
+            raise BundleRefused("git_failed", "git's output is over the listing cap")
+        # Whole, less git's one line end: a space or a line inside the URL stays in it, so
+        # the URL checked and sent is the one the checkout's own fetch uses.
+        url = git_path_output(out.decode("utf-8", "replace")) if code == 0 else ""
+        if url:
+            urls[name] = url
     return urls
 
 
 def promisor_remotes(checkout: str, deadline: Optional[float] = None) -> list[str]:
     """The remotes *checkout* lazily fetches from: empty unless it is a partial clone.
 
-    A partial clone names them in ``extensions.partialclone`` and with
-    ``remote.<name>.promisor`` set to true.
+    Each one git reads as such: the remote ``extensions.partialclone`` (or the older
+    ``core.partialclone``) names, each remote with ``remote.<name>.promisor`` true as git
+    reads a boolean (a valueless key included), and each with a
+    ``remote.<name>.partialclonefilter``.
     """
     names: list[str] = []
-    code, out, _err = _git(
-        checkout,
-        "config",
-        "--get-regexp",
-        r"^(extensions\.partialclone|remote\..*\.promisor)$",
-        deadline=deadline,
-    )
-    for line in out.decode("utf-8", "replace").splitlines() if code == 0 else []:
-        key, _, value = line.partition(" ")
-        value = value.strip()
-        # git prints the section and variable names lower-case and a remote's name (the
-        # subsection) as written; only those two are compared case-blind.
-        if key.lower() == "extensions.partialclone" and value:
-            names.append(value)
-        elif key.lower().endswith(".promisor") and value.lower() in ("true", "yes", "on", "1"):
+    for key, value in _config(checkout, r"^remote\..*\.promisor$", deadline, as_bool=True):
+        if value == "true":
             names.append(key[len("remote.") : -len(".promisor")])
+    pattern = r"^(extensions\.partialclone|core\.partialclone|remote\..*\.partialclonefilter)$"
+    for key, value in _config(checkout, pattern, deadline):
+        # git prints the section and variable names lower-case and a remote's name (the
+        # subsection) as written.
+        if key in ("extensions.partialclone", "core.partialclone"):
+            if value:
+                names.append(value)
+        else:
+            names.append(key[len("remote.") : -len(".partialclonefilter")])
     return sorted(set(names))
 
 
@@ -341,12 +460,19 @@ def _default_branch(checkout: str, remote: str, deadline: Optional[float]) -> st
     return ""
 
 
-def _tracked_remote(checkout: str, deadline: Optional[float]) -> str:
-    """The remote the checkout's current branch tracks (``branch.<name>.remote``), or ``""``."""
-    code, out, _err = _git(
-        checkout, "symbolic-ref", "--quiet", "--short", "HEAD", deadline=deadline
-    )
-    branch = out.decode("utf-8", "replace").strip() if code == 0 else ""
+def _head_branch(checkout: str, deadline: Optional[float]) -> str:
+    """The branch ``HEAD`` names, ``refs/heads/`` left off, or ``""`` when it names none.
+
+    Read whole, never ``--short``, which spells a branch ``heads/<name>`` when a tag has
+    the same name.
+    """
+    code, out, _err = _git(checkout, "symbolic-ref", "--quiet", "HEAD", deadline=deadline)
+    ref = out.decode("utf-8", "replace").strip() if code == 0 else ""
+    return ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ""
+
+
+def _tracked_remote(checkout: str, branch: str, deadline: Optional[float]) -> str:
+    """The remote *branch* tracks (``branch.<name>.remote``), or ``""``."""
     if not branch:
         return ""
     code, out, _err = _git(
@@ -355,7 +481,9 @@ def _tracked_remote(checkout: str, deadline: Optional[float]) -> str:
     return out.decode("utf-8", "replace").strip() if code == 0 else ""
 
 
-def upstream(checkout: str, deadline: Optional[float] = None) -> hpu.Upstream:
+def upstream(
+    checkout: str, deadline: Optional[float] = None, *, branch: Optional[str] = None
+) -> hpu.Upstream:
     """The remote *checkout* tracks, its URL and its default branch; refused when none fits.
 
     The one place that decides the upstream. A remote that names the public repository
@@ -363,7 +491,8 @@ def upstream(checkout: str, deadline: Optional[float] = None) -> hpu.Upstream:
     ``ec2.PUBLIC_REPO_URL`` and ``main``. Otherwise, in order, the remote the current branch
     tracks, ``origin``, then the others by name: the first whose URL is allowed
     (:func:`host_pod_upstream.allowed`) and whose default branch is fetched. The URL comes
-    from the checkout's config alone; it is never shown whole.
+    from the checkout's config alone; it is never shown whole. *branch* is the current
+    branch as :func:`check_checkout` returned it; it is read from ``HEAD`` when not given.
     """
     from kiro_crew.cloud import ec2
 
@@ -371,7 +500,9 @@ def upstream(checkout: str, deadline: Optional[float] = None) -> hpu.Upstream:
     for name, url in urls.items():
         if is_public_remote(url) and _has_ref(checkout, f"refs/remotes/{name}/main", deadline):
             return hpu.Upstream(name, ec2.PUBLIC_REPO_URL, "main")
-    order = [_tracked_remote(checkout, deadline), "origin", *sorted(urls)]
+    if branch is None:
+        branch = _head_branch(checkout, deadline)
+    order = [_tracked_remote(checkout, branch, deadline), "origin", *sorted(urls)]
     refused = ""
     for name in dict.fromkeys(n for n in order if n in urls):
         url = urls[name]
@@ -409,22 +540,38 @@ def _is_upstream(url: str, up: hpu.Upstream) -> bool:
     return url.strip() == up.url
 
 
+def _each_remote(repo: str, listing: str, remotes: list, fetch: str) -> str:
+    """A loop that hands the ids *listing* still prints to ``git <fetch> --stdin`` from
+    each of *remotes* in turn, and stops once it prints none.
+
+    So a remote that lacks some leaves them to the next, and an empty list never reaches
+    a fetch, which given no id on its input fetches the remote's configured branches.
+    """
+    names = " ".join(shlex.quote(r) for r in remotes) or "origin"
+    return (
+        f'for r in {names}; do ids=$({listing}); [ -n "$ids" ] || break;'
+        f' printf \'%s\\n\' "$ids" | git -C {repo} {fetch} --stdin "$r"; done'
+    )
+
+
 def _missing_refusal(
-    checkout: str, base: str, missing: list[str], promisors: list[str]
+    checkout: str, names: tuple, sent: tuple, missing: list[str], promisors: list[str]
 ) -> BundleRefused:
     """``partial_clone_missing`` with the one command that fetches every missing object.
 
     The command lists the objects itself (``rev-list --missing=print`` of ``HEAD``, which
-    :func:`check_checkout` pinned to the commit, against *base*) and holds no object id,
-    so the redactor that runs over the detail leaves it whole.
+    :func:`check_checkout` pinned to the commit, against the upstream *names* and the
+    *sent* commits the bundle is cut against) and asks each promisor remote in turn for
+    what is still missing. It holds no whole object id, so the redactor that runs over the
+    detail leaves it whole: a commit is named by its first 16 digits.
     """
-    remote = shlex.quote(promisors[0] if promisors else "origin")
     repo = shlex.quote(os.path.realpath(checkout))
-    command = (
-        f"git -C {repo} rev-list --objects --missing=print HEAD --not {shlex.quote(base)}"
-        f" | sed -n 's/^?//p'"
-        f" | git -C {repo} fetch --no-tags --no-prune --no-prune-tags --stdin {remote}"
+    since = " ".join([*(shlex.quote(n) for n in names), *(c[:16] for c in sent)])
+    listing = (
+        f"git -C {repo} rev-list --objects --missing=print HEAD --not {since} | sed -n 's/^?//p'"
     )
+    command = _each_remote(repo, listing, promisors, "fetch --no-tags --no-prune --no-prune-tags")
+    base = names[0] if names else "the root"
     return BundleRefused(
         "partial_clone_missing",
         f"the checkout is a partial clone and lacks {len(missing)} object(s) its commits "
@@ -534,41 +681,65 @@ def _present_sizes(checkout: str, oids: list, deadline: float) -> tuple[dict[str
     return sizes, set(pending)
 
 
+def _probe_listing(checkout: str, deadline: float, *args: str, stdin: bytes = b"") -> str:
+    """The whole stdout of one probe call, or :class:`ProbeIncomplete` when there is none."""
+    try:
+        code, out, err = _git(checkout, *args, stdin=stdin, limit=_LISTING_BYTES, deadline=deadline)
+    except BundleRefused as exc:
+        raise ProbeIncomplete(exc.detail or exc.code) from None
+    if len(out) > _LISTING_BYTES:
+        raise ProbeIncomplete(f"git {args[0]}'s output is over the listing cap")
+    if code != 0:
+        raise ProbeIncomplete(
+            err.decode("utf-8", "replace").strip()[-200:] or f"git {args[0]} failed"
+        )
+    return out.decode("utf-8", "replace")
+
+
 def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -> list:
     """Each :class:`MissingBase` of the commits from *boundary* to *commit*.
 
-    A thin pack deltas each file the commits change against that file at the boundary.
-    In a partial clone those versions are often absent, and with lazy fetching off the
-    pack then fails. Only trees and the sizes of present objects are read (``diff-tree``
-    names both versions), so this costs no blob.
+    A thin pack deltas each file version it carries against that file at the boundary.
+    So the versions asked for are each boundary commit's file at a path some commit of
+    the range writes a new version to (``diff-tree`` of every commit against its parents,
+    a version a later commit deletes included, a change of mode alone excluded). In a
+    partial clone those versions are often absent, and with lazy fetching off the pack
+    then fails. Only commits, trees and the sizes of present objects are read, so this
+    costs no blob. A listing that fails, is cut by its cap or runs past the *deadline*
+    raises :class:`ProbeIncomplete`, never an empty answer.
     """
-    seen: dict[str, tuple[str, str]] = {}
-    for edge in boundary[:_MAX_CHECKED_BOUNDARY]:
-        code, out, _err = _git(
-            checkout,
-            "diff-tree",
-            "-r",
-            "--no-renames",
-            "--no-commit-id",
-            edge,
-            commit,
-            limit=_LISTING_BYTES,
-            deadline=deadline,
-        )
-        if code != 0:
+    if len(boundary) > _MAX_CHECKED_BOUNDARY:
+        raise ProbeIncomplete(f"the range has more than {_MAX_CHECKED_BOUNDARY} boundary commits")
+    commits = _probe_listing(checkout, deadline, "rev-list", commit, "--not", *boundary)
+    changes = _probe_listing(
+        checkout,
+        deadline,
+        "diff-tree",
+        "--stdin",
+        "-r",
+        "-m",
+        "-z",
+        "--no-renames",
+        "--no-commit-id",
+        stdin=commits.encode("ascii", "replace"),
+    )
+    written: dict[str, str] = {}
+    fields = iter(changes.split("\0"))
+    for meta in fields:
+        if not meta.startswith(":"):
             continue
-        for line in out.decode("utf-8", "replace").splitlines():
-            meta, _, path = line.partition("\t")
+        path, parts = next(fields, ""), meta.split()
+        # A new version at *path* (nonzero, not the parent's): a deletion writes none.
+        if len(parts) >= 4 and set(parts[3]) != {"0"} and parts[2] != parts[3]:
+            written[path] = parts[3]
+    seen: dict[str, tuple[str, str]] = {}
+    for edge in boundary if written else []:
+        tree = _probe_listing(checkout, deadline, "ls-tree", "-r", "-z", edge)
+        for entry in tree.split("\0"):
+            meta, _, path = entry.partition("\t")
             parts = meta.split()
-            # A deletion (new id all zeros) sends no new version to delta, so its earlier
-            # version is not needed.
-            if (
-                len(parts) >= 4
-                and parts[0][1:3] == "10"
-                and set(parts[2]) != {"0"}
-                and set(parts[3]) != {"0"}
-            ):
-                seen.setdefault(parts[2], (path, parts[3]))
+            if len(parts) == 3 and parts[0].startswith("10") and path in written:
+                seen.setdefault(parts[2], (path, written[path]))
     if not seen:
         return []
     probe = [new for _path, new in seen.values() if set(new) != {"0"}] + list(seen)
@@ -586,36 +757,60 @@ def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -
     ]
 
 
-def fill_command(checkout: str, boundary: list, commit: str, remote: str) -> str:
-    """One shell command that fetches every :func:`missing_bases` version, whatever the count.
+def _fill_listing(checkout: str, boundary: list, commit: str) -> str:
+    """The shell pipeline that prints each :func:`missing_bases` version the clone lacks.
 
-    It lists the earlier versions the same way (``diff-tree`` of each boundary commit
-    against *commit*), keeps the ones the clone lacks (``cat-file --batch-check`` with
-    lazy fetching off, so the listing itself fetches nothing), and hands their ids to one
-    ``git fetch --stdin`` from *remote*, the way git itself fills a partial clone.
+    It lists the earlier versions the same way (the paths each commit since *boundary*
+    writes a new version to, then each boundary commit's file at those paths) and keeps
+    the ones the clone lacks (``cat-file --batch-check`` with lazy fetching off, so the
+    listing itself fetches nothing).
     """
     repo = shlex.quote(checkout)
-    edges = " ".join(boundary[:_MAX_CHECKED_BOUNDARY])
+    git = f"git -C {repo} -c core.quotePath=false"
+    edges = " ".join(boundary)
     return (
-        f"for b in {edges}; do git -C {repo} diff-tree -r --no-renames --no-commit-id "
-        f'"$b" {commit}; done'
-        " | awk '$1 ~ /^:10/ && $3 !~ /^0+$/ && $4 !~ /^0+$/ {print $3}' | sort -u"
+        f"{{ {git} rev-list {commit} --not {edges}"
+        f" | {git} diff-tree --stdin -r -m --no-renames --no-commit-id"
+        " | awk -F'\\t' '{split($1, m, \" \"); if (m[4] !~ /^0+$/ && m[3] != m[4]) print \"P \" $2}';"
+        f' for b in {edges}; do {git} ls-tree -r "$b"; done | sed "s/^/T /"; }}'
+        " | awk '/^P /{p[substr($0, 3)] = 1; next}"
+        ' {s = substr($0, 3); t = index(s, "\\t"); split(substr(s, 1, t - 1), m, " ");'
+        " if (m[1] ~ /^10/ && (substr(s, t + 1) in p)) print m[3]}' | sort -u"
         f" | GIT_NO_LAZY_FETCH=1 git -C {repo} cat-file --batch-check='%(objectname)'"
         " | awk '$2 == \"missing\" {print $1}'"
-        f" | git -C {repo} -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-prune"
-        f" --no-prune-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none"
-        f" --stdin"
-        f" {shlex.quote(remote)}"
     )
 
 
+def fill_command(checkout: str, boundary: list, commit: str, remotes: Any) -> str:
+    """One shell command that fetches every :func:`missing_bases` version, whatever the count.
+
+    It hands what :func:`_fill_listing` prints to ``git fetch --stdin`` from each of
+    *remotes* (a name or a list) in turn while any is still missing, the way git itself
+    fills a partial clone; with none missing it fetches nothing.
+    """
+    return _each_remote(
+        shlex.quote(checkout),
+        _fill_listing(checkout, boundary, commit),
+        [remotes] if isinstance(remotes, str) else list(remotes),
+        "-c fetch.negotiationAlgorithm=noop fetch --no-tags --no-prune --no-prune-tags"
+        " --no-write-fetch-head --recurse-submodules=no --filter=blob:none",
+    )
+
+
+def _remote_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(_REMOTE_NAME_RE.match(value)) and value[0] != "-"
+
+
 def checked_fill(value: Any) -> Optional[dict]:
-    """*value* as ``{"checkout", "head", "boundary", "remote"}``, or ``None`` when any part fails.
+    """*value* as ``{"checkout", "head", "boundary", "remote", "remotes"}``, or ``None``
+    when any part fails.
 
     ``head`` and each ``boundary`` entry are 40 or 64 lowercase hex characters; ``remote``
     a remote name of the plain charset (``_REMOTE_NAME_RE``, not led by ``-``, which git
-    never names a remote and a command would read as an option); ``checkout`` an absolute path
-    with no control character. One bad part drops the whole value.
+    never names a remote and a command would read as an option), and ``remotes`` every
+    remote the command asks in turn, ``remote`` first (``[remote]`` when absent);
+    ``checkout`` an absolute path with no control character. One bad part drops the whole
+    value.
     """
     if not isinstance(value, dict):
         return None
@@ -631,9 +826,20 @@ def checked_fill(value: Any) -> Optional[dict]:
         return None
     if not all(isinstance(b, str) and _OID_RE.match(b) for b in boundary):
         return None
-    if not isinstance(remote, str) or not _REMOTE_NAME_RE.match(remote) or remote[0] == "-":
+    if not _remote_name(remote):
         return None
-    return {"checkout": checkout, "head": head, "boundary": list(boundary), "remote": remote}
+    remotes = value.get("remotes", [remote])
+    if not isinstance(remotes, (list, tuple)) or not remotes or remotes[0] != remote:
+        return None
+    if not all(_remote_name(r) for r in remotes):
+        return None
+    return {
+        "checkout": checkout,
+        "head": head,
+        "boundary": list(boundary),
+        "remote": remote,
+        "remotes": list(remotes),
+    }
 
 
 def _whole_note(missing: list, command: str, size: int) -> str:
@@ -681,27 +887,62 @@ def _mib(size: int) -> str:
     return f"{size / (1024 * 1024):.1f} MiB"
 
 
+def _probe_run(deadline: float) -> Any:
+    """A ``subprocess.run``-shaped runner for the governance config probe of a fill.
+
+    Each git it starts runs through :func:`_git` (the sandbox chokepoint, no transport,
+    the listing cap) and ends by *deadline*; one past it raises ``TimeoutExpired`` and one
+    that cannot start ``OSError``, which the probe reads as unreadable and so refuses.
+    """
+
+    def run(argv: list, *, cwd: str, timeout: float, input: Any = None, **_kw: Any) -> Any:
+        try:
+            code, out, err = _git(
+                cwd,
+                *argv[1:],
+                stdin=input or b"",
+                limit=_LISTING_BYTES,
+                deadline=min(deadline, time.monotonic() + timeout),
+                budget=FILL_SECS,
+            )
+        except BundleRefused as exc:
+            if exc.detail.startswith("git did not finish"):
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+            raise OSError(exc.detail or exc.code) from None
+        return subprocess.CompletedProcess(argv, code or int(len(out) > _LISTING_BYTES), out, err)
+
+    return run
+
+
+def _size_limit(limit: int) -> tuple:
+    """An argv prefix that runs a command with no file it writes over *limit* bytes, or ``()``.
+
+    POSIX ``sh``'s ``ulimit -f`` counts 512-byte blocks, and the kernel refuses a write
+    past it, so the bound holds for the command and every child it starts (``git fetch``'s
+    ``index-pack``). There is none where no trusted ``sh`` is.
+    """
+    sh = platform_compat.trusted_system_bin("sh") if os.name == "posix" else None
+    if not sh:
+        return ()
+    return (sh, "-c", 'ulimit -f "$1" || exit 125; shift; exec "$@"', "sh", str(limit // 512))
+
+
 def fill_missing(checkout: str, missing: list, url: str) -> str:
     """Fetch *missing* from the upstream at *url*; ``""`` or why it did not.
 
     Read-only against that repository: only the listed objects are asked for, by id, from
     the URL the checkout's upstream remote names, with no ref written or pruned. Bounded by
-    :data:`MAX_FILL_OBJECTS`, :data:`MAX_FILL_BYTES` (estimated from the current
-    versions) and :data:`FILL_SECS`.
+    :data:`MAX_FILL_OBJECTS`, :data:`FILL_SECS`, and :data:`MAX_FILL_BYTES` twice: by the
+    estimate from the current versions before it starts, and by what git receives, since
+    the earlier versions it fetches can be far larger. git keeps everything it receives
+    as one pack file (``fetch.unpackLimit=1``), and that file may not grow past the cap
+    (:func:`_size_limit`), so a fetch over it fails and the bundle goes whole. Where no
+    such limit can be set nothing is fetched.
     """
     if not hpu.allowed(url):
         # Never a URL off the upstream rules: git reads an argument that starts with `-`
         # as an option, whatever its place.
         return "not fetched: the remote's URL is not an upstream a pod may fetch from"
-    # The fetch runs in the checkout, where its own config still applies: a
-    # `url.<x>.insteadOf` there moves the request below the URL argument, so the URL just
-    # checked would not be the one contacted. Such a checkout (or one with any other
-    # config the unattended update refuses) is not fetched from at all.
-    refused = repo_exec_config_reason(checkout, git=platform_compat.trusted_git_bin() or "")
-    if refused:
-        return (
-            f"not fetched: the checkout's git config is not one a pod fetch runs under ({refused})"
-        )
     unsized = sum(not m.size_read for m in missing)
     if unsized:
         return (
@@ -713,6 +954,22 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             f"not fetched: {len(missing)} version(s), about {_mib(estimate)}, is over the "
             f"{MAX_FILL_OBJECTS} or {_mib(MAX_FILL_BYTES)} an up fetches"
         )
+    limited = _size_limit(MAX_FILL_BYTES)
+    if not limited:
+        return "not fetched: this computer has no sh to bound what git downloads"
+    end = time.monotonic() + FILL_SECS
+    # The fetch runs in the checkout, where its own config still applies: a
+    # `url.<x>.insteadOf` there moves the request below the URL argument, so the URL just
+    # checked would not be the one contacted. Such a checkout (or one with any other
+    # config the unattended update refuses) is not fetched from at all. The probe's git
+    # runs as this module's does (:func:`_probe_run`), within the fill's own deadline.
+    refused = repo_exec_config_reason(
+        checkout, git=platform_compat.trusted_git_bin() or "", run=_probe_run(end)
+    )
+    if refused:
+        return (
+            f"not fetched: the checkout's git config is not one a pod fetch runs under ({refused})"
+        )
     try:
         code, _out, err = _git(
             checkout,
@@ -722,6 +979,14 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             # refs, from a URL other than the one checked.
             "-c",
             "fetch.bundleURI=",
+            # One pack whatever the count, the one file the size limit bounds (loose objects
+            # would each be a file of their own), and no repack or maintenance after it.
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
             "fetch",
             "--no-tags",
             # A checkout's `fetch.prune` or `fetch.pruneTags` would delete its own refs.
@@ -734,43 +999,125 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             "--",
             url,
             stdin="".join(f"{m.oid}\n" for m in missing).encode("ascii"),
-            deadline=time.monotonic() + FILL_SECS,
+            deadline=end,
             budget=FILL_SECS,
             transport=True,
+            wrap=limited,
         )
     except BundleRefused as exc:
         # A fill that times out or cannot run leaves the bundle whole, as any failed fill.
         return f"not fetched: {exc.detail or exc.code}"
     if code != 0:
-        return "not fetched: " + (err.decode("utf-8", "replace").strip()[-200:] or "git failed")
+        reason = err.decode("utf-8", "replace").strip()[-200:] or "git failed"
+        return f"not fetched: {reason} (a fetch stops past {_mib(MAX_FILL_BYTES)} received)"
     return ""
 
 
-def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = False) -> Bundle:
+def _boundary(checkout: str, commit: str, excluded: tuple, since: str, deadline: float) -> list:
+    """The boundary commits of ``<commit> --not <excluded>``; refused across a shallow cut.
+
+    A shallow checkout's walk stops at its shallow commits as if they had no parent, so a
+    range that reaches one would list no boundary for the parents it hides, and the host's
+    fetch of the bundle would fail on them. A commit of the range with no parent is
+    checked against its own object, which still names them (``cat-file commit``).
+    """
+    shallow = _text(checkout, "rev-parse", "--is-shallow-repository", deadline=deadline) == "true"
+    # Only the boundary lines count against the listing cap. A shallow checkout's walk also
+    # keeps the commits, to find those with no parent.
+    edges = _text(
+        checkout,
+        "rev-list",
+        "--boundary",
+        "--parents",
+        commit,
+        "--not",
+        *excluded,
+        deadline=deadline,
+        keep=b"" if shallow else b"-",
+    )
+    boundary, roots = [], []
+    for line in edges.splitlines():
+        ids = line.lstrip("-").split()
+        if ids and line.startswith("-"):
+            boundary.append(ids[0])
+        elif len(ids) == 1:
+            roots.append(ids[0])
+    if not all(_COMMIT_RE.match(oid) for oid in (*boundary, *roots)):
+        raise BundleRefused("git_failed", "git named a boundary that is not a commit id")
+    for root in roots if shallow else []:
+        raw = _text(checkout, "cat-file", "commit", root, deadline=deadline)
+        if any(line.startswith("parent ") for line in raw.split("\n\n", 1)[0].splitlines()):
+            raise BundleRefused(
+                "shallow_checkout",
+                f"the checkout is shallow and its commits since {since} reach its shallow "
+                f"boundary at {root[:16]}, whose parents it lacks: deepen it (git fetch "
+                "--deepen=<n>, or --unshallow) and try again",
+            )
+    return boundary
+
+
+def _asks(checkout: str, commit: str, against: tuple, boundary: list, deadline: float) -> tuple:
+    """The commit's first-parent ancestors outside *against*, newest first, for ``start``."""
+    if not boundary or not _has_ref(checkout, f"{commit}^", deadline):
+        return ()
+    listing = _text(
+        checkout,
+        "rev-list",
+        "--first-parent",
+        "--max-count=%d" % MAX_SENT_BASES,
+        f"{commit}^",
+        "--not",
+        *against,
+        deadline=deadline,
+    )
+    return tuple(c for c in listing.split() if _COMMIT_RE.match(c))
+
+
+def build(
+    checkout: str,
+    commit: str,
+    *,
+    sent: tuple = (),
+    fetch_bases: bool = False,
+    upstream_tip: str = "",
+) -> Bundle:
     """The bundle that carries *commit* of *checkout* to a host. Blocking.
 
     *sent* are commits the caller checked the host still holds; the bundle leaves out
     what they reach and is cut thin against them. *fetch_bases* lets a partial clone that
     lacks the earlier versions a thin pack needs fetch them first (:func:`fill_missing`),
     off unless the caller asks. Every git call shares one deadline of :data:`BUILD_SECS`,
-    and that fetch has its own (:data:`FILL_SECS`).
+    and that fetch has its own (:data:`FILL_SECS`). *upstream_tip* is the commit the host
+    found the upstream's branch at when it answered that the branch lacks *commit* (the
+    checkout's copy of the branch is out of date): the bundle is then cut against that
+    commit when the checkout has it, else against the sent commits alone, and is never
+    ``github``. A bundle over :data:`MAX_BUNDLE_BYTES` comes back with no data and
+    :attr:`Bundle.too_large` set, so the caller can still ask the host whether it needs one.
     """
     if not _COMMIT_RE.match(commit):
         raise BundleRefused("invalid_argument", "the commit is not 40 lowercase hex digits")
     deadline = time.monotonic() + BUILD_SECS
-    check_checkout(checkout, commit, deadline)
-    up = upstream(checkout, deadline)
+    branch = check_checkout(checkout, commit, deadline)
+    up = upstream(checkout, deadline, branch=branch)
     # Every walk below reads *commit* and the upstream's commit id as resolved once here,
     # never ``HEAD`` or the ref's name: a checkout that switches branch or fetches during
     # the build cannot make the pack carry other commits than the header names.
     base = _text(checkout, "rev-parse", "--verify", f"{up.ref}^{{commit}}", deadline=deadline)
     if not _COMMIT_RE.match(base):
         raise BundleRefused("git_failed", "git named an upstream that is not a commit id")
-    count = _text(checkout, "rev-list", "--count", commit, "--not", base, deadline=deadline)
-    if count == "0":
-        return Bundle("github", b"", "", upstream_url=up.url, branch=up.branch)
+    if upstream_tip:
+        known = _COMMIT_RE.match(upstream_tip) and _has_ref(
+            checkout, f"{upstream_tip}^{{commit}}", deadline
+        )
+        against: tuple = (upstream_tip,) if known else ()
+        since = upstream_tip[:16] if known else "the root"
+    else:
+        count = _text(checkout, "rev-list", "--count", commit, "--not", base, deadline=deadline)
+        if count == "0":
+            return Bundle("github", b"", "", upstream_url=up.url, branch=up.branch)
+        against, since = (base,), up.ref
     bases = _sent_here(checkout, tuple(sent), deadline)
-    excluded = (base, *bases)
+    excluded = (*against, *bases)
     if bases:
         left = _text(checkout, "rev-list", "--count", commit, "--not", *excluded, deadline=deadline)
         if left == "0":
@@ -789,25 +1136,32 @@ def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = F
                 *excluded,
                 deadline=deadline,
                 limit=_LISTING_BYTES,
+                keep=b"?",
             )
             missing = [line[1:41] for line in listing.splitlines() if line.startswith("?")]
             if missing:
-                raise _missing_refusal(checkout, up.ref, missing, promisors)
-    edges = _text(checkout, "rev-list", "--boundary", commit, "--not", *excluded, deadline=deadline)
-    boundary = [line[1:] for line in edges.splitlines() if line.startswith("-")]
-    if not all(_COMMIT_RE.match(oid) for oid in boundary):
-        raise BundleRefused("git_failed", "git named a boundary that is not a commit id")
-    absent = missing_bases(checkout, boundary, commit, deadline) if promisors else []
+                names = (up.ref,) if against == (base,) else tuple(c[:16] for c in against)
+                raise _missing_refusal(checkout, names, bases, missing, promisors)
+    boundary = _boundary(checkout, commit, excluded, since, deadline)
+    probed = ""
+    try:
+        absent = missing_bases(checkout, boundary, commit, deadline) if promisors else []
+    except ProbeIncomplete as exc:
+        absent, probed = [], exc.detail
     filled = ""
-    if absent and fetch_bases:
+    fill_ran = bool(absent and fetch_bases)
+    if fill_ran:
         # From the upstream `upstream()` checked, never a promisor remote's own URL.
         filled = fill_missing(checkout, absent, up.url)
         deadline = time.monotonic() + BUILD_SECS
         if not filled:
-            absent = missing_bases(checkout, boundary, commit, deadline)
+            try:
+                absent = missing_bases(checkout, boundary, commit, deadline)
+            except ProbeIncomplete as exc:
+                absent, probed = [], exc.detail
             if any(m.checked for m in absent):
                 filled = "fetched, but some are still missing"
-            elif absent:
+            elif absent or probed:
                 filled = "fetched, but the check after it did not finish"
     kind, note = ("whole", "") if absent else ("thin", "")
     code, pack, err = _pack(checkout, commit, excluded, deadline, thin=not absent)
@@ -820,51 +1174,50 @@ def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = F
                 -200:
             ]
         )
+        if probed:
+            note = (
+                "the check of the file versions a thin bundle deltas against did not finish "
+                f"({probed[-200:]}), and {note}"
+            )
         code, pack, err = _pack(checkout, commit, excluded, deadline, thin=False)
     header = "".join(
         ["# v2 git bundle\n", *(f"-{oid}\n" for oid in boundary), f"{commit} HEAD\n", "\n"]
     ).encode("ascii")
+    # Read before any refusal for size: the host may keep one of them, and then needs less.
+    asks = () if bases else _asks(checkout, commit, against, boundary, deadline)
     if len(pack) + len(header) > MAX_BUNDLE_BYTES:
-        raise BundleRefused(
-            "bundle_too_large", f"the commits are over {MAX_BUNDLE_BYTES // (1024 * 1024)} MiB"
+        return Bundle(
+            "bundle",
+            b"",
+            "",
+            bases=bases,
+            upstream_url=up.url,
+            branch=up.branch,
+            asks=asks,
+            too_large=f"the commits are over {MAX_BUNDLE_BYTES // (1024 * 1024)} MiB",
+            fill_ran=fill_ran,
         )
     if code != 0 or not pack.startswith(b"PACK"):
         raise BundleRefused("git_failed", err.decode("utf-8", "replace").strip()[-300:])
     data = header + pack
-    asks: tuple = ()
-    if not bases:
-        listing = (
-            _text(
-                checkout,
-                "rev-list",
-                "--first-parent",
-                "--max-count=%d" % MAX_SENT_BASES,
-                f"{commit}^",
-                "--not",
-                base,
-                deadline=deadline,
-            )
-            if boundary and _has_ref(checkout, f"{commit}^", deadline)
-            else ""
-        )
-        asks = tuple(c for c in listing.split() if _COMMIT_RE.match(c))
     if note:
         note = f"sent whole ({len(data)} bytes): {note}"
     fill = None
     if absent:
         resolved = os.path.realpath(checkout)
-        command = fill_command(resolved, boundary, commit, promisors[0])
+        command = fill_command(resolved, boundary, commit, promisors)
         note = _whole_note(absent, command, len(data))
         fill = checked_fill(
             {
                 "checkout": resolved,
                 "head": commit,
-                "boundary": boundary[:_MAX_CHECKED_BOUNDARY],
+                "boundary": boundary,
                 "remote": promisors[0],
+                "remotes": promisors,
             }
         )
-        if filled:
-            note = f"fetch_bases {filled}. {note}"
+    if filled and note:
+        note = f"fetch_bases {filled}. {note}"
     return Bundle(
         "bundle",
         data,
@@ -877,6 +1230,7 @@ def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = F
         branch=up.branch,
         asks=asks,
         fill=fill,
+        fill_ran=fill_ran,
     )
 
 

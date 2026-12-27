@@ -189,6 +189,7 @@ class FakeNode:
     traits: tuple[str, ...] = ()
     focused: bool = False
     on: "bool | None" = None
+    described: bool = False
 
     @property
     def secure(self) -> bool:
@@ -832,6 +833,7 @@ def _walk(
                 traits=node.visible_traits,
                 focused=node.focused,
                 on=node.on,
+                described=node.described,
             )
         )
         for child in reversed(node.children):

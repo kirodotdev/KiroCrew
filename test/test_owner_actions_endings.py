@@ -305,10 +305,16 @@ def test_a_question_that_a_fresh_card_asks_is_closed(acting, monkeypatch) -> Non
     monkeypatch.setattr(cards.CardCarrier, "ask", ask)
     state = _state()
     flow.remember(state, cards._request_from_card(_card()))
-    codes = [
-        asyncio.run(cards.perform_card(state, _card(), by=BY_OWNER))[1]["code"] for _ in range(2)
+    first, repeat = [
+        asyncio.run(cards.perform_card(state, _card(), by=BY_OWNER))[1] for _ in range(2)
     ]
-    assert codes == [flow.FACTS_CHANGED, cards.ALREADY_ANSWERED] and len(asked) == 1
+    # The repeat does nothing and keeps saying why the first press did nothing.
+    assert first["code"] == flow.FACTS_CHANGED and repeat == {
+        "code": first["code"],
+        "error": first["error"],
+        "owner_action": first["owner_action"],
+    }
+    assert len(asked) == 1 and len(acting) == 1
 
 
 # ── the same question twice ──

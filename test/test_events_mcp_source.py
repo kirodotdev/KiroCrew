@@ -87,6 +87,7 @@ class _Holder:
         self.pages: Optional[list[list[dict[str, Any]]]] = None
         self.reads = 0
         self.pages_read = 0
+        self.push: dict[str, Optional[bool]] = {}
 
     @property
     def rows(self) -> list[str]:
@@ -117,8 +118,18 @@ class _Holder:
                 return found, False
         return found, False
 
-    def add(self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]):
+    def add(
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
+        opened: bool = False,
+    ):
         self.polls[row_id] = (name, arguments, cursor)
+        self.push[row_id] = push
         first = asyncio.Event()
         if self.first:
             first.set()
@@ -227,14 +238,14 @@ async def test_a_gone_chat_ends_its_rows(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
-    push_only = [{"name": "thing.happened", "delivery": ["push"]}]
+    webhook_only = [{"name": "thing.happened", "delivery": ["webhook"]}]
     holders = _Holders(
-        {"fake": _Holder(LISTED), "push": _Holder(push_only), "down": _Holder([], fail="x")}
+        {"fake": _Holder(LISTED), "hook": _Holder(webhook_only), "down": _Holder([], fail="x")}
     )
     source = _source(tmp_path, _Inbox(), holders)
     cases = {
         "nobody": "server_not_attached",
-        "push": "unsupported_delivery",
+        "hook": "unsupported_delivery",
         "down": "unavailable",
     }
     for server, code in cases.items():
@@ -243,6 +254,21 @@ async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
         assert refused.value.code == code, server
     # Every hold a call took is given back, refused or not.
     assert all(count == 0 for count in holders.held.values()), holders.held
+
+
+@pytest.mark.asyncio
+async def test_a_type_offered_by_push_is_subscribed_as_push(tmp_path: Path) -> None:
+    pushed = [{"name": "thing.happened", "delivery": ["push"], "inputSchema": SCHEMA}]
+    holders = _Holders({"fake": _Holder(LISTED), "push": _Holder(pushed)})
+    source = _source(tmp_path, _Inbox(), holders)
+    for server, mode in (("fake", "poll"), ("push", "push")):
+        held = await source.subscribe(
+            SESSION, ADDRESS, server, "thing.happened", {"topic": "a"}, "Check it."
+        )
+        assert held["mode"] == mode, server
+        # The holder reads the row the way the subscribe's own lookup found it.
+        assert holders.servers[server].push[held["id"]] is (mode == "push"), server
+    await source.close()
 
 
 @pytest.mark.asyncio
@@ -529,6 +555,44 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer[0], tick[0] = None, 200.0
     assert await source.may_poll(row_id) is False  # Changed: recorded.
     assert audited == [True, True, True, None]
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) -> None:
+    audited: list[Optional[bool]] = []
+    answer: list[Optional[bool]] = [True]
+
+    async def permitted(
+        session_key: str, server: str, binding: Any, *, audit: bool = False
+    ) -> Optional[bool]:
+        if audit:
+            audited.append(answer[0])
+        return answer[0]
+
+    inbox = _Inbox()
+    source = _source(
+        tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), permitted=permitted, sleep=_halt
+    )
+    row_id = await _subscribe(source)
+    inbox.down = True
+    assert await source.on_page(row_id, _page("e1"), "c1", False) == STORED
+    await async_wait_until(lambda: not source._senders, describe=lambda: "the sender runs")
+    # A wake is owed: the poll waits, the stream's policy answer is not hidden by it.
+    assert await source.may_poll(row_id) is False
+    before = len(audited)
+    assert await source.may_stream(row_id) is True
+    assert not await source.wait_room(row_id, 0.01)
+    # Every read of a stream's policy is a fresh one, recorded: none is cached.
+    assert await source.may_stream(row_id) is True
+    assert audited[before:] == [True, True]
+    inbox.down = False
+    room = asyncio.ensure_future(source.wait_room(row_id, FALLBACK_TIMEOUT_SECS))
+    source._send_soon(row_id)
+    # The sender's send wakes the stream that waits for room.
+    assert await asyncio.wait_for(room, FALLBACK_TIMEOUT_SECS) is True
+    answer[0] = False
+    assert await source.may_stream(row_id) is False
     await source.close()
 
 
@@ -1189,6 +1253,21 @@ async def test_sources_page_through_servers_and_mark_a_broken_one(tmp_path: Path
     assert by_name["fake"]["events_next"] == "e049"
     assert by_name["down"]["health"] == "unreachable"
     assert all(count == 0 for count in holders.held.values())
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_sources_list_a_type_read_by_push_and_not_a_webhook_only_one(
+    tmp_path: Path,
+) -> None:
+    listed = [
+        {"name": "pushed", "delivery": ["push"]},
+        {"name": "hooked", "delivery": ["webhook"]},
+        {"name": "polled", "delivery": ["poll"]},
+    ]
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": _Holder(listed)}))
+    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
+    assert entry["events"] == ["pushed", "polled"]
     await source.close()
 
 
