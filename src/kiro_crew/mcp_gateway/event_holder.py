@@ -98,20 +98,23 @@ def events_probe(reply: Optional[dict[str, Any]], failure: str = "") -> tuple[Op
     events (None: the probe told nothing) and, when not yes, the reason to report. The
     one reader of the probe, so the two never disagree. *reply* None: no answer came,
     for *failure*. An error is named by its code alone: the server's message is outside
-    text. Pure."""
+    text. Pure.
+
+    It says no events in exactly two cases, "method not found" (-32601) and a result
+    object with no ``events`` key, and yes only for a list of events (an empty one too).
+    Every other shape falls through to the probe failing."""
     if reply is None:
         return None, f"failed the events/list probe ({failure})"
     result, error = reply.get("result"), reply.get("error")
-    if error is not None:
-        code = error.get("code") if isinstance(error, dict) else None
-        if code == METHOD_NOT_FOUND:
+    if isinstance(error, dict) and type(error.get("code")) is int:
+        if error["code"] == METHOD_NOT_FOUND:
             return False, NO_EVENTS
-        named = f"error {code}" if type(code) is int else "an error with no code"
-        return None, f"failed the events/list probe ({named})"
-    if isinstance(result, dict):
-        if isinstance(result.get("events"), list):
+        return None, f"failed the events/list probe (error {error['code']})"
+    if error is None and isinstance(result, dict):
+        if "events" not in result:
+            return False, NO_EVENTS  # It answered, with no events.
+        if isinstance(result["events"], list):
             return True, ""
-        return False, NO_EVENTS  # It answered, with no events.
     return None, "failed the events/list probe (a malformed answer)"
 
 

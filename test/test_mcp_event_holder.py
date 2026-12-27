@@ -897,21 +897,55 @@ class _Writer:
 @pytest.mark.parametrize(
     ("probe", "offers", "raised", "said"),
     [
+        # Yes: a list of events, an empty one too.
         ({"result": {"events": []}}, True, None, ""),
+        ({"result": {"events": [{"name": "a.b"}]}}, True, None, ""),
+        # No events, in exactly two cases.
         (
             {"error": {"code": -32601, "message": "Method not found"}},
             False,
             "paused",
             "does not offer MCP events",
         ),
-        ({"result": {}}, False, "paused", "does not offer MCP events"),  # Answered: no events.
+        ({"result": {}}, False, "paused", "does not offer MCP events"),
+        # Every other shape: the probe failed.
         (
             {"error": {"code": -32603, "message": "see https://u:pw@x/"}},
             None,
             "paused",
             "failed the events/list probe (error -32603)",
         ),
-        ({"error": "boom"}, None, "paused", "failed the events/list probe (an error with no code)"),
+        (
+            {"error": {"message": "no code"}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        ({"error": "boom"}, None, "paused", "failed the events/list probe (a malformed answer)"),
+        (
+            {"result": {"events": None}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": {"name": "build.finished"}}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": "a.b"}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": 3}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
         (
             {"result": ["not", "an", "object"]},
             None,
@@ -919,6 +953,12 @@ class _Writer:
             "failed the events/list probe (a malformed answer)",
         ),
         ({}, None, "paused", "failed the events/list probe (a malformed answer)"),
+        (
+            {"jsonrpc": "2.0", "surprise": {"events": []}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),  # The default.
         (
             asyncio.TimeoutError(),
             None,
