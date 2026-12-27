@@ -475,7 +475,6 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     is_csrf_exempt,
     is_pane_relay_bypass,
     redact_capability_in_path,
-    register_app_window_paths,
     token_auth_middleware,
     token_embed_parent_port,
     warm_auth_singletons,
@@ -1212,6 +1211,12 @@ async def start_dashboard(
                 _direct = tailnet_direct_listener.prepare_at_start(
                     _cfg, host=_tailnet_host, trust=_tailnet_trust, local_only=local_only
                 )
+
+                async def _stop_direct_tls(_app: web.Application) -> None:
+                    if _direct is not None:
+                        await tailnet_direct_listener.stop_https_renewal(_direct)
+
+                app.on_cleanup.append(_stop_direct_tls)
             else:
                 # Headless: the same tailnet path and access set, and no direct
                 # tailnet site. Its bind is loopback whatever local_only says.

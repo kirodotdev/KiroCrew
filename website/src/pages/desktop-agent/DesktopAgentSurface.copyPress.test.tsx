@@ -131,6 +131,17 @@ describe('a press on the copy of the last face', () => {
     expect(fn.stop).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['ask', 'open'] as const)('the icon (%s) opens its face by its own press, with no control of that name on the face that comes', act => {
+    target = named(act)
+    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still={false} ghost={null} coverPress={{ orb: fn.expand }}>{content}</DesktopAgentSurface>
+    const shown = render(at('orb', false, <RestOrb panel={panelOf()} revealed={false} label="Ask" act={act} onOpen={fn.ask} />))
+    shown.rerender(at('pill', true, field({ text: 'open Notes' })))
+    const layer = screen.getByTestId('desktop-agent-leaving')
+    down(layer)
+    up(layer)
+    expect(fn.expand).toHaveBeenCalledTimes(1)
+  })
+
   // A key's click carries a `detail` of 0, as a screen reader's does.
   const live = (match: (el: HTMLElement) => boolean) => [...screen.getByTestId('desktop-agent-faces').querySelectorAll<HTMLElement>('button')].find(el => !el.closest('[inert]') && match(el))!
   it.each(Object.entries(ROWS) as [Act, Row][])('%s: a key on the face that waits does it while the copy shows it, and nothing while the copy shows another', (act, { face, copy, live: now, does, of }) => {

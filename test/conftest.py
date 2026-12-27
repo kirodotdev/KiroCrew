@@ -417,6 +417,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_warning,
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
+    _reset_skylight_binding,
 )
 from conftest_resets_config_history import _forget_config_history_failure  # noqa: E402,F401
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -543,6 +544,7 @@ from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest an
     _undecided_opt2_launch,
 )
 from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
+from conftest_resets_lite_start_models import _forget_lite_start_models  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )
@@ -600,6 +602,7 @@ from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # 
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
+from conftest_resets_redaction_load import _cold_redaction_load  # noqa: E402,F401
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_relay_host_credential_or_slack_route,
     _no_relay_service_handlers,

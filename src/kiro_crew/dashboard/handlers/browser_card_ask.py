@@ -33,7 +33,9 @@ which every call reaches:
   that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
   The same call posted again from the same session while its card is still open and
   unanswered gets that card's ``ask_id`` back instead of a second card (a retry after
-  a lost reply), concurrent posts included;
+  a lost reply), concurrent posts included, unless under a minute of that card's
+  window is left: the post then gets a fresh card, and the old one ends as expired
+  once the fresh one is up;
   An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
   Trust menu's site grant for the page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
   it runs the call like Allow and, once the step got past the tab's re-check, stores
@@ -67,6 +69,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -538,14 +541,23 @@ async def open_card(
     while (pending := opening.get(key)) is not None:
         await asyncio.shield(pending)
     reused = _unanswered_card(state, slot_key, session_key, digest, questions)
-    if reused:
+    if reused and not _expiring(state, reused):
         return {"ok": False, "code": "needs_approval", "ask_id": reused}
     opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     opening[key] = opened
     try:
-        return await _open_new_card(
+        answer = await _open_new_card(
             state, slot_key, session_key, op, digest, questions, groups, trust_host
         )
+        if reused:
+            # The reused card had too little of its window left for the user to
+            # answer it. Once a fresh card is up, end that one as its deadline
+            # would; if none could be put up, keep it rather than leave no card.
+            if answer.get("code") == "needs_approval":
+                state.resolve_question(reused, None, reason="expired")
+            else:
+                answer = {"ok": False, "code": "needs_approval", "ask_id": reused}
+        return answer
     finally:
         opening.pop(key, None)
         opened.set_result(None)
@@ -595,6 +607,17 @@ def _unanswered_card(
         ):
             return str(ask_id)
     return ""
+
+
+#: The least time a reused card must have left before its deadline. A post that
+#: joins a card with less would show the user a card that expires before they
+#: can read and answer it.
+_REUSE_MIN_LEFT_SECS = 60.0
+
+
+def _expiring(state: Any, ask_id: str) -> bool:
+    deadline = state._agent_asks[ask_id].get("deadline")
+    return isinstance(deadline, (int, float)) and deadline - time.monotonic() < _REUSE_MIN_LEFT_SECS
 
 
 async def _open_new_card(

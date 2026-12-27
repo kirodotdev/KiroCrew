@@ -362,11 +362,10 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
 
     Plain descriptor data (``RemoteProvisioner``), no behaviour: ``id``, ``kind``,
     ``label``; ``short_label`` (``label`` when the lane gives none); ``pods`` (``False``, or
-    ``{"send", "open"}``: ``host_pods_sdk.pods_offered``) and ``carries_pods``, whether it is
+    ``{"send", "open"}``: ``host_pods_sdk.pods_offered``), so a lane carries pods when it is
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
-    ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice",
+    ``app_hosts.sizes`` in the owner's order, the first of them the default. ``attach`` is ``False`` for a lane that launches, else ``{"notice",
     "key_notice", "notice_id", "key_notice_id"}``: the one line the page shows before the
     owner confirms, with ``{user}`` the ``remote_user`` the attach route answers, and that
     line while pods sign in with the key saved for them (the route answers which applies,
@@ -420,10 +419,8 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "label": label,
         "short_label": str(getattr(lane, "short_label", "") or "") or label,
         "pods": pods,
-        "carries_pods": pods is not False,
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
-        "default_size": sizes[0] if sizes else "",
         "attach": (
             {
                 "notice": ATTACH_NOTICE,
@@ -1605,11 +1602,14 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         # Removing an attached host detaches it: the machine is never deleted or changed.
         updated, _info = await remove_host_facts(state, job, row)
         return updated
+    if not is_gone(job):
+        # Before any branch below returns: a sign-in restart of a host that runs pods
+        # reads as a launch still running, and its forwards must close too.
+        await close_job_forwards(state, job.id)
     if not job.terminal:
         # A launch still running: cancel it. Its rollback deletes the stack by its id, and
         # the job then reads as gone; one whose rollback does not confirm stays live, and
-        # the sweep removes it on a later pass (by the id, or not at all). A pod needs a
-        # finished host, so there is no forward to close until the launch is done.
+        # the sweep removes it on a later pass (by the id, or not at all).
         asked = await _mark_requested(state, job)
         if asked is None:
             return job
@@ -1630,7 +1630,6 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         # A launch that ended leaving nothing (a failed one the app still reads): no
         # machine to delete and no pod, so neither a forward nor a teardown is tried.
         return await _mark_removed(state, job)
-    await close_job_forwards(state, job.id)
     if not job.tag:
         return await _mark_removed(state, job)
     if not deletes_by_id(job):
@@ -1860,8 +1859,7 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
     nothing here reads the grant. A failed removal is retried on a later pass after its
     backoff. Each attempt writes one row (:func:`_sweep_op`).
     """
-    from kiro_crew.apps.host_pods_sdk import pod_work_runs
-    from kiro_crew.apps.hosts_attach import ask_for_gone_apps, detaching
+    from kiro_crew.apps.hosts_attach import ask_for_gone_apps, detaching, work_runs
     from kiro_crew.cloud.attach_engine import is_attached
 
     moment = time.time() if now is None else now
@@ -1893,7 +1891,7 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
         if job.id in detaching(state):
             # The owner's own detach of this host runs now.
             continue
-        if is_attached(job) and pod_work_runs(state, job.id):
+        if is_attached(job) and work_runs(state, job.id):
             # Its detach would wait for that, and the hosts after it with it.
             continue
         row = _Row(_sweep_op(job, moment), f"job={job.id} provider={job.provider_id}")

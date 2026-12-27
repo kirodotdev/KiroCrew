@@ -1670,7 +1670,8 @@ it before step 1, and no other request is affected: loopback, the unix socket an
    failure or a different node key closes it.
 
 The CSRF origin check still applies: the listener's own origins
-(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`) join
+(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`, and
+`https://<magicdns-name>:<https-port>` when `tailnet_direct_https_port` is set) join
 `allowed_origins` after the listener binds, so the `Host` barrier and `Origin`
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.
@@ -1872,14 +1873,13 @@ three exclusions:
 
 - `SPA_FALLBACK_EXCLUDED_PREFIXES`: `/api/`, `/v1/` (OpenAI-compat data API),
   the static mounts (`/assets/`, `/static/`, `/sprites/`, `/vendor/`, `/fonts/`,
-  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`) and `/feature-videos/`.
+  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`), `/feature-videos/` and
+  `/app-windows/` (app window pages, the missing ones included).
   `/apps/` is deliberately not in the tuple.
 - `_APPS_SPA_EXCLUDED_RE` for `/apps/`: only `/apps/<name>/api/…`,
   `/apps/<name>/art/…` and `/apps/<name>/ui/…` have server handlers. Every
   other `/apps/` path (bare `/apps/<name>`, `/apps/detail/<name>`,
   `/apps/migrate/<name>`) is a React Router entry and gets the shell.
-- The app window entry paths `server.py` registers at startup
-  (`register_app_window_paths`), matched exactly.
 
 Both the auth middleware (this bypass) and the SPA fallback middleware in
 `server_runtime/middleware_chain.py` call the same predicate, so they cannot

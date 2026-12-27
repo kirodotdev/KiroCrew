@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Schedules for this chat are off on this Kiro Crew."
+_EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 _NOT_SAVED = (
     "This chat could not be saved, and a schedule finds only a saved chat. Nothing was set."
 )
@@ -86,7 +87,7 @@ def _is_event_call(body: dict[str, Any]) -> bool:
     op = body.get("op")
     return (
         op == "subscribe"
-        or (op == "list" and body.get("kind") in ("event", "subscriptions"))
+        or (op == "list" and body.get("kind") in ("sources", "event", "subscriptions"))
         or (op == "cancel" and str(body.get("id") or "").startswith("evs_"))
     )
 
@@ -216,7 +217,8 @@ async def api_automation(request: web.Request) -> web.Response:
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
     if wakes is None:
-        text = _OFF
+        # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
+        text = _EVENTS_OFF if _is_event_call({**args, "op": op}) else _OFF
     elif (
         slot is None
         or turn is None

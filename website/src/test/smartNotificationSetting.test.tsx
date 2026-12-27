@@ -16,7 +16,7 @@ import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry
 import { SETTINGS_KEYWORDS } from '../components/commandPalette/settingsKeywords'
 import { PREVIEW_FLAGS } from '../utils/previewFlags'
 import {
-  SMART_NOTIFICATION_CACHE_KEY, SMART_NOTIFICATION_KEY, keepSmartNotification, smartNotificationIn, smartNotificationOn,
+  SMART_NOTIFICATION_CACHE_KEY, SMART_NOTIFICATION_KEY, SMART_NOTIFICATION_REMOTE_KEY, keepSmartNotification, smartNotificationIn, smartNotificationOn,
   useSmartNotification, useSmartNotificationKept,
 } from '../utils/smartNotification'
 
@@ -60,6 +60,26 @@ describe('the Smart notification setting', () => {
     await screen.findByRole('switch', { name: /Smart notification/ })
     expect(screen.getByRole('switch', { name: /Smart notification/ })).toHaveAccessibleDescription(/^Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks\. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again\.$/)
     expect(document.querySelector('[data-settings-hint] button')).toHaveAccessibleDescription(/lists only what waits on you.*What a scheduled job itself sends to a chat app still arrives\./)
+  })
+
+  it('the switch for other crews shows only while Smart notification is on, is on by default, and writes its own key', async () => {
+    let stored: Record<string, unknown> = { smart_notification: false }
+    vi.mocked(api.kirocrewConfig).mockImplementation(async () => ({ dashboard: stored }) as never)
+    vi.mocked(api.patchConfig).mockImplementation(async (path: string, value: unknown) => {
+      stored = { ...stored, [path.replace('dashboard.', '')]: value }
+      return { ok: true } as never
+    })
+    renderWithProviders(<SmartNotificationSetting />)
+    const smart = await screen.findByRole('switch')
+    await waitFor(() => expect(smart).not.toBeChecked())
+    await act(async () => { fireEvent.click(smart) })
+    await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(2))
+    const crews = screen.getAllByRole('switch')[1]
+    expect(crews).toBeChecked()
+    await act(async () => { fireEvent.click(crews) })
+    expect(api.patchConfig).toHaveBeenLastCalledWith(SMART_NOTIFICATION_REMOTE_KEY, false)
+    await waitFor(() => expect(screen.getAllByRole('switch')[1]).not.toBeChecked())
+    expect(screen.getAllByRole('switch')[0]).toBeChecked()
   })
 
   it('a failed save says so under the toggle in its own words, and the toggle stays as saved', async () => {

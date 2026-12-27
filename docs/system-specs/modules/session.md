@@ -5484,7 +5484,18 @@ retry after a failed write), the dashboard turn awaits `SessionManager.aflush()`
 before it goes out, so the marker is on disk, written off the event loop, and a
 failed write fails the turn instead of sending it. A kiro-cli session never
 carries the marker, so its turns await no flush. The marker is cleared by
-`consume_first_turn_history_owed` through `clear_sid_unlanded`. `close_all`
+`consume_first_turn_history_owed` through `clear_sid_unlanded`. On KAS it is
+also cleared as soon as the engine first answers the turn that carried the
+history (its first text or tool call, `_report_consumed` in
+`chat_turn/turn_ledgers.py` calling `note_first_turn_history_held`): KAS keeps
+a prompt it has answered whatever ends the turn, because a cancel reverts
+nothing and `discard_unanswered_prompt` refuses once the engine answered. So a
+restart that cuts a chat's first turn loads the session that holds the prompt
+and its tool calls, instead of starting a new one. Only the on-disk marker goes
+then, and it is flushed before that first answer is shown, as the marker was
+flushed before the prompt was sent. A failed write there is logged and leaves
+the marker on disk, so a restart replays the history as before and the answered
+turn goes on. The in-memory debt keeps the settle rules above. `close_all`
 rewrites the same sid at shutdown and leaves the marker alone. After a restart,
 `SessionMap.get` refuses a sid named by the marker on every backend other than
 kiro-cli. It refuses without repairing the entry, because `get` also runs while

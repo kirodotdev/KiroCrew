@@ -36,6 +36,11 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
 * :func:`result_check_executor` -- the ``submit_result`` tool's schema check
   (``crew_api_structured_output.submit``), whose ``pattern`` checks run seconds
   of bounded child processes, so retried app turns queue among themselves.
+* :func:`crew_stream_executor` -- work under the lock of the Crew API's event streams.
+  A write holds that lock until the disk answers, so while one hangs its waiters
+  queue among themselves and leave the default executor's threads alone.
+* :func:`crew_revoke_executor` -- the owner's revoke of a Crew API grant, so that it
+  starts at once even when a disk that hangs has taken every default thread.
 * :func:`relay_viewer_executor` -- the relay viewer routes' settings, credential,
   initial sign-in and marker reads, plus control-plane DNS, so the desktop app's
   Crew token mint does not wait behind unrelated work. Refresh-lock work stays
@@ -86,6 +91,10 @@ __all__ = [
     "discovery_executor",
     "local_auth_executor",
     "result_check_executor",
+    "crew_stream_executor",
+    "crew_revoke_executor",
+    "crew_revoke_pool_off_loop",
+    "warm_crew_executors",
     "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
@@ -173,6 +182,14 @@ _MAX_LOCAL_AUTH_WORKERS = 2
 # all, and the tool retries while the first check still runs; two workers let one
 # app turn's check overlap another's, and a burst of retries queues among itself.
 _MAX_RESULT_CHECK_WORKERS = 2
+
+# Work under the lock of the Crew API's event streams. One thread at a time gets that
+# lock, so more threads only wait. A chosen number, not a measured one.
+_MAX_CREW_STREAM_WORKERS = 4
+
+# The owner's revokes. One whose write hangs keeps its thread, and each later one waits
+# a bounded time for the record's lock. A chosen number, not a measured one.
+_MAX_CREW_REVOKE_WORKERS = 4
 
 # ``/api/system`` coalesces its collections behind one lock, so only one runs at a
 # time and a second thread would never be used.
@@ -430,6 +447,8 @@ _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
 _result_check_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_crew_stream_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_crew_revoke_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
@@ -675,6 +694,65 @@ def result_check_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _result_check_pool
+
+
+def crew_stream_executor() -> ThreadPoolExecutor:
+    """Return the pool for work under the Crew API event streams' lock, creating it on
+    first use.
+
+    Threads are named ``mc-crewstream``. Never submit here what a holder of that lock
+    waits for. Exit does not wait for these threads: one can be in a write that hangs.
+    """
+    global _crew_stream_pool
+    if _crew_stream_pool is None:
+        with _lock:
+            if _crew_stream_pool is None:
+                _crew_stream_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_CREW_STREAM_WORKERS,
+                    thread_name_prefix="mc-crewstream",
+                    join_at_exit=False,
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _crew_stream_pool
+
+
+def crew_revoke_executor() -> ThreadPoolExecutor:
+    """Return the pool for the owner's revoke of a Crew API grant, creating it on first use.
+
+    Threads are named ``mc-crewrevoke``. Exit does not wait for these threads: one can be
+    in a write that hangs.
+    """
+    global _crew_revoke_pool
+    if _crew_revoke_pool is None:
+        with _lock:
+            if _crew_revoke_pool is None:
+                _crew_revoke_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_CREW_REVOKE_WORKERS,
+                    thread_name_prefix="mc-crewrevoke",
+                    join_at_exit=False,
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _crew_revoke_pool
+
+
+async def crew_revoke_pool_off_loop() -> ThreadPoolExecutor:
+    """Return the :func:`crew_revoke_executor` pool. The gateway's start builds it
+    (:func:`warm_crew_executors`); one missing all the same is built on a
+    :func:`subprocess_executor` worker, because the constructor starts threads."""
+    while (pool := _crew_revoke_pool) is None:
+        await asyncio.wrap_future(subprocess_executor().submit(crew_revoke_executor))
+    return pool
+
+
+def warm_crew_executors() -> None:
+    """Build the Crew API's stream and revoke pools, off the event loop, so that no later
+    call on it starts their threads. Never raises: a pool that cannot be built now is built
+    on its first use."""
+    for build in (crew_stream_executor, crew_revoke_executor):
+        try:
+            build()
+        except RuntimeError as exc:
+            logger.warning("Crew API pool not built at start: %s", exc)
 
 
 def system_metrics_executor() -> ThreadPoolExecutor:
@@ -1739,7 +1817,7 @@ def shutdown_maintenance_executor() -> None:
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
-    global _result_check_pool
+    global _result_check_pool, _crew_stream_pool, _crew_revoke_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
@@ -1750,6 +1828,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
         result_check_pool, _result_check_pool = _result_check_pool, None
+        crew_stream_pool, _crew_stream_pool = _crew_stream_pool, None
+        crew_revoke_pool, _crew_revoke_pool = _crew_revoke_pool, None
         system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
@@ -1786,6 +1866,10 @@ def shutdown_maintenance_executor() -> None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
     if result_check_pool is not None:
         result_check_pool.shutdown(wait=False, cancel_futures=True)
+    if crew_stream_pool is not None:
+        crew_stream_pool.shutdown(wait=False, cancel_futures=True)
+    if crew_revoke_pool is not None:
+        crew_revoke_pool.shutdown(wait=False, cancel_futures=True)
     if system_metrics_pool is not None:
         system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:

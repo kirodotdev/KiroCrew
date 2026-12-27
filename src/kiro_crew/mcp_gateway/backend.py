@@ -1378,6 +1378,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,
+        _STREAM_METHODS,
         HARD_WEDGE_CEILING_SECS,
         HEARTBEAT_PING_ID,
         HEARTBEAT_TIMEOUT_SECS,
@@ -1403,10 +1404,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         mcp_apps_env_override,
     )
     from kiro_crew.mcp_gateway.backend_routing import (  # noqa: F401
+        _EVENTS_LIST_CHANGED,
+        _EVENTS_NOTIFICATION_PREFIX,
         _GLOBAL_BROADCAST_NOTIFICATIONS,
         _METRICS_PATH,
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
+        _is_push_frame,
         _listen_stream_frame,
         _progress_frame,
         _routed_update,
@@ -1414,6 +1418,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
+        _EVENTS_STREAM_METHOD,
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,

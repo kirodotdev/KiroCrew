@@ -1163,6 +1163,28 @@ which test runs first on a worker changes from run to run, so the cached
 runtime result did too. Main pushes skip the macOS backend shards, so main
 never showed it.
 
+### A real-sandbox control path is one no backend seals
+
+A test that runs a child under the real sandbox needs a control: a write that
+must land, so that "every locked write failed" cannot pass for a child that
+could write nothing. Pick a name under `tmp_path` that no mask or seal list
+names. Check `src/kiro_crew/sandbox_leaves.py` before you use a name under the
+crew home.
+
+The two backends differ for a path that does not exist yet. Seatbelt (macOS)
+denies a sealed leaf by path, so the write fails with `EPERM`. The Linux
+namespace backend binds nothing over an absent name, so the same write lands. A
+sealed control is therefore green on Linux and red on every macOS run.
+
+Pull requests run the macOS shards only when the on-demand gate picks them. Add
+the `ci:macos` label to a pull request that adds or changes a
+`*_real_sandbox.py` test.
+
+MEASURED: #58983 added `test/test_app_tree_seal_real_sandbox.py` with
+`crew / "scratch" / "x"` as its control. Its macOS shards were skipped. After the
+merge, `assert 'EPERM' == 'ok'` was red on macOS shard 13 of unrelated pull
+requests (#60459, fixed in #60495).
+
 ### Transport readiness before event assertions
 
 Before triggering a broadcast, a WebSocket test waits for each connection's
@@ -5788,6 +5810,21 @@ commit with eight children and ~1.8 GiB with the group. `test/test_interpreter_c
 refuses a top-level test module whose module-, package- or session-scoped fixture starts a
 `sys.executable` child unless the module, or every case requesting that fixture, carries
 an `xdist_group` mark.
+
+The same holds for the cases of ONE parametrized test that each start a heavy child, such
+as a whole nested pytest session. MEASURED on Windows `Backend Tests (Windows) (1)`:
+`test_xdist_escaped_failure_guard.py`'s three escape-site cases each start an xdist
+session (a controller and a worker, each importing the root conftest). The file sorts
+near the end of the shard, so the cases started in the same second on three workers at
+the shard's memory peak (~14.5 of 16.1 GiB), and in five pull request runs on 12-26 all
+three died together of `MemoryError`, `WinError 1450`, `can't start new thread` or exit
+`0xC0000005`. Put such cases in one `xdist_group`, start the nested session with `-n 1`
+when its tests are one group anyway, and point the child's `TMPDIR`/`TEMP`/`TMP` at a
+directory under `tmp_path`: a child that dies before its teardown then leaves its
+`kc-pytest-*` root inside the test's own `tmp_path`, not under the worker's temp root,
+where the residue report blames the last test that worker ran. macOS is the exception:
+there the root conftest's `pytest_configure` moves the child's temp base to `/tmp` for
+its short paths, so a dead child's root stays in `/tmp`.
 
 **What a lost-run ceiling is.** A bound on a condition wait (`wait_for`, `join`,
 `communicate`, a poll deadline) that only ends a broken run, and fails the test loudly

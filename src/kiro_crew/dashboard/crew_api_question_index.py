@@ -100,6 +100,16 @@ monotonic: Callable[[], float] = time.monotonic
 
 
 @dataclass
+class Seen:
+    """What one pass over many questions reads once. Good only until it awaits."""
+
+    #: The row of each slot, by its key.
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The slots that hold each transcript, read when an ended question first needs them.
+    by_history: dict[str, list[Any]] | None = None
+
+
+@dataclass
 class Question:
     """One question, from the moment it waits."""
 
@@ -388,41 +398,56 @@ async def owner_chats(state: Any) -> Any:
     return await asyncio.to_thread(_Context, None, owner_id)
 
 
+def _slots_of(state: Any, question: Question, seen: Seen) -> list[Any]:
+    """The slots *question*'s chat can be in now. A waiting question stays with the slot it
+    waits in, and an ended one while that slot keeps its transcript. Otherwise an ended one
+    follows its transcript: a chat that was closed and resumed can have another slot name,
+    and a workflow's result tab holds the transcript of the chat it came from."""
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    slot = state._slots.get(question.slot_key)
+    if question.state == PENDING:
+        return [slot]
+    if slot is not None and slot_history_key(slot) == question.history_key:
+        return [slot]
+    if seen.by_history is None:
+        seen.by_history = {}
+        for each in state._slots.values():
+            seen.by_history.setdefault(slot_history_key(each), []).append(each)
+    return seen.by_history.get(question.history_key, [])
+
+
 def visible_chat(
-    state: Any, chats: Any, question: Question, seen: dict[str, Any] | None = None
+    state: Any, chats: Any, question: Question, seen: Seen | None = None
 ) -> str | None:
     """The ``chat_`` id of *question*'s chat, or ``None`` when the owner's clients are
     not shown it: the chat list does not hold the chat now, because the chat is closed
-    or left out. *chats* is a ``crew_api_chats._Context``. *seen* keeps each chat's row
+    or left out. *chats* is a ``crew_api_chats._Context``. *seen* keeps what was read
     for a caller that asks about many questions without awaiting between them. A
     question whose chat was hidden when it started and is shown now is owed its end from
     here on. On the loop."""
     from kiro_crew.dashboard import crew_api_chat_list_events as list_events
     from kiro_crew.dashboard import crew_api_chat_rows
 
-    row = _listed_row(state, chats, question.slot_key, seen)
-    if row is None or row.get("history_key") != question.history_key:
+    seen = Seen() if seen is None else seen
+    rows = (_listed_row(state, chats, slot, seen) for slot in _slots_of(state, question, seen))
+    if not any(row and row.get("history_key") == question.history_key for row in rows):
         return None
     if question.told is False and state in list_events._SERVED:
         question.told = None
     return crew_api_chat_rows.chat_id(chats.key, question.history_key)
 
 
-def _listed_row(
-    state: Any, chats: Any, slot_key: str, seen: dict[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """The row of the chat of *slot_key* when the chat list shows it to the owner now.
+def _listed_row(state: Any, chats: Any, slot: Any, seen: Seen) -> dict[str, Any] | None:
+    """The row of the chat in *slot* when the chat list shows it to the owner now.
     *chats* and *seen* as in :func:`visible_chat`."""
     from kiro_crew.dashboard import crew_api_chat_rows
 
-    slot = state._slots.get(slot_key)
     if slot is None:
         return None
-    row = seen.get(slot.key) if seen is not None else None
+    row = seen.rows.get(slot.key)
     if row is None:
-        row = state.serialize_slot(slot)
-        if seen is not None:
-            seen[slot.key] = row
+        row = seen.rows[slot.key] = state.serialize_slot(slot)
     if not crew_api_chat_rows.listed(row, slot, chats.is_owner(), shared=chats.shared):
         return None
     return row
@@ -455,7 +480,8 @@ async def owner_read_covers(state: Any, slot_key: str, questions: list[dict[str,
         chats = await owner_chats(state)
         # Nothing awaits from here: the read may have become too old, or the chat may
         # have been hidden, during the await above.
-        return _owner_read_lately(state) and _listed_row(state, chats, slot_key) is not None
+        slot = state._slots.get(slot_key)
+        return _owner_read_lately(state) and _listed_row(state, chats, slot, Seen()) is not None
     except Exception as exc:  # noqa: BLE001 - an unanswered check opens no card
         logger.warning("Crew API question reader not judged: %s", type(exc).__name__)
         return False

@@ -185,7 +185,14 @@ def _resolve_safe_pgid(proc: subprocess.Popen) -> int | None:
         return None
     try:
         pgid = os.getpgid(pid)
-    except (ProcessLookupError, PermissionError, OSError):
+    except ProcessLookupError:
+        if proc.returncode is not None:
+            return None
+        # macOS answers this for a child that has ended and is not collected yet.
+        # Both runners start their child with start_new_session=True, so its group's
+        # id is its pid, which cannot be reused until the child is collected.
+        pgid = pid
+    except OSError:
         return None
     if pgid <= 1 or pgid == os.getpgid(0):
         logger.error("kill guard: refusing broadcast/self pgid %d for pid %d", pgid, pid)
@@ -197,13 +204,21 @@ def kill_running_process(job_id: str) -> bool:
     """SIGTERM the sandboxed subprocess group for a running script/command cron.
 
     Escalates to SIGKILL after a grace period from a daemon thread so the
-    caller (the async cancel path) never blocks. Returns True when a live
-    subprocess was found and signalled; on Windows a registered child that has
-    already exited still has its tree ended, and False is returned.
+    caller (the async cancel path) never blocks. Returns True when a running
+    subprocess was found and signalled. On POSIX a child that has ended counts as
+    running until its run collects it, and a process it left in its group is
+    SIGKILLed at once; on Windows a registered child that has already exited still
+    has its tree ended, and False is returned.
     """
     with _PROCS_LOCK:
         maybe_proc = _RUNNING_PROCS.get(job_id)
-        if maybe_proc is None or maybe_proc.poll() is not None:
+        # Not poll() on POSIX: it collects an ended child, and with it goes the id
+        # of the group that a process the child started may still run in.
+        if (
+            maybe_proc is None
+            or (maybe_proc.returncode if platform_compat.IS_POSIX else maybe_proc.poll())
+            is not None
+        ):
             # No live child to signal. If a spawn is in flight the cancellation
             # must still be RECORDED, or it is lost: the spawn's retry backoff
             # would finish, launch the command, and the run would report ok
@@ -220,6 +235,13 @@ def kill_running_process(job_id: str) -> bool:
             _CANCELLED_PROC_JOBS.add(job_id)
         proc: subprocess.Popen = maybe_proc
     pgid = _resolve_safe_pgid(proc)
+    if pgid is not None and platform_compat.pid_is_zombie(proc.pid) is True:
+        # A leader that has ended pins the group's id only until the run collects it,
+        # which it does as soon as the output pipes close. A process that outlives a
+        # SIGTERM without holding them could then not be found again: no grace here.
+        _kill_proc_group(proc, pgid=pgid)
+        logger.info("Cancel: killed the group that cron %s's ended child left", job_id)
+        return True
     if pgid is not None:
         try:
             os.killpg(pgid, signal.SIGTERM)

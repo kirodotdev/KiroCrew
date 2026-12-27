@@ -411,7 +411,10 @@ def ask_to_detach(
 
 
 async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
-    """Merge *facts* into a standing attached host's record, under the launch lock."""
+    """Merge *facts* into a standing attached host's record, under the launch lock.
+
+    Synced to disk before it returns: a key is sent only after the record names its
+    possible holder, which a power loss must not take back."""
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
@@ -419,7 +422,7 @@ async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
         if fresh is None or not ae.is_attached(fresh) or fresh.removed_at:
             return fresh
         fresh.attach = {**fresh.attach, **facts}
-        await asyncio.to_thread(store.save, fresh)
+        await asyncio.to_thread(lambda: store.save(fresh, durable=True))
         return fresh
 
 
@@ -457,14 +460,22 @@ _ANSWERED_UNREACHED = ("no_tools", "no_python")
 
 
 def preflight_facts(preflight: dict) -> dict:
-    """What a preflight adds to the record: itself, and ``folder_made`` once the job answered
-    or may have (an answer lost after the script was sent)."""
-    facts: dict = {"preflight": preflight, PROBE_PENDING: False}
+    """What a preflight adds to the record: itself, ``folder_made`` once the job answered
+    or may have (an answer lost after the script was sent), and ``key_found`` once the
+    folder holds a key, whichever attachment left it, so a withdrawal and the detach take
+    it off (``host_pods_key.may_hold_key``)."""
+    found = preflight.get("key_found") is True
+    facts: dict = {
+        "preflight": {k: v for k, v in preflight.items() if k != "key_found"},
+        PROBE_PENDING: False,
+    }
     if preflight.get("reached") is True or preflight.get("code") in _AFTER_DISPATCH:
         facts["folder_made"] = True
     if preflight.get("reached") is True or preflight.get("code") in _ANSWERED_UNREACHED:
         # The folder's check ran first and passed: the folder is this attachment's now.
         facts["claimed"] = facts["folder_made"] = True
+    if found:
+        facts["key_found"] = True
     return facts
 
 
@@ -608,52 +619,50 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     hpk.stop_deliveries(state, job.id)
     if job.removed_at:
         # What the detach that removed it answered, kept on the record.
-        kept = (job.attach or {}).get(DETACHED) or {
-            "pods_stopped": [],
-            "pods_left": [],
-            "cleaned": False,
-            "key_left": False,
-            "left_behind": _left_behind(False, []),
-        }
-        return job, {"detached": True, **kept}
+        kept = (job.attach or {}).get(DETACHED)
+        return job, ({"detached": True, **kept} if kept else _already_detached())
     # Marked under the launch lock before the pods are read, so no new up starts a pod
     # this detach does not see; an up already let through ends before the read.
-    job = await _mark_requested(state, job) or job
-    job = await _after_running_ups(state, job, wish)
-    job = await _after_checks(state, job)
+    marked = await _mark_requested(state, job)
+    if marked is None or marked.removed_at:
+        # Another detach (the sweep's) ended just before this one began: its answer, not
+        # this record, says what stays, and nothing is left for this one to do.
+        return marked or job, _already_detached()
+    job = await _after_running_ups(state, marked, wish)
     asked = job.attach or {}
     wish.clean = wish.clean or bool(asked.get(CLEAN_ASKED))
     # A clean that began stopped every pod first; a down now would make the folder again.
     resumed = bool(asked.get(CLEAN_STARTED))
     made = folder_made(job)
-    transport = ae.engine_for_job(job).pod_transport(
-        instance_id="", tag="", profile=job.profile, region=""
+    transport = tr.owned_by(
+        ae.engine_for_job(job).pod_transport(
+            instance_id="", tag="", profile=job.profile, region=""
+        ),
+        job.id,
     )
     # Every detach takes the key off first, whatever else fails after.
     held = hpk.may_hold_key(job)
-    key_error = await hpk.remove_on(state, job) if made or held else ""
+    key_error = await hpk.remove_on(state, job, detaching=True) if made or held else ""
     key_left = bool(key_error)
-    stopped: list[str] = []
-    left: list[str] = []
-    missing: list[str] = []
-    reachable = True
+    said: dict[str, str] = {}
     for name in builtins.list(job.app_pods):
-        if not reachable or resumed:
-            (stopped if resumed else left).append(name)
+        if resumed:
+            said[name] = _STOPPED
             continue
-        try:
-            answer = await asyncio.to_thread(
-                tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS
-            )
-            (missing if answer.get("outcome") == NOTHING_FOUND else stopped).append(name)
-        except tr.HostPodError:
-            left.append(name)
-        except Exception:  # noqa: BLE001 - an unreachable host is still forgotten
-            left.append(name)
-            reachable = False
+        said[name] = await _down(transport, name) if _LOST not in said.values() else _LOST
+    # Once more at the end for a pod the host refused: a ``down`` that ran out of its time
+    # waiting for the shared clone's lock, which another pod's fetch can hold for minutes,
+    # has stopped the pod and only its folder is left.
+    for name in [name for name, outcome in said.items() if outcome == _REFUSED]:
+        if _LOST not in said.values():
+            said[name] = await _down(transport, name)
+    stopped = [name for name, outcome in said.items() if outcome == _STOPPED]
+    missing = [name for name, outcome in said.items() if outcome == NOTHING_FOUND]
+    left = [name for name, outcome in said.items() if outcome in (_REFUSED, _LOST)]
+    reachable = _LOST not in said.values()
     if key_left and reachable and (stopped or missing):
         # A build that ran holds the key's lock, and its ``down`` above ended it.
-        key_left = bool(await hpk.remove_on(state, job))
+        key_left = bool(await hpk.remove_on(state, job, detaching=True))
     cleaned, unsure, wish.decided = False, False, True
     if wish.clean and made and not left and reachable:
         # Outside the launch lock: a slow host holds up no other launch or reservation.
@@ -665,14 +674,17 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
                 120 + tr.RUN_GRACE_SECS,
                 "clean the host pods folder",
             )
-            said = tr.parse_result(result.stdout)
-            cleaned, unsure = (said or {}).get("ok") is True, said is None
+            reply = tr.parse_result(result.stdout)
+            cleaned, unsure = (reply or {}).get("ok") is True, reply is None
         except Exception:  # noqa: BLE001 - the detach stands; the answer says not cleaned
             unsure = True
     if not wish.clean and made and not left and reachable:
         # Every pod stopped: the folder names this attachment no more, for the next one.
         await asyncio.to_thread(_release, transport)
     await asyncio.to_thread(transport.close_shared)
+    if cleaned and key_left:
+        # The clean took the key's folder: the record says so, as a removal would.
+        await update_facts(state, job.id, hpk.removed_facts())
     key_left = key_left and not cleaned
     told = {
         "pods_stopped": stopped,
@@ -695,6 +707,41 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     if wish.tell or (updated or job).launched_by.endswith(UNINSTALLED):
         _tell_of_what_stays(state, updated or job, left, key_left and held)
     return updated, {"detached": True, **told}
+
+
+#: What one ``down`` of a detach came to, beside :data:`NOTHING_FOUND`.
+_STOPPED, _REFUSED, _LOST = "stopped", "refused", "lost"
+
+
+async def _down(transport: Any, name: str) -> str:
+    """Stop pod *name* on the host: ``stopped``, :data:`NOTHING_FOUND`, ``refused`` by the
+    host, or ``lost`` when the host could not be reached."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    try:
+        answer = await asyncio.to_thread(
+            tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS
+        )
+    except tr.HostPodError:
+        return _REFUSED
+    except Exception:  # noqa: BLE001 - an unreachable host is still forgotten
+        return _LOST
+    return NOTHING_FOUND if answer.get("outcome") == NOTHING_FOUND else _STOPPED
+
+
+#: What a detach says of a host that another detach has ended already.
+ALREADY_DETACHED = "This machine was already detached; nothing more was done on it."
+
+
+def _already_detached() -> dict:
+    return {
+        "detached": True,
+        "pods_stopped": [],
+        "pods_left": [],
+        "cleaned": False,
+        "key_left": False,
+        "left_behind": ALREADY_DETACHED,
+    }
 
 
 def _tell_of_what_stays(state: Any, job: Any, left: list[str], key_left: bool) -> None:
@@ -728,13 +775,13 @@ def _tell_of_what_stays(state: Any, job: Any, left: list[str], key_left: bool) -
 
 async def _after_running_ups(state: Any, job: Any, wish: Any) -> Any:
     """*job* read again once no up of it runs; refused after :data:`UP_SETTLE_SECS`."""
-    from kiro_crew.apps.host_pods_sdk import POD_BUSY, host_calls_run, pod_work_runs
+    from kiro_crew.apps.host_pods_sdk import POD_BUSY, host_calls_run
     from kiro_crew.apps.hosts_sdk import AppHostRefused, _hc
 
     deadline = time.monotonic() + UP_SETTLE_SECS
     # A read or an open let through before the mark writes the job folder too: a clean
     # after it would leave one behind.
-    while pod_work_runs(state, job.id) or host_calls_run(state, job.id):
+    while work_runs(state, job.id) or host_calls_run(state, job.id):
         if time.monotonic() >= deadline:
             raise AppHostRefused(
                 POD_BUSY, STILL_BUSY_TEXT + (NOT_CLEANED_TEXT if wish.clean else "")
@@ -742,6 +789,46 @@ async def _after_running_ups(state: Any, job: Any, wish: Any) -> Any:
         await asyncio.sleep(UP_SETTLE_POLL_SECS)
     store = await _hc()._astore(state)
     return await asyncio.to_thread(store.get, job.id) or job
+
+
+def _checks(state: Any) -> dict[str, int]:
+    """How many checks (:func:`check_and_record`) of each host id run now."""
+    running = getattr(state, "app_hosts_checking", None)
+    if running is None:
+        running = state.app_hosts_checking = {}
+    return running
+
+
+def work_runs(state: Any, job_id: str) -> bool:
+    """Whether an up or down of a pod on host *job_id*, or a check of it, runs now: a
+    detach waits for each, since each may make the pods folder there."""
+    from kiro_crew.apps.host_pods_sdk import pod_work_runs
+
+    return pod_work_runs(state, job_id) or bool(_checks(state).get(job_id))
+
+
+async def check_and_record(state: Any, job: Any, facts: Optional[dict] = None) -> tuple[dict, Any]:
+    """Check attached host *job* (:func:`preflight`) and merge what it found, and *facts*,
+    into its record: ``(preflight, record)``, the record ``None`` once it is gone.
+
+    A detach waits for it (:func:`work_runs`). It is counted before the record is read, so a
+    detach either sees it or has marked the host first, and then no check is run.
+    """
+    running = _checks(state)
+    running[job.id] = running.get(job.id, 0) + 1
+    try:
+        store = await _hc()._astore(state)
+        fresh = await asyncio.to_thread(store.get, job.id)
+        if fresh is None or fresh.removed_at or fresh.removal_requested_at:
+            return _refused_preflight("unknown_host", "The machine is being detached."), fresh
+        # On the record until the outcome is: a stop inside the check may leave its files.
+        await update_facts(state, job.id, {PROBE_PENDING: True})
+        found = await preflight(job)
+        return found, await update_facts(state, job.id, {**preflight_facts(found), **(facts or {})})
+    finally:
+        running[job.id] -= 1
+        if not running[job.id]:
+            running.pop(job.id)
 
 
 #: What a detach says when an up of the host outlasts its wait.
@@ -840,6 +927,7 @@ def read_preflight(facts: dict) -> dict:
         "node": str(facts.get("node") or ""),
         "free_gib": round(free / 1024**3, 1) if isinstance(free, int) else 0.0,
         "egress": facts.get("egress") is True,
+        "key_found": facts.get("key_found") is True,
         "tool_paths": _tool_paths(facts.get("tool_paths")),
         "missing": missing,
         "warnings": warnings,
@@ -938,53 +1026,6 @@ async def preflight(job: Any) -> dict:
     return read_preflight(answer)
 
 
-def _checks(state: Any) -> dict[str, int]:
-    """How many checks run now on each attached host, by job id."""
-    running = getattr(state, "app_hosts_checking", None)
-    if running is None:
-        running = state.app_hosts_checking = {}
-    return running
-
-
-#: Why a check is refused while the host is being detached.
-BEING_DETACHED = "being_detached"
-BEING_DETACHED_TEXT = "This machine is being detached."
-
-
-async def checked_preflight(state: Any, job: Any) -> dict:
-    """:func:`preflight` of *job* as the record is now, unless it is being detached.
-
-    Counted while it runs, and a detach waits for it (:func:`_after_checks`): a check that
-    claimed the pods folder after a detach's clean would leave it naming a gone attachment.
-    The record is read once counted, so a detach marked before then is seen here.
-    """
-    running = _checks(state)
-    running[job.id] = running.get(job.id, 0) + 1
-    try:
-        store = await _hc()._astore(state)
-        fresh = await asyncio.to_thread(store.get, job.id)
-        if fresh is None or fresh.removed_at or fresh.removal_requested_at:
-            return _refused_preflight(BEING_DETACHED, BEING_DETACHED_TEXT)
-        # On the record until the outcome is: a stop inside the check may leave its files.
-        await update_facts(state, job.id, {PROBE_PENDING: True})
-        return await preflight(fresh)
-    finally:
-        running[job.id] -= 1
-        if not running[job.id]:
-            running.pop(job.id)
-
-
-async def _after_checks(state: Any, job: Any) -> Any:
-    """*job* read again once no check of it runs, or after a check's longest run."""
-    deadline = time.monotonic() + PREFLIGHT_SECS + 30
-    if not _checks(state).get(job.id):
-        return job
-    while _checks(state).get(job.id) and time.monotonic() < deadline:
-        await asyncio.sleep(UP_SETTLE_POLL_SECS)
-    store = await _hc()._astore(state)
-    return await asyncio.to_thread(store.get, job.id) or job
-
-
 def find(jobs: list, job_id: str) -> Optional[Any]:
     """The standing or removed attached host *job_id* among *jobs*."""
     return next((j for j in jobs if j.id == job_id and ae.is_attached(j)), None)
@@ -999,6 +1040,7 @@ __all__ = [
     "PODS_FOLDER",
     "AttachRefused",
     "attached_jobs",
+    "check_and_record",
     "create",
     "default_label",
     "detach",
@@ -1007,4 +1049,5 @@ __all__ = [
     "preflight",
     "preflight_facts",
     "update_facts",
+    "work_runs",
 ]

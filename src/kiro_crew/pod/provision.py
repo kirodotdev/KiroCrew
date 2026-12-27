@@ -362,6 +362,29 @@ def venv_bin(checkout: Path) -> Path:
     return venv_bin_dir(checkout) / name
 
 
+def entry_refusal(name: str, checkout: str) -> str:
+    """Why pod *name*'s boot cannot start *checkout*'s venv entry point, or ``""``.
+
+    Every backend's boot execs :func:`venv_bin` of the pinned checkout, so ``pod
+    restart`` asks this before its halt: a checkout whose venv is gone (a rebuild in
+    progress) never leaves a healthy pod stopped. ``""`` when nothing is pinned.
+    """
+    if not checkout:
+        return ""
+    entry = venv_bin(Path(checkout).expanduser())
+    if entry.is_file() and os.access(entry, os.X_OK):
+        if dist_dir(Path(checkout).expanduser()).is_dir():
+            return ""
+        return (
+            f"the checkout {checkout} of pod {name!r} has no built dashboard, so its boot "
+            f"refuses. Build it (`kirocrew pod provision {name}`), then retry."
+        )
+    return (
+        f"the checkout {checkout} of pod {name!r} has no runnable {entry}, so its boot "
+        f"cannot start. Build it (`kirocrew pod provision {name} --venv-only`), then retry."
+    )
+
+
 def dist_dir(checkout: Path) -> Path:
     return checkout / "src" / "kiro_crew" / "static" / "dist"
 

@@ -932,8 +932,9 @@ async def client(tmp_path, monkeypatch, held):
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(turn_tests, "_identity", _identity)
-    spec = ["stopped_in_memory", "works_now", "revoke_grant", "ends_at", "_clock"]
+    spec = ["stopped_in_memory", "works_now", "revoke_asked", "revoke_grant", "ends_at", "_clock"]
     grants = Mock(spec=spec)
+    grants.revoke_asked.return_value = False
     grants.works_now.side_effect = lambda grant_id: grant_id not in held.stopped
     grants._clock.side_effect = time.time
     grants.stopped_in_memory.side_effect = lambda grant_id, renewals: (

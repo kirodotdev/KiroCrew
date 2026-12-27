@@ -630,6 +630,40 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(document.body.textContent).not.toContain('Trusted')
   })
 
+  it('a notice stands for eight seconds, which wait while nothing on screen can show it', () => {
+    vi.useFakeTimers()
+    try {
+      const store = createTestStore(stateWithApproval())
+      const waits = { now: true }
+      const { result, rerender } = renderHookWithProviders(() => useToolApproval({ slotId: 'slot-1', slotApprovalChrome: true, dispatch: store.dispatch, noticeWaits: waits.now }), { store })
+      act(() => { result.current.showApprovalError('failed') })
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(result.current.approvalNotice).toBe('failed')
+      waits.now = false
+      rerender()
+      act(() => { vi.advanceTimersByTime(7_900) })
+      expect(result.current.approvalNotice).toBe('failed')
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(result.current.approvalNotice).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the receipt of the person\'s own answer waits for nobody', async () => {
+    const store = createTestStore(stateWithApproval())
+    const { result } = renderHookWithProviders(() => useToolApproval({ slotId: 'slot-1', slotApprovalChrome: true, dispatch: store.dispatch, noticeWaits: true }), { store })
+    vi.useFakeTimers()
+    try {
+      await act(async () => { result.current.handleApprovalAction('approved'); await vi.advanceTimersByTimeAsync(0) })
+      expect(result.current.approvalNoticeKind).toBe('granted')
+      act(() => { vi.advanceTimersByTime(8_100) })
+      expect(result.current.approvalNotice).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('Reject all on a coordinator request sends reject, and its receipt says only that call was refused', async () => {
     // The coordinator refuses the one request it was asked about: there is no
     // batch behind it to cascade to, so its later calls still ask.

@@ -271,14 +271,8 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     asked_key = key_mode and args.get("notice_id") == told["notice_id"]
     key_ack = asked_key and actor.answered_for_this
     must_read = asked_key and actor.answered_here and not key_ack
-    preflight = await ha.checked_preflight(state, job)
-    if preflight.get("code") == ha.BEING_DETACHED:
-        # No check ran: its refusal is not a preflight, and the detach reads the last one.
-        return _refuse(actor, op, resources, "unknown_host", ha.BEING_DETACHED_TEXT, 409)
-    job = await ha.update_facts(
-        state,
-        job.id,
-        {**ha.preflight_facts(preflight), "acknowledged": True, "key_acknowledged": key_ack},
+    preflight, job = await ha.check_and_record(
+        state, job, {"acknowledged": True, "key_acknowledged": key_ack}
     )
     if job is None or job.removed_at or job.removal_requested_at:
         sentence = "the machine was detached, or asked to be, while it was checked"
@@ -438,12 +432,8 @@ async def check(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     must_read = asked_key and not key_ack
     removal_error = await hpk.pending_first(state, job)
     resources = f"job={job.id} for={job.launched_by} page={_text(args, 'page_app') or '-'}"
-    preflight = await ha.checked_preflight(state, job)
-    if preflight.get("code") == ha.BEING_DETACHED:
-        sentence = ha.BEING_DETACHED_TEXT
-        return _refuse(actor, CHECK_OPERATION, resources, "unknown_host", sentence, 409)
-    facts = {**ha.preflight_facts(preflight), **({"key_acknowledged": True} if key_ack else {})}
-    job = await ha.update_facts(state, job.id, facts)
+    facts = {"key_acknowledged": True} if key_ack else {}
+    preflight, job = await ha.check_and_record(state, job, facts)
     if job is None or job.removed_at or job.removal_requested_at:
         sentence = "the machine was detached, or asked to be, while it was checked"
         return _refuse(actor, CHECK_OPERATION, resources, "unknown_host", sentence, 409)

@@ -813,3 +813,31 @@ async def test_the_enable_change_reads_the_keystone_off_the_event_loop(
     assert resp.status == 200
     assert held.snapshot().state == "stopped"
     assert on_loop and not any(on_loop)
+
+
+@pytest.mark.parametrize("key", [DESK, OTHER])
+@pytest.mark.parametrize("again", [False, True])
+def test_a_driver_about_to_act_learns_that_the_person_pressed_stop(
+    fake, held, monkeypatch: pytest.MonkeyPatch, key: str, again: bool
+) -> None:
+    """A driver reads and waits between step 1c and its first key. A new ask in the same
+    chat does not let the old call through."""
+    _get_state(key)
+    held.start_run(DESK)
+    asked: list["str | None"] = []
+    pressed = fake.press_key
+
+    def press_key(app, rec, spec, *, budget=None):
+        ask = tools.served_call.current().refusal
+        asked.append(ask())
+        held.stop()
+        if again:
+            held.start_run(DESK)
+        asked.append(ask())
+        return pressed(app, rec, spec, budget=budget)
+
+    monkeypatch.setattr(fake, "press_key", press_key)
+    args = {**FILES, "element_index": 4, "key": "return"}
+    tools.dispatch_tool("computer_press_key", args, session_key=key, attested=True)
+    refused = REFUSAL_NOT_RUNNING if again else REFUSAL_STOPPED
+    assert asked == [None, refused if key == DESK else None]

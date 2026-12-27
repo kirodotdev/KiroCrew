@@ -317,7 +317,11 @@ def publish_chat_turn_end(
 
 def announce_restored(slot: _ChatSlot) -> None:
     """Write the turn end a chat missed while a close that failed had it out of the
-    registry, now that the chat is back under its key. Never raises."""
+    registry, now that the chat is back under its key, and tell the readers of its own
+    stream of a question that ended meanwhile. Never raises."""
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.chat_restored(slot)
     held = _DETACHED_ENDS.pop(slot, None)
     if held is not None:
         state, turn, result = held
@@ -418,7 +422,10 @@ def _open_streams() -> None:
     cannot be read. Blocks."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard import local_authorization
+    from kiro_crew.executors import warm_crew_executors
 
+    # First: a disk that hangs from here on must not keep the owner's revoke from a thread.
+    warm_crew_executors()
     try:
         grants = local_authorization.gateway_local_authorization().chat_list_grants()
     except Exception as exc:  # noqa: BLE001 - the owner's stream is still opened

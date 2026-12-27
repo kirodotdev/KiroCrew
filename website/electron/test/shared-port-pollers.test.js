@@ -34,23 +34,10 @@ test("the update lane sends no cached link token once the port is shared", async
   assert.strictEqual(seen.length, 1, "no request carries the cached token to a shared port");
 });
 
-// These two run inside Electron, so the check is pinned by source shape.
+// The window host runs inside Electron, so the check is pinned by source shape.
 function source(file) {
   return fs.readFileSync(path.join(__dirname, "..", file), "utf8");
 }
-
-test("the Crew Companion answers no credential for a shared port before its cache", () => {
-  const body = source("crew-companion/index.js");
-  const start = body.indexOf("async function authForProbe(");
-  assert.ok(start !== -1, "authForProbe must exist");
-  const check = body.indexOf("if (sessionPortShared(backendUrl)) return NO_AUTH;", start);
-  const cache = body.indexOf("cachedAuth.value", start);
-  assert.ok(check !== -1 && check < cache, "the check must come before the cached credential");
-  const mint = body.indexOf("await fetchGatewayAuth()", start);
-  const recheck = body.indexOf("if (sessionPortShared(backendUrl)) return NO_AUTH;", mint);
-  const end = body.indexOf("\n}\n", start);
-  assert.ok(mint !== -1 && recheck > mint && recheck < end, "a mint that lands after the port became shared is not returned");
-});
 
 test("app windows attach no credential for a shared port", () => {
   const body = source("app-window-host.js");

@@ -1,4 +1,7 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
+import { OfflineInert } from './OfflineInert'
 import { QueryClientContext } from '@tanstack/react-query'
 import { ArrowLeft, Copy, KeyRound } from 'lucide-react'
 
@@ -71,6 +74,11 @@ export function KiroSignInDialog({
   reauth?: boolean
 }) {
   const close = () => onOpenChange(false)
+  // An embedded pane that goes offline keeps the dialog open, so a device-code
+  // login under way survives a short drop. Its controls are held instead: a
+  // provider picked offline, or a step back that cancels the login, could only
+  // fail. A top-level page always reads online here.
+  const paneOnline = usePaneOnline()
   // The device-code screen hands its back control to this header (next to the
   // title), so the way back to the choices sits where a dialog's back sits. The
   // screen keeps its own heading and hint under this header's "Sign in to Kiro".
@@ -83,7 +91,7 @@ export function KiroSignInDialog({
           {back ? (
             <IconButton
               aria-label={i18nT('components.kasLogin.use_different_sign_in')}
-              disabled={back.disabled}
+              disabled={back.disabled || !paneOnline}
               onClick={back.onBack}
               className="-ml-1"
               data-testid="kiro-sign-in-back"
@@ -95,7 +103,7 @@ export function KiroSignInDialog({
         </DialogHeader>
         <DialogBody>
           <SignInBackContext.Provider value={backSlot}>
-          <KiroSignInFlow reauth={reauth} onSignedIn={close} />
+          <OfflineInert><KiroSignInFlow reauth={reauth} onSignedIn={close} /></OfflineInert>
           </SignInBackContext.Provider>
         </DialogBody>
       </DialogContent>
@@ -141,6 +149,7 @@ export function KiroSignInStrip({
   /** Its own row under the line: a failed turn's Resume once the sign-in works, or the chat prompt's key line. */
   action?: ReactNode
 }) {
+  const paneOnline = usePaneOnline()
   const [open, setOpen] = useState(false)
   // copyCode resolves false when both clipboard paths fail; then the id is shown
   // as selectable text with the failure, so it can still be copied by hand.
@@ -166,7 +175,7 @@ export function KiroSignInStrip({
             </IconButton>
           ) : null}
           {notOwner ? null : (
-            <Btn primary onClick={() => setOpen(true)} data-testid="kiro-sign-in-open">
+            <Btn primary onClick={() => setOpen(true)} data-testid="kiro-sign-in-open" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.sign_in')))}>
               {i18nT('components.kiroSignInPrompt.sign_in')}
             </Btn>
           )}

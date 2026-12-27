@@ -189,8 +189,8 @@ def test_a_clean_takes_the_folder_an_earlier_one_was_cut_short_over(
 def test_a_check_is_refused_once_a_detach_is_asked(world) -> None:  # noqa: F811
     job = _attach(world)
     world.state.cloud_launch_store.keep_removal_request(job.id, 1.0)
-    seen = _run(ha.checked_preflight(world.state, job))
-    assert seen["code"] == ha.BEING_DETACHED and seen["reached"] is False
+    seen, _record = _run(ha.check_and_record(world.state, job))
+    assert seen["code"] == "unknown_host" and seen["reached"] is False
     assert not _folder(world).exists()
 
 
@@ -220,21 +220,21 @@ def test_a_detach_waits_for_a_check_that_runs(world, monkeypatch) -> None:  # no
             return {"ok": True, "reached": True}
 
         waits: list[str] = []
-        after_checks = ha._after_checks
+        work_runs = ha.work_runs
 
-        async def spy(state: Any, fresh: Any) -> Any:
-            waits.append(fresh.id)
-            return await after_checks(state, fresh)
+        def spy(state: Any, job_id: str) -> bool:
+            waits.append(job_id)
+            return work_runs(state, job_id)
 
         monkeypatch.setattr(ha, "preflight", slow_check)
-        monkeypatch.setattr(ha, "_after_checks", spy)
-        check = asyncio.ensure_future(ha.checked_preflight(world.state, job))
+        monkeypatch.setattr(ha, "work_runs", spy)
+        check = asyncio.ensure_future(ha.check_and_record(world.state, job))
         await async_wait_until(lambda: checking["on"])
         detach = asyncio.ensure_future(ha.detach(world.state, job))
         await async_wait_until(lambda: waits or downs)
         assert downs == [] and not detach.done()
         release.set()
-        assert (await check)["ok"] is True
+        assert (await check)[0]["ok"] is True
         assert (await detach)[1]["pods_stopped"] == ["p1"]
 
     _run(scenario())
