@@ -494,6 +494,51 @@ test('the owner question operations send their method, path, query and body', as
   ]);
 });
 
+/** The loop of the README's "Waiting questions". */
+async function waitingQuestions(client: ReturnType<typeof createCrew>['client']): Promise<OwnerQuestion[]> {
+  let found: OwnerQuestion[] = [];
+  let after: string | undefined;
+  for (;;) {
+    let page;
+    try {
+      page = unwrap(await sdk.listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    } catch (err) {
+      if (!after || !(err instanceof CrewApiError) || err.code !== 'invalid_request') throw err;
+      // The question in `after` ended: start again.
+      found = [];
+      after = undefined;
+      continue;
+    }
+    found.push(...page.data);
+    if (!page.has_more) return found;
+    after = page.data.at(-1)!.id;
+  }
+}
+
+test('a question that ends between two pages starts the read again', async () => {
+  const second: OwnerQuestion = { ...choice, id: `que_${'1'.repeat(32)}` };
+  const more = () => json(200, { object: 'list', data: [choice], has_more: true });
+  const last = () => json(200, { object: 'list', data: [second], has_more: false });
+  const refused = (code: string) => () => json(400, { error: { type: 'invalid_request_error', code, message: 'no' } });
+  const reading = (replies: (() => Response)[]) => {
+    const { seen, fetch } = fake(() => replies.shift()!());
+    return { seen, client: createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch }).client };
+  };
+
+  const { seen, client } = reading([more, refused('invalid_request'), last]);
+  assert.deepEqual(await waitingQuestions(client), [second]);
+  const root = 'http://crew.test/v1/crew/owner/questions';
+  assert.deepEqual(
+    seen.map((request) => request.url),
+    [`${root}?limit=100`, `${root}?after=${QUESTION_ID}&limit=100`, `${root}?limit=100`],
+  );
+
+  // Any other refusal, and one of the first page, ends the read.
+  for (const replies of [[more, refused('some_future_code')], [refused('invalid_request')]]) {
+    await assert.rejects(waitingQuestions(reading(replies).client), CrewApiError);
+  }
+});
+
 test('every page of the waiting questions is read and one is answered', async () => {
   const second: OwnerQuestion = { ...choice, id: `que_${'1'.repeat(32)}` };
   const { seen, fetch } = fake((request) => {
@@ -503,15 +548,7 @@ test('every page of the waiting questions is read and one is answered', async ()
   });
   const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
 
-  // The loop of the README's "Waiting questions".
-  const found: OwnerQuestion[] = [];
-  let after: string | undefined;
-  for (;;) {
-    const page = unwrap(await sdk.listOwnerQuestions({ client, query: { after, limit: 100 } }));
-    found.push(...page.data);
-    if (!page.has_more) break;
-    after = page.data.at(-1)!.id;
-  }
+  const found = await waitingQuestions(client);
   assert.deepEqual(found, [choice, second]);
   const body: sdk.OwnerQuestionAnswer = { action: 'accept', answers: { q1: 'A' } };
   unwrap(await sdk.answerOwnerQuestion({ client, path: { question_id: found[1]!.id }, body }));

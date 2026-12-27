@@ -143,6 +143,7 @@ def _forget_chat_event_streams():
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
+            events._ENDED_AWAY.clear()
 
     clear()
     try:
