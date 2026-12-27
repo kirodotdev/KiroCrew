@@ -655,9 +655,9 @@ async def test_a_wake_armed_before_recovery_reads_the_store_is_charged_once(
     loop = asyncio.get_running_loop()
     pending_ids = rig.source._events.pending_ids
 
-    def looked() -> list[str]:
+    def looked(source: str) -> list[str]:
         loop.call_soon_threadsafe(armed.set)
-        return pending_ids()
+        return pending_ids(source)
 
     rig.source._events.pending_ids = looked  # type: ignore[method-assign]
     await rig.source.start()

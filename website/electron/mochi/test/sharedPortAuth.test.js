@@ -4,7 +4,7 @@
 // Mochi sends no credential of any kind there: not a borrowed cookie and not a
 // cached link token on `?token=`. index.js runs inside Electron, so its token
 // cache is checked by source shape; the check itself is unit-tested in
-// ../../test/mochi-session-token.test.js.
+// ../../test/gateway-session-token.test.js.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
