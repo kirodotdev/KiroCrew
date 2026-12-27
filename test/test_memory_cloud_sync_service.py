@@ -17,12 +17,13 @@ from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
-from memory_cloud_sync_helpers import (
+from memory_cloud_sync_helpers import (  # noqa: F401 -- fake_rows is a fixture
     FakeBff,
     FakeInstance,
     allow_sync,
     bff_error,
     fake_login,
+    fake_rows,
     install_sync_policy,
     owner_only,
     refuse_sync,
@@ -80,6 +81,9 @@ def rounds(home, monkeypatch) -> Rounds:
 
 
 ORCHESTRATOR = SimpleNamespace(_auto_migrate_task=None)
+
+#: The short items saved here are not whole native rows (see the fixture).
+pytestmark = pytest.mark.usefixtures("fake_rows")
 
 
 def _visit() -> bool:

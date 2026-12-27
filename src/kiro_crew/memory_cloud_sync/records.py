@@ -218,7 +218,8 @@ def put_input(
     Raises :class:`Unsendable` for an item of a kind that is not sent
     (:attr:`.kinds.Kind.sent`), for one without the meta its kind needs to be restored,
     for one whose id the outbound redaction would change (a credential in a fact key),
-    and for one past the cloud's bounds; it is never cut.
+    for one past the cloud's bounds (it is never cut), and for one a restore's decoder
+    would refuse (``unrestorable``), whatever its kind.
     """
     kind = kinds.classify(item.kind, item_id)
     if kind is None or not kind.sent:
@@ -272,10 +273,10 @@ def put_input(
         payload["scopes"] = list(item.scopes)
     if item.created_at is not None and item.created_at > 0:
         payload["createdAt"] = int(item.created_at * 1000)
-    if kind is kinds.FACT and item.meta.get("crew.value_json") == "1":
-        from kiro_crew.memory_cloud_sync.restore_stores import validate_structured_fact
+    from kiro_crew.memory_cloud_sync.restore_stores import validate_restorable
 
-        validate_structured_fact(payload)
+    # Every kind: a restore refuses the whole snapshot over one row it cannot rebuild.
+    validate_restorable(payload)
     return payload
 
 

@@ -382,3 +382,23 @@ def allow_sync(monkeypatch: pytest.MonkeyPatch, home: Path, how: str) -> None:
         turn_sync_setting(home, True)
     else:
         install_sync_policy(monkeypatch, True)
+
+
+@pytest.fixture
+def fake_rows(monkeypatch):
+    """Let a pass send the short items these tests save, which are not whole native rows.
+
+    A pass sends only what a restore's decoder can rebuild (``records.put_input``).
+    The stores' own items meet it (``test_memory_cloud_sync_item_kinds.py``); an item
+    saved here carries only what its test is about, so only one with a stored
+    structured value is decoded.
+    """
+    from kiro_crew.memory_cloud_sync import restore_stores
+
+    decode = restore_stores.validate_restorable
+
+    def structured_only(payload: dict) -> None:
+        if payload["metadata"].get("crew.value_json") == "1":
+            decode(payload)
+
+    monkeypatch.setattr(restore_stores, "validate_restorable", structured_only)

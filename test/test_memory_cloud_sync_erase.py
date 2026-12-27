@@ -14,10 +14,11 @@ import asyncio
 
 import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
-from memory_cloud_sync_helpers import (
+from memory_cloud_sync_helpers import (  # noqa: F401 -- fake_rows is a fixture
     FakeBff,
     FakeInstance,
     bff_error,
+    fake_rows,
     refuse_sync,
     signed_login,
     turn_sync_setting,
@@ -27,6 +28,9 @@ from kiro_crew.memory_cloud_sync import cloud, control, engine, erase, records, 
 from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import CloudMemory
 from kiro_crew.memory_provider.contract import NewItem
+
+#: The short items saved here are not whole native rows (see the fixture).
+pytestmark = pytest.mark.usefixtures("fake_rows")
 
 
 class Account:

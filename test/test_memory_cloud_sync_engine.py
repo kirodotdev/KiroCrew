@@ -14,7 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 from member_memory_helpers import env  # noqa: F401 -- fixture with real V1 and V2 databases
-from memory_cloud_sync_helpers import FakeBff, FakeInstance, bff_error
+from memory_cloud_sync_helpers import (  # noqa: F401 -- fake_rows is a fixture
+    FakeBff,
+    FakeInstance,
+    bff_error,
+    fake_rows,
+)
 
 from kiro_crew.memory_cloud_sync import engine, records
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -28,6 +33,9 @@ from kiro_crew.memory_provider.contract import (
 )
 
 NAMESPACE = "CREW-" + "a" * 32
+
+#: The short items saved here are not whole native rows (see the fixture).
+pytestmark = pytest.mark.usefixtures("fake_rows")
 
 
 async def _no_sleep(_secs: float) -> None:
@@ -813,6 +821,25 @@ def test_a_pass_sends_at_most_its_allowance_and_the_next_sends_the_rest(a, bff) 
     assert (first.pushed, first.pending) == (2, 3)
     assert (second.pushed, second.pending) == (3, 0)
     assert len(bff.live(NAMESPACE)) == 5
+
+
+def test_a_pass_out_of_writes_builds_nothing_for_the_items_it_cannot_send(
+    a, bff, monkeypatch
+) -> None:
+    for n in range(5):
+        a.memory.save(NewItem(kind="fact", text=f"value {n}", title=f"user.fact{n}"))
+    built = []
+    outbound = records.outbound
+
+    def counted(item, value=""):
+        built.append(item.id)
+        return outbound(item, value)
+
+    monkeypatch.setattr(records, "outbound", counted)
+
+    first = a.sync(max_writes=2)
+
+    assert (first.pushed, first.pending) == (2, 3) and len(built) == 2
 
 
 @pytest.mark.parametrize(

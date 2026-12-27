@@ -341,6 +341,10 @@ class _Pass:
             row.reason in (_OUTBOUND_DELETE, _PENDING_REMOVAL) or row.local_fp == digest
         ):
             return
+        if self.writes_left <= 0:
+            # Nothing more is sent this pass, so nothing is built for it either.
+            self.result.pending += 1
+            return
         sent = records.outbound(entry.item, entry.value)
         for _attempt in range(MAX_GENERATION_TRIES):
             if row is not None:

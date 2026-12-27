@@ -8611,6 +8611,10 @@ module implements, or implements one no kind names, stops the import (`kinds.han
 
 An item of no listed kind is not sent. An item of a sent kind that lacks what its restore
 needs (an episode without its recall-validity record) is held (`unrestorable`), not sent.
+So is an item of any kind the restore's decoder would refuse: `put_input` runs every
+outbound record through that decoder (`restore_stores.validate_restorable`), content
+screen included, because a restore refuses the whole snapshot over one row it cannot
+rebuild. A document whose text that screen refuses keeps its earlier record, if it has one.
 `put_input` refuses an unsent kind by itself (`unsupported_kind`), so no caller can send one.
 Not sent either: raw sessions, embeddings and indexes, or review proposals. Incognito and
 Temporary sessions save no memory, so they add nothing.
@@ -8690,7 +8694,8 @@ listing from the start, Crew saves the cursor and the IDs it still needs to chec
 automatic local delete runs until the whole batch has been checked. Held
 items are not sent back. A Crew that has sent fewer than 20 records is under the bound
 and applies every removal at once. A pass makes at most
-500 cloud writes, 0.2 s apart; the rest wait (`pending`). The state is saved after the
+500 cloud writes, 0.2 s apart; the rest wait (`pending`), and once the writes are used
+up the pass builds nothing for them. The state is saved after the
 pull, every 50 steps, and before any failure is raised, off the event loop. A cleared
 document or history day keeps its id, so its removal is saved as applied at once: a
 pass killed with it unsaved would clear the text saved there afterwards on its next run.
@@ -8715,7 +8720,10 @@ answer and in `status.json`, and the page does not show it.
 **The one local write** (`local.py`). A pass reads the index rows through
 `BuiltinMemoryProvider` (`StoreLocal`, one per store; `InstanceLocal` over them), each
 store's lesson and fact values in one query, and the Markdown layer (the two documents and
-the history days) through the store's own guarded reader. It never adds local memory. Its
+the history days) through the store's own guarded reader. That reader answers the newest
+366 history days and 8 MiB of a store, so a day older than that when sync is first turned
+on is not sent; a day sent while it was inside the window stays in the account after it
+leaves it. It never adds local memory. Its
 one write is the delete of an item the person deleted in Kiro Files, done the way the
 item's kind says: an index row by its id through the provider's `delete`, as the owner's
 item route does; a document through the store's own document writer, which leaves the

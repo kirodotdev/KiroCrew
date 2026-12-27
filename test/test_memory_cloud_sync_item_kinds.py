@@ -465,6 +465,28 @@ def test_a_pass_killed_after_clearing_a_document_never_clears_text_saved_afterwa
     assert "Prefers spaces" in home.memories[""].read_preferences()
 
 
+def test_a_document_a_restore_would_refuse_is_held_and_the_snapshot_still_restores(
+    home, tmp_path
+) -> None:
+    """One saved text the restore's content screen refuses does not cost the whole snapshot."""
+    from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
+
+    home.run()
+    home.memories[""].write_preferences(
+        "# User Preferences\n\n- Review the system prompt before release.\n"
+    )
+
+    held = home.run()
+
+    assert held["held"] == {"unrestorable": 1} and held["pushed"] == 0
+    contents = [entry["content"] for entry in home.bff.live(home.namespace).values()]
+    assert not any("system prompt" in text for text in contents)
+    stage = tmp_path.parent / (tmp_path.name + "-restored")
+    stage.mkdir(mode=0o700)
+    _version, revisions = materialize(BytesIO(_snapshot(home)), home.instance, stage)
+    assert len(revisions) == len(_sent(home)) > 0
+
+
 def test_a_delete_of_a_document_the_owner_already_emptied_never_reaches_later_text(home) -> None:
     home.run()
     (record_id,) = [

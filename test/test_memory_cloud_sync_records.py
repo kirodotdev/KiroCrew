@@ -12,7 +12,7 @@ import json
 import re
 
 import pytest
-from memory_cloud_sync_helpers import owner_only
+from memory_cloud_sync_helpers import fake_rows, owner_only  # noqa: F401 -- a fixture
 
 from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync import state as sync_state
@@ -21,6 +21,9 @@ from kiro_crew.memory_provider.contract import MemoryItem, NewItem
 #: The BFF's ``MemoryId`` and ``MemoryNamespace`` pattern.
 BFF_NAME = re.compile(r"^[A-Za-z0-9-]+$")
 INSTANCE = "0123456789abcdef0123456789abcdef"
+
+#: The short items saved here are not whole native rows (see the fixture).
+pytestmark = pytest.mark.usefixtures("fake_rows")
 
 
 def test_each_instance_has_its_own_namespace_and_the_list_of_instances_another() -> None:

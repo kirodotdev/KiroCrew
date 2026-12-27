@@ -376,10 +376,11 @@ def _decode(row: dict) -> tuple[str, str, _Record]:
     return label, key, record
 
 
-def validate_structured_fact(payload: dict) -> None:
-    """Check the scrubbed projection using the same decoder as an active snapshot row."""
-    row = {k: payload[k] for k in ("content", "metadata", "memoryType", "title") if k in payload}
-    row.update(status="active", scopes=payload.get("scopes", []))
+def validate_restorable(payload: dict) -> None:
+    """Check an outbound record using the same decoder as an active snapshot row."""
+    row = {k: payload[k] for k in ("content", "metadata", "memoryType") if k in payload}
+    # A snapshot row always carries a title and its scopes, empty when the record has none.
+    row.update(status="active", title=payload.get("title", ""), scopes=payload.get("scopes", []))
     try:
         _decode(row)
     except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
