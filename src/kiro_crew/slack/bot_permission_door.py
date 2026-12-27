@@ -118,7 +118,7 @@ def note_owner_turn(
     """Record that the owner's message opened the turn now running in *slot*.
 
     Called the moment that message started the turn (``deliver_to_session``'s
-    ``on_turn``), so the slot's running task is that turn. Every answer and card of
+    ``on_owner_turn``), so the slot's running task is that turn. Every answer and card of
     it goes in the message's thread.
     """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key

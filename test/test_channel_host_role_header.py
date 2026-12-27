@@ -156,9 +156,9 @@ async def _host(
     async def deliver_to_session(get_state: Any, session: str, text: str, **marks: Any) -> bool:
         # Only the text and the proof are read here; the host's other marks pass by.
         sent.append((text, marks["trusted"]))
-        # A turn of its own started: the host's ``on_turn`` reads the slot.
-        if marks.get("on_turn") is not None:
-            marks["on_turn"](SimpleNamespace(task=None))
+        # A turn of its own started: the host's ``on_owner_turn`` reads the slot.
+        if marks.get("on_owner_turn") is not None:
+            marks["on_owner_turn"](SimpleNamespace(task=None))
         return True
 
     monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)

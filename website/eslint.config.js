@@ -86,7 +86,6 @@ const BARE_FETCH_WRITE_SELECTORS = [
 // directory below. The count only ever decreases; never raise an entry to admit
 // a new raw fetch.
 export const RAW_API_FETCH_INVENTORY = {
-  'src/apps/crew-companion/petBridge.ts': 1,
   'src/apps/mochi/api.ts': 2,
   'src/apps/mochi/panel/panelBridge.ts': 30,
   'src/apps/mochi/pet/main.tsx': 1,
@@ -402,7 +401,6 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*',                // apps/crew-companion/panel.css
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and
           // hooks/useMessageSearch.ts locate these elements by class.

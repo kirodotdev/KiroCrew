@@ -507,7 +507,7 @@ async def deliver_to_session(
     *,
     trusted: bool = False,
     hold_under_grants: bool = False,
-    on_turn: Callable[[Any], None] | None = None,
+    on_owner_turn: Callable[[Any], None] | None = None,
     author: dict[str, Any] | None = None,
     steer: bool = False,
     initiator: str = "",
@@ -518,6 +518,7 @@ async def deliver_to_session(
     tab: str = "",
     turn_ids: tuple[str, ...] = (),
     row_meta: dict[str, Any] | None = None,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -559,12 +560,15 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
-    *on_turn*, when given, is called with the slot once *text* started a turn of
+    *on_owner_turn*, when given, is called with the slot once *text* started a turn of
     its own, before anything awaits, so the slot's running task is that turn. Such a
     message starts only a turn of its own when the slot can start one now; when it
-    cannot, the message is delivered the usual way and *on_turn* is not called.
+    cannot, the message is delivered the usual way and *on_owner_turn* is not called.
     *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
+    *on_turn* is called with the resolved chat slot when *text* starts a turn of its
+    own, before the save is awaited (``slot.task`` is that turn). A message that only
+    joins the chat's queue does not call it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -653,15 +657,15 @@ async def deliver_to_session(
     # being prepared), holds it here, and
     # ``start_only`` never queues it. Nothing awaits between here and the start.
     # Asked only for a message that must start a turn of its own.
-    blocked = (on_turn is not None or admit is not None) and (
+    blocked = (on_owner_turn is not None or admit is not None) and (
         _waiting_work(slot) or slot._lock.locked() or not _idle_slot_admits_drain(state, slot)
     )
-    if on_turn is not None and admit is None and blocked:
+    if on_owner_turn is not None and admit is None and blocked:
         # The slot cannot start the turn now (work queued ahead, a sign-in hold, its
         # lock): the message goes the usual way, queued or started by the drain, with
         # no opener, rather than waiting on a hold only a later send clears.
-        on_turn = None
-    start_only = admit is not None or on_turn is not None
+        on_owner_turn = None
+    start_only = admit is not None or on_owner_turn is not None
     if admit is not None and (blocked or not admit(slot)):
         return False
     import contextlib
@@ -694,7 +698,9 @@ async def deliver_to_session(
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
-    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN:
+    if on_owner_turn is not None and outcome == session_deliver.DELIVERED_TURN:
+        on_owner_turn(slot)
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
         on_turn(slot)
     return await _saved(state, slot, session_key)
 

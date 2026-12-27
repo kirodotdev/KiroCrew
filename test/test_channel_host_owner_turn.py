@@ -477,6 +477,59 @@ async def test_a_sender_heard_only_through_the_wildcard_still_asks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member", "refusal", "lines"),
+    [("slack", None, 1), ("discord", None, 0), ("slack", "messaging blocked", 0)],
+    ids=["slack", "another chat app", "messaging denied"],
+)
+async def test_a_card_the_turn_waits_on_gets_one_line_in_its_slack_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+    refusal: str | None,
+    lines: int,
+) -> None:
+    """The card shows in the dashboard alone, so the thread the turn came from is told
+    once, by the receiving bot, with the tool's name and never its input; unless the
+    gates the bot's own messaging tools ask refuse it."""
+    from kiro_crew.channel_host import card_notice
+
+    asked: list[tuple[str, str]] = []
+
+    def gate(session_key: str, channel: str) -> str | None:
+        asked.append((session_key, channel))
+        return refusal
+
+    monkeypatch.setattr(card_notice, "channel_refusal", gate)
+    monkeypatch.setattr(card_notice, "_chat_link", lambda slot_key: f"https://crew/{slot_key}")
+    posted: list[tuple[str, str, str, dict[str, Any]]] = []
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    # Open in the dashboard, where the host reads the turn it started.
+    state._slots[slot.key] = slot
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+
+    # The card waits a moment for its answer, as a real one does, and then expires.
+    with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.5):
+        async with _host_delivery(
+            monkeypatch, tmp_path, state, slot, channel_type=member, posts=posted
+        ) as host_deliver:
+            assert await host_deliver(_message(WILD, thread_id="170.9")) is True
+            await _turn_ended(slot)
+        await asyncio.gather(*card_notice._posting)
+
+    assert len(_cards(slot)) == 1
+    assert len(posted) == lines
+    assert asked == ([] if member != "slack" else [(f"dashboard:{slot.key}", "slack")])
+    if lines:
+        ((server, bot, tool, args),) = posted
+        assert (server, bot, tool) == (SERVER, "momo", "reply_in_thread")
+        assert (args["conversation"], args["thread_id"]) == ("D1", "170.9")
+        assert "a tool approval" in args["text"] and f"https://crew/{slot.key}" in args["text"]
+        assert "ls -la" not in args["text"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("grant", ["trust", "yolo"])
 async def test_an_entry_bound_to_a_session_key_by_hand_keeps_a_listed_sender_asking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
@@ -1252,7 +1305,7 @@ async def test_a_message_with_an_opener_records_it_only_on_a_turn_of_its_own(
 
     async def owner() -> bool:
         return await deliver.deliver_to_session(
-            lambda: state, "k", "x", trusted=True, on_turn=opened.append
+            lambda: state, "k", "x", trusted=True, on_owner_turn=opened.append
         )
 
     assert await owner() is True

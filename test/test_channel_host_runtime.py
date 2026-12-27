@@ -1283,8 +1283,9 @@ class TestBootWiring:
             *,
             trusted: bool,
             hold_under_grants: bool,
-            on_turn: Any = None,
+            on_owner_turn: Any = None,
             row_meta: Any = None,
+            on_turn: Any = None,
         ) -> bool:
             # Kiro Workflows is off here, so a chat message is held under no grant.
             assert hold_under_grants is False

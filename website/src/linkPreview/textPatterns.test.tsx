@@ -295,6 +295,30 @@ describe('textPatterns: declaring', () => {
     expect(hasTextPatterns()).toBe(false)
   })
 
+  // The flags pattern as it stood before the length guard, kept as the oracle.
+  const OLD = /^(?!.*(.).*\1)[giu]*$/
+
+  it('gives every short flags value the verdict of the flags pattern alone', () => {
+    const values = ['']
+    for (let i = 0; i < values.length; i++) if (values[i].length < 4) for (const c of 'giuy\n') values.push(values[i] + c)
+    expect(values).toHaveLength(781)
+    for (const flags of values) {
+      use([{ pattern: '\\bQQ\\b', flags }])
+      expect(hasTextPatterns(), JSON.stringify(flags)).toBe(OLD.test(flags))
+    }
+  })
+
+  it('refuses a long flags value before the flags pattern runs on it', () => {
+    const distinct = Array.from({ length: 20000 }, (_, i) => String.fromCharCode(0x4e00 + i)).join('')
+    const ran: string[] = []
+    const realTest = RegExp.prototype.test
+    const test = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, s: string) { if (this.source === OLD.source) ran.push(s); return realTest.call(this, s) })
+    use([{ pattern: '\\bQQ\\b', flags: 'uig' }, { pattern: '\\bRR\\b', flags: distinct }, { pattern: '\\bSS\\b', flags: 'giug' }])
+    test.mockRestore()
+    expect(ran).toEqual(['uig'])
+    expect(hasTextPatterns()).toBe(true)
+  })
+
   it('declaring a pattern runs none of it on this thread, even one that is catastrophic on the empty string', () => {
     const EMPTY = '(?:a?|b?){35}(?!$)'
     const ran: string[] = []

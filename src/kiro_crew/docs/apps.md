@@ -236,7 +236,7 @@ From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
 Files, Issue Radar, Ops Mission Control, Dev Fleet, Auto-Improvement and AWS Control no
 longer ship one. Mochi's desktop pet, chat panel and their
-windows, and Crew Companion's windows, are still drawn by the desktop app.
+windows are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
