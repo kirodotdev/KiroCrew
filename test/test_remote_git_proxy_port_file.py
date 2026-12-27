@@ -151,3 +151,67 @@ def test_no_shared_default_port_file_exists_on_either_side():
     assert not hasattr(git_proxy, "PORT_FILE")
     assert not hasattr(workspace_tools, "GIT_PROXY_PORT_FILE")
     assert workspace_tools.git_proxy_env("", "a" * 64) == {}
+
+
+def test_clear_port_and_lend_close_file_before_unlink(tmp_path, monkeypatch):
+    """Windows rejects os.unlink while the handle from open() is still open."""
+    import builtins
+    import os
+
+    from kiro_crew.remote_session import git_proxy
+
+    port_file = tmp_path / "git-proxy.port"
+    lend_path = Path(git_proxy.lend_file(str(port_file)))
+    git_proxy._write_port(54321, str(port_file))
+    git_proxy._write_lend(54321, ["github.com"], str(lend_path))
+
+    open_paths: set[str] = set()
+    real_open = builtins.open
+    real_unlink = os.unlink
+
+    class TrackingHandle:
+        def __init__(self, handle, key: str):
+            self._handle = handle
+            self._key = key
+
+        def read(self, *args, **kwargs):
+            return self._handle.read(*args, **kwargs)
+
+        def __enter__(self):
+            open_paths.add(self._key)
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            try:
+                return self._handle.__exit__(*args)
+            finally:
+                open_paths.discard(self._key)
+
+    def tracking_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        key = os.fspath(file)
+        if key in (str(port_file), str(lend_path)):
+            return TrackingHandle(handle, key)
+        return handle
+
+    def windows_like_unlink(path):
+        if os.fspath(path) in open_paths:
+            raise PermissionError(13, "file still open")
+        return real_unlink(path)
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+    monkeypatch.setattr(git_proxy.os, "unlink", windows_like_unlink)
+
+    git_proxy._clear_port(54321, str(port_file))
+    git_proxy._clear_lend(54321, str(lend_path))
+    assert not port_file.exists()
+    assert not lend_path.exists()
+
+    # A file naming another proxy's port is left untouched.
+    git_proxy._write_port(99999, str(port_file))
+    git_proxy._write_lend(99999, ["github.com"], str(lend_path))
+    git_proxy._clear_port(54321, str(port_file))
+    git_proxy._clear_lend(54321, str(lend_path))
+    assert port_file.exists()
+    assert lend_path.exists()
