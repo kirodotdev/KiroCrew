@@ -93,6 +93,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
+        # A wake's event leaves out a model or version name the redactor would change: it
+        # compares the two and gives the name as it was, or none.
+        "dashboard/turn_end_event.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the

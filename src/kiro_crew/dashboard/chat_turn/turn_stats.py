@@ -1444,7 +1444,8 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
 
 
 def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
-    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once.
+    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once,
+    and keep it as the turn's own (``turn_exit.billed``).
 
     Called where the turn's usage row is written, with the figures the row gets, so a
     recovery turn on the same slot adds its own and no turn is counted twice.
@@ -1452,6 +1453,7 @@ def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
     if turn._turn_usage_noted or not usage_has_billing(usage):
         return
     turn._turn_usage_noted = True
+    turn.turn_exit.billed = usage
     billed = turn.slot._billed_usage
     turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
 

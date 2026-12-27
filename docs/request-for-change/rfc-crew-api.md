@@ -1241,6 +1241,38 @@ sign-off, and can be withdrawn.
 7. Checks in front of the route (`Host`, cross-site, compressed body, relay) still answer in the
    gateway's older shapes, not the contract's error body. The route's description lists each one.
 
+**What a wake used** (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as
+recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549). This
+replaces "The event does not say what the turn used" in item 4 above.
+
+1. When the wake's turn ran, each of its `bot.turn.completed` events on the owner's stream carries
+   `turn_refs`: every ref that turn took, in order.
+2. `usage` is on the event of the first ref in `turn_refs` alone, so a sum over the events counts
+   each turn once. When that event has no `usage`, what the turn used is not known; it is not 0. Each
+   figure in it is whole or left out. It is left out when one of the wake's own turns did not report
+   all of it, when the engine did not end one of them itself (a stall, a time limit, a Stop it did not
+   answer), when a turn is cancelled just as what it used is being saved, and when a person stops the
+   wake while one continuation runs and another waits.
+3. `usage` holds what the engine reported for the wake's own turn and its continuations. Workers the
+   Bot started are not in it. Claude Code's token counts leave out the sub-agents it runs itself, here
+   and on the dashboard. A message the owner typed into the turn is in it. Credits the engine reports
+   between two turns count in the one that runs next, as on the dashboard. `credits` is left out, not
+   null, when the engine reported none.
+4. `model` is the model that served the turn, never the one that was only asked for; after a
+   continuation, the last one. `engine` is the harness that ran it, in the words of the Bot's
+   `acp_backend`, or `claude_code` when that is the machine's provider. `engine_version` is the
+   version it reported when it started; for a harness reached through an adapter, the adapter's
+   version. Each is left out when it is not known. `model` is also left out when the engine chose it
+   and did not say which, when the engine takes a model only as it starts and never confirms it, when
+   the engine did not end the turn itself, when a turn is cancelled just as what it used is being
+   saved, and when Claude Code moved to another model by itself.
+5. The gateway keeps these fields beside the stream and adds them to the event when it is read. When
+   they cannot be read, or the oldest of them were dropped to keep to a size limit, the event comes
+   without them, and no reader is told to resync for that. A gateway older than this amendment gives
+   the same events without these fields: a downgrade loses no event, and after an upgrade the fields
+   are there again. A gateway that meets a field here that it does not know leaves out that field
+   alone.
+
 **Candidates for more wrappers.** The route inventory assigns 96 existing routes (distinct method
 and path) to the Owner tier: conversations, approvals, events, models, Bots, memory, schedules,
 artifacts, workflows, notifications, instances, sign-in, and `/v1/chat/completions`. They are
