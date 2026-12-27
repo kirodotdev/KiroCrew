@@ -53,6 +53,13 @@ fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
 
+## The Bot chat page changes only with an RFC and approval
+
+Do not add anything to the Bot chat page (`src/pages/members/`, the Bot's chat
+column and its header) without an accepted RFC in `../docs/request-for-change/`
+and a maintainer's approval before the code. Fixing a bug in what is already
+there needs no RFC.
+
 ## Rules that must not wait for a pointer
 
 - **Settings primitives: a `SettingsToggle`/`SettingsField` that writes a config path

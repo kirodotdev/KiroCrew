@@ -1548,7 +1548,9 @@ the calling session), and `channel_delivery._vet_app_messaging` asks that grant,
 fail-closed, before the configured-target leg resolves its target and before the
 owner-DM, session-conversation or Slack leg in `_deliver_send_message_fallback`
 sends. A refusal sends on none of them and answers 403 `channel_not_permitted`,
-the code a refused owner DM already answers. A caller no app owns is asked
+the code a refused owner DM already answers. The fallback asks it before it writes
+the bell copy, so a refused send leaves no bell entry either; a send with no
+channel leg is not asked and still writes the bell. A caller no app owns is asked
 `capabilities.messaging` under its own key on the same legs
 (`_vet_sender_messaging`): the MCP tool's ask knows no agent, and a script cron's
 `notify()` posts with no tool in front of it. The key is the attested one when the
@@ -6983,6 +6985,8 @@ mechanism as chips through the shared `apply_options_cap` (`max_buttons=5` — B
 Slack's 10, because Adaptive Card actions render as full-width buttons on mobile —
 and overflow degrades to a numbered text list rather than vanishing).
 
+The card's question (`Run `<title>`?`, bold) and the purpose under it are model-authored, so each is a plain `TextRun` in a `RichTextBlock` too (no markdown, so `[a](b)` stays literal), with ANSI escapes removed before C0/C1 controls (tab and newline kept), the bidi override and isolate controls, U+200B, U+2060-U+2064 and the BOM dropped (`cards.shown_text`, applied by the renderer before its display redaction, so a dropped character cannot rejoin a credential after the scan); the purpose is cut after redaction to `PURPOSE_MAX_CHARS` (500) ending in `…`. The resolved card uses the same cleaning and redaction order for its plain title, including a selected option label.
+
 The approval card shows the request's own `tool_input` when it carries any, between
 the purpose and the auto-approve note: `messaging.approval.approval_input_text`
 screens it, cuts it to 900 characters as written and hides one it cannot show exactly
@@ -7987,8 +7991,9 @@ one away, so the model's scratchpad is otherwise part of the answer), a pipe tab
 (flattened to one labelled bullet per row, the shape Slack adopted for mobile
 readability), and a `mermaid` fence (flattened to arrows under a `*Diagram*`
 heading, or kept as source under that same heading when the grammar is not one the
-reduction reads). The thinking reduction reads the reply line by line as it is
-shown: a tag inside a fenced block or inline code is text, so a reply about the
+reduction reads; a `sequenceDiagram` line is read by its first 1,000 characters,
+and a longer message is kept whole). The thinking reduction reads the reply line
+by line as it is shown: a tag inside a fenced block or inline code is text, so a reply about the
 tag, or a parser for it, arrives whole, and inside a block only its closer counts.
 `open_thinking_start` gives the same reading's open block, for the turn renderer's
 fold cut. Each emits Markdown rather than dialect, so `_convert_line`

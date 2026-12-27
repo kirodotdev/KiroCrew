@@ -158,10 +158,15 @@ carried an `Idempotency-Key`: a retry is `404 idempotency_result_gone`. The prog
 no Crew API credential: `curl -H "Authorization: Bearer $TOKEN" -d "the build failed" $URL`, with
 `webhook.url` as the address.
 
+A machine owner's client that answers waiting questions reads the whole list, in one request, every 20 to 30
+seconds; each language's README has the example ([TypeScript](typescript/README.md#waiting-questions),
+[Python](../kirocrew-client-py/README.md#waiting-questions), [Rust](rust/README.md#waiting-questions)).
+
 ## Names
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
 verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
+`answer` (answer a waiting question, `answer_owner_question`),
 `revoke`, `rotate` (replace a secret), `cancel` (stop a running turn), `run`, `search`, `close` and `reopen` (a chat) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
 which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
 noun. `build_spec.py` refuses a name outside this rule and an operation with no name.

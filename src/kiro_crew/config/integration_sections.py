@@ -23,6 +23,7 @@ from kiro_crew.config.fields import (
     field_default,
 )
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -913,6 +914,13 @@ class McpGatewayConfig:
         metadata=_meta(
             "Resource Subscriptions",
             "MCP resource subscriptions a session keeps after its kiro-cli exits.",
+        ),
+    )
+    event_subscriptions: McpEventSubscriptionsConfig = field(
+        default_factory=McpEventSubscriptionsConfig,
+        metadata=_meta(
+            "Event Subscriptions",
+            "MCP event subscriptions a session keeps after its harness exits.",
         ),
     )
 
