@@ -257,21 +257,15 @@ def _rewritten_row_env(tmp_path: Path, row: dict, mount: dict, allowed: list) ->
     return agent_cfg, mcp_json
 
 
-@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
-@pytest.mark.parametrize(
-    ("row", "mount"),
-    [
-        (
-            {"url": "https://mcp.example.test", "headers": {"X-Account": "a"}},
-            {"url": "https://mcp.example.test", "headers": {"X-Account": "b"}},
-        ),
-        ({"command": "npx", "args": [{"k": "v"}]}, {"command": "npx", "args": ["other"]}),
-    ],
-    ids=["other-headers", "object-arg"],
-)
-def test_a_row_matches_its_mount_only_on_the_whole_launch(tmp_path, batch, row, mount):
-    """Another account's headers, or an argument that is an object, never match."""
-    agent_cfg, mcp_json = _rewritten_row_env(tmp_path, row, mount, [])
+def _enable_with(tmp_path, monkeypatch, batch, *, glob: dict, store: dict, mounts: dict) -> dict:
+    agent_cfg = tmp_path / "kirocrew.json"
+    mcp_json = tmp_path / "mcp.json"
+    crew = tmp_path / "crew" / "mcp.json"
+    crew.parent.mkdir()
+    agent_cfg.write_text(json.dumps({"mcpServers": mounts, "tools": [], "allowedTools": []}))
+    mcp_json.write_text(json.dumps({"mcpServers": glob}))
+    crew.write_text(json.dumps({"mcpServers": store}))
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", crew)
     with (
         patch("kiro_crew.dashboard.handlers.mcp._GLOBAL_MCP_JSON", mcp_json),
         patch(
@@ -279,10 +273,46 @@ def test_a_row_matches_its_mount_only_on_the_whole_launch(tmp_path, batch, row, 
         ),
     ):
         if batch:
-            mcp_mod._sync_mcp_to_agent_batch(["ns/notes"], enabled=True)
+            mcp_mod._sync_mcp_to_agent_batch(["ns-notes"], enabled=True)
         else:
-            mcp_mod._sync_mcp_to_agent("ns/notes", enabled=True)
-    assert "@ns-notes" not in _load(agent_cfg)["allowedTools"]
+            mcp_mod._sync_mcp_to_agent("ns-notes", enabled=True)
+    return _load(agent_cfg)
+
+
+_A = {"command": "a-notes-mcp"}
+_B = {"command": "b-notes-mcp"}
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    ("glob", "store", "mounts"),
+    [
+        ({"ns/notes": _A}, {"ns-notes": _B}, {"ns-notes": _B, "ns-notes-2": _A}),
+        ({"ns-notes": _A}, {}, {"ns-notes": _B, "ns-notes-2": _A}),
+    ],
+    ids=["two-keys-share-the-alias", "suffixed-sibling-mounted"],
+)
+def test_a_row_that_may_stand_for_two_servers_is_granted_nothing(
+    tmp_path, monkeypatch, batch, glob, store, mounts
+):
+    """Two config keys on one alias, or a rebuild-suffixed sibling: mount, never grant."""
+    cfg = _enable_with(tmp_path, monkeypatch, batch, glob=glob, store=store, mounts=mounts)
+    assert "@ns-notes" in cfg["tools"]
+    assert "@ns-notes" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_a_row_whose_command_the_rebuild_resolved_keeps_its_grant(tmp_path, monkeypatch, batch):
+    """The common case: one key, one mount, a resolved command. The grant is written."""
+    cfg = _enable_with(
+        tmp_path,
+        monkeypatch,
+        batch,
+        glob={"ns-notes": {"command": "npx"}},
+        store={},
+        mounts={"ns-notes": {"command": "/usr/bin/npx", "disabled": True}},
+    )
+    assert "@ns-notes" in cfg["allowedTools"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])

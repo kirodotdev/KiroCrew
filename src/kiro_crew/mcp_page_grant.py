@@ -7,40 +7,41 @@ the row means: a row that maps to no one mount gets none.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from kiro_crew.mcp_cleanup import _LAUNCH_KEYS, mcp_entry_names_launch
+from kiro_crew.agent_materialization.mcp_aliases import _is_alias_family
+from kiro_crew.mcp_provenance import COPIED_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
 
 
-def _launch_of(entry: Any) -> str | None:
-    """What starts *entry*'s server, as one comparable string of every launch field
-    (command, args, env, url, headers, transport and OAuth client).
+def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
+    """Whether row *name* stands for exactly one server under its alias.
 
-    None when *entry* names no launch. A catalog pointer is resolved by its own key,
-    so a pointer under another name is never the same server.
+    Each of these answers no: two keys of the row's config files (*scopes*) share the
+    alias; the agent spec's *mounts* hold a ``<alias>-<n>`` sibling, which is how the
+    rebuild mounts the second of two servers that share it; or *name* is not its own
+    alias (a raw ``ns/notes``) and the alias already holds a server no config file
+    was copied from (:data:`~kiro_crew.mcp_provenance.COPIED_KEY`), such as an app's
+    or the edition's. A row answered no is mounted without a grant, so its tools ask
+    until the next rebuild decides.
     """
-    if not mcp_entry_names_launch(entry):
-        return None
-    launch = {key: entry[key] for key in _LAUNCH_KEYS if key in entry}
-    return json.dumps(launch, sort_keys=True, default=repr)
-
-
-def mount_is_rows_server(name: str, mounted: Any, *row_entries: Any) -> bool:
-    """Whether *mounted*, the spec's entry under *name*'s alias, is the row's server.
-
-    A row named by its own alias is that entry. A row whose name the alias rewrites
-    (``ns/notes`` to ``ns-notes``) may share the alias with another server, which the
-    rebuild then gives a suffixed alias, so the entry is this row's only when it
-    starts exactly what one of *row_entries* (the row's own entries) starts. A launch
-    the rebuild rewrote (a resolved command, say) does not match, so that row is
-    mounted without a grant and its tools ask.
-    """
-    if name == mcp_server_alias(name):
+    alias = mcp_server_alias(name)
+    keys = {
+        key
+        for scope in scopes
+        if isinstance(scope, dict)
+        for key in scope
+        if isinstance(key, str) and mcp_server_alias(key) == alias
+    }
+    if len(keys) > 1:
+        return False
+    mounts = mounts if isinstance(mounts, dict) else {}
+    if any(key != alias and _is_alias_family(key, alias) for key in mounts):
+        return False
+    if name == alias or alias not in mounts:
         return True
-    mine = {_launch_of(entry) for entry in row_entries} - {None}
-    return _launch_of(mounted) in mine
+    mounted = mounts[alias]
+    return isinstance(mounted, dict) and mounted.get(COPIED_KEY) is True
 
 
 def strip_whole_server_grant(cfg: dict, alias: str) -> bool:
