@@ -30,9 +30,10 @@ def wsl_spelling_hint(raw: str) -> str:
 
 
 @pytest.fixture
-def wsl(monkeypatch: pytest.MonkeyPatch) -> None:
+def wsl(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: True, raising=False)
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    monkeypatch.setattr(chat_folders_paths, "_WSL_CONF", tmp_path / "missing.conf")
 
 
 @pytest.mark.parametrize(
