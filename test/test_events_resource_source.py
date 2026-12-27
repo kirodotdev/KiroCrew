@@ -13,6 +13,7 @@ from kiro_crew.events.api import HEALTH_RETRYING
 from kiro_crew.events.local import LocalEvents
 from kiro_crew.events.resource_source import ResourceSource, default_wake_text, utc_day
 from kiro_crew.portable_events.store import SqliteStore
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Ten minutes before a UTC day ends.
 T0 = 1_800_143_400.0
@@ -624,4 +625,65 @@ async def test_updates_a_stopped_drainer_still_held_are_kept_for_the_next_start(
     await again.start()
     await rig.settle(again)
     assert [e["data"]["text"] for e in rig.drain()] == ["rs1 file:///a may "]
+    await again.close()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_armed_before_recovery_reads_the_store_is_charged_once(
+    tmp_path: Path,
+) -> None:
+    """An update that arms a timer while the start's recovery runs keeps that timer."""
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    charging = asyncio.Event()
+    go_on = asyncio.Event()
+    calls: list[str] = []
+    charge = rig.holders.charge_wake
+
+    async def slow_charge(*args: Any, **kw: Any) -> Optional[int]:
+        calls.append(args[3])
+        charging.set()
+        await go_on.wait()
+        return await charge(*args, **kw)
+
+    rig.holders.charge_wake = slow_charge  # type: ignore[method-assign]
+    rig.source.handle(update())
+    await asyncio.wait_for(charging.wait(), FALLBACK_TIMEOUT_SECS)
+    # The timer is charging; now the start's recovery finds the row owed. It has armed
+    # what it arms once it looks for owed sends.
+    armed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    pending_ids = rig.source._events.pending_ids
+
+    def looked() -> list[str]:
+        loop.call_soon_threadsafe(armed.set)
+        return pending_ids()
+
+    rig.source._events.pending_ids = looked  # type: ignore[method-assign]
+    await rig.source.start()
+    await asyncio.wait_for(armed.wait(), FALLBACK_TIMEOUT_SECS)
+    go_on.set()
+    await rig.settle()
+    assert calls == ["rs1"]
+    assert len(rig.drain()) == 1
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_quick_restart_waits_for_the_window_of_the_last_wake(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    fired_at = rig.clock.now
+    # Taken and not stored when the stop comes, right after that wake.
+    rig.source._intake[("chat-1", "files", "file:///a")] = [(update(text="late"), "rs1")]
+    await rig.source.close()
+    again = rig.new_source()
+    await again.start()
+    await rig.settle(again)
+    box = rig.inbox.backlog(address=rig.address)["inboxes"][0]
+    assert box["waiting"] == 1
+    assert box["first"]["created"] >= fired_at + 60
     await again.close()

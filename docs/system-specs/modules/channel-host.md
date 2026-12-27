@@ -1378,7 +1378,9 @@ that the worker asks what the chat's own queue asks
 **A repeat.** The user row of the turn carries the delivery id
 (`session_deliver.DELIVERY_ID_META_KEY`, reserved, so no client can write it). A
 delivery whose id the chat already holds, in its window or in its current rows on disk, is
-acknowledged with no second turn.
+acknowledged with no second turn. A row may carry a list of ids instead: a turn that took several wake-ups at once
+(`deliver_to_session(turn_ids=...)`). Only this gateway writes a list; a store's id is
+always text, compared whole.
 That covers a failed or lost ack, a slow save and a gateway that died after the save. A
 message can still run twice when:
 
@@ -1461,12 +1463,36 @@ back from the job, and the event is signed with no more than that (`signed_event
 the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.runs_in_chat_mode`);
 any other runs untrusted. In this change only schedules send.
 
+**One turn for what waited.** A chat's reader hands rows over through
+`scheduling/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
+over, and the first row says why it waits. When the chat can start one, the reader sets aside
+what waits (up to 64 rows, `park` with the reason `held: read with the rows behind it`),
+decides, and puts each row back in its old place before it takes and acknowledges it. A
+crash or a store fault in between leaves rows parked with that reason, and the next look puts
+them back first. The store is not changed. Only events this gateway signed for the chat
+(`kiro.*`, `channel_host/wake_rights.py`) take part; any other row is its own turn, as above.
+A resource wake (`dashboard/resource_event_sink.py`) carries `coalesce: sub:<id>`, so a chat
+that was busy through many changes of one resource gets one wake, the newest.
+
+| Step | Rule |
+|---|---|
+| already ran | an id a chat row carries, alone or among a turn's ids, is acknowledged with no turn: the same check `deliver_to_session` makes (`deliver._holds_delivery`, `_row_on_disk`) |
+| stale | a resource wake (signed type `kiro.event.match`, subscription from its signed id `evt_rsub_..._<n>`) whose subscription the session does not hold, or holds paused, is acknowledged with no turn; asked on the tab that takes it, and again right before the turn starts (`dashboard/resource_wake_held.py`, which the chat's queue asks too). Until the subscription service has loaded a readable store, the wake waits |
+| `coalesce` | of the waiting events with one key and one trust class whose text is the setter's own (`own`), only the newest is kept; one with a server's words is never replaced |
+| batch | one turn takes the rest, oldest first: at most 20 events and 32 KiB (UTF-8) of the text the model reads |
+| trust | a turn holds one trust class (`runs_in_chat_mode`, above); trusted turns go first |
+| jobs | a schedule's event (`kiro.schedule.due`, or a `job:` subject) is always its own turn, and no later event joins a turn before it |
+| refusals | a refusal that holds one kind of row (the outside-inbox policy, Trust or YOLO) lets a turn of another kind start |
+
+A turn of several events carries all their ids on its user row, as a list, so
+its rows, handed over again after a crash, start no second turn.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, and on a real gateway with a restart before the time
-`test/e2e/test_schedule_wakes_gateway.py`.
+Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, and on a real gateway with a
+restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals
 
