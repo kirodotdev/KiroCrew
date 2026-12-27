@@ -128,6 +128,33 @@ def _elsewhere():
     return importlib.import_module("kiro_crew.computer_use.other_space_macos")
 
 
+def _asking(monkeypatch: pytest.MonkeyPatch, hung: "list[int]") -> "tuple[ManualClock, list[int]]":
+    """The clock, and the pids that are asked for their windows, those in *hung* in vain."""
+    clock, asked = ManualClock(), []
+    clock.install(monkeypatch, apps_macos)
+
+    class Asking:
+        """A thread whose app answers at once, or not before the caller stops waiting."""
+
+        def __init__(self, *, target, args, **_how) -> None:
+            self.pid, self.ask = args[1], lambda: target(*args)
+
+        def start(self) -> None:
+            asked.append(self.pid)
+            if self.pid not in hung:
+                self.ask()
+
+        def join(self, timeout: float) -> None:
+            if self.pid in hung:
+                clock.advance(timeout)
+
+    monkeypatch.setattr(apps_macos, "threading", SimpleNamespace(Thread=Asking))
+    monkeypatch.setattr(
+        _elsewhere(), "handed_out", lambda pid, ids: tuple((one, "Plan") for one in ids)
+    )
+    return clock, asked
+
+
 def _parked_app() -> AppRef:
     return AppRef(name="Slides", pid=_PID, window_id=_THERE, window_title="Plan", other_space=True)
 
@@ -322,28 +349,7 @@ class TestReading:
         hung = [5001, 5002, 5003]
         parked.hidden += [_win(100 + pid, "Busy", pid=pid) for pid in hung]
         parked.elsewhere |= {100 + pid for pid in hung}
-        clock, asked = ManualClock(), []
-        clock.install(monkeypatch, apps_macos)
-
-        class Asking:
-            """A thread whose app answers at once, or not before the caller stops waiting."""
-
-            def __init__(self, *, target, args, **_how) -> None:
-                self.pid, self.ask = args[1], lambda: target(*args)
-
-            def start(self) -> None:
-                asked.append(self.pid)
-                if self.pid not in hung:
-                    self.ask()
-
-            def join(self, timeout: float) -> None:
-                if self.pid in hung:
-                    clock.advance(timeout)
-
-        monkeypatch.setattr(apps_macos, "threading", SimpleNamespace(Thread=Asking))
-        monkeypatch.setattr(
-            _elsewhere(), "handed_out", lambda pid, ids: tuple((one, "Plan") for one in ids)
-        )
+        clock, asked = _asking(monkeypatch, hung)
         started = clock.monotonic()
         listed = macos_driver.MacOSBackend().list_apps()
         assert clock.monotonic() - started == apps_macos.ASK_SECS, "once for all of them"
@@ -353,6 +359,34 @@ class TestReading:
         parked.shown = []
         with pytest.raises(ComputerUseError, match="'Mail' is open .* did not answer in time"):
             apps_macos.resolve_app("Mail")
+
+    @pytest.mark.parametrize(
+        ("query", "pid", "asks"),
+        [
+            ("Inbox", 99, []),
+            ("inb", 99, []),
+            ("Slides", _PID, [_PID]),
+            ("Twin", 5003, [5002, 5003]),
+        ],
+        ids=["on the screen", "a part of its name", "elsewhere", "one of two hangs"],
+    )
+    def test_an_app_that_hangs_delays_only_a_call_that_names_it(
+        self, monkeypatch, parked, query, pid, asks
+    ):
+        names = {99: "Inbox", _PID: "Slides", 5001: "Busy", 5002: "Twin", 5003: "Twin"}
+        parked.shown = [replace(_win(_HERE, "Mail", pid=99), owner_name="Inbox")]
+        parked.hidden = [
+            replace(_win(100 + one, "Plan", pid=one), owner_name=name)
+            for one, name in names.items()
+            if one != 99
+        ]
+        parked.elsewhere = {w.window_id for w in parked.hidden}
+        clock, asked = _asking(monkeypatch, [5001, 5002])
+        started = clock.monotonic()
+        assert apps_macos.resolve_app(query).pid == pid
+        assert asked == asks
+        waited = clock.monotonic() - started
+        assert waited == (apps_macos.ASK_SECS if 5002 in asks else 0.0)
 
     @pytest.mark.parametrize("why", ["silent", "refused by the list", "refused by accessibility"])
     def test_an_app_that_cannot_be_used_is_not_replaced_by_one_with_a_longer_name(

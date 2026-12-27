@@ -753,6 +753,9 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict, document: object = None) -
                 # wake timer's deadline, so it falls back to the default like a negative.
                 lambda value, default: _safe_nonnegative_float(value, default, hi=86400.0),
             ),
+            # 0 means no daily limit, so a negative falls back to the default
+            # instead of clamping to 0 and lifting the limit.
+            wakes_per_day=subscriptions.read("wakes_per_day", _safe_nonnegative_int),
         ),
         event_subscriptions=McpEventSubscriptionsConfig(
             enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,

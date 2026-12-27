@@ -17599,7 +17599,7 @@
         "all_allowed": "全部允许",
         "allow_list_rules": "允许列表 · {{rules}}",
         "block_list_rules": "拒绝列表 · {{rules}}",
-        "no_policy_author_ceiling": "没有策略或主机配置文件限制主机范围。应用和任务配置文件仍可限制它们自己的作用域。要设置上限，请编写 <policy/> 和按范围的 <profiles/>。",
+        "no_policy_author_ceiling": "没有策略或主机配置文件限制主机范围。应用和任务配置文件仍可限制它们自己的作用域。要设置上限，请编写 <policy/> 和按范围的 <profiles/>。策略修改在下次重启后生效。",
         "rule_count_other": "{{count}} 条规则",
         "built_in_rules_enforced_note": "已强制执行 {{enabled}} / {{total}} 条内置规则。",
         "bodyFields": {

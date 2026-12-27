@@ -3858,6 +3858,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Enable remote crew management"
   },
   {
+    "id": "instances.phone-access",
+    "labelKey": "components.tailnetMobile.card_title",
+    "tab": "instances",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "instances.phone-access",
+    "label": "Phone access"
+  },
+  {
     "id": "instances.remote-control",
     "labelKey": "pages.settings.remoteControlCard.title",
     "tab": "instances",

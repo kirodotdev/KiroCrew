@@ -198,7 +198,9 @@ works until it is revoked where it was issued.
 A copy that cannot be written does not cost the owner the save. The save lands, a warning names the
 folder and the system's reason (a terminal command prints it), and the gateway raises one bell note
 per run of failures, not per save and not again once deleted
-(`notifications/config_history_note.py`), acknowledged once a copy is written again, by any process.
+(`notifications/config_history_note.py`), acknowledged once a copy is written again, by any process:
+also when the gateway restarted in between and finds a newest copy written after the note rang. A
+change of the note that cannot be written to the notification log is written at a later sync.
 Only two writes do not go ahead without the version they replace: a restore, and an owner's write
 that drops every Bot, a single one included, or whose old file cannot be read to tell. An owner's
 write is one with `allow_bot_loss=True` or the Apply or Discard of a held edit. Those and a restore
@@ -252,8 +254,14 @@ memory stores, and puts one back through `update_config_locked`. It is the way b
 writers refuse, so it works on a full disk, over a file that is `{}`, cannot be read or does not parse
 (one nested too deep to parse included; set aside first; `replacing_config` holds the config lock from the first check to the end), and over an outside edit held for review, which
 it keeps and names. A copy whose content does not match its digest is counted as damaged and is neither
-listed, restored nor offered as an undo. It prints the command that undoes it when the
-replaced version was kept. With no room even for the new file it changes nothing and says how much to
+listed, restored nor offered as an undo. A save by another process can rename the version it
+replaces after the list was read; `config_history.read` then looks for it once under its new name. It prints
+the command that undoes it when the replaced version was kept, and the one that uses a held edit when that
+is a kept version. When the config writer would refuse that version for what it holds, such as a provider key
+in plain text (`loader_document.content_refusal` asks the writer's own rules), it prints no command, but the
+version's id, the folder its file is in (the name ends with `<id>.json`: retention can delete one copy and a
+save renames the newest), the writer's reason, and to set the settings back by hand with `config edit`, never
+copying a refused value. With no room even for the new file it changes nothing and says how much to
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no

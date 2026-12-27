@@ -18519,7 +18519,7 @@
         "all_allowed": "Tutto consentito",
         "allow_list_rules": "Elenco consentiti · {{rules}}",
         "block_list_rules": "Elenco bloccati · {{rules}}",
-        "no_policy_author_ceiling": "Nessuna policy né profilo host limita la superficie host. I profili di app e attività possono ancora limitare i propri ambiti. Per fissare un limite, scrivi <policy/> e i <profiles/> per superficie.",
+        "no_policy_author_ceiling": "Nessuna policy né profilo host limita la superficie host. I profili di app e attività possono ancora limitare i propri ambiti. Per fissare un limite, scrivi <policy/> e i <profiles/> per superficie. Una modifica alla policy si vede dopo il prossimo riavvio.",
         "rule_count_one": "{{count}} regola",
         "rule_count_many": "{{count}} di regole",
         "rule_count_other": "{{count}} regole",

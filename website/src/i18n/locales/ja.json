@@ -17599,7 +17599,7 @@
         "all_allowed": "すべて許可",
         "allow_list_rules": "許可リスト · {{rules}}",
         "block_list_rules": "ブロックリスト · {{rules}}",
-        "no_policy_author_ceiling": "ホストサーフェスを制限するポリシーもホストプロファイルもありません。アプリやタスクのプロファイルは、それぞれのスコープを制限できます。上限を設けるには、<policy/> とサーフェスごとの <profiles/> を書いてください。",
+        "no_policy_author_ceiling": "ホストサーフェスを制限するポリシーもホストプロファイルもありません。アプリやタスクのプロファイルは、それぞれのスコープを制限できます。上限を設けるには、<policy/> とサーフェスごとの <profiles/> を書いてください。ポリシーの変更は次回の再起動後に反映されます。",
         "rule_count_other": "{{count}} 件のルール",
         "built_in_rules_enforced_note": "組み込みルール {{total}} 件のうち {{enabled}} 件が適用されています。",
         "bodyFields": {

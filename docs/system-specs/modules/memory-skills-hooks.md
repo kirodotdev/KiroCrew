@@ -1962,7 +1962,11 @@ content hash and the model prompt have no form for bytes and no text stands for 
 faithfully, so the pass leaves that row out of the journal and does not change it. Its
 metadata stays as it was, and a repair of the row is noted and journalled like any
 edit. Each pass that meets such rows logs one WARNING per relation naming each row's
-key and columns (the first 20, then a count), never a value. Each pass that journals a `lesson.*` row
+key and columns (the first 20, then a count), never a value. A lesson's text that is not
+valid UTF-8, which Python cannot read, is stored as a BLOB of the same bytes when a pass
+meets it, so its row is one of these; in a fact or an episode it still fails the open. Such
+text in a lesson's `embedding` is cleared with a WARNING instead, since a BLOB there would be
+scored as a vector: the lesson stays and the embedding backfill computes a new one. Each pass that journals a `lesson.*` row
 with no metadata yet (`backfill`, `legacy_import`: a row stored by a path that kept no
 history, so `write_lesson`'s copy check never ran on it) logs one WARNING naming each
 live one (the first 20 keys, each cut to 120 characters and quoted, then a count), so a copy among them can be found. The other paths that

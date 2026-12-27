@@ -18059,7 +18059,7 @@
         "all_allowed": "Alle erlaubt",
         "allow_list_rules": "Zulassungsliste · {{rules}}",
         "block_list_rules": "Verbotsliste · {{rules}}",
-        "no_policy_author_ceiling": "Keine Richtlinie und kein Host-Profil begrenzt die Host-Oberfläche. App- und Aufgabenprofile können ihre eigenen Bereiche weiter begrenzen. Um eine Obergrenze festzulegen, schreib <policy/> und <profiles/> pro Oberfläche.",
+        "no_policy_author_ceiling": "Keine Richtlinie und kein Host-Profil begrenzt die Host-Oberfläche. App- und Aufgabenprofile können ihre eigenen Bereiche weiter begrenzen. Um eine Obergrenze festzulegen, schreib <policy/> und <profiles/> pro Oberfläche. Eine Änderung der Richtlinie wirkt nach dem nächsten Neustart.",
         "rule_count_one": "{{count}} Regel",
         "rule_count_other": "{{count}} Regeln",
         "built_in_rules_enforced_note": "{{enabled}} von {{total}} integrierten Regeln werden durchgesetzt.",
