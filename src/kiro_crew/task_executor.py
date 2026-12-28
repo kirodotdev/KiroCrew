@@ -106,7 +106,11 @@ from kiro_crew.task_models import (
     VerificationStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
-from kiro_crew.task_review_verdict import read_review_verdict
+from kiro_crew.task_review_verdict import (
+    no_diff_review_prompt,
+    read_review_verdict,
+    rejected_step_hint,
+)
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
@@ -453,6 +457,8 @@ async def execute_single_task(
                     await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
+            else:  # what the step did is still there, so it must not be done twice
+                task.resume_hint = rejected_step_hint(task.error)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -1761,15 +1767,7 @@ async def self_review(
                 'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
             )
         else:
-            prompt = (
-                "You are a review agent verifying the execution agent's work.\n"
-                f"Task {task.index}: {task.title}\n\n"
-                "Review the changes. Check:\n"
-                "1. Did it modify the correct files?\n"
-                "2. Any obvious bugs or typos?\n"
-                "3. Anything missing from the task description?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
+            prompt = no_diff_review_prompt(task)
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",

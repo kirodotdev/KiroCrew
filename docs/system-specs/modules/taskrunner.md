@@ -90,7 +90,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
-| `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
+| `task_review_verdict.py` | `read_review_verdict()`, `no_diff_review_prompt()`, `rejected_step_hint()` | Reads the verdict of a self-review reply, asks for one when there is no diff, and tells a rejected step's re-run what is already done (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
 | `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `load_checkpoint_steps()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
@@ -1376,7 +1376,10 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 run: the death carries `ambiguous_delivery` (a stdin stall the live child may
 still read past), or the attempt had already produced output or a tool call. A
 mid-stream compaction after output sets it too, since it can end in a session
-reset that restates the step. A verbatim retry would run its tools again, and the death keeps the attempt
+reset that restates the step. A review rejection sets it for the step's re-run when no
+commit was there to revert, with the review's issue in it
+(`task_review_verdict.rejected_step_hint`): what the step did, inside or outside the work
+folder, is still there and must not be done twice. A verbatim retry would run its tools again, and the death keeps the attempt
 number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
 when an attempt completes normally. It survives every give-up, a Resume or
 retry of the failed run (which restarts the step at attempt 1 in the same work
@@ -1395,9 +1398,9 @@ Review by the run's own agent in a separate session (`taskrunner:{task_id}:revie
 - Reads an `ok` sent as the text `true` or `false`, in any case and trimmed, as exactly that boolean, before the rules above apply (`llm_helpers.read_llm_flag`), so a reply decides the same way in either form. A null, zero or empty `ok` is a rejection. Any other `ok` is no verdict: the step fails as unverified (below), with the reply's `issue` in the error
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
-- The generic review prompt is used only for a non-git run, or a git run whose commit failed
+- The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or a git run whose commit failed. It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
 - **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval

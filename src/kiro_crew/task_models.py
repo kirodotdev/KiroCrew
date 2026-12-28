@@ -67,7 +67,8 @@ class Task:
     # regardless of attempt count. Set when a process death may have left the
     # step's prompt run (an ambiguous-delivery death, or one after output or a
     # tool call) and when a mid-stream compaction after output may restate the
-    # step on a fresh session. Cleared ONLY when an attempt completes normally: it survives
+    # step on a fresh session, and for the re-run of a step a review rejected
+    # with no commit to revert. Cleared ONLY when an attempt completes normally: it survives
     # give-ups, restarts and a replan, because a step whose work may have run
     # must never be replayed verbatim, and keeping the hint costs one inspection.
     resume_hint: str = ""
