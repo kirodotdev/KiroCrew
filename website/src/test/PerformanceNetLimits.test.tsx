@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import { createRef, type MutableRefObject } from 'react'
 import { renderWithProviders } from './helpers'
@@ -99,6 +99,10 @@ describe('Performance › Network: EC2 network limits', () => {
   })
 
   it('shows the date of a first reading that was not today', async () => {
+    // Only Date is faked, so waitFor's own timers still run.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-06-15T12:00:00'))
+    onTestFinished(() => vi.useRealTimers())
     const now = Date.now()
     system = { ...BASE, net_limits: { ...QUIET, since_epoch: (now - 2 * 86_400_000) / 1000 } }
     renderNetwork()
