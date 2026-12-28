@@ -89,6 +89,7 @@ src/kiro_crew/agent_sdk/kas_mcp_sessions.py	L5b-1
 src/kiro_crew/agent_sdk/kas_project_hooks.py	L6b
 src/kiro_crew/agent_sdk/mcp_problems.py	L5b-1
 src/kiro_crew/agent_sdk/person_background.py	L6b
+src/kiro_crew/agent_sdk/session_mounts.py	L5b-1
 src/kiro_crew/agent_sdk/worker_session_spec.py	L5b-1
 src/kiro_crew/apps/manager_lookup.py	L5b-2
 src/kiro_crew/auth/bridge.py	L7a
