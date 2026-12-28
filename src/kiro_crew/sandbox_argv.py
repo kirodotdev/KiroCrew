@@ -1381,6 +1381,11 @@ def namespace_argv(
     child bind-mounts empty dirs over credential paths before exec.
     The child retains the real UID/GID.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])
@@ -1684,6 +1689,11 @@ def sandbox_exec_argv(
     Returns (new_argv, tmp_profile_path).  Caller should delete the
     profile file after the child exits.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])

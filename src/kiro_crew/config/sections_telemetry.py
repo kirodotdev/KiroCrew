@@ -27,9 +27,9 @@ class TelemetryConfig:
 
     Default ON for local recording: a local-first JSONL sink under
     ``~/.kiro/crew/metrics`` records how the app is used, bounded on disk by the
-    ``retention_days`` and ``max_total_mb`` defaults below. Every user is told in
-    the dashboard's Privacy chapter (or by a one-line notice on a CLI or headless
-    start) and can turn it off there, in Settings > Privacy, with ``kirocrew
+    ``retention_days`` and ``max_total_mb`` defaults below. Every user is told by
+    a one-line notice at start-up (``metrics/notice.py``) and in Settings >
+    Privacy, and can turn it off in Settings > Privacy, with ``kirocrew
     telemetry disable``, ``KIROCREW_TELEMETRY=0`` or ``DO_NOT_TRACK=1``. A value
     written in either config file wins over the default, and an install that
     turned the heartbeat off without setting this switch loads as off. When off,
