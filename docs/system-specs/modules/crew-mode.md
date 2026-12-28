@@ -4022,7 +4022,7 @@ view: a stage opened for another of its sessions closes the older one.
   `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
   `uses`). A page that would render past the 100,000-character tool cut keeps the rows
   that fit and answers `has_more` true with `next_offset` at the first row left out
-  (`mcp_page_fit.fit_page_reply`). The card carries up to 20 changes, each `delete` or `edit`
+  (`mcp_page_fit.fit_page_reply`; a session on KAS has a lower cut, `mcp_reply_limit`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the
@@ -6940,7 +6940,14 @@ drop (below). A delete made from the CLI while a gateway runs drops nothing that
 gateway holds, so the adopt, which the gateway runs, drops the reports it still holds
 for the thread before the new Bot is made, and fences the open sessions that thread
 created: what they report later is never held (`mate_thread_wakes.hand_over_thread`,
-from `retire_stale_member_slot`).
+from `retire_stale_member_slot`). The adopt is refused with the reports unchanged while
+boot is still restoring slots, the thread key is being built or closed, or its live
+thread cannot be closed without another live, building or closing thread taking the
+key. Once those checks pass, the hand-over reserves the key against a resume until its
+record write finishes, releasing the reservation on every outcome. The fence takes
+every worker the thread started before its close ended, including one held outside the
+live slot table by a close in flight, and every restored worker whose creator the
+session tree has yet to confirm as that thread.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 `start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass

@@ -1024,6 +1024,10 @@ async def _relay_response(
     if request.method != "HEAD" and scans_body(
         up_headers.get("Content-Type"), up_headers.get("Content-Length")
     ):
+        if status == 206:
+            # A slice can split a credential so the pass sees neither half, and
+            # a masked slice would not match its Content-Range.
+            return _relay_refusal(request, capability, 502, "relay_range_scanned")
         try:
             raw = await read_bounded(getattr(upstream, "content", None))
         except BodyTooLarge:
@@ -1034,9 +1038,6 @@ async def _relay_response(
         except BodyUnredactable:
             # Refused like the chat proxy refuses it: never relayed unscanned.
             return _relay_refusal(request, capability, 502, "relay_body_unredactable")
-        if body != raw and status == 206:
-            # A masked range would not match its Content-Range.
-            return _relay_refusal(request, capability, 502, "relay_range_redacted")
         scanned = web.Response(status=status, body=body)
         _apply_relay_body_headers(scanned, request, capability, up_headers)
         return scanned

@@ -136,7 +136,7 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
-from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
@@ -446,6 +446,7 @@ def build_context(
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
+        other_contexts=functools.partial(other_contexts, hub, supervisor, session_key),
         screenshot_dir=harness_ops.screenshot_dir(config_dir()),
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
