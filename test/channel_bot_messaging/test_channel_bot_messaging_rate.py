@@ -1,4 +1,4 @@
-"""A Bot's posts are capped per hour; a person's are not (``Writer.post``, P600345872).
+"""A Bot's posts are capped per hour; a person's are not (``Writer.post``, #61135).
 
 The clock is frozen: the ``time`` name in ``common`` and ``store`` is replaced by a
 clock the test moves, so no test sleeps and no other module's clock changes.
@@ -91,6 +91,36 @@ def test_answer_to_a_person_passes_at_the_cap(writer: common.Writer, clock: Cloc
         writer.post("c1", "momo", "bot", "a second post with no person in between")
 
 
+def test_both_bots_answer_one_question_at_the_cap(writer: common.Writer, clock: Clock) -> None:
+    """One person post wakes both Bots; the second answer is not held by the first."""
+    _fill(writer, clock, "momo")
+    _fill(writer, clock, "rusty")
+    writer.post("c1", "zezhen", "person", "@rusty and @momo?")
+    writer.post("c1", "momo", "bot", "momo answers")
+    writer.post("c1", "rusty", "bot", "rusty answers too")
+    with pytest.raises(ToolError, match="rusty posted 20"):
+        writer.post("c1", "rusty", "bot", "and once more")
+
+
+def test_answers_do_not_use_the_allowance(writer: common.Writer, clock: Clock) -> None:
+    for i in range(LIMIT + 5):
+        writer.post("c1", "zezhen", "person", f"question {i}")
+        writer.post("c1", "momo", "bot", f"answer {i}")
+        clock.now += 1.0
+    _fill(writer, clock)  # all 20 of its own posts still pass
+    with pytest.raises(ToolError, match="momo posted 20"):
+        writer.post("c1", "momo", "bot", "the 21st of its own")
+
+
+def test_a_person_who_left_still_gets_the_answer(
+    writer: common.Writer, store: Store, clock: Clock
+) -> None:
+    _fill(writer, clock)
+    writer.post("c1", "zezhen", "person", "bye, but answer me")
+    store.append("c1", "member.removed", "ui", {"member": "zezhen"})
+    writer.post("c1", "momo", "bot", "answered")
+
+
 def test_post_after_the_window_passes(writer: common.Writer, clock: Clock) -> None:
     _fill(writer, clock)
     clock.now = 1000.0 + WINDOW  # the first post leaves the window
@@ -115,3 +145,32 @@ def test_a_new_server_keeps_the_count(writer: common.Writer, store: Store, clock
     again = common.Writer(store, Keys({}, {}), lambda: None)
     with pytest.raises(ToolError, match="try again in"):
         again.post("c1", "momo", "bot", "after a restart")
+
+
+def test_an_old_question_still_gets_its_answer(
+    writer: common.Writer, store: Store, clock: Clock
+) -> None:
+    store.append("c2", "channel.created", "ui", {"title": "Two"})
+    store.append("c2", "member.added", "ui", {"member": "momo", "kind": "bot"})
+    writer.post("c1", "zezhen", "person", "asked long ago")
+    clock.now += 2 * WINDOW
+    for i in range(LIMIT):
+        writer.post("c2", "momo", "bot", f"elsewhere {i}")
+        clock.now += 1.0
+    writer.post("c1", "momo", "bot", "the late answer")
+
+
+def test_rows_from_before_the_cap_are_not_counted(store: Store, writer: common.Writer) -> None:
+    for i in range(LIMIT):  # what main's Writer.post wrote: no ``counted``
+        store.append("c1", "message.posted", "momo", {"text": f"old {i}", "thread": ""})
+    writer.post("c1", "momo", "bot", "first counted post")
+
+
+def test_a_person_with_a_bot_id_elsewhere_does_not_use_it_up(
+    writer: common.Writer, store: Store, clock: Clock
+) -> None:
+    store.append("c2", "channel.created", "ui", {"title": "Two"})
+    store.append("c2", "member.added", "ui", {"member": "zezhen", "kind": "bot"})
+    for i in range(LIMIT):
+        writer.post("c1", "zezhen", "person", f"p{i}")
+    writer.post("c2", "zezhen", "bot", "my own first post")

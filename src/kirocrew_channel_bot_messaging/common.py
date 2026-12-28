@@ -6,6 +6,7 @@ store transaction (:meth:`Store.append`), and a written row wakes the polls.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import time
@@ -23,7 +24,8 @@ MAX_TEXT = 8_000
 #: A Bot posts at most this many messages per :data:`BOT_POST_WINDOW` seconds, so a
 #: looping Bot cannot burn credits or grow the store without end. 20 per hour is the
 #: chosen default, the bot wake limit's number (#54414). A person is not limited, and
-#: a Bot's answer to a person's post is not held (:meth:`Writer.bot_rate_check`).
+#: a Bot's answer to a person's post is neither held nor counted
+#: (:meth:`Writer.answers_person`).
 BOT_POST_LIMIT = 20
 BOT_POST_WINDOW = 3600.0
 
@@ -87,29 +89,48 @@ class Writer:
     def __init__(self, store: Store, keys: Keys, wake: Callable[[], None]):
         self.store, self.keys, self.wake = store, keys, wake
 
-    def bot_rate_check(self, conversation: str, bot: str) -> None:
-        """Refuse *bot*'s post once it has :data:`BOT_POST_LIMIT` posts in the window,
-        unless the channel's latest message is a person's: that post answers a person,
-        and a Bot answers in a channel only with ``send_message``.
+    def answers_person(self, conversation: str, bot: str) -> bool:
+        """Whether a person posted in *conversation* after *bot*'s own last post there:
+        then *bot*'s next post answers them. One answer per Bot per person post, so two
+        Bots woken by one question both answer. Judged by order, not age, so a question
+        left for over an hour still gets its answer; the sender's kind is read as it was
+        at that message, so a person who left since still counts.
+        shortcut: looks back at most :data:`HISTORY_MAX` messages, the most a Bot reads
+        in one ``read_history``; a question further back is counted like any post."""
+        rows = self.store.db.execute(
+            'SELECT seq, "by" FROM events WHERE channel = ? AND type = ? '
+            "ORDER BY seq DESC LIMIT ?",
+            (conversation, "message.posted", HISTORY_MAX),
+        ).fetchall()
+        for seq, by in rows:
+            if by == bot:
+                return False
+            if self.store.member_kind(conversation, by, seq) == "person":
+                return True
+        return False
+
+    def bot_rate_check(self, bot: str) -> None:
+        """Refuse *bot*'s post once it has :data:`BOT_POST_LIMIT` counted posts in the
+        window. Only a post this check let through carries ``counted`` in its data, so an
+        answer to a person, a person's post under the same id elsewhere, and posts
+        written before the cap existed are not counted.
 
         Counted from the stored rows inside the write's transaction, so a server
         restart (adding a Bot restarts it) or a second server copy does not reset it.
-        Walks the newest rows back only to the window's start."""
-        last = self.store.db.execute(
-            'SELECT "by" FROM events WHERE channel = ? AND type = ? ORDER BY seq DESC LIMIT 1',
-            (conversation, "message.posted"),
-        ).fetchone()
-        if last is not None and self.store.member_kind(conversation, last[0]) == "person":
-            return
-        now = time.time()
-        start = now - BOT_POST_WINDOW
+        shortcut: walks every event of the last hour newest first by ``seq``, under the
+        write lock, and trusts ``ts`` to grow with ``seq`` (a clock stepped back can let
+        a few extra posts through in that hour); add an index on ``"by"`` to the store
+        if one hour's events get large."""
+        start = time.time() - BOT_POST_WINDOW
         oldest, count = start, 0
-        rows = self.store.db.execute('SELECT ts, type, "by" FROM events ORDER BY seq DESC')
+        rows = self.store.db.execute('SELECT ts, type, "by", data FROM events ORDER BY seq DESC')
         try:
-            for ts, type_, by in rows:
+            for ts, type_, by, data in rows:
                 if ts <= start or count >= BOT_POST_LIMIT:
                     break
-                if type_ == "message.posted" and by == bot:
+                if type_ != "message.posted" or by != bot:
+                    continue
+                if json.loads(data).get("counted") is True:
                     count, oldest = count + 1, ts
         finally:
             rows.close()
@@ -173,7 +194,7 @@ class Writer:
     def post(self, conversation: str, member: str, kind: str, text: str) -> dict[str, Any]:
         if not text.strip():
             raise ToolError("text is empty")
-        data = {"text": checked_text(text), "thread": ""}
+        data: dict[str, Any] = {"text": checked_text(text), "thread": ""}
         member_check = self.must_be(conversation, member, kind)
 
         def check() -> None:
@@ -182,8 +203,11 @@ class Writer:
             home = self.store.home_of(conversation)
             if home and self.store.member_kind(conversation, home) != "bot":
                 raise StoreError(f"no Bot in {conversation} to hear it")
-            if kind == "bot":
-                self.bot_rate_check(conversation, member)
+            if kind != "bot":
+                return
+            if not self.answers_person(conversation, member):
+                self.bot_rate_check(member)
+                data["counted"] = True  # written after this check, in the same transaction
 
         seq = self.append(conversation, "message.posted", member, data, check)
         return {"message_id": str(seq), "conversation": conversation}
