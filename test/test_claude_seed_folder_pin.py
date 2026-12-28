@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -333,3 +334,22 @@ def test_a_pin_refused_on_an_unreadable_folder_ends_a_sharers_validation(tmp_pat
 
     assert sharer._permission_surface_share_validated is False
     assert sharer._permission_surface_governed is False
+
+
+def test_a_pin_refused_on_a_name_that_keeps_vanishing_drops_the_authorship(tmp_path, monkeypatch):
+    """Nothing is at the name, so no seed of Crew's is there for a session to read."""
+    client = _client(tmp_path)
+    client._write_claude_local_settings()
+    real_pin = platform_compat.pin_directory
+
+    def the_folder_goes_before_every_pin(path, **options):
+        shutil.rmtree(path)
+        return real_pin(path, **options)
+
+    monkeypatch.setattr(platform_compat, "pin_directory", the_folder_goes_before_every_pin)
+    assert _refused(client)
+
+    assert not (tmp_path / ".claude").exists()
+    assert client._claude_settings_authored is False
+    assert client._permission_surface_governed is False
+    assert client._claude_settings_claim_unrevoked is True
