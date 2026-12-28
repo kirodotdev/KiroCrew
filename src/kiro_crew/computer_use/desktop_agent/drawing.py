@@ -74,6 +74,10 @@ OTHER_DESKTOP: Final = (
     "that window is on another desktop, and a drawing shows only on the one the person has "
     "on the screen. Read the window and tell the person in words, or ask them to switch to it"
 )
+OFF_SCREEN: Final = (
+    "that app has no window on the screen now: it is hidden, or its window is minimized. Read "
+    "the window and tell the person in words, or ask them to open it"
+)
 OTHER_WINDOW: Final = (
     "the last computer_get_state read another window of that app; call it again for this one"
 )
@@ -688,6 +692,8 @@ def _aim(request: Request, session_key: str) -> "_Aim | None":
         raise DrawRefused(redact_via_context(refused))
     if target.other_space:
         raise DrawRefused(OTHER_DESKTOP)
+    if target.off_screen:
+        raise DrawRefused(OFF_SCREEN)
     wanted = {
         raw[key]
         for raw in request.items

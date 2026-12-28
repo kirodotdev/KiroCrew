@@ -203,6 +203,19 @@ def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
         return False
 
 
+def _with_reply_limit(element: Any) -> Any:
+    """*element* told this engine's answer limit, when it is one of Crew's own local servers."""
+    from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
+    from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, REPLY_LIMIT_ENV
+    from kiro_crew.providers.mirrors.identity import with_env
+
+    if not isinstance(element, dict) or not element.get("command"):
+        return element
+    if element.get("name") not in MANAGED_MCP_SERVER_NAMES:
+        return element
+    return with_env(element, {REPLY_LIMIT_ENV: str(KAS_ANSWER_LIMIT)})
+
+
 class KasHarness(MembershipHarness):
     """The KAS host: Kiro Crew's own engine."""
 
@@ -1408,9 +1421,15 @@ class KasHarness(MembershipHarness):
         accepts every transport Crew injects. The same object comes back,
         byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
         this session's pointers would reach Crew's loopback site.
+
+        Crew's own local servers are also told how long an answer this engine passes on
+        whole (:mod:`kiro_crew.mcp_reply_limit`).
         """
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
+        limited = [_with_reply_limit(element) for element in requested]
+        if any(new is not old for new, old in zip(limited, requested)):
+            requested = limited
         if not loopback.harness_marks_pointers(self):
             return requested
         return loopback.mark_control_plane_pointers(requested)

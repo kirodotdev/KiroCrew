@@ -5516,12 +5516,14 @@ when the parent's own call already returned every member it carries:
   (next bullet).
   `spawn_sub_agents` POSTs `mark-collected` from `on_answered` on True, for the
   members whose whole block the reply carries (`_carried_in_reply`; a member
-  whose block ends past the `MAX_RESPONSE_LEN` cut is left out). A cancelled,
+  whose block ends past the cut, `MAX_RESPONSE_LEN` or what the calling engine takes
+  (`mcp_reply_limit`), is left out, and with such an engine every member is when
+  the call's closing records alone pass its limit). A cancelled,
   refused, abandoned, crashed or torn answer marks nothing.
   `spawn_status` sends the same mark for its one run when the read is a full
   read of a finished run (`done: true`, `outcome: "completed"`, no
   `offset`/`limit`/`grep`, no `result_meta`) and the whole reply after
-  `sanitize_string` fits within `MAX_RESPONSE_LEN`, because that reply holds
+  `sanitize_string` fits within that same cut, because that reply holds
   the result the completion event carries: it answers through
   `subagent_read_collected.StatusReadAnswer`, whose `on_answered(True)` POSTs
   it. A running, paged, grepped, over-cap or failed read, a stopped or failed

@@ -79,6 +79,7 @@ _CDP_LOCAL_PATH_METHODS = frozenset(
 )
 
 _NOT_AGENT_TAB = "only a tab you opened can be named; leave it out to run on the current tab"
+_NOT_AGENT_CONTEXT = "that browser context is another chat's; a chat drives only its own window"
 #: Longest ``iframe_target`` substring accepted.
 URL_SUBSTR_MAX = 2048
 
@@ -154,7 +155,7 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     )
 
 
-def _audit(op: str, resource: str) -> None:
+def _audit(op: str, resource: str, outcome: str = "invoked") -> None:
     """SEL row: the op and its method or URL. Never the expression, params, headers or body."""
     try:
         from kiro_crew.sel import sel
@@ -162,7 +163,7 @@ def _audit(op: str, resource: str) -> None:
         sel().log_api_access(
             caller="browser",
             operation=f"browser.{op}",
-            outcome="invoked",
+            outcome=outcome,
             source="browser",
             resources=resource,
         )
@@ -236,6 +237,11 @@ async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     target = params.get("targetId")
     if target is not None and (not isinstance(target, str) or target not in ctx.agent_targets()):
         return _ops.refusal("not_agent_tab", f"cdp targetId: {_NOT_AGENT_TAB}")
+    context = params.get("browserContextId")
+    if isinstance(context, str) and context in ctx.other_contexts():
+        # No chat drives another chat's window: its context is named like its tabs.
+        _audit("cdp", f"method={method} code=not_agent_tab", "denied")
+        return _ops.refusal("not_agent_tab", f"cdp browserContextId: {_NOT_AGENT_CONTEXT}")
     await _ops._step(ctx, f"Send {method} to the browser")
     _audit("cdp", f"method={method}")
     return _answer(await ctx.helper("cdp", method=method, params=params))
