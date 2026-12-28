@@ -649,8 +649,10 @@ const ISSUED_ID = /^[0-9a-f]{8}$/
  * filled up to one, else a placeholder of that form. An entry that admits the route only
  * for another id, such as `/api/channels/presets`, reaches no channel and is not counted.
  */
-export function callsChannelApprove(paths: string[]): boolean {
-  return paths.some(entry => {
+export function callsChannelApprove(paths: unknown): boolean {
+  // The app's page passes the manifest's list as it reads it: only a string entry of a list counts.
+  return Array.isArray(paths) && paths.some(entry => {
+    if (typeof entry !== 'string') return false
     let start = 0
     let end = entry.length
     while (start < end && gatewayStrips(entry[start])) start++

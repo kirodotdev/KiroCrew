@@ -64,6 +64,13 @@ describe('callsChannelApprove', () => {
     }
   })
 
+  it('skips an entry that is not a string, and reads anything but a list as none', () => {
+    expect(callsChannelApprove([null, 1, {}, '/api/channels'])).toBe(true)
+    expect(callsChannelApprove([null, 1, {}])).toBe(false)
+    expect(callsChannelApprove({})).toBe(false)
+    expect(callsChannelApprove(undefined)).toBe(false)
+  })
+
   it('reads a list by its entries, and an empty list as none', () => {
     expect(callsChannelApprove(['/api/chat', '/api/channels'])).toBe(true)
     expect(callsChannelApprove([])).toBe(false)
