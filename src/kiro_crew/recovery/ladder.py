@@ -127,8 +127,7 @@ LADDER: RecoveryPolicy = RecoveryPolicy(
         L1_TOOL_CALL: LayerPolicy(
             layer=L1_TOOL_CALL,
             trigger=(
-                "JSON-RPC error classed recoverable_infra: -32001 capacity, "
-                "spawn-queue timeout"
+                "JSON-RPC error classed recoverable_infra: -32001 capacity, spawn-queue timeout"
             ),
             max_attempts=3,
             cleanup_deadline_secs=None,
