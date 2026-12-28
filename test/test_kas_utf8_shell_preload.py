@@ -23,10 +23,14 @@ ChildProcess.prototype.spawn = function (o) { seen.push(o); };
 require(process.argv[1]);
 const cases = [
   {file: 'C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe', args: ['powershell.exe', '-NoProfile', '-Command', 'ls']},
-  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'ls']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '[Console]::Out; ls']},
   {file: 'cmd.exe', args: ['cmd.exe', '/c', 'dir']},
   {file: 'pwsh.exe', args: ['pwsh.exe', '-Command', '-']},
   {file: 'pwsh.exe', args: ['pwsh.exe', '-File', 's.ps1', '-c', 'settings.json']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'using namespace System.IO; 1']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '  #requires -Version 5']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', '[CmdletBinding()] param() 1']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'x'.repeat(32000)]},
 ];
 for (const c of cases) new ChildProcess().spawn(c);
 console.log(JSON.stringify(seen.map((o) => o.args)));
@@ -56,7 +60,7 @@ def test_preload_sets_utf8_output_for_powershell_only():
         timeout=60,  # flake-ok: bounds the node child, not a wait on state
         check=True,
     )
-    ps, pwsh, cmd, stdin_form, script_form = json.loads(done.stdout)
+    ps, pwsh, cmd, stdin_form, script_form, *must_lead = json.loads(done.stdout)
     for args in (ps, pwsh):
         assert "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)" in args[3]
         assert "FullLanguage" in args[3]
@@ -64,12 +68,15 @@ def test_preload_sets_utf8_output_for_powershell_only():
     assert cmd == ["cmd.exe", "/c", "dir"]
     assert stdin_form == ["pwsh.exe", "-Command", "-"]
     assert script_form == ["pwsh.exe", "-File", "s.ps1", "-c", "settings.json"]
+    for args in must_lead:
+        assert "OutputEncoding" not in args[3]
 
 
 _REAL_SHELL = """
 const { spawn } = require('child_process');
 const args = ['-NoProfile', '-Command',
   "Write-Output ([Console]::OutputEncoding.CodePage); " +
+  "Write-Output $ExecutionContext.SessionState.LanguageMode; " +
   "Write-Output ('h' + [char]0xE9 + 'llo [x] ' + [char]0x65E5 + [char]0x672C)"];
 console.error('engine-shape argv: powershell.exe ' + JSON.stringify(args));
 const child = spawn('powershell.exe', args);
@@ -87,7 +94,7 @@ def test_real_windows_powershell_output_survives_as_utf8():
     run = lambda *flags: subprocess.run(  # noqa: E731
         ["node", *flags, "-e", _REAL_SHELL],
         capture_output=True,
-        timeout=120,  # flake-ok: bounds the node child, not a wait on state
+        timeout=45,  # flake-ok: two probes stay under the 120 s test deadline
         check=True,
     )
 
@@ -98,7 +105,12 @@ def test_real_windows_powershell_output_survives_as_utf8():
     after = run("--require", str(KAS_UTF8_SHELL_PRELOAD))
     print("without preload:", before)
     print("with preload:", lines(after), after.stderr.decode("utf-8", "replace").strip())
-    assert after.stdout.decode("utf-8").splitlines()[1:] == [expected]
-    if before[0] != "65001":
+    code_page, mode, text = before[0], before[1], " ".join(before[2:])
+    if mode != "FullLanguage":
+        # The preload leaves the encoding alone, so the output matches the baseline.
+        assert lines(after) == before
+        return
+    assert after.stdout.decode("utf-8").splitlines()[2:] == [expected]
+    if code_page != "65001":
         # The base behaviour: PowerShell answers in its console page, which mangles the text.
-        assert " ".join(before[1:]) != expected
+        assert text != expected
