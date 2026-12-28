@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from kiro_crew import platform_compat
 from kiro_crew.browser_harness import desktop_session
 
 BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
@@ -349,40 +350,27 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    full = desktop_session.with_session(env)
-    return desktop_session.names_display(full) and _display_socket_live(full)
+    return desktop_session.names_display(desktop_session.with_session(_live_display_names(env)))
 
 
-def _display_socket_live(env: Mapping[str, str]) -> bool:
-    """Whether a named display has a socket behind it; a name alone can be stale.
+def _live_display_names(env: Mapping[str, str]) -> dict[str, str]:
+    """*env* without a local display name whose socket is gone, so a stale name is no display.
 
-    A Wayland name resolves under ``XDG_RUNTIME_DIR`` (or is an absolute path), a local
-    ``:N`` X name is ``/tmp/.X11-unix/XN``. shortcut: a remote ``host:N`` name is trusted
-    unchecked, and a leftover socket file still counts; upgrade to a connect if it bites.
+    The checks are ``platform_compat``'s, the ones that filter the user manager's session.
+    A remote ``host:N`` name is kept unchecked. shortcut: a leftover socket file still
+    counts and an abstract X socket is not tried; upgrade to a connect if either bites.
     """
-    wayland = env.get("WAYLAND_DISPLAY", "").strip()
-    if wayland:
-        if os.path.isabs(wayland):
-            path = Path(wayland)
-        else:
-            path = Path(env.get("XDG_RUNTIME_DIR", "")) / wayland
-        if _is_socket(path):
-            return True
+    out = dict(env)
     x = env.get("DISPLAY", "").strip()
-    if x:
-        host, sep, rest = x.rpartition(":")
-        number = rest.split(".")[0]
-        if not sep or host not in ("", "unix") or not number.isdigit():
-            return True
-        return _is_socket(Path(f"/tmp/.X11-unix/X{number}"))
-    return False
-
-
-def _is_socket(path: Path) -> bool:
-    try:
-        return path.is_socket()
-    except OSError:
-        return False
+    number = platform_compat._x11_display_number(x)
+    if number is not None and not platform_compat._x11_display_is_live(number):
+        del out["DISPLAY"]
+    wayland = env.get("WAYLAND_DISPLAY", "").strip()
+    if platform_compat._is_wayland_socket_name(wayland) and (
+        not platform_compat._wayland_display_is_live(wayland)
+    ):
+        del out["WAYLAND_DISPLAY"]
+    return out
 
 
 def _is_wsl() -> bool:

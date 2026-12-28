@@ -9,15 +9,18 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness.discover import BrowserChoice, HostFacts, choose_browser
 from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
-def _display_sockets_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+def _display_sockets_exist(_floor_monkeypatch) -> None:
     """The fake display names here stand for live displays; their sockets are tested apart."""
-    monkeypatch.setattr(discover, "_is_socket", lambda path: True)
+    for name in ("_x11_display_is_live", "_wayland_display_is_live"):
+        _floor_monkeypatch.setattr(platform_compat, name, lambda *_: True)
+
 
 _CHROME = Path("/apps/chrome")
 _EDGE = Path("/apps/msedge.exe")
