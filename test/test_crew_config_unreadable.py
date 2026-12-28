@@ -57,7 +57,6 @@ READERS = {
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
-    ("config/config_put_back.py", "local_overlay"): "default",
     ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
     ("dashboard/handlers_channel.py", "_load_presets"): "default",

@@ -353,6 +353,10 @@ class NotificationPayload:
     # The KAS workflow ask a note stands for (``inbox.mirrors_chat_wait``). Set only by
     # gateway producers.
     kas_ask: str = ""
+    # The producer's own record of what the note is about, under its underscore-prefixed
+    # key, which ``meta`` cannot set. Here rather than added after the push, so the first
+    # stored row already holds it. Set only by gateway producers.
+    record: dict[str, dict[str, Any]] | None = None
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -796,6 +800,8 @@ class NotificationBus:
                 if key in note or key.startswith("_") or key in _RESERVED_NOTE_KEYS:
                     continue
                 note[key] = _finite_json(value)
+        if payload.record:
+            note.update(payload.record)
         _keep_system_marks_on_system_channels(note)
         self._sink(note)
         return note
