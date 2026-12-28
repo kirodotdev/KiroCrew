@@ -29,7 +29,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import group_session_record as _record
 from kiro_crew.channel_host.settings import GROUPS_NEED_LIST
+from kiro_crew.group_session_record import (  # noqa: F401 -- the gate's own names, re-exported
+    GROUP_ALLOWED_TOOLS,
+    GROUP_TOOL_REFUSAL,
+    MARKER_FIELDS,
+    call_refusal,
+    route_of,
+    tool_refusal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,13 +46,6 @@ logger = logging.getLogger(__name__)
 ROUTED_MEMBERS = GROUPS_NEED_LIST
 #: A one-to-one chat's conversation id starts with this (``settings._DM_PREFIX``).
 DM_PREFIX = "u:"
-#: The Kiro Crew tools, ``(server, tool)``, a group's session may call: nothing that
-#: reads the Bot's memory, history, other sessions, artifacts or sub-agents. Its
-#: WeCom tools are its own group's server's, which this gate does not see.
-GROUP_ALLOWED_TOOLS = frozenset({("kirocrew-core", "nothing_to_do")})
-GROUP_TOOL_REFUSAL = (
-    "Error: a WeCom group's session has only its own group's WeCom tools; it cannot use this one."
-)
 #: Harness tools a group's session does not get: they read or start other sessions
 #: or sub-agents, or report outside the group.
 _DROPPED_BUILTINS = frozenset(
@@ -95,38 +97,6 @@ def group_folder(root: Path, bot: str, group: str) -> Path:
     return root / bot / ("g-" + hashlib.sha256(group.encode("utf-8")).hexdigest()[:16])
 
 
-def _state_root() -> Path:
-    from kiro_crew.channel_host.boot import STATE_DIRNAME
-    from kiro_crew.config.paths import data_home
-
-    return data_home() / STATE_DIRNAME
-
-
-def _marker(session_key: str) -> Path:
-    """The gateway's own record that *session_key* is a group's session."""
-    key = f"dashboard:{session_key.removeprefix('dashboard:')}"
-    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
-    return _state_root() / "group-sessions" / f"{name}.json"
-
-
-def route_of(session_key: str) -> tuple[str, str, str, str] | None:
-    """``(server, bot, group, crew_bot)`` whose group session *session_key* is, or
-    None. Blocking. A record that is there but cannot be read raises ``OSError`` or
-    ``ValueError``, so a caller fails closed."""
-    try:
-        raw = json.loads(_marker(session_key).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    fields = [raw.get(k) if isinstance(raw, dict) else None for k in _MARKER_FIELDS]
-    if not all(isinstance(f, str) and f for f in fields):
-        raise ValueError(f"group session record of {session_key} is malformed")
-    server, bot, group, crew_bot = (str(f) for f in fields)
-    return server, bot, group, crew_bot
-
-
-_MARKER_FIELDS = ("server", "bot", "group", "crew_bot")
-
-
 async def open_group_session(
     get_state: Callable[[], Any], crew_bot: str, server: str, bot: str, group: str
 ) -> str | None:
@@ -155,7 +125,7 @@ async def open_group_session(
         return None
     try:
         folder = await asyncio.to_thread(made_group_folder, server, bot, group)
-        await asyncio.to_thread(ensure_directory, _state_root() / "group-sessions")
+        await asyncio.to_thread(ensure_directory, _record.state_root() / "group-sessions")
         out = await create_session(
             state,
             caller_session_key=own,
@@ -174,8 +144,8 @@ async def open_group_session(
     if slot is None:
         return None
     try:
-        record = dict(zip(_MARKER_FIELDS, (server, bot, group, crew_bot)))
-        await asyncio.to_thread(atomic_write, _marker(key), json.dumps(record))
+        record = dict(zip(MARKER_FIELDS, (server, bot, group, crew_bot)))
+        await asyncio.to_thread(atomic_write, _record.marker(key), json.dumps(record))
     except OSError as exc:
         # Unrecorded, it would start as an ordinary worker: closed again, so the
         # group's next try opens a fresh one rather than a second beside it.
@@ -269,44 +239,3 @@ def _crew_managed(name: str, entry: Any) -> bool:
 def _server_of(tool: str) -> str:
     """``wecom`` for ``@wecom`` or ``@wecom/send_message``; ``""`` for a harness tool."""
     return tool[1:].split("/", 1)[0] if tool.startswith("@") else ""
-
-
-def call_refusal(session_key: str, server: str, tool: str) -> str:
-    """:func:`tool_refusal` for an MCP call, asked of every session it may be from:
-    the key the dispatcher passed (some pass a label, ``mcp_computer``'s
-    ``SESSION_KIND``), the gateway's caller stamp, and this process's own identity
-    (``mcp_caller.resolve_own_identity``), so a label never stands in for the
-    calling session. Blocking; never raises."""
-    from kiro_crew.mcp_caller import current_caller, resolve_own_identity
-
-    callers = [session_key]
-    try:
-        caller = current_caller()
-        if caller is not None and caller.session_key:
-            callers.append(caller.session_key)
-        own = resolve_own_identity(skip_pid_mapping=True)
-        if own.session_key:
-            callers.append(own.session_key)
-    except Exception:  # noqa: BLE001 - the passed key is still asked
-        logger.debug("group gate: the calling session could not be read", exc_info=True)
-    for who in dict.fromkeys(k for k in callers if k):
-        why = tool_refusal(who, server, tool)
-        if why:
-            return why
-    return ""
-
-
-def tool_refusal(session_key: str, server: str, tool: str) -> str:
-    """Why a Kiro Crew tool call from *session_key* must not run, or ``""``.
-
-    A WeCom group's session, by the gateway's own record, gets
-    :data:`GROUP_ALLOWED_TOOLS` alone; a record that cannot be read refuses. Blocking;
-    never raises.
-    """
-    if not session_key or (server, tool) in GROUP_ALLOWED_TOOLS:
-        return ""
-    try:
-        group = route_of(session_key) is not None
-    except (OSError, ValueError):
-        group = True
-    return GROUP_TOOL_REFUSAL if group else ""

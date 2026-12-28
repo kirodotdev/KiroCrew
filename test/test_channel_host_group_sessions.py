@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew import group_session_record
 from kiro_crew.channel_host import bot_messaging, group_sessions
 from kiro_crew.channel_host.settings import BotSpec
 
@@ -25,8 +26,8 @@ BOT_CHAT = "dashboard:member-momo"
 @pytest.fixture
 def routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The gateway's record that GROUP_KEY is group wrA's session; the Bot's chat has none."""
-    monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path)
-    path = group_sessions._marker(GROUP_KEY)
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    path = group_session_record.marker(GROUP_KEY)
     path.parent.mkdir(parents=True)
     record = {"server": SERVER, "bot": "momo", "group": "wrA", "crew_bot": "Momo"}
     path.write_text(json.dumps(record))
@@ -131,7 +132,7 @@ async def test_a_group_s_session_is_temporary_normal_and_in_its_own_folder(
     monkeypatch.setattr(session_create, "create_session", create)
     monkeypatch.setattr(bot_messaging, "open_home_session", home)
     monkeypatch.setattr(group_sessions, "group_root", lambda server: tmp_path / server)
-    monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path / "state")
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path / "state")
     monkeypatch.setattr(
         "kiro_crew.dashboard.chat_runner.schedule_eager_spawn",
         lambda st, slot: started.append(slot),
@@ -181,7 +182,7 @@ async def test_a_session_whose_record_cannot_be_written_is_closed_again(
     monkeypatch.setattr(session_create, "create_session", create)
     monkeypatch.setattr(bot_messaging, "open_home_session", home)
     monkeypatch.setattr(group_sessions, "group_root", lambda server: tmp_path / server)
-    monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path / "state")
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path / "state")
     monkeypatch.setattr(slot_lifecycle, "close_slot", close)
     monkeypatch.setattr(aw, "atomic_write", no_write)
     assert (

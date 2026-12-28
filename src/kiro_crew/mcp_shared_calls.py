@@ -574,7 +574,7 @@ def call_tool_with_logging(
 
     Every Kiro Crew MCP server's calls pass here, so a WeCom group's session is
     held to its short list here, before the tool runs
-    (``channel_host.group_sessions.tool_refusal``).
+    (``group_session_record.call_refusal``).
     """
     try:
         args = validate_fn(name, raw_args)
@@ -605,14 +605,21 @@ def call_tool_with_logging(
         # error" is known, rather than centrally where the real marker lives.
         return f"Error: {neutralize_markers(str(e))}"
 
-    from kiro_crew.channel_host.group_sessions import call_refusal as group_refusal
+    from kiro_crew.config.paths import data_home
     from kiro_crew.remote_turn import tool_refusal, unidentified_refusal
 
-    refused = (
-        tool_refusal(name, session_key)
-        or unidentified_refusal(name)
-        or group_refusal(session_key, downstream_service, name)
-    )
+    refused = tool_refusal(name, session_key) or unidentified_refusal(name)
+    try:
+        # A host that never opened a WeCom group's session has no record folder, and
+        # its calls load nothing more. Anything else, an unreadable folder included,
+        # asks the gate, which fails closed.
+        groups = (data_home() / "channel-host" / "group-sessions").is_dir()
+    except OSError:
+        groups = True
+    if not refused and groups:
+        from kiro_crew.group_session_record import call_refusal
+
+        refused = call_refusal(session_key, downstream_service, name)
     result = refused or inner_fn(name, args)
     # Redact the serialized args before they land in the SEL audit resources.
     # Tool args can carry agent-supplied free text (e.g. artifact_post_comment
