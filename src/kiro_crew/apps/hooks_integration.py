@@ -1351,30 +1351,38 @@ def _backends_to_stop() -> list[str]:
 #: backend's tracking and pidfile records before it signals, so once it runs,
 #: only this table still knows the stop is unfinished: the exit sweep waits on it
 #: before the hard exit. Added on the loop, dropped from the worker thread that
-#: finishes the stop.
-_unfinished_stops: dict[concurrent.futures.Future[bool], str] = {}
+#: finishes the stop. Each also carries whether it is on the shared subprocess
+#: pool, which may never start it: the only stops a sweep may cancel and replace. A stop on an exit sweep's
+#: own pool starts at once and is never cancelled, so a sweep waiting on it never
+#: ends its wait on a cancellation while the live stop runs elsewhere.
+_unfinished_stops: dict[concurrent.futures.Future[bool], tuple[str, bool]] = {}
 #: Re-entrant: cancelling a queued stop under it runs ``_forget_stop`` at once.
 _unfinished_stops_lock = threading.RLock()
 
 
-def _submit_stop(executor: Executor, name: str) -> concurrent.futures.Future[bool]:
+def _submit_stop(
+    executor: Executor, name: str, *, own_pool: bool = False
+) -> concurrent.futures.Future[bool]:
     """Start *name*'s stop, or hand back the one another sweep already started.
 
     A second stop of a backend finds it untracked and returns at once, so a sweep
-    waiting on that one would not wait for the stop that signalled it. A stop
-    still queued has not signalled anything and may never leave a saturated
-    pool, so it is cancelled and replaced on *executor* instead. Submitted and
-    recorded under one hold of the lock: the stop can drop the backend's tracking
-    as soon as it runs, and a sweep that then finds it in neither place would
-    leave it unwaited.
+    waiting on that one would not wait for the stop that signalled it. An exit
+    sweep (*own_pool*, a worker per backend) cancels and replaces a stop still
+    queued on the shared pool, which has signalled nothing and may never leave a
+    saturated pool; every other stop it finds is shared. Submitted and recorded
+    under one hold of the lock: the stop can drop the backend's tracking as soon
+    as it runs, and a sweep that then finds it in neither place would leave it
+    unwaited.
     """
     with _unfinished_stops_lock:
-        for running, owner in list(_unfinished_stops.items()):
+        for running, (owner, shared) in list(_unfinished_stops.items()):
+            if owner != name or running.done():
+                continue
             # ``cancel`` succeeds only on a stop no worker has picked up yet.
-            if owner == name and not running.done() and not running.cancel():
+            if not (own_pool and shared and running.cancel()):
                 return running
         future = executor.submit(stop_app_backend, name)
-        _unfinished_stops[future] = name
+        _unfinished_stops[future] = (name, not own_pool)
     future.add_done_callback(_forget_stop)
     return future
 
@@ -1461,16 +1469,23 @@ async def stop_spawned_backends_at_exit() -> None:
     names = await asyncio.to_thread(_backends_to_stop)
     with _unfinished_stops_lock:
         unfinished = list(_unfinished_stops.items())
-    # ``cancel`` succeeds only on a stop no worker has picked up yet, and such a
-    # stop has not dropped its backend's tracking, so ``names`` holds it.
-    stops = [(name, future) for future, name in unfinished if not future.cancel()]
+        # ``cancel`` succeeds only on a stop no worker has picked up yet, and such
+        # a stop has not dropped its backend's tracking, so ``names`` holds it.
+        # Only a shared-pool stop: another exit sweep's own stop starts at once.
+        stops = [
+            (name, future)
+            for future, (name, shared) in unfinished
+            if not (shared and future.cancel())
+        ]
     if not names:
         if stops:
             await _await_stops(stops)
         return
     pool = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="mc-exit-backend-stop")
     try:
-        await _await_stops(stops + [(name, _submit_stop(pool, name)) for name in names])
+        await _await_stops(
+            stops + [(name, _submit_stop(pool, name, own_pool=True)) for name in names]
+        )
     finally:
         pool.shutdown(wait=False)
 

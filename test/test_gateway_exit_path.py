@@ -467,6 +467,31 @@ def test_a_stop_another_sweep_only_queued_is_replaced_not_awaited(monkeypatch) -
         saturated.shutdown(wait=True)
 
 
+def test_a_stop_on_an_exit_sweeps_own_pool_is_never_cancelled(monkeypatch) -> None:
+    """Another sweep that finds an exit sweep's own stop still queued shares it: a
+    cancel would end the exit sweep's wait while the live stop sat elsewhere."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    unblock = threading.Event()
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda _n: True)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    # The exit sweep's own pool, its worker held so the stop is still queued.
+    own = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-exit-pool")
+    own.submit(unblock.wait, FALLBACK_TIMEOUT_SECS)
+    shared = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-shared-pool")
+    try:
+        exit_stop = hooks_integration._submit_stop(own, "app", own_pool=True)
+        assert hooks_integration._submit_stop(shared, "app") is exit_stop
+        assert hooks_integration._submit_stop(shared, "app", own_pool=True) is exit_stop
+        assert not exit_stop.cancelled()
+    finally:
+        unblock.set()
+        own.shutdown(wait=True)
+        shared.shutdown(wait=True)
+
+
 def test_the_force_exit_ledger_flush_is_bounded(monkeypatch) -> None:
     """A ledger writer stuck in I/O cannot hold the force exit past the flush's bound."""
     stuck, done = threading.Event(), threading.Event()
