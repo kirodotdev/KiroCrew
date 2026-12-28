@@ -981,6 +981,7 @@ def run_limited(
     argv: "Sequence[str]",
     *,
     profile: str = RLIMIT_PROFILE_TOOL,
+    end_on_timeout: "Callable[[subprocess.Popen[Any]], None] | None" = None,
     **kwargs: "Any",
 ) -> "subprocess.CompletedProcess[Any]":
     """``subprocess.run`` with resource limits applied AFTER ``exec``.
@@ -1019,9 +1020,28 @@ def run_limited(
     :func:`kiro_crew.platform_compat.run_killing_tree_on_timeout`, so a ``timeout``
     also ends the child's descendants and the call returns at about the timeout
     instead of when the last process holding its pipes exits.
+
+    *end_on_timeout* ends a timed-out child in place of ``Popen.kill``, for a child
+    whose own children must end too. The spawn then goes through
+    :func:`popen_limited`. It takes ``capture_output``, not ``input`` or ``check``.
+    The ``TimeoutExpired`` holds what the child had written, as the stdlib's does.
     """
     from kiro_crew.shell_quoting import WindowsCommandLine
 
+    if end_on_timeout is not None:
+        timeout = kwargs.pop("timeout", None)
+        if kwargs.pop("capture_output", False):
+            kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+        with popen_limited(argv, profile=profile, **kwargs) as proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                end_on_timeout(proc)
+                raise
+            except BaseException:
+                proc.kill()
+                raise
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     cmd, preexec = _prepare_limited_spawn(argv, profile, kwargs, "run_limited")
     reported = argv if isinstance(argv, WindowsCommandLine) else list(argv)
     # Windows only: the stdlib's timeout arm kills just the child and then waits

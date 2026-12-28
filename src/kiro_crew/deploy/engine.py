@@ -18,6 +18,7 @@ re-deriving it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import ntpath
@@ -25,6 +26,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -33,7 +35,16 @@ from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
-from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
+from kiro_crew.platform_compat import (
+    IS_LINUX,
+    IS_WINDOWS,
+    get_process_start_id,
+    pinned_descendants,
+    read_proc_stat,
+    signal_pid_pinned,
+    terminate_pids_pinned,
+    trusted_system_bin,
+)
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
@@ -675,6 +686,42 @@ def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     return sandboxed
 
 
+def end_timed_out_aws(proc: subprocess.Popen[Any]) -> None:
+    """End a timed-out ``aws`` call on POSIX: on Linux what runs under *proc* first, then *proc*.
+
+    The Linux sandbox launcher forks the CLI and only waits for it, so killing *proc*
+    alone leaves the CLI running. The launcher goes last because it collects the CLI:
+    once it is gone, a container whose first process collects no orphans keeps the CLI
+    as a zombie, which the grace of ``terminate_pids_pinned`` would wait out.
+    """
+    try:
+        if IS_LINUX:
+            with contextlib.suppress(Exception):  # a failed read must not reach the caller
+                start_id = get_process_start_id(proc.pid) or ""
+                tree = pinned_descendants(proc.pid)
+                # No child yet: stopped, the launcher cannot fork the CLI behind the next look.
+                if (
+                    not tree
+                    and proc.poll() is None
+                    and signal_pid_pinned(proc.pid, start_id, signal.SIGSTOP)
+                ):
+                    for _ in range(20):  # about 100 ms: a slow read delays the stop
+                        stat = read_proc_stat(proc.pid)
+                        if stat is None or stat.state in ("T", "Z"):  # stands, or has exited
+                            break
+                        time.sleep(0.005)
+                    tree = pinned_descendants(proc.pid)
+                    if tree:  # it has to run to collect the CLI
+                        signal_pid_pinned(proc.pid, start_id, signal.SIGCONT)
+                # A ``proc_sink`` holder polls too. Uncollected now, the pid was ours at each look.
+                if tree and proc.poll() is None:
+                    # A helper that stays a zombie costs the whole 3 s grace. Accepted: it only
+                    # delays an answer that is late already, and nothing is left running.
+                    terminate_pids_pinned(list(reversed(tree)))
+    finally:
+        proc.kill()
+
+
 def run_aws(
     args: list[str],
     profile: str,
@@ -791,6 +838,9 @@ def _run_aws_once(
             # gateway's packages instead.
             env=env,
             pass_fds=fds,
+            # Under the Linux launcher a timeout ends the CLI it forked too, as
+            # ``cloud.aws.run_aws`` does. With no launcher the child IS the CLI.
+            end_on_timeout=end_timed_out_aws if IS_LINUX and cleanup else None,
         )
         refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:

@@ -23,25 +23,19 @@ import json
 import logging
 import os
 import re
-import signal
 import subprocess
-import time
 from typing import Any, Iterator, Optional
 
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import (
-    IS_LINUX,
-    IS_POSIX,
-    get_process_start_id,
-    kill_popen_tree,
-    pinned_descendants,
-    read_proc_stat,
-    signal_pid_pinned,
-    terminate_pids_pinned,
+from kiro_crew.deploy.engine import (
+    aws_spawn_command,
+    aws_spawn_env,
+    end_timed_out_aws,
+    resolve_aws_bin,
 )
+from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
@@ -312,9 +306,9 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
 
 
 # Bound on the drain after a timed-out CLI is killed. On POSIX a process it started can
-# outlive it (:func:`end_timed_out_aws` ends those it sees), and one that inherited the
-# piped stdout/stderr keeps their write ends open, so a drain with no bound lasts until
-# that process exits.
+# outlive it (:func:`~kiro_crew.deploy.engine.end_timed_out_aws` ends those it sees),
+# and one that inherited the piped stdout/stderr keeps their write ends open, so a drain
+# with no bound lasts until that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
@@ -331,7 +325,7 @@ def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     walks it by parent pid, so no group is needed), so a ``credential_process``
     helper ends with the CLI; the bound still returns the call when a process that
     left the tree before the kill holds a pipe. Under the Linux sandbox launcher the
-    caller ends the tree by pid first (:func:`end_timed_out_aws`).
+    caller ends the tree by pid first (:func:`~kiro_crew.deploy.engine.end_timed_out_aws`).
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -403,42 +397,6 @@ def run_aws(
         )
         result, _ = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
     return result
-
-
-def end_timed_out_aws(proc: "subprocess.Popen[str]") -> None:
-    """End a timed-out call on POSIX: on Linux what runs under *proc* first, then *proc*.
-
-    The Linux sandbox launcher forks the CLI and only waits for it, so killing *proc*
-    alone leaves the CLI running. The launcher goes last because it collects the CLI:
-    once it is gone, a container whose first process collects no orphans keeps the CLI
-    as a zombie, which the grace of ``terminate_pids_pinned`` would wait out.
-    """
-    try:
-        if IS_LINUX:
-            with contextlib.suppress(Exception):  # a failed read must not reach the caller
-                start_id = get_process_start_id(proc.pid) or ""
-                tree = pinned_descendants(proc.pid)
-                # No child yet: stopped, the launcher cannot fork the CLI behind the next look.
-                if (
-                    not tree
-                    and proc.poll() is None
-                    and signal_pid_pinned(proc.pid, start_id, signal.SIGSTOP)
-                ):
-                    for _ in range(20):  # about 100 ms: a slow read delays the stop
-                        stat = read_proc_stat(proc.pid)
-                        if stat is None or stat.state in ("T", "Z"):  # stands, or has exited
-                            break
-                        time.sleep(0.005)
-                    tree = pinned_descendants(proc.pid)
-                    if tree:  # it has to run to collect the CLI
-                        signal_pid_pinned(proc.pid, start_id, signal.SIGCONT)
-                # A ``proc_sink`` holder polls too. Uncollected now, the pid was ours at each look.
-                if tree and proc.poll() is None:
-                    # A helper that stays a zombie costs the whole 3 s grace. Accepted: it only
-                    # delays an answer that is late already, and nothing is left running.
-                    terminate_pids_pinned(list(reversed(tree)))
-    finally:
-        proc.kill()
 
 
 def _run_aws_once(
