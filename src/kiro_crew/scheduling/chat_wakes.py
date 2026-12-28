@@ -314,6 +314,8 @@ class ChatWakes:
             return 0
         source = getattr(state, "_resource_events", None)
         kept = await source.addresses() if source is not None else set()
+        if kept is None:
+            return 0  # The subscriptions cannot tell what they need yet: delete nothing.
         port = await asyncio.to_thread(self._open)
         gone, after = 0, None
         while True:

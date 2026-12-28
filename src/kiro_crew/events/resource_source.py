@@ -55,13 +55,26 @@ class Holders(Protocol):
 
     async def charge_wake(
         self, session_key: str, server: str, uri: str, subscription_id: str, *, day: str, limit: int
-    ) -> Optional[int]: ...
+    ) -> Optional[tuple[int, Any]]: ...
+
+    async def bind_address(
+        self, session_key: str, server: str, uri: str, subscription_id: str, to: str
+    ) -> Optional[str]: ...
+
+    def held(self) -> list[tuple[str, str, str, Any]]: ...
 
 
 #: Send one event to an address without holding a worker thread: the inbox's answer.
 AsyncSend = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
-#: The address a subscribed session's events go to, or None when it has none yet.
-AddressOf = Callable[[str], Awaitable[Optional[str]]]
+#: What the session's own chat holds now, against a subscription's address: :data:`THIS`
+#: conversation, :data:`OTHER` (a new one, or another session), or :data:`UNKNOWN` (closed,
+#: closing, or not loaded). Only OTHER clears an owed wake.
+THIS, OTHER, UNKNOWN = "this", "other", "unknown"
+Where = Callable[[str, str], Awaitable[str]]
+#: The address to fill into a record written before addresses were stored, given its Event
+#: row's address (or ``""``): the row's when it names the own chat, else the live own
+#: chat's, else None.
+Fill = Callable[[str, str], Awaitable[Optional[str]]]
 #: The inbox event one wake sends: (row, occurrence, text, payload, due, instruction). A pure
 #: function of its arguments, so a resend is the same delivery. Called off the loop.
 BuildEvent = Callable[[dict[str, Any], str, str, dict[str, Any], float, str], dict[str, Any]]
@@ -181,8 +194,9 @@ class ResourceSource:
         self,
         events: LocalEvents,
         holders: Holders,
-        address_of: AddressOf,
+        where: Where,
         *,
+        fill: Fill | None = None,
         budget_paused: BudgetPaused | None = None,
         holder_paused: HolderPaused | None = None,
         wake_text: WakeText = default_wake_text,
@@ -200,7 +214,8 @@ class ResourceSource:
     ) -> None:
         self._events = events
         self._holders = holders
-        self._address_of = address_of
+        self._where = where
+        self._fill = fill
         self._budget_paused = budget_paused
         self._holder_paused = holder_paused
         self._wake_text = wake_text
@@ -254,6 +269,9 @@ class ResourceSource:
         else:
             return
         self._reconciled.set()
+        # Every record holds its address before any window fires; one that cannot be
+        # filled yet stays owed and is tried again.
+        self._spawn(self._fill_until_bound(), "events-resource-fill")
         for row in owing:
             if row["source"].get("kind") != SOURCE_RESOURCE or not row["state"].get("owed"):
                 continue
@@ -272,12 +290,43 @@ class ResourceSource:
             self._arm(row["id"], max(due, self._now() + self._leading_delay(row["state"])))
         await self._flush_until_clear()
 
-    async def addresses(self) -> set[str]:
-        """Every address a row sends to: an inbox the chat wakes must keep."""
+    async def addresses(self) -> set[str] | None:
+        """Every address a row sends to: an inbox the chat wakes must keep. For resource
+        rows, the address of every held subscription and of every send still pending;
+        another source's rows keep their own. None when it cannot tell: the holders are
+        not loaded, or a held record has no address yet."""
+        held = self._holders.held() if self._holders_ready() else None
+        if held is None or any(not getattr(meta, "to", "") for *_key, meta in held):
+            return None
         rows = await asyncio.to_thread(self._events.all_rows)
-        return {row["to"] for row in rows} | {
-            str(row["state"]["to"]) for row in rows if row["state"].get("to")
-        }
+        pending = await asyncio.to_thread(self._events.pendings)
+        return (
+            {str(meta.to) for *_key, meta in held}
+            | {json.loads(sent)["to"] for _id, sent in pending}
+            | {row["to"] for row in rows if row["source"].get("kind") != SOURCE_RESOURCE}
+        )
+
+    async def _fill_until_bound(self) -> None:
+        """Fill the address of each record written before addresses were stored, once:
+        from its Event row when that names the own chat, else from the live own chat.
+        The only place an address is written after a subscribe."""
+        while not self._closed and self._fill is not None:
+            left = 0
+            for session_key, server, uri, meta in self._holders.held():
+                if getattr(meta, "to", ""):
+                    continue
+                try:
+                    row = await asyncio.to_thread(self._events.get, meta.id)
+                    to = await self._fill(session_key, row["to"] if row else "")
+                    if to:
+                        await self._holders.bind_address(session_key, server, uri, meta.id, to)
+                        continue
+                except Exception:  # noqa: BLE001 - tried again
+                    logger.warning("events: could not fill an address yet", exc_info=True)
+                left += 1
+            if not left:
+                return
+            await self._sleep(RETRY_SECS)
 
     async def _limits_counted(self) -> None:
         """Wait for :meth:`_reconcile` before a row is made, within one bound."""
@@ -355,14 +404,31 @@ class ResourceSource:
         if drainers:
             await asyncio.wait(drainers, timeout=CLOSE_DRAIN_SECS)
         # What a drainer still holds is kept as one owed "may have changed" wake per row,
-        # in one write, so a restart sends it instead of losing it.
-        left = {sub_id for queue in self._intake.values() for _event, sub_id in queue if sub_id}
+        # in one write of the rows, so a restart sends it instead of losing it.
+        left = {
+            sub_id: key for key, queue in self._intake.items() for _event, sub_id in queue if sub_id
+        }
         if left:
+            # A row not made yet is made here when its subscription holds its address, so
+            # an update before the first row is kept too.
+            rows = [
+                self._subscription(sub_id, key[0], to, key[1], key[2])
+                for sub_id, key in left.items()
+                if (meta := self._holders.subscription(*key)) is not None
+                and meta.id == sub_id
+                and (to := getattr(meta, "to", ""))
+            ]
+
+            def checkpoint() -> None:
+                for row in rows:
+                    try:
+                        self._events.put(subscription=row, replace=False)
+                    except Refused:  # the row limit: the restore's "may have changed" remains
+                        continue
+                self._events.mark_owed(sorted(left), self._now())
+
             try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(self._events.mark_owed, sorted(left), self._now()),
-                    CLOSE_CHECKPOINT_SECS,
-                )
+                await asyncio.wait_for(asyncio.to_thread(checkpoint), CLOSE_CHECKPOINT_SECS)
             except Exception:  # noqa: BLE001 - the restore's own "may have changed" remains
                 logger.warning("events: %d updates could not be kept at the stop", len(left))
         tasks = list(self._tasks)
@@ -382,33 +448,6 @@ class ResourceSource:
 
     # -- rows -------------------------------------------------------------
 
-    async def put(
-        self,
-        session_key: str,
-        server: str,
-        uri: str,
-        sub_id: str,
-        *,
-        grant: str = "",
-        to: str | None = None,
-    ) -> dict[str, Any]:
-        """Make (or remake) the row of one held URI, with the setter's *grant* when the
-        turn that subscribed gave one. Refused while the chat has no address."""
-        await self._limits_counted()
-        to = to or await self._address_of(session_key)
-        if not to:
-            raise Refused("no_address", "this chat has no inbox yet")
-        return await asyncio.to_thread(
-            self._events.put,
-            subscription={
-                "id": sub_id,
-                "made_by": session_key,
-                "to": to,
-                "source": {"kind": SOURCE_RESOURCE, "server": server, "uri": uri},
-                "grant": grant,
-            },
-        )
-
     def _holders_ready(self) -> bool:
         """Whether the holder service has its subscriptions loaded: before that, a URI it
         does not name yet may still be held."""
@@ -421,26 +460,22 @@ class ResourceSource:
         meta = self._holders.subscription(session_key, server, uri)
         if meta is None:
             return None
-        # Held before the Event service was on, or put while the chat had no inbox. Made
-        # only when absent: a row its subscribing turn put meanwhile, with its grant, stays.
-        # A store that fails, or the row limit, raises: the update stays queued.
+        # Made at the first update, to the address its subscription holds, and moved when
+        # a subscribe binds another; it carries no right, which is the subscription's own
+        # (``SubscriptionMeta.grant``). A store that fails, or the row limit, raises: the
+        # update stays queued.
         try:
-            row = await asyncio.to_thread(self._events.get, meta.id)
-            if row is not None:
-                return row
-            await self._limits_counted()
-            to = await self._address_of(session_key)
+            to = str(getattr(meta, "to", "") or "")
             if not to:
-                raise LookupError("this chat has no inbox yet")
+                raise LookupError("this record's address is not filled yet")
+            row = await asyncio.to_thread(self._events.get, meta.id)
+            if row is not None and row["to"] == to:
+                return row
+            if row is None:
+                await self._limits_counted()
             return await asyncio.to_thread(
                 self._events.put,
-                subscription={
-                    "id": meta.id,
-                    "made_by": session_key,
-                    "to": to,
-                    "source": {"kind": SOURCE_RESOURCE, "server": server, "uri": uri},
-                },
-                replace=False,
+                subscription=self._subscription(meta.id, session_key, to, server, uri),
             )
         except LookupError:
             # Held, and its chat not saved yet: the update is tried again shortly.
@@ -450,6 +485,17 @@ class ResourceSource:
                 raise  # A row may be freed while the subscription is held: tried again.
             logger.warning("events: no row for a held resource: %s", exc.code)
             return None
+
+    @staticmethod
+    def _subscription(
+        sub_id: str, session_key: str, to: str, server: str, uri: str
+    ) -> dict[str, Any]:
+        return {
+            "id": sub_id,
+            "made_by": session_key,
+            "to": to,
+            "source": {"kind": SOURCE_RESOURCE, "server": server, "uri": uri},
+        }
 
     # -- intake -----------------------------------------------------------
 
@@ -559,13 +605,6 @@ class ResourceSource:
                 self._cancel_timer(row["id"])
                 self._notice(event)
                 return
-            if not state.get("owed"):
-                # A window goes where the subscription pointed when it opened, with that
-                # chat's grant and instruction; a re-subscribe from another tab opens the
-                # next one.
-                state["to"] = row["to"]
-                meta = self._holders.subscription(event.session_key, event.server, event.uri)
-                state["instruction"] = getattr(meta, "instruction", "") or ""
             self._fold(state, event)
             if self._timers.get(row["id"]) is None:
                 state["due"] = self._now() + self._leading_delay(state)
@@ -684,6 +723,21 @@ class ResourceSource:
                     {"missed": True, "last_fired": state.get("last_fired")},
                 )
                 return None
+            # The address the subscription record holds; none yet keeps the window owed.
+            to = str(getattr(meta, "to", "") or "")
+            if not to:
+                return self._now() + RETRY_SECS
+            if await self._where(session_key, to) == OTHER:
+                # The own chat holds another conversation now: nothing is charged or sent
+                # for the old one, and a subscribe from the new one binds it.
+                await asyncio.to_thread(
+                    self._events.set_state,
+                    row_id,
+                    {"missed": True, "last_fired": state.get("last_fired")},
+                    health=HEALTH_RETRYING,
+                    reason="the chat holds another conversation; subscribe again from it",
+                )
+                return None
             now = self._now()
             day = utc_day(now)
             charged = await self._holders.charge_wake(
@@ -692,7 +746,15 @@ class ResourceSource:
             if charged is None:
                 await self._end(row_id, locked=True)
                 return None
-            if charged == 0:
+            # The subscription as this wake was charged to it, read under the holder's
+            # lock: its instruction and its right, and no other subscription's.
+            count, meta = charged
+            # The record as it was charged: a re-subscribe that committed first may have
+            # bound its own conversation. Its address, and no other.
+            dest = str(getattr(meta, "to", "") or "")
+            if not dest:
+                return self._now() + RETRY_SECS
+            if count == 0:
                 state["may_have_changed"] = True
                 state["due"] = _next_day_starts(day)
                 await asyncio.to_thread(
@@ -708,10 +770,8 @@ class ResourceSource:
             may_have_changed = bool(state.get("may_have_changed") or state.get("missed"))
             texts = list(state.get("texts") or [])
             dropped = int(state.get("dropped") or 0)
-            if "instruction" in state:
-                instruction = str(state["instruction"])
-            else:
-                instruction = getattr(meta, "instruction", "") or ""
+            instruction = getattr(meta, "instruction", "") or ""
+            grant = getattr(meta, "grant", "") or ""
             # UTF-8-safe whatever wrote the window, so it can always be sized and signed.
             texts = [t.encode("utf-8", "replace").decode("utf-8") for t in texts]
             text = self._fitted_text(
@@ -723,11 +783,8 @@ class ResourceSource:
                 "server_text": bool(texts or dropped),
             }
 
-            dest = str(state.get("to") or row["to"])
-
             def build(r: dict[str, Any], n: int) -> dict[str, Any]:
-                # The grant is the row's chat's; a window bound to another chat carries none.
-                bound = dict(r, to=dest, grant=r["grant"] if dest == r["to"] else "")
+                bound = dict(r, to=dest, grant=grant)
                 return self._build_event(bound, str(n), text, payload, now, instruction)
 
             # The owed window is cleared in the same step the send is written ahead.

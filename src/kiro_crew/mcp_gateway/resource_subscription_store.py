@@ -79,15 +79,28 @@ class SubscriptionMeta:
     wakes: int = 0
     #: The UTC day the budget pause was last reported, so it is reported once.
     budget_reported_day: str = ""
+    #: The setter's signed right (``channel_host.wake_rights.sign_grant``), written by the
+    #: same commit as the subscription it belongs to; ``""`` gives no right. Stored only
+    #: when set, so a record with none is written as before; a build that does not know
+    #: the field keeps the subscription and drops the right.
+    grant: str = ""
+    #: The inbox address of the conversation it wakes (``chat_wakes.Conversation.inbox``),
+    #: in the same write as the instruction and the right; ``""`` until known. Stored only
+    #: when set, as :attr:`grant` is.
+    to: str = ""
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        raw: dict[str, Any] = {
             "id": self.id,
             "instruction": self.instruction,
             "wake_day": self.wake_day,
             "wakes": self.wakes,
             "budget_reported_day": self.budget_reported_day,
         }
+        for name in ("grant", "to"):
+            if getattr(self, name):
+                raw[name] = getattr(self, name)
+        return raw
 
     @classmethod
     def from_json(cls, raw: Any) -> "SubscriptionMeta | None":
@@ -99,12 +112,15 @@ class SubscriptionMeta:
         wakes = raw.get("wakes", 0)
         if not isinstance(wakes, int) or isinstance(wakes, bool) or wakes < 0:
             return None
+        grant, to = raw.get("grant", ""), raw.get("to", "")
         return cls(
             id=raw["id"],
             instruction=raw.get("instruction", ""),
             wake_day=raw.get("wake_day", ""),
             wakes=wakes,
             budget_reported_day=raw.get("budget_reported_day", ""),
+            grant=grant if isinstance(grant, str) else "",
+            to=to if isinstance(to, str) else "",
         )
 
 
