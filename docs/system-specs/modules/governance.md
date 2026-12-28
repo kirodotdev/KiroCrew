@@ -67,8 +67,11 @@ sender's words (a cold start's history replay, a stopped turn's request, queued
 notes) notes none, and the note
 ends once other words reach the running turn (a steer, an answer to its question
 or prompt). A spawn under a
-`cron:` key with no noted turn streaming, such as one from a person's turn on
-the job's tab, is judged by the `cron` surface profile alone. A re-check that
+`cron:` key with no noted turn streaming is judged by the `cron` surface
+profile alone, except one from a turn the owner typed into the job's tab, which
+is judged by the `dashboard` surface profile, as all of that turn's calls are
+(see "Profile resolution + binding"; anything that turn cannot prove stays on
+`cron`). A re-check that
 runs after the turn has ended (the
 one the gate makes when a child that waited in the queue drains, and the one at
 the start of a child that inherits its agent) reads the note of whatever turn
@@ -2332,6 +2335,20 @@ or a `task` id. `resolve_active_scope(session_key, agent, app)` resolves the
 active profile, classifying the session key via `sel._infer_source` (the single
 canonical taxonomy parser — never re-implemented). Resolution is:
 
+- **A turn the owner types into a scheduled job's tab is a `dashboard` turn**
+  (#61406). It runs on the job's key (`cron:<job_id>`), which classifies to
+  `cron`, so `resolve_active_scope` asks
+  `dashboard.cron_tab_owner_turn.owner_turn_holds` first and, on yes, binds the
+  `dashboard` surface instead. Yes needs all of: the tab showing that exact key
+  is running a turn whose `_turn_owner_sent` is `True` (set only from the
+  dashboard's authenticated send path, `is_host_owner_dashboard_request`; an
+  agent-origin send never sets it), with no teammate mark, channel origin or
+  channel steer; the job's run does not hold the key (`run_mode.own_turn`); no
+  report turn runs in the tab (`cron_turn_agents.report_runs`); and the call is
+  not in an `unattended_turn` context. Anything else, a per-run key
+  (`cron:<job_id>:<run>`) and any error answer no, so the `cron` profile governs:
+  the job's scheduled run, the turn that hands back a sub-agent's report, and the
+  job's sub-agents (on their own `subagent:` keys) never leave it.
 - **app bind → task/agent bind → surface bind** (most specific first).
 - No bound profile on an **attended/proven** surface → `None` (policy alone).
 - No bound profile on an **unattended + unproven** surface → `deny_all_profile`

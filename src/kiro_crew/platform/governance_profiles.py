@@ -239,6 +239,18 @@ def _infer_surface(session_key: str) -> str:
     return _infer_source(session_key)
 
 
+def _owner_typed_cron_tab_turn(session_key: str) -> bool:
+    """Whether the owner's dashboard-typed turn runs on cron key *session_key* now
+    (``dashboard.cron_tab_owner_turn``). Any failure answers False: the cron profile."""
+    try:
+        from kiro_crew.dashboard.cron_tab_owner_turn import owner_turn_holds
+
+        return owner_turn_holds(session_key)
+    except Exception:  # noqa: BLE001 -- an unanswered check keeps the cron profile
+        logger.debug("cron tab turn check unavailable", exc_info=True)
+        return False
+
+
 def _salvage_bind(data: object) -> Optional[Bind]:
     """Extract a VALID bind from raw profile JSON, ignoring all other errors.
 
@@ -1747,6 +1759,9 @@ def resolve_active_scope(
       chain could mix bindings from two different states.
     """
     surface = _infer_surface(session_key)
+    if surface == "cron" and _owner_typed_cron_tab_turn(session_key):
+        # The owner's own turn in the job's tab, not the job's run (#61406).
+        surface = "dashboard"
     snap = profile_pin().snapshot
     if snap is None:
         # The store has never loaded and another thread owns that first load. An
