@@ -1149,12 +1149,18 @@ class TestRunScriptHookSpawnForm:
 
         win_no_window = 0x08000000  # winbase.h CREATE_NO_WINDOW
         win_new_group = 0x00000200  # winbase.h CREATE_NEW_PROCESS_GROUP
+        win_suspended = 0x00000004  # winbase.h CREATE_SUSPENDED
 
         class _Win32View:
             IS_WINDOWS = True
             IS_POSIX = False
             CREATE_NEW_PROCESS_GROUP = win_new_group
+            CREATE_SUSPENDED = win_suspended
             _SUBPROCESS_NO_WINDOW = win_no_window
+
+            @staticmethod
+            def start_in_tree_job(proc) -> None:
+                return None
 
             def __getattr__(self, name):
                 return getattr(platform_compat, name)
@@ -1208,7 +1214,7 @@ class TestRunScriptHookSpawnForm:
 
         assert [form for form, _ in spawns] == ["argv" if wrapped else "shell"]
         kwargs = spawns[0][1]
-        assert kwargs["creationflags"] == win_new_group | win_no_window
+        assert kwargs["creationflags"] == win_new_group | win_no_window | win_suspended
         assert kwargs["stdin"] == asyncio.subprocess.PIPE
         assert json.loads(bytes(stdin_seen))["hook_event_name"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert result.exit_code == 0 and not result.error, result

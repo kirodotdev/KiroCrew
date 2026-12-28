@@ -12136,6 +12136,17 @@ exists at most that process is killed. Pinned by
 `test_no_kill_by_the_reaped_shells_id_once_its_anchor_is_gone` and
 `test_a_gateway_running_as_pid_1_starts_no_group_anchor`.
 
+On Windows `taskkill /T` follows parent links, so a child whose shell exited
+first (`start /b`) is out of its reach. Both Windows spawns start the shell
+`CREATE_SUSPENDED` and put it in a tree Job (`start_in_tree_job`) before it runs.
+A timeout or a cancel while the shell runs ends the Job after `taskkill /T`; once
+the shell has exited it ends the Job alone, whose pin keeps the shell's pid from
+naming another process. The Job has no `KILL_ON_JOB_CLOSE`, so a hook that ends on
+its own keeps any child it detached, as on POSIX; a child that broke away from the
+Job is not killed. Pinned by `test_the_tree_job_ends_when_the_shell_already_exited`
+on every platform and `test_a_start_b_child_ends_with_the_hook_on_windows` on
+Windows.
+
 On Windows both wrappers are pass-throughs whenever they return at all — there is
 no sandbox backend and no cgroup v2 — but `wrap_argv` **fail-closes** rather than
 passing through where that is what the host resolves to. On Windows an

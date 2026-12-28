@@ -490,7 +490,7 @@ _TREE_JOBS: dict[int, tuple[int, int]] = {}  # process-cache-ok: each entry goes
 _TREE_JOBS_LOCK = threading.RLock()
 
 
-def start_in_tree_job(proc: subprocess.Popen[Any]) -> None:
+def start_in_tree_job(proc: subprocess.Popen[Any] | asyncio.subprocess.Process) -> None:
     """Put *proc*, started with ``CREATE_SUSPENDED``, in a tree Job, then resume it.
 
     ``taskkill /T`` and the drain after it follow parent links, so a process whose
@@ -543,20 +543,23 @@ def _close_tree_job(pid: int) -> None:
         close_process_handle(handle)
 
 
-def _end_tree_job(pid: int, *, expected: tuple[int, int] | None = None) -> None:
+def _end_tree_job(pid: int, *, expected: tuple[int, int] | None = None) -> bool:
     """End the tree Job :func:`start_in_tree_job` put *pid* in, if it did. Never raises.
 
     With *expected*, only while *pid*'s entry is that same object: an entry and its
     handles go together, and a later registration for a reused pid is a new one.
+    True when the Job was ended.
     """
     with _TREE_JOBS_LOCK:
         held = _TREE_JOBS.get(pid)
         if held is None or (expected is not None and held is not expected):
-            return
+            return False
         try:
             _terminate_windows_tree_job(held[0])
         except OSError as exc:
             logger.warning("Could not end the tree Job of pid %d: %s", pid, exc)
+            return False
+        return True
 
 
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:

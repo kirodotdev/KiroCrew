@@ -552,6 +552,11 @@ async def run_script_hook(
             # anchor in the group keeps the id from being handed on.
             platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
             return True
+        if platform_compat.IS_WINDOWS:
+            # The shell has exited, so ``taskkill /T`` finds no tree, but a child
+            # it left running (``start /b``) is still in the shell's tree Job,
+            # whose pin keeps the shell's pid from naming another process.
+            return platform_compat._end_tree_job(proc.pid)
         return False
 
     try:
@@ -665,7 +670,9 @@ async def run_script_hook(
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=cwd,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | no_console_window
+                | platform_compat.CREATE_SUSPENDED,
             )
         else:
             # The anchor keeps the hook's group id from being reissued while the
@@ -685,13 +692,21 @@ async def run_script_hook(
                     env=env,
                     cwd=cwd,
                     start_new_session=platform_compat.IS_POSIX,
-                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | no_console_window
+                    | platform_compat.CREATE_SUSPENDED,
                     group_anchor_fd=anchor_fd,
                 )
             finally:
                 if anchor_fd is not None:
                     os.close(anchor_fd)
         timing.end(spawn_phase)
+        if platform_compat.IS_WINDOWS:
+            # Both Windows spawns start suspended, so the shell is in its tree Job
+            # before it can start a child. A child whose parent exits first is out
+            # of ``taskkill /T``'s reach; the Job's end on a timeout or a cancel
+            # reaches it. Nothing ends the Job on a clean exit, as on POSIX.
+            await timing.hop("tree_job", platform_compat.start_in_tree_job, proc)
         exit_phase = timing.begin("communicate")
         try:
             (
