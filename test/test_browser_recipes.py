@@ -845,7 +845,7 @@ async def test_a_watch_recipe_cut_short_still_writes_its_audit_row(
         lambda who, outcome, error: rows.append((who.get("user"), outcome, error)),
     )
     with pytest.raises(RuntimeError):
-        await watch._run_watch_recipes(object(), "tunes", (_one(SKIP),))
+        await watch._run_watch_recipes(object(), "tunes", (_one(SKIP),), lambda: None)
     assert rows == [("app:tunes", "error", "interrupted")]
 
 

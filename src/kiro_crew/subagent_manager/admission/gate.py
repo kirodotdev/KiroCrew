@@ -211,36 +211,36 @@ class _GateMixin(ManagerComponent):
         # A Dashboard card's turn starts no sub-agent. Its words are a page's, and a child
         # would take the approval path of its own (the gateway's sub-agent approver reads
         # the parent thread's trust), a queued start could read a later turn's policy, and
-        # its completion would run as a new turn nobody marked as a card's. Refusing here
-        # closes all three, and the refusal costs the card reply one delegation.
-        #
+        # its completion would run as a new turn nobody marked as a card's.
         # Decided BEFORE the batch accounting, and answered as a NON-batch rejection (no
         # ``batch_id``): a batch member's rejection is announced to the gateway, whose wave
-        # digest starts a turn on the parent that nobody marked as a card's. The caller
-        # still gets the error synchronously in the returned info, one per task.
-        #
-        # Only on the FIRST entry: a row a typed turn queued earlier and the pump drains
-        # later (``_from_queue``), or one ``spawn_async`` already accepted, was admitted
-        # before the card turn and is not failed by it.
+        # digest starts a turn on the parent that nobody marked as a card's.
+        # Only on the FIRST entry: a row queued earlier (``_from_queue``), or one ``spawn_async``
+        # already accepted, was admitted before the card turn and is not failed by it.
+        from kiro_crew import remote_turn
         from kiro_crew.dashboard import card_send
 
+        _outcome = "rejected_card_origin_turn"
+        _error = "spawn refused: a turn started by a Dashboard card cannot start a sub-agent"
+        if _remote_refusal := remote_turn.tool_refusal("spawn_run", parent_session_key):
+            _outcome = "rejected_remote_credential_turn"
+            _error = _remote_refusal
         if (
             parent_session_key
             and not _from_queue
             and _claimed is None
             and not _store_accepted
             and _memory_reading is None
-            # ``_card_turn``: the caller saw a card turn when its request arrived
-            # (card_send.card_turn_seen), so a Stop during the handler's awaits does
-            # not let the request through unmarked.
-            and (_card_turn or card_send.card_turn_running(parent_session_key))
+            # ``_card_turn``: seen when the request arrived (card_send.card_turn_seen), so a
+            # Stop during the handler's awaits does not let the request through unmarked.
+            and (_remote_refusal or _card_turn or card_send.card_turn_running(parent_session_key))
         ):
             try:
                 sel().log_tool_invocation(
                     session_key=parent_session_key,
                     source="subagent",
                     tool_name="spawn_run",
-                    outcome="rejected_card_origin_turn",
+                    outcome=_outcome,
                     metadata={"agent": agent},
                 )
             except Exception:
@@ -252,7 +252,7 @@ class _GateMixin(ManagerComponent):
                     agent=agent,
                     parent_session_key=parent_session_key,
                     done=True,
-                    error="spawn refused: a turn started by a Dashboard card cannot start a sub-agent",
+                    error=_error,
                 )
             )
 
@@ -865,6 +865,8 @@ class _GateMixin(ManagerComponent):
             "_agent_prevalidated": _agent_prevalidated,
             "_preassigned_id": agent_id,
         }
+        if not _from_queue:  # who it rests on, so a restart's leftover is told apart
+            self._manager.keep_queued_senders(agent_id)
         if _recovering_row:
             # The window's ``recovering`` mark (``WINDOW_ENTRY_RECOVERING``)
             # rides the round-trip like the id: a drained restart survivor
@@ -1801,6 +1803,9 @@ class _GateMixin(ManagerComponent):
         info._memory_mode_ready = not bool(conversation_key)
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
+        info._spawn_senders = self._manager._take_spawn_senders(
+            agent_id, _from_queue, conversation_key, _root_session_key or parent_session_key
+        )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
@@ -1870,6 +1875,7 @@ class _GateMixin(ManagerComponent):
 
         # The ladder (YOLO, the spawn's own ``approval_mode="auto"``, a trusted parent,
         # ``hooks.auto_approve_subagent_spawn``) is shared with a workflow the model starts.
+        from kiro_crew.dashboard.answering_mode import run_follows
         from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung
         from kiro_crew.subagent_manager.turn_session import job_mode_starts
 
@@ -1883,7 +1889,7 @@ class _GateMixin(ManagerComponent):
                 approval_mode,
                 # Rungs 1, 3 and 4 are the owner's grants (``messaging.owner_grants``).
                 owner_grants=not _owner_grants_withheld,
-                follows=info._deny_follows_chat_mode is True,
+                follows=run_follows(info),
                 job_answers=lambda: job_mode_starts(self._manager, info),
             )
         )

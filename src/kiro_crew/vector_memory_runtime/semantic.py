@@ -41,6 +41,8 @@ from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.vector_memory import SemanticRejectCode, VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -451,9 +453,30 @@ def validate_semantic(
             vm.SemanticRejectCode.VALUE_SIZE,
             f"Value too large ({vj_bytes} bytes, max {_MAX_VALUE_BYTES})",
         )
-    if vm._contains_injection(vj):
+    if vm._contains_injection(vj) or _leaf_has_injection(value, vm._contains_injection):
         return vm.SemanticRejectCode.INJECTION, "Value contains blocked content patterns"
     return None
+
+
+def _leaf_has_injection(value: object, contains: Callable[[str], bool]) -> bool:
+    """Screen each string leaf (and mapping key) of ``value`` as stored text.
+
+    The JSON dump writes a newline, tab or CR as a two-character escape, so a
+    pattern's ``\\s`` between two words never sees it there; the decoded
+    string does, which is what a prompt reader gets back.
+    """
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if contains(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def log_reject_event(

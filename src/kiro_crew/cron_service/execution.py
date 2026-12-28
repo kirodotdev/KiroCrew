@@ -344,10 +344,13 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # sole authority for user-controlled pause/resume state.
     # Propagate the fired/parked disable for at-jobs — including a
     # fire-time-DENIED one (parked disabled instead of deleted so
-    # it cannot refire every tick yet stays re-enableable).
-    if run_parks_one_shot(run):
-        target.enabled = run.enabled
-        target.user_paused = not run.enabled
+    # it cannot refire every tick yet stays re-enableable). A park
+    # lands only from a record that says the job is disabled: a run
+    # stop() cut before that disable leaves the store's own enabled
+    # and user_paused alone, a pause another writer saved included.
+    if run_parks_one_shot(run) and not run.enabled:
+        target.enabled = False
+        target.user_paused = True
     # auto_paused is execution-owned (repeated-failure auto-pause and
     # its reset on success), so propagate it for every job — unlike
     # `enabled`, which must not be clobbered for recurring jobs. Also

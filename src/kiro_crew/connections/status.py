@@ -193,11 +193,19 @@ class ConnectionStatus(TypedDict, total=False):
     #: Where this provider's sign-in returns (:class:`SignInRedirect`). Present
     #: only for a registry entry with an ``org_admin_guide``.
     signInRedirect: SignInRedirect
+    #: How this card is connected, or would be: ``"token"`` while its entry uses a
+    #: stored access token (:mod:`kiro_crew.connections.access_token`), else ``"oauth"``.
+    #: On every row. A token row carries none of the sign-in fields here.
+    authKind: Literal["oauth", "token"]
+    #: Whether this card may be connected with an access token. On every row.
+    accessTokenSupported: bool
     #: Why the provider's last mint ended: the mint row's ``reason``, else its state
     #: (``failed`` / ``expired``). Present while the mint table holds a failed or
     #: expired row that is not an unclaimed premint, whoever started it (a card, a
     #: chat Connect card, a KAS sign-in), grant files on disk or not: a failed check
-    #: (``mint_grant_unproven``) leaves the disproved files in place. A tab that
+    #: (``mint_grant_unproven``) leaves the disproved files in place. Absent after a
+    #: first Connect the provider refused, whose entry was taken out again
+    #: (:mod:`kiro_crew.connections.connect_rollback`). A tab that
     #: reloaded during the Connect has no wait of its own, so it reads the reason here.
     mintFailure: str
     #: The mint row's ``port``, beside ``mintFailure`` ``crew_oauth_callback_port_busy``.
@@ -792,6 +800,26 @@ def _kas_sign_in_slugs(providers: list[Provider]) -> frozenset[str]:
     return frozenset(slug for slug, on_kas in routes.items() if on_kas)
 
 
+def _token_status(slug: str, stored: bool | None) -> ConnectionStatus:
+    """The row of a card whose entry uses a stored access token.
+
+    Whether the provider still takes the token is the server's own answer
+    (``/api/mcp``), as it is for a sign-in. *stored* is ``False`` once the token was
+    removed from the vault under the entry, and ``None`` while the vault cannot be read.
+    """
+    row: ConnectionStatus = {
+        "slug": slug,
+        "status": STATUS_CONNECTED if stored else STATUS_NOT_CONNECTED,
+        "reason": "access_token" if stored else "access_token_missing",
+        "grantPresent": stored is True,
+        "authKind": "token",
+        "accessTokenSupported": True,
+    }
+    if stored is None:
+        row["grantIndeterminate"] = True
+    return row
+
+
 async def collect_connection_statuses(
     project_dirs: tuple[Path, ...] = (),
 ) -> list[ConnectionStatus]:
@@ -806,6 +834,8 @@ async def collect_connection_statuses(
     no projects is honest absence (a caller with no dashboard slot state has no
     open checkout), not a shortcut.
     """
+    from kiro_crew.connections.access_token import supports_access_token, token_connections
+    from kiro_crew.connections.connect_rollback import undone as connect_undone
     from kiro_crew.connections.mint import MintState, pending_mint_for
 
     providers = get_visible_providers()
@@ -830,7 +860,11 @@ async def collect_connection_statuses(
         mint_states[provider["slug"]] = str(view.get("state") or "") if view else ""
         if view and view.get("shared"):
             unclaimed.add(str(provider["slug"]))
-        elif view and view.get("state") in ("failed", "expired"):
+        elif (
+            view
+            and view.get("state") in ("failed", "expired")
+            and not connect_undone(str(provider["slug"]), str(view.get("token") or ""))
+        ):
             mint_failures[provider["slug"]] = view
         if view and view.get("not_saved"):
             not_saved.add(str(provider["slug"]))
@@ -847,6 +881,7 @@ async def collect_connection_statuses(
     owner_yielded = await asyncio.to_thread(_owner_yielded_slugs, providers)
     crew_sign_in_offered = await asyncio.to_thread(_crew_sign_in_offered_slugs, providers)
     client_configured = await asyncio.to_thread(_client_config_map, providers)
+    by_token = await asyncio.to_thread(token_connections)
     backend_oauth = (
         await asyncio.to_thread(chat_backend_honors_preregistered_oauth)
         if any(_lacks_oauth_candidate(p, kas_chats) for p in providers)
@@ -859,6 +894,9 @@ async def collect_connection_statuses(
     statuses: list[ConnectionStatus] = []
     for provider in providers:
         slug = provider["slug"]
+        if slug in by_token:
+            statuses.append(_token_status(slug, by_token[slug]))
+            continue
         granted = grants.get(slug, False)
         status, reason = _classify(granted, mint_states[slug], shared=slug in unclaimed)
         entry: ConnectionStatus = {
@@ -869,6 +907,8 @@ async def collect_connection_statuses(
             # indeterminate lookup must not read as authorized. The flag below is
             # what distinguishes it from a confirmed absence.
             "grantPresent": granted is True,
+            "authKind": "oauth",
+            "accessTokenSupported": supports_access_token(provider),
         }
         if granted is None:
             entry["grantIndeterminate"] = True
@@ -955,7 +995,9 @@ async def collect_connection_statuses(
     present = [
         (str(p["slug"]), str(p["mcp_url"]))
         for p in providers
-        if grants.get(p["slug"]) is True and p["slug"] not in crew_managed
+        if grants.get(p["slug"]) is True
+        and p["slug"] not in crew_managed
+        and p["slug"] not in by_token
     ]
     if present:
         from kiro_crew.connections.ownership import grant_sharers_map

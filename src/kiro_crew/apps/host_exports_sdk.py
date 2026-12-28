@@ -91,6 +91,8 @@ logger = logging.getLogger(__name__)
 
 #: The largest session file archived; a larger one is left out and counted.
 MAX_FILE_BYTES = 64 * 1024 * 1024
+#: The most paths of left out files :meth:`HostExportsSDK.snapshot` answers with.
+MAX_LEFT_OUT_NAMES = 200
 #: Directory levels the session walk descends; deeper trees are left out.
 MAX_DEPTH = 32
 #: The most picture bytes one sessions archive carries: four sessions at the chat's
@@ -448,7 +450,13 @@ class HostExportsSDK:
             raise HostDataRefused(WRITE_FAILED) from None
 
     def snapshot(self) -> dict[str, Any]:
-        """A redacted data-home snapshot in ``exports/``; ``{name, path, size, sha256, redactions}``."""
+        """A redacted data-home snapshot in ``exports/``.
+
+        ``{name, path, size, sha256, redactions, leftOut, leftOutNames}``:
+        ``leftOut`` counts the paths the copy goes without, because they cannot be read or
+        cannot be shown free of credentials (a folder counts once, with everything in it), and
+        ``leftOutNames`` holds the first :data:`MAX_LEFT_OUT_NAMES` paths.
+        """
         with admitted(self._app, EXPORT_SNAPSHOT, "host_export_snapshot") as call:
             from kiro_crew import snapshot as snapshot_mod  # noqa: PLC0415
             from kiro_crew.deploy.transfer_staging import pinned_staging  # noqa: PLC0415
@@ -494,7 +502,10 @@ class HostExportsSDK:
                     raise HostDataRefused(REDACTION_FAILED) from None
                 result = self._deliver(redacted, "snapshot", "tar.gz")
             result["redactions"] = report.total
-            call.resources = f"bytes={result['size']}"
+            left_out = report.left_out
+            result["leftOut"] = left_out.count
+            result["leftOutNames"] = sorted(left_out.names)[:MAX_LEFT_OUT_NAMES]
+            call.resources = f"bytes={result['size']} left_out={left_out.count}"
             return result
 
     def sessions(

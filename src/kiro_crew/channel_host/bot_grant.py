@@ -133,6 +133,19 @@ def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     return {alias: dict(entry) for alias, entry in boot.host_grants.get(bot, {}).items()}
 
 
+def takes_home_name(bot: str) -> bool:
+    """Whether a channel server granted to the Bot named *bot* is named as its home
+    channel's facade, so its chat keeps that server and gets no home-channel tools
+    (:func:`granted_chat_spec`). Never raises.
+
+    shortcut: only a grant is seen, not a server of the same name in the Bot's own
+    agent spec (that needs the spec built); upgrade if such a spec is reported.
+    """
+    from kiro_crew.channel_host import bot_messaging
+
+    return bool(bot) and bot_messaging.SERVER in granted_servers(bot)
+
+
 def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* plus the facades granted to the Bot whose own chat *session_key* is. Blocking.
 
@@ -297,6 +310,20 @@ def granted_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
         or bot_messaging.SERVER in (spec.get("mcpServers") or {})
         or _limits_server(spec, bot_messaging.SERVER)
     ):
+        return granted
+    if bot_messaging.SERVER in (granted.get("mcpServers") or {}):
+        # A channel server granted to this Bot under the home facade's name keeps
+        # that name and its tools; the Bot's home channel gets no tools here, and
+        # the record says so, so a home post after the grant goes waits for a
+        # reload instead of reaching this chat.
+        logger.warning(
+            'bot messaging: another connection of this Bot already uses the name "%s", '
+            "so its chat gets no home-channel tools; remove that connection from the Bot",
+            bot_messaging.SERVER,
+        )
+        chat = bot_messaging.running()
+        if chat is not None:
+            chat.mounted[session_key] = False
         return granted
     return home_chat_spec(granted, session_key)
 

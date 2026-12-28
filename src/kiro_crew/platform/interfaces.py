@@ -1229,7 +1229,7 @@ class CapabilityManager(Protocol):
     gateway tasks, the same wedge class this prevents). Only the sync
     ``available()`` probe (no subprocess or network call; at most a cheap PATH
     lookup while a CLI is missing) and the optional, I/O-free
-    ``unavailable_reason()`` are unwrapped. That wrapper
+    ``unavailable_reason()`` and ``registry_name()`` are unwrapped. That wrapper
     (``platform.capability_bound.BoundedCapabilityManager``)
     is applied at CONTEXT COMPOSITION — ``PlatformContext.__post_init__`` binds
     every ``CapabilityManager`` once — so EVERY reader of
@@ -1255,6 +1255,11 @@ class CapabilityManager(Protocol):
         MCP discovery search shows it as the edition provider's ``unavailable``
         outcome; a manager without the op (the public Default) is left out of the
         search silently.
+
+        A manager MAY also offer an OPTIONAL synchronous, I/O-free
+        ``registry_name() -> str``: what its users call its MCP registry. The MCP
+        store shows it as the source's name; without it the source reads
+        "Packages".
         """
         ...
 
@@ -1413,6 +1418,10 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DecisionModelOffer,
     DecisionModelRegistry,
     DecisionRefused,
+    DuplexEvent,
+    DuplexProvider,
+    DuplexSession,
+    Ended,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,
@@ -1422,12 +1431,17 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     ProviderStatus,
     RemoteProvisioner,
     RemoteProvisionerProvider,
+    RemoteSignInProvider,
+    Speech,
+    SpeechEnd,
     SpeechProviderRegistry,
     SttProvider,
     SttStreamSession,
     TelemetryProvider,
+    Transcript,
     TtsProvider,
     TunnelProvider,
+    UtteranceEnd,
 )
 from kiro_crew.platform.interfaces_structural import (  # noqa: E402,F401 - re-exported
     AppRegistryPolicy,

@@ -81,6 +81,9 @@ CATEGORY_TERMINAL = "terminal"
 # is not covered, and nothing stands behind the list for it: there is no governance
 # ruleset for apps, and the built-in command rows of the input-text scan below ship
 # off.
+#
+# The app list's note (``types.UNLISTED_APPS_NOTE``) names blocked targets by kind, not
+# by row, so a row added to this table needs no new wording there.
 _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
     DeniedApp(
         category=CATEGORY_KIROCREW_SELF,
@@ -354,7 +357,11 @@ def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
 
 
 def _program_subjects(app: AppRef) -> tuple[str, ...]:
-    """The bundle id and program file name of *app*: the program, never a title."""
+    """The bundle id and program file name of *app*: the program, never a title.
+
+    A row's ``program_prefixes`` are matched against these only, so a document named
+    like an entry does not make its window match.
+    """
     # A hosted Windows window has neither: its ``bundle_id`` is its title, its file the host's.
     bundle = "" if app.anchor == ANCHOR_HOST_TITLE else (app.bundle_id or "").strip().lower()
     image = app.image_path if app.anchor == ANCHOR_IMAGE_PATH else ""
@@ -382,6 +389,17 @@ def title_is_denied(title: str, bot_name: str = "") -> bool:
     return any(
         sub.lower() in subject for rule in _DENIED_BUNDLE_PREFIXES for sub in rule.title_substrings
     ) or _shows_bot_name(subject, bot_name)
+
+
+def title_is_refused(title: str, cfg: PolicyConfig) -> bool:
+    """Does *title* alone refuse a window: by the built-in rule, or by the operator's blocks?
+
+    For telling one window of an app from its others. The allow-list never reads a title, so
+    it is left out, and with it the identity check its entries need.
+    """
+    window = AppRef(name="", pid=0, window_title=title)
+    blocks = replace(cfg, allowed_apps=())
+    return check_app(window, blocks, verify_anchor=None) is not None
 
 
 def check_app(

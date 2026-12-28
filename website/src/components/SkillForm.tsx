@@ -1005,15 +1005,22 @@ function parseFolded(raw: string, key: string): SkillFormData {
   return isRewritable(split.block, doc) ? { ...parsed, frontmatter: split.block } : { ...parsed, raw }
 }
 
+/** The handler's fold: accents drop and compatibility letters become plain ones, so
+ *  `Café` keeps its `e`. NFC rejoins a Korean syllable, which stays one hyphen. */
+function foldSkillName(raw: string): string {
+  return raw.normalize('NFKD').replace(/\p{Mn}/gu, '').normalize('NFC')
+}
+
 /** The name the skills create handler will store this under, mirrored from
  *  `api_skills_create` in `src/kiro_crew/dashboard/handlers/prompts_skill_edits.py`.
  *
  *  This is NOT `sanitizePromptName`, and the difference is deliberate: the skills
  *  rule PERMITS `/` so a name can nest (`utils/code`), it strips leading and
  *  trailing SLASHES as well as hyphens, and it collapses runs of `/` to a single
- *  separator. The handler applies, in this exact order:
+ *  separator. The handler folds the name (`foldSkillName`), then applies, in this
+ *  exact order:
  *
- *    safe_name = re.sub(r"[^a-z0-9\-/]", "-", name.lower()).strip("-").strip("/")
+ *    safe_name = re.sub(r"[^a-z0-9\-/]", "-", folded.lower()).strip("-").strip("/")
  *    safe_name = re.sub(r"/+", "/", safe_name)
  *
  *  so the order matters and is reproduced faithfully: replace every character
@@ -1028,7 +1035,7 @@ function parseFolded(raw: string, key: string): SkillFormData {
  *  saved name for every name containing one. A drift guard
  *  (website/src/test/SkillFormName.test.tsx) pins this to the handler expression. */
 export function sanitizeSkillName(raw: string): string {
-  return raw
+  return foldSkillName(raw)
     .toLowerCase()
     .replace(/[^a-z0-9/-]/gu, '-')
     .replace(/^-+/, '')
@@ -1108,7 +1115,10 @@ export function skillNameProblem(raw: string): 'no-stem' | null {
 export function skillPathProblem(name: string, category: string): 'no-stem' | null {
   if (!name.trim()) return null
   if (!sanitizeSkillName(name)) return 'no-stem'
-  for (const segment of [category, name].flatMap(field => field.split('/'))) {
+  // Both spellings: a full-width slash separates only once folded, and a lone accent
+  // folds to a blank, which would pass for a segment the user left empty.
+  const spellings = [category, name].flatMap(field => [field, foldSkillName(field)])
+  for (const segment of spellings.flatMap(field => field.split('/'))) {
     if (!segment.trim()) continue
     if (skillNameProblem(segment) !== null) return 'no-stem'
   }

@@ -109,14 +109,14 @@ export function sessionRunsDone(kit) {
   return async (page, ctl) => {
     const rows = [REQUEST, LAUNCHED, READ, CLICKED, said('Added milk to your groceries note.')]
     await sessionRuns(kit)(page, ctl, rows)
-    await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 10_000 })
+    await kit.stepSaid(page)
     ctl.push('chat_done', { slot: SLOT, ts: rows.at(-1).ts })
     await endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }), 'done')
   }
 }
 
 export function voiceScenes(kit) {
-  const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said } = kit
+  const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said, stepSaid } = kit
   const sessionRun = sessionRuns(kit)
   const sessionRunDone = sessionRunsDone(kit)
   const field = page => page.getByTestId('desktop-agent-field')
@@ -170,7 +170,7 @@ export function voiceScenes(kit) {
         await viewIs(page, 'mark')
         await sendOver(page)
         for (const row of [REQUEST, LAUNCHED, READ, CLICKING]) ctl.push('chat_message', onSlot(row))
-        await page.getByTestId('desktop-agent-caption').getByText('Click in Notes').waitFor({ timeout: 5_000 })
+        await stepSaid(page, 'Click in Notes')
         await openIsland(page)
         // Words with no name, and no question before them: kept for a press.
         keepWords(ctl)
@@ -250,7 +250,9 @@ export function voiceScenes(kit) {
         await keptInFull(page)
         assert('Stop listening, named, on the row above', (await page.getByTestId('desktop-agent-voice-row').getByTestId('desktop-agent-stop-listening').innerText()).trim() === 'Stop listening')
         const buttons = await panelOf(page).evaluate(el => [...el.querySelectorAll('button')].filter(b => !b.closest('[inert]')).map(b => b.dataset.testid).join())
-        assert('Stop listening, Send and the orb', buttons === 'desktop-agent-stop-listening,desktop-agent-take-heard,desktop-agent-orb', buttons)
+        const end = await panelOf(page).evaluate(el => el.querySelector('[data-desktop-agent-surface]').getBoundingClientRect().right - [...el.querySelectorAll('[data-testid="desktop-agent-hide"]')].find(b => !b.closest('[inert]')).getBoundingClientRect().right)
+        assert('the button that hides at the face\'s right end', Math.round(end) === 6, String(end))
+        assert('Stop listening, the button that hides, Send and the orb', buttons === 'desktop-agent-stop-listening,desktop-agent-hide,desktop-agent-take-heard,desktop-agent-orb', buttons)
       },
       after: async page => {
         await field(page).evaluate(el => el.focus())
@@ -346,7 +348,7 @@ export function voiceScenes(kit) {
       check: async page => {
         const words = (await page.getByTestId('desktop-agent-chip-word').innerText()).trim()
         assert('the words on their way', words === 'Now read the list back to me', words)
-        assert('no step of the run before', (await page.getByTestId('desktop-agent-caption').count()) === 0)
+        assert('no step of the run before', (await page.getByTestId('desktop-agent-step-said').textContent()) === '')
       },
     },
     {
@@ -644,6 +646,7 @@ export function voiceScenes(kit) {
         })
         // The keys, then the press, are Stop listening's: they go to the switch,
         // which stands past the surface's edge until the surface grew to it.
+        await page.keyboard.press('Tab')
         await page.getByTestId('desktop-agent-stop-listening').evaluate(el => el.focus())
         await page.keyboard.press('Enter')
         await page.getByTestId('desktop-agent-mode').waitFor({ timeout: 5_000 })
@@ -657,19 +660,21 @@ export function voiceScenes(kit) {
       shot: false,
       state: RUNNING,
       rows: [REQUEST, LAUNCHED, READ, CLICKED],
-      view0: 'mark',
+      unattended: true,
+      view0: 'orb',
       act: async (page, ctl) => {
         await page.locator('[data-testid="desktop-agent-panel"][data-live="true"]').waitFor({ timeout: 10_000 })
         await page.waitForTimeout(600)
-        const box = await page.getByTestId('desktop-agent-mark-face').boundingBox()
         // On the orb, which stays as the run ends, so no new enter comes with the ending.
-        await page.mouse.move(box.x + 18, box.y + 18)
+        await page.mouse.move(18, 18)
+        await viewIs(page, 'mark')
         await endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }), 'done')
-        await page.waitForTimeout(9_000)
+        await page.waitForTimeout(5_000)
         assert('the ending stays under the pointer', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0 && (await panelOf(page).getAttribute('data-view')) === 'mark')
         assert('and is read', (await page.evaluate(() => window.__desktopAgentFixture.reports.at(-1).tray)) === 'rest')
-        await page.mouse.move(box.x + 60, 390)
-        await page.waitForFunction(() => window.__desktopAgentFixture.hidden === 1, null, { timeout: 12_000 })
+        await page.mouse.move(60, 390)
+        await viewIs(page, 'orb')
+        assert('read and left, the icon rests, on the screen', (await page.getByTestId('desktop-agent-icon-mark').count()) === 0 && (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0)
       },
     },
     {
@@ -685,6 +690,20 @@ export function voiceScenes(kit) {
         await page.getByTestId('desktop-agent-field-row').waitFor({ timeout: 5_000 })
         assert('the reason stays under the field', await page.getByTestId('desktop-agent-voice-error').isVisible())
         await typesWhole(page, 'add milk')
+      },
+    },
+    {
+      ...listening,
+      name: 'panel-voice-sign-in',
+      act: async (page, ctl) => {
+        await listen(page)
+        await sttOpened(page, ctl)
+        ctl.hear('error', { code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' })
+        await page.getByTestId('desktop-agent-voice-failed').waitFor({ timeout: 10_000 })
+      },
+      check: async page => {
+        assert('the reason and what to sign in to', (await page.getByTestId('desktop-agent-voice-error').innerText()).includes('Not signed in to Acme. Sign in with your Acme account to use it.'))
+        assert('Open settings, no Retry', await page.getByTestId('desktop-agent-voice-download').isVisible() && (await page.getByTestId('desktop-agent-voice-retry').count()) === 0)
       },
     },
     {

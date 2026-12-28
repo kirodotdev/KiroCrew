@@ -199,6 +199,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { section: 'posture' },
     settingId: 'security.config-pending',
   },
+  // The card for Bots that went missing (SecurityPanelBotsMissing.tsx), in the same
+  // banner and with the same wait as the cards above.
+  {
+    id: 'security.bots-missing',
+    labelKey: 'components.notifications.systemNote.bots_missing_title',
+    descriptionKey: 'pages.settings.securityPanel.botsMissing.search_description',
+    tab: 'security',
+    type: 'buttonGroup',
+    occurrence: 1,
+    params: { section: 'posture' },
+    settingId: 'security.bots-missing',
+  },
   {
     id: 'security.trust-this-machine-s-tailnet-name',
     labelKey: 'pages.settings.securityPanel.tailnet_title',
@@ -445,6 +457,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'toggle',
     occurrence: 1,
     settingId: 'instances.remote-control',
+  },
+  {
+    // The phone card is raw markup too; both of its forms carry this id.
+    // find_ui names it in every build, on purpose: its index is one file shipped to
+    // all of them. Where suppressOverviewBuiltin removes the card, its link opens
+    // Remote Crew without it; the dashboard's own searches withhold the entry there.
+    id: 'instances.phone-access',
+    labelKey: 'components.tailnetMobile.card_title',
+    tab: 'instances',
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'instances.phone-access',
   },
   // BotChannelPanel's SecretFields take their labels from each channel's spec, so the
   // extractor never sees them; each spec passes a literal catalog key, indexed here.

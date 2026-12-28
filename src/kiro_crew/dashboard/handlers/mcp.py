@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import mcp_quarantine, platform_compat
+from kiro_crew import mcp_quarantine, mcp_server_policy, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
     CrewConfigUnreadable,
@@ -57,11 +57,13 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _app_owned_apply_refusal,
     _app_owned_mcp_servers,
     _app_owned_server_refusal,
+    _apply_refusal,
     _builtin_apply_refusal,
     _builtin_server_refusal,
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
+    _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
     _toggle_all_skip,
@@ -963,9 +965,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     logger.info("MCP remove: %r", name)
 
-    # Optional capability-manager uninstall (best-effort). The edition's
-    # capability manager owns the actual uninstall; only attempt when the seam
-    # reports it available so the handler stays fully functional without it.
+    # Optional, best-effort: the edition's capability manager owns the uninstall, so
+    # it is tried only when the seam reports one and the handler works without it.
+    from kiro_crew.apps.dependencies import uninstall_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
     # Before the uninstall and before either file is written, so a commented
@@ -989,7 +991,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     mgr = _capability_manager()
     if mgr.available():
         try:
-            res = await mgr.uninstall_mcp(name)
+            res = await uninstall_for_person(mgr, "mcp", name)
             logger.info(
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
@@ -1183,18 +1185,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
 
     # PUT — register or update
     #
-    # Validate the name on the WRITE path only. ``_is_valid_mcp_name`` is the
-    # predicate the validation-dependent readers enforce — several call sites in
-    # this module, plus ``mcp_custom``, ``mcp_discover`` and ``connections`` — so
-    # a key written outside it is filtered out by those and the entry cannot be
-    # managed through them. The listing, toggle and remove paths do not apply it,
-    # which is what keeps such an entry visible and clearable. Checked before the
-    # body is parsed so a malformed name costs no further work.
+    # Validate the name on the WRITE path only. Several readers enforce
+    # ``_is_valid_mcp_name``, so a key written outside it could not be managed
+    # through them. Checked before the body is parsed.
     #
-    # The removal paths stay permissive: DELETE above and ``api_mcp_remove`` both
-    # accept a name this guard would reject, which is how a junk key — including
-    # one written before this guard existed — can still be cleared. Guarding a
-    # remover would strand exactly what the writer guard is meant to prevent.
+    # DELETE above and ``api_mcp_remove`` stay permissive: that is how a junk key,
+    # including one written before this guard existed, can still be cleared.
     # Same writer-validates / remover-does-not split that ``security_trusted_apps.py``'s
     # trusted-app grant and revoke pair documents.
     if not _is_valid_mcp_name(name):
@@ -1239,6 +1235,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             entry["env"] = await asyncio.to_thread(emit_env, body["env"])
         else:
             entry["env"] = body["env"]
+
+    blocked = await asyncio.to_thread(
+        mcp_server_policy.policy_refusal_response, {name: entry}, action="mcp_server_register"
+    )
+    if blocked is not None:
+        return blocked
 
     # Write to global mcp.json
     from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -1287,8 +1289,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.mcp_agent_sync import (  # noqa: F401
         _builtin_mcp_server_names,
         _is_builtin_mcp_server,
-        _is_page_placeholder,
         _mark_agent_entries_disabled,
+        _page_withholds_grant,
         _shared_agent_home_declined,
         _sync_mcp_to_agent_batch_unlocked,
         _sync_mcp_to_agent_unlocked,
@@ -1492,9 +1494,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
             status=400,
         )
 
-    if (refused := await _builtin_apply_refusal(changes, _get_mcp_lock)) is not None:
-        return refused
-    if (refused := await _app_owned_apply_refusal(changes)) is not None:
+    if (refused := await _apply_refusal(changes, _get_mcp_lock)) is not None:
         return refused
     results: list[dict] = []
     corrupt = False  # a scope file broke mid-batch: stop and refuse
@@ -1620,6 +1620,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
     try:
         if uninstall_names:
+            from kiro_crew.apps.dependencies import uninstall_for_person
             from kiro_crew.dashboard.handlers._shared import _capability_manager
             from kiro_crew.platform.capability_bound import (
                 CAPABILITY_UNINSTALL_TIMEOUT as _CAPABILITY_UNINSTALL_TIMEOUT,
@@ -1632,15 +1633,14 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 async def _run_one_uninstall(uname: str) -> None:
                     async with sem:
                         try:
-                            res = await mgr.uninstall_mcp(uname)
+                            res = await uninstall_for_person(mgr, "mcp", uname)
                             capability_results[uname] = {
                                 "capability": "uninstalled" if res.ok else "uninstall_failed"
                             }
                         except asyncio.CancelledError:
-                            # Never mask cancellation as a companion error: the op
-                            # may or may not have completed, so leave the result
-                            # unset (the outer finally sweeps only CONFIRMED
-                            # "uninstalled" names) and let cancellation propagate.
+                            # Not a companion error: the op may or may not have
+                            # completed, so leave the result unset (the outer finally
+                            # sweeps only CONFIRMED "uninstalled" names) and propagate.
                             raise
                         except Exception as exc:
                             # Error strings may include env vars / AWS keys / URLs

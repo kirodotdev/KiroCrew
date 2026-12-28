@@ -892,7 +892,7 @@ Examples:
         default="knowledge",
         help="Lesson category (default: knowledge)",
     )
-    learn_add.add_argument("--negative", help="What NOT to do (optional)")
+    learn_add.add_argument("--negative", help="The thing to avoid, without 'do not' (optional)")
     learn_add.add_argument(
         "--applies",
         choices=list(LESSON_APPLIES_VALUES),

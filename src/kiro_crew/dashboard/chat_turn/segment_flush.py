@@ -731,10 +731,15 @@ def _append_command_reply(slot: _ChatSlot, text: str) -> None:
     row as a command's reply, so the cancelled-turn restore does not read the
     command as the turn a Stop cut off.
     """
+    _append_local_reply(slot, text, {})
+
+
+def _append_local_reply(slot: _ChatSlot, text: str, marks: dict[str, str]) -> None:
+    """:func:`_append_command_reply` with *marks* in the row's ``meta``."""
     pending: dict[str, str] = {}
     redacted, redactions = _redact_segment_text(slot, text, _reveal_pending=pending)
     _commit_reveals(slot, redactions, pending)
-    meta: dict = {"localCommand": True}
+    meta: dict = {"localCommand": True, **marks}
     if redactions:
         meta["redactions"] = redactions
     row = slot.append("assistant", redacted, "msg msg-a", meta=meta)

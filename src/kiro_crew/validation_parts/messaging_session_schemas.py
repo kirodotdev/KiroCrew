@@ -1,7 +1,7 @@
 """Tool schemas for messaging, crews, knowledge, chat history and session control.
 
 ``send_message`` and its routing rules, notifications, Slack profile and reaction
-fields, ``wait``, ``register_hook``, crew routing and selection, the knowledge and
+fields, ``wait``, ``register_hook``, ``webhook_connection``, crew routing and selection, the knowledge and
 chat-history tools, and the ``session_*`` control tools the dashboard server serves.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
@@ -34,6 +34,8 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
     MAX_OPEN_IN_APP_TARGET,
+    MAX_SCREEN_DRAW_ITEMS,
+    MAX_SCREEN_DRAW_SECONDS,
     MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
@@ -228,8 +230,24 @@ READ_SLACK_HISTORY_SCHEMA = ToolSchema(
     tool_name="read_slack_history",
     fields=[
         FieldSpec("channel", str, required=True, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
-        FieldSpec("thread_ts", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
-        FieldSpec("oldest", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
+        FieldSpec(
+            "thread_ts",
+            str,
+            max_len=30,
+            pattern=SLACK_THREAD_TS_RE,
+            pattern_hint="a Slack ts such as 1712793600.000123",
+        ),
+        # Slack's history and replies reads take whole Unix seconds as oldest too;
+        # the read_slack_history handler pads such a value to Slack's ts form.
+        FieldSpec(
+            "oldest",
+            str,
+            max_len=30,
+            pattern=re.compile(r"^[0-9]{10,}(?:\.[0-9]{6,})?$"),
+            pattern_hint=(
+                "a Slack ts such as 1712793600.000123, or whole Unix seconds such as 1712793600"
+            ),
+        ),
         FieldSpec("limit", int, min_val=1, max_val=100),
     ],
 )
@@ -256,6 +274,26 @@ REGISTER_HOOK_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("hook_id", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("context_summary", str, required=True, max_len=MAX_MEDIUM_STRING),
+    ],
+)
+
+# The bounds are ``kiro_crew.webhook_connections``'s and ``kiro_crew.webhooks``'s, which
+# import the validation facade, so they are spelled here and pinned equal by
+# ``test_mcp_webhook_connection_tool.py``.
+WEBHOOK_CONNECTION_SCHEMA = ToolSchema(
+    tool_name="webhook_connection",
+    fields=[
+        FieldSpec(
+            "action",
+            str,
+            required=True,
+            allowed=frozenset({"create", "list", "rotate", "remove"}),
+        ),
+        FieldSpec("label", str, max_len=64),
+        FieldSpec("instruction", str, max_len=2000),
+        FieldSpec("expires_in_hours", int, min_val=1, max_val=720),
+        FieldSpec("id", str, max_len=MAX_SHORT_STRING),
+        FieldSpec("overlap_seconds", int, min_val=0, max_val=3600),
     ],
 )
 
@@ -416,6 +454,20 @@ OPEN_IN_APP_SCHEMA = ToolSchema(
     tool_name="open_in_app",
     fields=[FieldSpec("target", str, required=True, max_len=MAX_OPEN_IN_APP_TARGET)],
 )
+
+# The desktop agent's drawing tools. The route judges each item by itself
+# (``computer_use.drawing_items``), so one wrong item does not refuse the others.
+SCREEN_DRAW_SCHEMA = ToolSchema(
+    tool_name="screen_draw",
+    fields=[
+        FieldSpec("items", list, required=True, max_items=MAX_SCREEN_DRAW_ITEMS),
+        FieldSpec("app", str, max_len=MAX_SHORT_STRING),
+        FieldSpec("display", int, min_val=1, max_val=16),
+        FieldSpec("seconds", int, min_val=1, max_val=MAX_SCREEN_DRAW_SECONDS),
+    ],
+)
+
+SCREEN_CLEAR_SCHEMA = ToolSchema(tool_name="screen_clear", fields=[])
 
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.
 _TRIGGER_SKILLS_FIELD = FieldSpec(

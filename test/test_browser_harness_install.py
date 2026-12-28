@@ -747,6 +747,23 @@ def test_a_chromium_download_failure_is_an_install_error(tmp_path: Path, monkeyp
     with pytest.raises(install.InstallError) as excinfo:
         install.install_sync(tmp_path, components=(install.COMPONENT_CHROMIUM,))
     assert excinfo.value.stage == chromium.STAGE_DOWNLOADING
+    assert excinfo.value.message == f"{chromium.STAGE_DOWNLOADING}: offline"
+
+
+def test_a_certificate_failure_shows_its_plain_sentence_without_the_stage(
+    tmp_path: Path, monkeypatch
+) -> None:
+    detail = chromium.CERTIFICATE_FAILURE_MESSAGE + " Details: " + "x" * 5000
+
+    def boom(prefix: Path, progress=None, **kw) -> chromium.ChromiumState:
+        raise chromium.ChromiumCertificateError(detail)
+
+    monkeypatch.setattr(chromium, "download_chromium", boom)
+    with pytest.raises(install.InstallError) as excinfo:
+        install.install_sync(tmp_path, components=(install.COMPONENT_CHROMIUM,))
+    assert excinfo.value.stage == chromium.STAGE_DOWNLOADING
+    assert excinfo.value.message.startswith(chromium.CERTIFICATE_FAILURE_MESSAGE)
+    assert len(excinfo.value.message) == install.ERROR_DETAIL_CAP
 
 
 def test_the_prefix_leaf_is_spelled_the_same_in_every_fence() -> None:

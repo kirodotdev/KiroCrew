@@ -469,8 +469,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "replied (an approval, a follow-up). Returns [{user, ts, admitted, "
                 "text}]: text is returned only when admitted is true (the sender "
                 "is the owner); other senders' messages come back with no text. "
-                "Bot messages are left out. Pass oldest (a Slack ts) to read "
-                "only messages after it."
+                "Bot messages are left out. Pass oldest (a Slack ts such as "
+                "1712793600.000123, or whole Unix seconds) to read only messages "
+                "after it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -481,11 +482,17 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "thread_ts": {
                         "type": "string",
-                        "description": "Read this thread's replies, not the channel timeline.",
+                        "description": (
+                            "Read this thread's replies, not the channel timeline: the "
+                            "parent message's Slack ts, such as 1712793600.000123."
+                        ),
                     },
                     "oldest": {
                         "type": "string",
-                        "description": "Only messages after this Slack ts.",
+                        "description": (
+                            "Only messages after this time: a Slack ts such as "
+                            "1712793600.000123, or whole Unix seconds such as 1712793600."
+                        ),
                     },
                     "limit": {
                         "type": "integer",

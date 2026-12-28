@@ -313,6 +313,37 @@ def test_execution_namespace_controls_member_prompt_identity(env, entrypoint, se
     env.forbidden.assert_not_called()
 
 
+@pytest.mark.parametrize("turn", ["session", "first message", "next message"])
+@pytest.mark.parametrize(
+    ("key", "kept"),
+    [
+        pytest.param("dashboard:chat-1", True, id="the Bot's own chat"),
+        pytest.param("webex:writer:direct:ann@example.com", True, id="a direct message"),
+        pytest.param("webex:writer:forum:space:R1", False, id="a group"),
+        pytest.param("whatsapp:kirocrew-guest:direct:15550002", False, id="a guest"),
+    ],
+)
+def test_a_bots_saved_profile_stays_out_of_a_conversation_others_read(env, turn, key, kept):
+    """Its rules and its template go in all the same: they are how it answers there."""
+    from kiro_crew.execution_context import resolve_member_execution
+
+    options = dict(
+        execution_context=resolve_member_execution(KiroCrewConfig.load(), "writer"),
+        session_key=key,
+        agent="writer-template",
+        project=str(env.project),
+        minimal_context=True,
+    )
+    if turn == "session":
+        prompt = env.builder.build_session_context(**options)
+    else:
+        prompt, _ = env.builder.build_message("Continue", turn == "first message", **options)
+    assert "Do not publish drafts." in prompt
+    assert "Bound Soul: preserve the user's voice." in prompt
+    assert ("Preference anchor" in prompt) is kept
+    assert ("Project anchor" in prompt) is kept
+
+
 def _delegate_expectations(prompt: str, store: str, *, template_instructions: bool = True) -> None:
     """The subset a member turn with the desk WITHHELD receives.
 

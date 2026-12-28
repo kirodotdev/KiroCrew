@@ -1,3 +1,5 @@
+import OwnerOnly from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -209,7 +211,9 @@ export function ComputerUsePanel() {
   })
 
   const cfg = cfgQ.data
-  const busy = saveMut.isPending
+  const held = useOwnerOnlyAction('computer_use.write')
+  const saving = saveMut.isPending
+  const busy = saving || held
   const desktopAgentOffered = useDesktopAgentOffered()
   // An LTS build ignores the local opt-in; the enable is shown greyed out.
   const locked = cfg?.locked_by_policy === true
@@ -355,7 +359,7 @@ export function ComputerUsePanel() {
         {/* No hand-off: the `draftNodes` / `draftWidth` fields in this section are
             live numeric drafts; the navigation would unmount a half-typed limit. */}
         {rereadFailed(false)}
-        <SettingsCard>
+        <OwnerOnly action="computer_use.write" askAgent><SettingsCard>
           <div data-testid="cu-main-card">
             <SettingsToggle
               label={i18nT('pages.settings.computerUsePanel.enable_computer_use')}
@@ -383,9 +387,9 @@ export function ComputerUsePanel() {
               </div>
             )}
           </div>
-        </SettingsCard>
+        </SettingsCard></OwnerOnly>
       </SettingsSection>
-      {setupOpen && (
+      {setupOpen && !held && (
         <Suspense fallback={null}>
           <ComputerUseSetupDialog open={setupOpen} onOpenChange={setSetupOpen} config={cfg} />
         </Suspense>
@@ -393,15 +397,15 @@ export function ComputerUsePanel() {
 
       {desktopAgentOffered && (
         <Suspense fallback={null}>
-          <DesktopAgentCard
+          <fieldset role="presentation" disabled={held} className="contents"><DesktopAgentCard
             computerUseOn={cfg.enabled}
             permissions={cfg.permissions}
             configReadAt={cfgQ.dataUpdatedAt}
-            saving={busy}
+            saving={saving}
             onSave={save}
             computerUseLocked={locked}
             onOpenSystemSettings={() => setPollSince(Date.now())}
-          />
+          /></fieldset>
         </Suspense>
       )}
 
@@ -500,12 +504,12 @@ export function ComputerUsePanel() {
               onBlur={() => commit('screenshot_max_px', draftWidth, () => setDraftWidth(null))}
               disabled={busy}
             />
-            <ComputerUseSetupStatus
+            <fieldset role="presentation" disabled={held} className="contents"><ComputerUseSetupStatus
               part="details"
               onOpenSetup={() => setSetupOpen(true)}
               onOpenSystemSettings={() => setPollSince(Date.now())}
               permissions={cfg.permissions}
-            />
+            /></fieldset>
           </div>
         </SettingsCard>
       </SettingsSection>

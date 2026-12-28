@@ -104,6 +104,25 @@ def test_the_drop_asks_the_category_of_each_distinct_character_once(
     assert kept == _ref_drop(text)
 
 
+@pytest.mark.parametrize(("edge", "kept"), [("a", False), ("\u00e9", True)])
+def test_a_run_of_shaping_marks_is_judged_once_however_long(
+    monkeypatch: pytest.MonkeyPatch, edge: str, kept: bool
+) -> None:
+    looked_up: list[str] = []
+
+    class Counting(frozenset[str]):
+        def __contains__(self, ch: object) -> bool:
+            looked_up.append(str(ch))
+            return super().__contains__(ch)
+
+    run = "\u200d\u200e" * 1_000
+    text = edge + run + "b"
+    monkeypatch.setattr(ts, "_ALLOWED_FORMAT", Counting(ts._ALLOWED_FORMAT))
+
+    assert ts.strip_hidden_unicode(text) == edge + (run if kept else "") + "b"
+    assert len(looked_up) <= 2 * len(text)
+
+
 def _code_points() -> list[int]:
     hidden = [cp for cp in range(0x110000) if unicodedata.category(chr(cp)) in _HIDDEN]
     rest = range(0x3000, 0x110000, 97)

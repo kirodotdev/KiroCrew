@@ -2,8 +2,9 @@
 
 Kiro Crew's channel host starts it with the Slack token in its environment and
 talks to it over Streamable HTTP on loopback. A bot reaches it through Kiro
-Crew's stdio facade with its own action key; Kiro Crew's events shim polls it
-with that bot's events key. No bot ever holds the Slack token.
+Crew's stdio facade with its own action key; Kiro Crew's events shim streams its
+SEP-3415 events (``events.py``) with that bot's events key. No bot ever holds the
+Slack token.
 
 Environment (all set by the channel host):
 
@@ -55,7 +56,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import stat
 import sys
 import time
@@ -77,6 +77,7 @@ from slack_sdk.http_retry.builtin_handlers import (
 from slack_sdk.web import WebClient
 
 from kirocrew_channel_kit import files as kit_files
+from kirocrew_channel_kit.events import ChannelEvents
 from kirocrew_channel_kit.guard import (
     AUDIENCE,
     AUDIENCE_HARNESS,
@@ -84,11 +85,13 @@ from kirocrew_channel_kit.guard import (
     Guard,
     Keys,
     Posting,
+    request_headers,
 )
-from kirocrew_channel_kit.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
+from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
+from kirocrew_channel_slack.events import InboxSource
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -128,8 +131,6 @@ RELAY_FILES_HELP = (
 RELAY_URL_ENV = "CHANNEL_SLACK_RELAY_URL"
 RELAY_KEY_ENV = "CHANNEL_SLACK_RELAY_KEY"
 #: Web API methods sent as a form body; real Slack reads these only that way.
-#: The events shim's side query while a message is held: Stop presses only.
-STOP_QUERY = "message.stop"
 _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "search.messages"})
 #: Methods that post or rewrite message text; each is sent with unfurls off.
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
@@ -353,13 +354,9 @@ class ReplyGrants:
         }[kind]
 
 
-#: A poll's nonce as the host's shim makes it.
-_NONCE = re.compile(r"[0-9a-f]{32}")
-
-
 def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]:
     """The server for *env*. *secret* is what this process handed the host
-    (``owner.host_secret``, empty for none): it vouches for a poll answer under it."""
+    (``owner.host_secret``, empty for none): it vouches for each events answer under it."""
     real = env.get("CHANNEL_REAL") == "1"
     if real and env.get("CHANNEL_TYPE") != CHANNEL_MEMBER:
         # The host gates and posture-checks an entry by its channel_type; a real
@@ -538,6 +535,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 if feed is not None:
                     feed.stop()
 
+    def events_bot(ctx: Any) -> str | None:
+        who = keys.lookup(request_headers(ctx))
+        return who[0] if who is not None and who[1] == AUDIENCE_HARNESS else None
+
+    # The host believes ``live`` and ``workspace`` only with this: a MAC under the
+    # secret this process handed it, over the request's own nonce and each answer.
+    from kiro_crew.channel_host.shim import frame_mac
+
+    def sign(nonce: str, n: int, method: str, params: dict[str, Any]) -> str:
+        return frame_mac(secret, nonce, n, method, params)
+
     schemas: dict[str, tuple[str, frozenset[str]]] = {}
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-slack",
@@ -554,6 +562,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
+        # The workspace is the organization, else the team, this token signed in to.
+        extensions=[
+            ChannelEvents(InboxSource(inbox, workspace), events_bot, sign if secret else None)
+        ],
     )
 
     def bot_of(ctx: Context) -> str:
@@ -845,43 +857,6 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # Real Slack refuses search.messages for a bot token (it needs a user
         # token with search:read), so the bot is not shown a tool that always fails.
         mcp.tool(description="Search Slack messages the workspace lets this bot search.")(search)
-
-    @mcp.tool(
-        name="events_poll",
-        meta={AUDIENCE: AUDIENCE_HARNESS},
-        description="Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor.",
-    )
-    async def events_poll(
-        ctx: Context,
-        name: str = "message.received",
-        cursor: str = "0",
-        timeoutMs: int = 30_000,
-        nonce: str = "",
-    ) -> dict[str, Any]:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_HARNESS:
-            raise ToolError("events_poll is for Kiro Crew's events shim, not for the model")
-        if name == STOP_QUERY:
-            # The shim's side query while a message is held: Stop presses only, no
-            # ack, no wait, and the cursor it sent comes back unchanged.
-            evs = inbox.stops(who[0], int(cursor or 0))
-            # The cursor is the side query's own page position, never an ack.
-            last = evs[-1]["cursor"] if evs else str(cursor)
-            return {"events": evs, "cursor": last, "hasMore": len(evs) == PAGE, "nextPollMs": 0}
-        if name != "message.received":
-            raise ToolError(f"no event {name!r}")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        page = await inbox.poll(who[0], int(cursor or 0), wait)
-        # The workspace is the organization, else the team, this token signed in to.
-        answer = {**page, "workspace": workspace}
-        if secret and _NONCE.fullmatch(nonce):
-            # The host believes ``live`` and ``workspace`` only with this: a MAC
-            # under the secret this process handed it, over the poll's own nonce
-            # and the whole answer, every event record included.
-            from kiro_crew.channel_host.shim import answer_mac
-
-            answer["mac"] = answer_mac(secret, nonce, answer)
-        return answer
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

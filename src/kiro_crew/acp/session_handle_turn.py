@@ -47,6 +47,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
+    kas_background_jobs,
     kas_profile,
     kas_wire,
     mcp_block_refresh,
@@ -342,6 +343,13 @@ async def prompt(
         # that connected since must not be named as still starting. Last, so
         # the servers are read as close to the write as the build allows.
         await mcp_block_refresh.refresh(self, prompt_blocks)
+        kas = getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS
+        if kas and isinstance(self._queue, KasJobsFrameQueue):
+            # What a failed turn left unread rides this prompt (``kas_background_jobs``).
+            # Only a jobs queue's reader sees the turn start that lets it go.
+            kas_background_jobs.carry_owed_notices(
+                self._session_id, prompt_blocks, message, self.advertised_commands()
+            )
         batch_guard.note_prompt(getattr(self, "_batch_window", None), prompt_blocks)
         params: dict[str, Any] = {
             "sessionId": self._session_id,
@@ -353,7 +361,7 @@ async def prompt(
             # tool-openable reference rather than being dropped.
             "prompt": prompt_blocks,
         }
-        if getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS:
+        if kas:
             # The engine's per-turn context breakdown and time to first token
             # (see ``kas_profile``). Positive KAS gate: no other harness is sent a
             # ``_meta`` it never defined.

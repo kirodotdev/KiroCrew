@@ -41,6 +41,7 @@ from kiro_crew.sandbox_run_dir import (
     _ensure_run_dir,
 )
 from kiro_crew.sandbox_seals import (
+    _configured_kiro_hooks_dirs,
     _default_kiro_hooks_dirs,
     _resolved_kiro_hooks_targets,
 )
@@ -159,19 +160,26 @@ def _kiro_homes() -> list[str]:
     return _resolved(os.path.dirname(d) for d in _default_kiro_hooks_dirs())
 
 
-def _kiro_cli_folders() -> list[str]:
+def _kiro_cli_folders(configured: Sequence[str] | None = None) -> list[str]:
     """The folders Kiro loads hooks, agents and settings from, links resolved.
 
     The agents and hooks folders come from the resolvers the Linux and macOS plan
-    seals them with (``sandbox_argv``'s ``kiro_cli_targets``), so a folder one of them
-    adds reaches the mask too. The agents and settings folders of each Kiro home are
-    named as well, so a home whose agents folder the resolvers do not name (``~/.kiro``
+    seals them with (``sandbox_argv``'s ``kiro_cli_targets`` and the configured
+    ``agent.kiro_hooks_dir``), so a folder one of them adds reaches the mask too. The
+    agents and settings folders of each Kiro home are named as well, so a home whose agents folder the resolvers do not name (``~/.kiro``
     when ``KIRO_HOME`` is set) keeps all three.
     The launcher refuses a folder the harness writes that is, or sits in, one of these,
     or is a Kiro home (:func:`_kiro_homes`).
     """
     folders = [os.path.join(h, name) for h in _kiro_homes() for name in ("agents", "settings")]
-    return _resolved([*_resolved_kiro_agents_targets(), *_resolved_kiro_hooks_targets(), *folders])
+    return _resolved(
+        [
+            *_resolved_kiro_agents_targets(),
+            *_resolved_kiro_hooks_targets(),
+            *(_configured_kiro_hooks_dirs() if configured is None else configured),
+            *folders,
+        ]
+    )
 
 
 def mask_argv(
@@ -219,6 +227,9 @@ def mask_argv(
     named = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
     # Regular files only, checked as the loader spells them: a folder would refuse the start.
     written = [path for path in map(os.path.abspath, filter(None, named)) if os.path.isfile(path)]
+    # One read of the setting for both entries, so a change mid-build cannot refuse
+    # one setting's folder and label another's read-only.
+    configured = _configured_kiro_hooks_dirs()
     plan = {
         "version": launcher.PLAN_VERSION,
         "hide": _resolved(hidden),
@@ -249,7 +260,11 @@ def mask_argv(
                 ),
             )
         ),
-        "kiro_cli": _kiro_cli_folders(),
+        "kiro_cli": _kiro_cli_folders(configured),
+        # The configured hooks folder, which a write folder labels read-only: the folder
+        # the reader validated, not resolved again, since a junction retargeted since
+        # would move the folder the create and label passes act on.
+        "kiro_hooks": [path for path in configured[-1:] if os.path.isabs(path)],
         "kiro_home": _kiro_homes(),
         "set_env": {
             _IN_SANDBOX_MARKER: "1",

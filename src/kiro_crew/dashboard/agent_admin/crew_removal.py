@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -413,7 +414,7 @@ async def _remove_member_leftovers(
     ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose) or
     ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
     ``"thread session"``,
-    ``"pause"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
+    ``"pause"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
     report: list[tuple[str, str, str]] = []
@@ -473,6 +474,28 @@ async def _remove_member_leftovers(
     # A worker's close never removes the Bot's shared worktree, so one kept for a
     # worker this teardown closes later would stay for good.
     closed = await _close_member_thread_workers(state, name, cfg)
+
+    # After the workers closed, since a closing worker's turn end still reports: the
+    # reports held for its threads go, so a Bot made again under the slug is not woken
+    # with them. Only the gateway holds them (*state*); the CLI's delete leaves them to
+    # the next start (``mate_pending_writer``), which drops those no Bot claims.
+    def _unclaimed_slug() -> str:
+        from kiro_crew.members import member_slug
+
+        slug = member_slug(name, cfg)
+        return "" if _member_slug_is_claimed(slug) else slug
+
+    if state is not None:
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        try:
+            slug = await _drained_to_thread(_unclaimed_slug)
+            gone = mate_thread_wakes.forget_reports_of(state, slug) if slug else []
+        except Exception:
+            logger.warning("crew delete: could not drop the reports of %r", name, exc_info=True)
+            report.append(("failed", "worker report", ""))
+        else:
+            report.extend(("removed", "worker report", key) for key in gone)
     # One with uncommitted changes is kept; its branches and the repositories'
     # own checkouts are never touched.
     # Worktrees sit under the slug, so a slug another live crew still derives
@@ -620,6 +643,7 @@ async def _delete_crew_member(
     armed: bool = False,
     expected_source: str | None = None,
     expected_store: str | None = None,
+    before_write: Callable[[], None] | None = None,
     caller: str = "dashboard",
     source: str = "dashboard",
 ) -> str:
@@ -635,7 +659,9 @@ async def _delete_crew_member(
     *expected_source* and *expected_store* hold the same raw record to its ``source`` and
     ``memory_store`` too: ``ctx.members.retire`` names both, so a Bot a person made
     meanwhile on a retired one's kept store, which carries the same ``member_id``, is not
-    erased either. The route passes neither.
+    erased either. The route passes the source alone, and only for an ``owner_remote``
+    credential, which may delete only the Bots it made. *before_write* runs under the
+    file lock right before the record goes; what it raises stops the delete there.
 
     Returns ``"deleted"``, or ``"not_found"``, ``"default_agent"`` or
     ``"identity_changed"`` with the document untouched.
@@ -711,6 +737,8 @@ async def _delete_crew_member(
                 # private-copy cleanup below needs.
                 bound = entry.get("kiro_agent") if isinstance(entry, dict) else ""
                 bound_template = bound if isinstance(bound, str) else ""
+                if before_write is not None:
+                    before_write()
                 del agents[name]
                 return doc
 
@@ -820,6 +848,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     # snapshot. Absent for an ordinary delete.
     from kiro_crew.dashboard.handlers.undo_identity_guard import (
         REQ_CARD_UNDO_CREWMATE_EXPECT,
+        REQ_CREWMATE_BEFORE_WRITE,
+        REQ_CREWMATE_EXPECT_SOURCE,
         UNDO_IDENTITY_CHANGED_CODE,
         UNDO_IDENTITY_CHANGED_MESSAGE,
     )
@@ -844,6 +874,8 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
         name,
         expected_member_id=expected_member_id,
         armed=armed,
+        expected_source=request.get(REQ_CREWMATE_EXPECT_SOURCE),
+        before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
         caller=request.get("user", "dashboard"),
     )
     if outcome == "not_found":

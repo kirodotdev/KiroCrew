@@ -169,38 +169,37 @@ def _logs_cmd(args: argparse.Namespace) -> None:
     # journal with no matching entries prints `-- No entries --` on STDOUT with
     # exit 0 (systemd 252), which would pass the emptiness check and exec a tail
     # of nothing; quiet suppresses that notice so an empty journal reads empty.
+    scopes: list[list[str]] = []
     if user_unit and (not system_unit or svc_linux.user_unit_active()):
-        base = ["journalctl", "--user", "--no-pager", "-u", unit, "-n", str(lines)]
-        probe = subprocess.run(
-            ["journalctl", "--user", "--quiet", "-u", unit, "-n", "1", "--no-pager"],
-            capture_output=True,
-            check=False,
-            **UTF8_TEXT,
-        )
-        if probe.returncode == 0 and probe.stdout.strip():
-            if follow:
-                base.append("-f")
-            os.execvp("journalctl", base)
-
+        scopes.append(["--user"])
     if system_unit:
-        # Try journalctl unprivileged first — it works if the user is in
-        # the `systemd-journal` or `adm` group. Only fall back to sudo
-        # journalctl if the unprivileged probe returns no rows. Without
-        # this fall-through, `kirocrew logs` would hang on hosts without
-        # passwordless sudo, which is a surprising failure mode for a
-        # read-only log-viewer. `--quiet` for the same reason as the user
-        # probe above: the `-- No entries --` notice is not a row.
-        base = ["journalctl", "--no-pager", "-u", unit, "-n", str(lines)]
-        probe = subprocess.run(
-            ["journalctl", "--quiet", "-u", unit, "-n", "1", "--no-pager"],
-            capture_output=True,
-            check=False,
-            **UTF8_TEXT,
-        )
+        scopes.append([])
+    for scope in scopes:
+        # Try journalctl unprivileged first — for the system journal it works
+        # if the user is in the `systemd-journal` or `adm` group. Only fall
+        # back to sudo journalctl if the unprivileged probe returns no rows.
+        # Without this fall-through, `kirocrew logs` would hang on hosts
+        # without passwordless sudo, which is a surprising failure mode for a
+        # read-only log-viewer.
+        base = ["journalctl", *scope, "--no-pager", "-u", unit, "-n", str(lines)]
+        try:
+            probe = subprocess.run(
+                ["journalctl", *scope, "--quiet", "-u", unit, "-n", "1", "--no-pager"],
+                capture_output=True,
+                check=False,
+                **UTF8_TEXT,
+            )
+        except FileNotFoundError:
+            # A host can carry `systemctl` without `journalctl` (a slim
+            # container). No journal is readable there, with sudo or without,
+            # so the log file is the next source.
+            break
         if probe.returncode == 0 and probe.stdout.strip():
             if follow:
                 base.append("-f")
             os.execvp("journalctl", base)
+        if scope:
+            continue  # the user journal has no sudo rung
         # Refuse to invoke sudo without a TTY: in non-interactive
         # contexts (cron, piped scripts, systemd ExecStartPre) the sudo
         # password prompt would block forever with no way to cancel.
@@ -264,7 +263,7 @@ def _logs_cmd(args: argparse.Namespace) -> None:
         return
     cmd = ["tail", "-n", str(lines)]
     if follow:
-        cmd.append("-f")
+        cmd.append("-F")  # by name: the gateway renames this file when it rotates it
     cmd.append(str(fallback))
     os.execvp("tail", cmd)
 

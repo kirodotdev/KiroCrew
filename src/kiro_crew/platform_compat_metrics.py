@@ -741,25 +741,8 @@ def _windows_handle_count(process_handle: int | None = None) -> int | None:
         return None
 
 
-def proc_rss_bytes_for_pid(pid: int) -> int | None:
-    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
-
-    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
-    the watchdog can sum a spawned agent's whole tree. Linux reads
-    ``/proc/<pid>/statm``; Windows opens the PID and calls
-    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
-    returns None and the caller keeps its ``ps`` route.
-    """
-
-    if sys.platform == "linux":
-        try:
-            fields = Path(f"/proc/{pid}/statm").read_text().split()
-            # statm resident pages * page size.
-            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
-        except (OSError, ValueError, IndexError):
-            return None
-    if not IS_WINDOWS:
-        return None
+def _windows_memory_counters_of(pid: int) -> _ProcessMemoryCounters | None:
+    """``GetProcessMemoryInfo`` of an ARBITRARY *pid*, or None if unavailable."""
     try:
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -781,12 +764,50 @@ def proc_rss_bytes_for_pid(pid: int) -> int | None:
             counters = _ProcessMemoryCounters()
             counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
             if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                return int(counters.WorkingSetSize)
+                return counters
             return None
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
         return None
+
+
+def proc_rss_bytes_for_pid(pid: int) -> int | None:
+    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
+
+    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
+    the watchdog can sum a spawned agent's whole tree. Linux reads
+    ``/proc/<pid>/statm``; Windows opens the PID and calls
+    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
+    returns None and the caller keeps its ``ps`` route.
+    """
+
+    if sys.platform == "linux":
+        try:
+            fields = Path(f"/proc/{pid}/statm").read_text().split()
+            # statm resident pages * page size.
+            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return None
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    return None if counters is None else int(counters.WorkingSetSize)
+
+
+def windows_held_bytes_for_pid(pid: int) -> int | None:
+    """What *pid* costs a Windows host (bytes), or None off Windows or unreadable.
+
+    The larger of its working set and its commit charge. A host short of memory pages
+    working sets out, so the working set alone shrinks exactly when memory is critical,
+    while the commit charge, which is what runs out there, does not.
+    """
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    if counters is None:
+        return None
+    return max(int(counters.WorkingSetSize), int(counters.PagefileUsage))
 
 
 def proc_handle_count_for_pid(pid: int) -> int | None:

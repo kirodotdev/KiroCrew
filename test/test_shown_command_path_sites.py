@@ -47,11 +47,22 @@ _MANAGED_MACHINE_PATHS = (
     "XDG_DATA_HOME",
 )
 
+#: The Lightsail host's fixed paths, spliced into its user data and install scripts.
+_LIGHTSAIL_HOST_PATHS = (
+    ("cloud/lightsail_install.py", "LOG_FILE"),
+    ("cloud/lightsail_install.py", "STATE_DIR"),
+    ("cloud/lightsail_install.py", "STATE_FILE"),
+    ("cloud/lightsail_install.py", "home"),
+    ("cloud/lightsail_userdata.py", "state_dir"),
+)
+
 #: ``(file under src/kiro_crew, value expression)``: what the raw value holds instead.
 _LISTED_RAW_VALUES = {
     ("browser_harness/helper_worker.py", "_FOLDER_INPUT_FLAG"): "a JavaScript property name",
     ("cloud/login.py", "_LOGIN_PID_PATH"): "a $KC_LOGIN_DIR path, always inside double quotes",
     ("cloud/login.py", "_login_dir_guard()"): "a shell snippet, not a path",
+    **{site: "a fixed path with no space" for site in _LIGHTSAIL_HOST_PATHS},
+    ("cloud/lightsail_userdata.py", "lightsail_install.prep_script()"): "a shell snippet",
     ("dashboard/chat_turn/slash_commands.py", "shown or workflow_ref"): "a /workflow argument",
     ("dashboard/source_providers/runner.py", "executable"): "gh or glab",
     ("managed_env/install.py", "PYTHON_CANDIDATES"): "interpreter names, split on purpose",

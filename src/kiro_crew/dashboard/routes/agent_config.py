@@ -33,6 +33,12 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
     api_mcp_discover_install,
 )
 from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
+from kiro_crew.dashboard.handlers.mcp_sources import (
+    api_mcp_source_add,
+    api_mcp_source_remove,
+    api_mcp_source_update,
+    api_mcp_sources,
+)
 from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
 from kiro_crew.dashboard.handlers.strands_provider_check import (
     api_strands_provider_models,
@@ -100,10 +106,15 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/mcp/scopes", handlers.api_mcp_global_scopes)
     app.router.add_get("/api/mcp/unreadable", handlers.api_mcp_unreadable_files)
     app.router.add_get("/api/mcp/active", handlers.api_mcp_active)
-    # Multi-provider MCP discovery (official registry + optional edition capability provider)
+    # Multi-provider MCP discovery (built-in registries, the owner's own, the edition's)
     app.router.add_get("/api/mcp/discover", api_mcp_discover)
     app.router.add_get("/api/mcp/discover/detail", api_mcp_discover_detail)
     app.router.add_post("/api/mcp/discover/install", api_mcp_discover_install)
+    # The catalogs that search reads: list, add one's own, switch, remove
+    app.router.add_get("/api/mcp/sources", api_mcp_sources)
+    app.router.add_post("/api/mcp/sources", api_mcp_source_add)
+    app.router.add_patch("/api/mcp/sources/{id}", api_mcp_source_update)
+    app.router.add_delete("/api/mcp/sources/{id}", api_mcp_source_remove)
     # Manual MCP server management (Add Custom modal + per-server JSON edit)
     app.router.add_post("/api/mcp/custom", api_mcp_custom_add)
     app.router.add_get("/api/mcp/custom/{name}", api_mcp_custom_get)
@@ -148,6 +159,12 @@ def register(app: web.Application) -> None:
     )
     app.router.add_delete(
         "/api/connections/oauth-clients/{slug}", handlers.api_connections_oauth_client_delete
+    )
+    app.router.add_post(
+        "/api/connections/{slug}/access-token", handlers.api_connections_access_token_post
+    )
+    app.router.add_delete(
+        "/api/connections/{slug}/access-token", handlers.api_connections_access_token_delete
     )
     # REST-style MCP server registration (App Kit)
     app.router.add_put("/api/mcp/servers/{name}", handlers.api_mcp_server_detail)
