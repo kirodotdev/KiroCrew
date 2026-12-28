@@ -16354,6 +16354,7 @@
         "always_allow_refused_asks_every_time": "Ayarlarınız bu sunucunun araçlarının her çağrısından önce soruyor, bu nedenle bunlara her zaman izin verilemez.",
         "always_allow_refused_crew_owned": "{{productName}} tarafından sağlanan araçlar her zaman sorar.",
         "always_allow_refused_other": "Bu araçlara şu anda her zaman izin verilemez.",
+        "ask_refused_allowed_elsewhere": "Her zaman izin verilen araçları {{productName}}, bir uygulama veya bir ayar dosyası belirler. Bunlar için “Sor” kullanılamaz.",
         "always_allow_refused_set_elsewhere": "“Her zaman izin ver” bu bilgisayardaki yerel bir ayar dosyası tarafından yönetiliyor, bu nedenle burada değiştirilemez.",
         "apply": "Uygula",
         "applying": "Uygulanıyor…",
