@@ -18,6 +18,12 @@ from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.dashboard.handlers import browser_harness_status as routes
 from kiro_crew.testing.wait import await_until
 
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    monkeypatch.setattr(discover, "_is_socket", lambda path: True)
+
 _SESSION = {"DISPLAY": ":0", "XAUTHORITY": "/run/user/1000/xauth"}
 _CHROME = Path("/apps/chrome")
 _HEADLESS = discover.BrowserChoice("kiro_chromium", None, True, None)

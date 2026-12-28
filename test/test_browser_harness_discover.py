@@ -13,6 +13,12 @@ from kiro_crew.browser_harness import discover
 from kiro_crew.browser_harness.discover import BrowserChoice, HostFacts, choose_browser
 from kiro_crew.testing.links import make_dir_link
 
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    monkeypatch.setattr(discover, "_is_socket", lambda path: True)
+
 _CHROME = Path("/apps/chrome")
 _EDGE = Path("/apps/msedge.exe")
 _KIRO = Path("/home/x/.kiro/crew/browser-harness/chromium/v/chrome")

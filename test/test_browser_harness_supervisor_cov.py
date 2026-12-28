@@ -29,6 +29,12 @@ from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
 
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    monkeypatch.setattr(discover, "_is_socket", lambda path: True)
+
 try:
     from kiro_crew.browser_harness import user_browser_proof
 except ImportError:  # prove.py's run with the fix reverted

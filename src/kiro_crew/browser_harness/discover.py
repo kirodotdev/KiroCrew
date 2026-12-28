@@ -349,7 +349,40 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    return desktop_session.names_display(desktop_session.with_session(env))
+    full = desktop_session.with_session(env)
+    return desktop_session.names_display(full) and _display_socket_live(full)
+
+
+def _display_socket_live(env: Mapping[str, str]) -> bool:
+    """Whether a named display has a socket behind it; a name alone can be stale.
+
+    A Wayland name resolves under ``XDG_RUNTIME_DIR`` (or is an absolute path), a local
+    ``:N`` X name is ``/tmp/.X11-unix/XN``. shortcut: a remote ``host:N`` name is trusted
+    unchecked, and a leftover socket file still counts; upgrade to a connect if it bites.
+    """
+    wayland = env.get("WAYLAND_DISPLAY", "").strip()
+    if wayland:
+        if os.path.isabs(wayland):
+            path = Path(wayland)
+        else:
+            path = Path(env.get("XDG_RUNTIME_DIR", "")) / wayland
+        if _is_socket(path):
+            return True
+    x = env.get("DISPLAY", "").strip()
+    if x:
+        host, sep, rest = x.rpartition(":")
+        number = rest.split(".")[0]
+        if not sep or host not in ("", "unix") or not number.isdigit():
+            return True
+        return _is_socket(Path(f"/tmp/.X11-unix/X{number}"))
+    return False
+
+
+def _is_socket(path: Path) -> bool:
+    try:
+        return path.is_socket()
+    except OSError:
+        return False
 
 
 def _is_wsl() -> bool:
