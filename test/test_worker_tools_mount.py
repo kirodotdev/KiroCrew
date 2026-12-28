@@ -13,6 +13,7 @@ import asyncio
 import json
 
 import pytest
+import test_member_mount_deepseek as _deepseek
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew import worker_tools
@@ -22,6 +23,8 @@ from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKE
 from kiro_crew.config.section_builders import _build_work_ledger_config
 from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
+#: The deepseek tests' spec-on-disk fixture, shared rather than copied.
+agents_dir = _deepseek.agents_dir
 CHAT_KEY = "dashboard:chat-42-1798000000"
 BOTH = frozenset({"work_brief", "work_report"})
 SPEC = {"tools": ["*"], "mcpServers": {"asana": {"command": "asana-mcp"}}}
@@ -157,9 +160,27 @@ class TestSpecGrant:
         spec = {"tools": ["*"], "managedToolPolicy": {"exclude": exclude}, "mcpServers": {}}
         assert "work_report" not in mount.granted_tools(spec)
 
-    def test_an_unreadable_managed_exclude_withholds_every_tool(self):
-        spec = {"tools": ["*"], "managedToolPolicy": {"exclude": "work_report"}, "mcpServers": {}}
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            {"exclude": "work_report"},
+            {"exclude": None},
+            {"exclude": [1]},
+            None,
+            "exclude everything",
+            {"honourToolRefs": None},
+            {"excludeServers": None},
+            {"excludeServers": "kirocrew-work"},
+        ],
+    )
+    def test_a_present_malformed_managed_policy_withholds_every_tool(self, policy):
+        spec = {"tools": ["*"], "managedToolPolicy": policy, "mcpServers": {}}
         assert mount.granted_tools(spec) == frozenset()
+
+    def test_a_well_formed_managed_policy_leaves_both(self):
+        policy = {"exclude": [], "honourToolRefs": False, "excludeServers": ["asana"]}
+        spec = {"tools": ["*"], "managedToolPolicy": policy, "mcpServers": {}}
+        assert mount.granted_tools(spec) == BOTH
 
     def test_a_spec_that_names_one_worker_tool_gets_only_that_one(self):
         spec = {"tools": ["@asana", "@kirocrew-work/work_brief"], "mcpServers": {}}
@@ -226,10 +247,16 @@ class _ClientStub:
         return ClaudeAcpClient._permission_surface_governed.fget(self)
 
 
+def _append(client, servers, spec, *, restricted=(), disabled=(), disabled_tools=()):
+    return mount.append_worker_tools_server(
+        client, servers, spec, restricted, disabled, disabled_tools
+    )
+
+
 class TestClientAppend:
     def test_a_conductor_created_chat_gains_the_server_and_a_record(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        out = mount.append_worker_tools_server(_ClientStub(), _base(), SPEC)
+        out = _append(_ClientStub(), _base(), SPEC)
         assert _names(out) == ["kirocrew-core", "kirocrew-work"]
         assert {"name": "KIROCREW_SESSION_KEY", "value": CHAT_KEY} in out[-1]["env"]
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
@@ -238,7 +265,7 @@ class TestClientAppend:
         """Item 1: the client judges the spec its projection parsed, project or package
         file alike, and the record carries that answer to the policy and routes."""
         worker_tools.note_conductor_created(CHAT_KEY)
-        mount.append_worker_tools_server(_ClientStub(), _base(), SPEC)
+        _append(_ClientStub(), _base(), SPEC)
         assert worker_tools.with_worker_tools_include(None, CHAT_KEY)["include"] == {
             "kirocrew-work": ["work_brief", "work_report"]
         }
@@ -246,32 +273,28 @@ class TestClientAppend:
 
     def test_a_bound_chat_gains_it_on_load(self, on):
         _bind(on)
-        assert _names(mount.append_worker_tools_server(_ClientStub(), _base(), SPEC))[-1] == (
-            "kirocrew-work"
-        )
+        assert _names(_append(_ClientStub(), _base(), SPEC))[-1] == ("kirocrew-work")
 
     def test_a_start_that_withholds_it_forgets_an_earlier_record(self, on):
         worker_tools.record_mount(CHAT_KEY, BOTH)
-        assert mount.append_worker_tools_server(_ClientStub(), _base(), WORK_SPEC) == _base()
+        assert _append(_ClientStub(), _base(), WORK_SPEC) == _base()
         assert worker_tools.mounted_tools(CHAT_KEY) is None
 
     def test_kas_leaves_it_to_the_projection(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         stub = _ClientStub()
         stub.backend = ACP_BACKEND_KAS
-        assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
+        assert _append(stub, _base(), SPEC) == _base()
 
     @pytest.mark.parametrize("where", ["disabled", "restricted"])
     def test_a_switched_off_server_or_tool_is_never_mounted(self, on, where):
         worker_tools.note_conductor_created(CHAT_KEY)
-        out = mount.append_worker_tools_server(
-            _ClientStub(), _base(), SPEC, **{where: {"kirocrew-work"}}
-        )
+        out = _append(_ClientStub(), _base(), SPEC, **{where: {"kirocrew-work"}})
         assert out == _base() and worker_tools.mounted_tools(CHAT_KEY) is None
 
     def test_a_global_per_tool_switch_off_withholds_it_on_the_client(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        out = mount.append_worker_tools_server(
+        out = _append(
             _ClientStub(), _base(), SPEC, disabled_tools={("kirocrew-work", "work_report")}
         )
         assert out == _base() and worker_tools.mounted_tools(CHAT_KEY) is None
@@ -280,14 +303,40 @@ class TestClientAppend:
         worker_tools.record_mount(CHAT_KEY, BOTH)
         stub = _ClientStub()
         stub.backend = "copilot"
-        assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
+        assert _append(stub, _base(), SPEC) == _base()
         assert worker_tools.mounted_tools(CHAT_KEY) is None
 
     def test_an_ungoverned_claude_surface_is_never_mounted(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
         stub = _ClientStub()
         stub._claude_settings_authored = False
-        assert mount.append_worker_tools_server(stub, _base(), SPEC) == _base()
+        assert _append(stub, _base(), SPEC) == _base()
+
+
+class TestTheClientResolverWiresIt:
+    """The real deepseek (mirror) and pi (mirrorless) resolvers, so a call site that
+    hands the append an empty switch-off set turns this red."""
+
+    @pytest.mark.parametrize("backend", ["deepseek", "pi"])
+    def test_a_global_per_tool_switch_off_withholds_it(self, on, agents_dir, tmp_path, backend):
+        _client = _deepseek._client
+
+        (tmp_path / "agents" / "specialist.json").write_text(
+            json.dumps({"name": "specialist", "tools": ["read"], "mcpServers": {}}),
+            encoding="utf-8",
+        )
+        worker_tools.note_conductor_created(CHAT_KEY)
+        client = _client(tmp_path, CHAT_KEY, backend)
+        client._agent = "specialist"
+        assert "kirocrew-work" in _names(client._resolve_session_mcp_servers())
+        (tmp_path / "settings-mcp.json").write_text(
+            json.dumps({"mcpServers": {"kirocrew-work": {"disabledTools": ["work_report"]}}}),
+            encoding="utf-8",
+        )
+        client = _client(tmp_path, CHAT_KEY, backend)
+        client._agent = "specialist"
+        assert "kirocrew-work" not in _names(client._resolve_session_mcp_servers())
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
 
 class TestRuntimeMount:

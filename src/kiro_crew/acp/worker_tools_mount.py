@@ -112,15 +112,36 @@ def _spec_denies(spec: dict[str, Any], tool: str) -> bool:
 
 
 def _managed_excludes(spec: dict[str, Any], tool: str) -> bool:
-    """Whether the spec's ``managedToolPolicy.exclude`` withholds *tool* of the server,
-    by the dispatcher's own rule (``ToolPolicy.excludes``). An exclude list that is not
-    a list of names withholds every tool, as the dispatcher refuses calls on it."""
+    """Whether the spec's ``managedToolPolicy`` withholds *tool* of the server, by the
+    dispatcher's own rules (``ToolPolicy.excludes``, ``sessions_parts.tool_policy``).
+
+    A key that is present but of the wrong shape, ``null`` included, withholds every
+    tool: the dispatcher refuses such a policy (or calls on its ``exclude``), so what
+    the operator meant by it is unknown. So does an ``excludeServers`` naming the
+    server, which the dispatcher answers as an empty ``include``.
+    """
     from kiro_crew.mcp_shared_policy import ToolPolicy
 
-    policy = spec.get("managedToolPolicy")
-    written = policy.get("exclude") if isinstance(policy, dict) else None
-    if written is None:
+    # The keys ``sessions_parts.tool_policy`` reads (``HONOUR_TOOL_REFS_KEY``,
+    # ``EXCLUDE_SERVERS_KEY``), spelled here so this layer imports no handler module.
+    honour_key, exclude_servers_key = "honourToolRefs", "excludeServers"
+
+    if "managedToolPolicy" not in spec:
         return False
+    policy = spec["managedToolPolicy"]
+    if not isinstance(policy, dict):
+        return True
+    if honour_key in policy and not isinstance(policy[honour_key], bool):
+        return True
+    if exclude_servers_key in policy:
+        withheld = policy[exclude_servers_key]
+        if not isinstance(withheld, list) or not all(isinstance(n, str) and n for n in withheld):
+            return True
+        if WORK_SERVER in withheld:
+            return True
+    if "exclude" not in policy:
+        return False
+    written = policy["exclude"]
     if not isinstance(written, list) or not all(isinstance(e, str) for e in written):
         return True
     return ToolPolicy(frozenset(written), "").excludes(WORK_SERVER, tool)
@@ -171,9 +192,9 @@ def append_worker_tools_server(
     client: AcpClient,
     servers: list[dict[str, Any]],
     spec: Any,
-    restricted: Collection[str] = (),
-    disabled: Collection[str] = (),
-    disabled_tools: Collection[tuple[str, str]] = (),
+    restricted: Collection[str],
+    disabled: Collection[str],
+    disabled_tools: Collection[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """*servers* with ``kirocrew-work`` appended for a conductor-created chat, else *servers*.
 
