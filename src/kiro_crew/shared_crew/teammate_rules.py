@@ -226,6 +226,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "dashboard.sso_login_flags",
             "dashboard.terminal.shell",
             "skills.approval_required",
+            # Which dispatched agents get the work-ledger worker tools.
+            "work_ledger.mount_worker_tools",
         ),
     ),
     OwnerRule(

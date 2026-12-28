@@ -29,17 +29,14 @@ WORK_SPEC = {"tools": ["*"], "mcpServers": {"kirocrew-work": {"command": "k"}}}
 EXCLUDING_SPECS = [
     {"tools": ["*"], "excludedTools": ["@kirocrew-work"]},
     {"tools": ["*"], "managedToolPolicy": {"excludeServers": ["kirocrew-work"]}},
-    {"tools": ["*"], "excludedTools": ["@kirocrew-work/work_report"]},
     {
         "tools": ["*"],
         "permissions": {
-            "rules": [
-                {"capability": "mcp", "effect": "deny", "match": ["kirocrew-work/work_report"]}
-            ]
+            "rules": [{"capability": "mcp", "effect": "deny", "match": ["kirocrew-work"]}]
         },
     },
 ]
-EXCLUDING_IDS = ["excludedTools", "excludeServers", "per-tool-exclude", "permissions-deny"]
+EXCLUDING_IDS = ["excludedTools", "excludeServers", "permissions-deny"]
 
 
 @pytest.fixture
@@ -133,9 +130,22 @@ class TestSpecGrant:
         assert mount.granted_tools(muted) == frozenset()
 
     @pytest.mark.parametrize("spec", EXCLUDING_SPECS, ids=EXCLUDING_IDS)
-    def test_a_whole_or_per_tool_withhold_gets_nothing(self, spec):
-        """A per-tool deny counts too: Codex cannot enforce it on an injected server."""
+    def test_a_whole_server_withhold_gets_nothing(self, spec):
         assert mount.granted_tools(spec) == frozenset()
+
+    def test_a_deny_on_a_conductor_verb_leaves_both_worker_tools(self):
+        spec = {"tools": ["*"], "excludedTools": ["@kirocrew-work/work_ledger_record"]}
+        assert mount.granted_tools(spec) == BOTH
+        rule = {"capability": "mcp", "effect": "deny", "match": ["kirocrew-work/work_ledger_*"]}
+        assert mount.granted_tools({"tools": ["*"], "permissions": {"rules": [rule]}}) == BOTH
+
+    def test_a_per_tool_deny_removes_only_that_tool(self):
+        spec = {"tools": ["*"], "excludedTools": ["@kirocrew-work/work_report"]}
+        assert mount.granted_tools(spec) == frozenset({"work_brief"})
+
+    def test_an_absent_or_malformed_tools_list_grants_nothing(self):
+        assert mount.granted_tools({"mcpServers": {}}) == frozenset()
+        assert mount.granted_tools({"tools": "*", "mcpServers": {}}) == frozenset()
 
     def test_a_tool_less_or_unread_spec_gets_nothing(self):
         assert mount.granted_tools({"tools": [], "mcpServers": {}}) == frozenset()
@@ -307,12 +317,25 @@ class TestRuntimeMount:
         assert _names(self._run(on, ACP_BACKEND_CODEX))[-1] == "kirocrew-work"
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
-    def test_a_codex_per_tool_deny_withholds_it(self, on):
-        """Item 4: Codex cannot refuse one tool of an injected server, so none is mounted."""
+    def test_a_codex_whole_server_deny_withholds_it(self, on):
         worker_tools.note_conductor_created(CHAT_KEY)
-        spec = EXCLUDING_SPECS[3]
+        spec = EXCLUDING_SPECS[2]
         assert self._run(on, ACP_BACKEND_CODEX, spec=spec) == _base()
         assert worker_tools.mounted_tools(CHAT_KEY) is None
+
+    def test_a_codex_per_tool_deny_records_only_the_other_tool(self, on):
+        """Codex cannot refuse one tool of an injected server; the recorded grant, which
+        the dispatcher's include enforces at call time, leaves the denied tool out."""
+        worker_tools.note_conductor_created(CHAT_KEY)
+        spec = {"tools": ["*"], "excludedTools": ["@kirocrew-work/work_report"]}
+        assert _names(self._run(on, ACP_BACKEND_CODEX, spec=spec))[-1] == "kirocrew-work"
+        assert worker_tools.mounted_tools(CHAT_KEY) == frozenset({"work_brief"})
+
+    def test_a_session_that_already_reaches_the_server_is_left_alone(self, on):
+        worker_tools.note_conductor_created(CHAT_KEY)
+        servers = [*_base(), {"name": "kirocrew-work", "command": "k", "args": [], "env": []}]
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
+        assert mount._mounted(CHAT_KEY, servers, BOTH, "t") == servers
 
     def test_claude_without_an_owned_permission_surface_mounts_nothing(self, on):
         """Item 4: the same check the client path makes, on runtime create and load."""
@@ -379,6 +402,27 @@ class TestKasProjection:
         ]
         assert spec == {"tools": ["@asana"], "allowedTools": ["@asana/list"], "mcpServers": {}}
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
+
+    def test_a_spec_with_no_allowlist_still_gets_the_grant(self, on):
+        """Decision 5 on KAS: an allowlist when the spec has no grant channel, an
+        ``allow`` rule beside an authored ``permissions`` block (never an added list,
+        which would drop the author's own grants)."""
+        self._patch(on)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        bare = mount.with_worker_tools({"tools": ["*"], "mcpServers": {}}, "specialist", CHAT_KEY)
+        assert bare["allowedTools"] == ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
+        authored = {"capability": "mcp", "match": ["asana/*"], "effect": "allow"}
+        spec = {"tools": ["*"], "mcpServers": {}, "permissions": {"rules": [authored]}}
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
+        assert "allowedTools" not in out
+        assert out["permissions"]["rules"] == [
+            authored,
+            {
+                "capability": "mcp",
+                "match": ["kirocrew-work/work_brief", "kirocrew-work/work_report"],
+                "effect": "allow",
+            },
+        ]
 
     def test_the_grant_and_record_are_absent_when_the_mount_is_withheld(self, on):
         self._patch(on, disabled=True)
@@ -482,6 +526,11 @@ class TestWorkItemNote:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         }
         assert "work_item_note" in calls
+
+    def test_only_the_owner_may_switch_the_setting(self):
+        from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key
+
+        assert owner_rule_for_config_key("work_ledger.mount_worker_tools") is not None
 
     def test_the_note_is_booked_as_its_own_block(self):
         from kiro_crew.context_blocks import _MARKERS

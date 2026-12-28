@@ -228,6 +228,3 @@ def reset_for_tests() -> None:
     with _lock:
         _stamps.clear()
         _mounts.clear()
-
-
-_reset_for_tests = reset_for_tests

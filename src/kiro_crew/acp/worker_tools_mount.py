@@ -48,22 +48,65 @@ _CAPABILITY = "the worker tools"
 def granted_tools(spec: Any) -> frozenset[str]:
     """The worker tools a spec allows Kiro Crew to inject, or an empty set.
 
-    Asks the spec only (the mount site adds the session and the switch-offs).
+    Asks the spec only (the mount site adds the session and the switch-offs). A spec
+    grants tools only through a non-empty ``tools`` list: an absent or malformed one
+    grants nothing here, as an explicit ``[]`` does. A per-tool deny removes only the
+    worker tool it reaches; a deny of a conductor verb leaves both.
     """
-    from kiro_crew.acp.default_crew_servers import narrowed_per_tool, withheld_whole
+    from kiro_crew.acp.default_crew_servers import withheld_whole
     from kiro_crew.agent_sdk.mcp_refs import per_tool_grants
 
-    if not isinstance(spec, dict) or spec.get("tools") == []:
+    if not isinstance(spec, dict):
+        return frozenset()
+    listed = spec.get("tools")
+    if not isinstance(listed, list) or not listed:
         return frozenset()
     servers = spec.get("mcpServers")
     if isinstance(servers, dict) and WORK_SERVER in servers:
         # The author's own entry, muted or not: its tools and grants stand.
         return frozenset()
-    if withheld_whole(spec, [WORK_SERVER]) or narrowed_per_tool(spec, WORK_SERVER):
+    if withheld_whole(spec, [WORK_SERVER]):
         return frozenset()
-    named = per_tool_grants(spec.get("tools"), WORK_SERVER)
+    named = per_tool_grants(listed, WORK_SERVER)
     tools = WORKER_TOOLS if named is None else WORKER_TOOLS & named
-    return frozenset(t for t in tools if not _managed_excludes(spec, t))
+    return frozenset(
+        t for t in tools if not _managed_excludes(spec, t) and not _spec_denies(spec, t)
+    )
+
+
+def _spec_denies(spec: dict[str, Any], tool: str) -> bool:
+    """Whether an ``excludedTools`` entry or a ``permissions`` deny rule of *spec* may
+    reach ``@kirocrew-work/<tool>``, read as ``narrowed_per_tool`` reads them but for
+    this one tool. A host that cannot refuse one tool of an injected server would run
+    it, so a tool any of them may reach is not injected. A malformed list withholds."""
+    from fnmatch import fnmatchcase
+
+    ref = f"@{WORK_SERVER}/{tool}"
+    excluded = spec.get("excludedTools")
+    if excluded is not None and not isinstance(excluded, list):
+        return True
+    for entry in excluded or ():
+        if isinstance(entry, str) and entry[:1] in ("@", "*", "?", "[") and fnmatchcase(ref, entry):
+            return True
+    permissions = spec.get("permissions")
+    rules = permissions.get("rules") if isinstance(permissions, dict) else None
+    for rule in rules if isinstance(rules, list) else ():
+        if not isinstance(rule, dict) or rule.get("effect") != "deny":
+            continue
+        if rule.get("capability") not in ("mcp", "all"):
+            continue
+        match = rule.get("match")
+        if not match:
+            return True
+        patterns = match if isinstance(match, list) else [match]
+        if any(not isinstance(p, str) for p in patterns):
+            return True
+        # A pattern with no tool part names the whole server; one with a tool part
+        # is matched against this tool (an ``exclude`` carve-out is not read, so a
+        # rule is taken at its widest).
+        if any(fnmatchcase(ref[1:] if "/" in p else WORK_SERVER, p) for p in patterns):
+            return True
+    return False
 
 
 def _managed_excludes(spec: dict[str, Any], tool: str) -> bool:
@@ -104,12 +147,16 @@ def _element(session_key: str, stub_token: str) -> dict[str, Any] | None:
 
 def _with_entry(servers: list[dict[str, Any]], entry: dict[str, Any]) -> list[dict[str, Any]]:
     # A session-level entry outranks a same-named spec entry: drop it, never register twice.
-    return [e for e in servers if e.get("name") != entry["name"]] + [entry]
+    return [*servers, entry]
 
 
 def _mounted(
     session_key: str, servers: list[dict[str, Any]], tools: frozenset[str], stub_token: str
 ) -> list[dict[str, Any]]:
+    if any(e.get("name") == WORK_SERVER for e in servers):
+        # The session already reaches the server another way: its own tools stand.
+        worker_tools.forget_mount(session_key)
+        return servers
     entry = _element(session_key, stub_token)
     if entry is None:
         worker_tools.forget_mount(session_key)
@@ -277,10 +324,24 @@ def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dic
     # so only a list is widened; ``"*"`` already covers the server.
     if isinstance(listed, list) and "*" not in listed:
         out["tools"] = [*listed, *(r for r in refs if r not in listed)]
+    # The grant (decision 5), through the channel the spec already uses so no
+    # authored grant is lost; KAS's permission merge holds both under the ceiling.
     allowed = spec.get("allowedTools")
-    # Only a list the author wrote is widened, as for the goal tools: a spec with none
-    # grants through its own ``permissions``, which an added allowlist would drop.
+    permissions = spec.get("permissions")
     if isinstance(allowed, list):
         out["allowedTools"] = [*allowed, *(g for g in refs if g not in allowed)]
+    elif allowed is None and permissions is None:
+        out["allowedTools"] = list(refs)
+    elif allowed is None and isinstance(permissions, dict):
+        rules = permissions.get("rules")
+        rule = {
+            "capability": "mcp",
+            "match": [r[1:] for r in refs],
+            "effect": "allow",
+        }
+        out["permissions"] = {
+            **permissions,
+            "rules": [*(rules if isinstance(rules, list) else []), rule],
+        }
     worker_tools.record_mount(session_key, tools)
     return out
