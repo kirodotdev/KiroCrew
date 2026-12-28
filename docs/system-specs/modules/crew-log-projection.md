@@ -1456,7 +1456,8 @@ revision yet -- and `crew_log/slot_prime.py` schedules one background prime for 
 (home, slot, fold): one worker thread, one fold per cell at a time however many
 subscribers and wakes ask, published on the bus as an ordinary `FoldAdvanced` when it
 ends. A subscriber registered before that publish receives it through the hold-and-replay
-above; one registered after reads the now-warm cell. A failed prime is logged; the next
+above; one registered after reads the now-warm cell. A prime that cannot be queued is
+logged and forgotten, so the next request asks again. A failed prime is logged; the next
 request retries once, and after two failures in a row the cell waits 60 s before another
 attempt. The eager worker's `_advance` takes the same path, so a cold cell never stalls
 the fold worker either, and `eager.drain` (the shutdown barrier) also waits for primes.
