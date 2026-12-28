@@ -643,6 +643,7 @@ class TestSteerRequeueOnTurnDeath:
             _prompt_depth=0,
             _recovering_promise=False,
             _noticed_leak=False,
+            _turn_usage_noted=True,
         )
 
         await _turn_release_handles(turn)

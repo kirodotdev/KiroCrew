@@ -327,7 +327,8 @@ recognised.
 A host name is also looked up before it opens, and refused when an answer is
 loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
 one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
-`fd20:ce::254`, `100.100.100.200`), including the IPv4 address inside an
+`fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`,
+`192.0.0.192`), including the IPv4 address inside an
 IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
 Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
 answers are admitted, so this is not an intranet fence, and a successful

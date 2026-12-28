@@ -394,6 +394,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "start_in_flight": ("function", False, "1eda252b53bd", "teardown"),
     "stop_generation": ("function", False, "028659ce42ac", "teardown"),
     "stop_turn": ("function", True, "7ca4a9822b29", "teardown"),
+    "supersede": ("function", False, "cd7ce32e9ac0", "links"),
     "suppress_replay_persistently": ("function", False, "958babeb61c8", "turn_context"),
     "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
     "teardown_scope": ("function", False, "30ab529c41c2", "teardown"),

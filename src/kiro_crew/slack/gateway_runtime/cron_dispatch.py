@@ -400,9 +400,17 @@ class _ClaimHandoff:
     """
 
     def __init__(self) -> None:
+        from kiro_crew.cron_service.claims import RUN_CLAIM
+
         self._lock = threading.Lock()
         self._abandoned = False
         self._started = False
+        # Read here, on the run's own task: a pool worker does not see the context.
+        self._run = (RUN_CLAIM.get() or ("", None))[1]
+
+    def withdraw(self) -> bool:
+        """Whether the run's job was paused or removed while the run waited for its worker."""
+        return self._run is not None and self._run.withdraw is not None and self._run.withdraw()
 
     def abandon(self) -> bool:
         """Record that the awaiter gave up; True if the payload had already started.
@@ -468,6 +476,25 @@ def _claim_backstop(job: CronJob, subprocess_bound: int) -> float:
     return subprocess_bound + _SUBPROC_CLEANUP_ALLOWANCE_SECS + claim_vet_bound(job)
 
 
+def _run_cancelled_reader() -> Callable[[], bool] | None:
+    """A reader of the flag ``cancel()`` sets on this task's run (``_RunClaim.cancelled``).
+
+    The cron callbacks hand it to the runner (``run_cancelled``), which asks it
+    right before the spawn. ``cancel()`` flags the claim before its kill call, so
+    a cancel that landed while the job was in neither spawn registry (the checks
+    ahead of the slot, before the worker took its hand-off claim, between the two
+    attempts of the config-save rerun) is still honoured. None outside a run's
+    callback, where ``RUN_CLAIM`` is unset.
+    """
+    from kiro_crew.cron_service.claims import RUN_CLAIM
+
+    own = RUN_CLAIM.get()
+    if own is None or own[1] is None:
+        return None
+    claim = own[1]
+    return lambda: claim.cancelled
+
+
 def _vet_at_claim_then(
     handoff: _ClaimHandoff, job: CronJob, fn: Callable[..., Any], *args: Any
 ) -> Any:
@@ -528,6 +555,15 @@ def _vet_at_claim_then(
     on ``monotonic`` so a clock adjustment cannot make an overrun look fine.
     """
     started_at = time.monotonic()
+    # Before the vet: it can wait for the store lock, and the vet has to hold at the launch.
+    # That wait counts into the vet's bound on purpose. The pool, scheduler and reaper
+    # deadlines carry this one allowance for all a worker does before the payload, so a
+    # payload started past it could outlive them and run beside the next fire. A job with a
+    # short time limit can so miss a run while the store is busy: the run is reported as
+    # never started, it is no strike against the job, and a one-shot stays due.
+    if handoff.withdraw():
+        # As for a user's cancel: no failure, no alert, and the scheduler files the run.
+        return {"status": "cancelled"}
     reason = vet_job_at_fire_time(job)
     if reason:
         raise CronClaimTimeDenied(reason)
