@@ -858,6 +858,27 @@ def test_a_write_folder_on_the_mask_is_refused(monkeypatch, tmp_path) -> None:
     assert written == []
 
 
+def test_a_write_folder_swapped_for_a_link_to_a_kiro_folder_is_refused(
+    monkeypatch, tmp_path
+) -> None:
+    """A write folder passed the rules, then became a link to the folder Kiro loads
+    agents from before it was labelled. The folder the label walk holds is judged
+    again, so the agents folder is not made writable."""
+    agents = tmp_path / "home" / ".kiro" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "default.json").write_text("{}", encoding="utf-8")
+    project = tmp_path / "home" / "project"
+    project.mkdir()
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), write=[str(project)], kiro_cli=[str(agents)]
+    )
+    project.rmdir()
+    make_dir_link(project, agents)
+    with pytest.raises(OSError, match="Kiro loads"):
+        mask.label_writable(str(project))
+    assert written == []
+
+
 def test_every_tick_finds_a_new_hidden_path_and_a_walk_finds_a_moved_in_file(
     monkeypatch, tmp_path
 ) -> None:

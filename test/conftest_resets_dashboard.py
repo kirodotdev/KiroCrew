@@ -283,6 +283,9 @@ _CLEARED_IN_PLACE = {
     # sandbox refused ``rg`` for.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
     _DASH + "handlers.files": ("_GREP_REFUSALS_LOGGED",),
+    # The over-cap ``dashboard.session_favorites`` WARNING is said once per count, so one
+    # test's over-long list would otherwise silence it for a later test.
+    "kiro_crew.config.sections_dashboard_favorites": ("_OVERFLOW_WARNED",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
