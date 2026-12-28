@@ -2004,4 +2004,4 @@ def _data_home_saving(_floor_monkeypatch):
     """
     watchdog = sys.modules.get("kiro_crew.dashboard.persistence_watchdog")
     if watchdog is not None:
-        _floor_monkeypatch.setattr(watchdog, "_not_saving", None)
+        _floor_monkeypatch.setattr(watchdog, "_not_saving", None, raising=False)
