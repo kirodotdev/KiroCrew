@@ -1,4 +1,4 @@
-"""A Bot's posts are capped per hour; a person's are not (``Writer.post``, #61135).
+"""A Bot's posts are capped per hour; a person's are not (``Writer.post``).
 
 The clock is frozen: the ``time`` name in ``common`` and ``store`` is replaced by a
 clock the test moves, so no test sleeps and no other module's clock changes.

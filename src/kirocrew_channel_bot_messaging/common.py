@@ -23,7 +23,7 @@ from kirocrew_channel_bot_messaging.store import Store, StoreError
 MAX_TEXT = 8_000
 #: A Bot posts at most this many messages per :data:`BOT_POST_WINDOW` seconds, so a
 #: looping Bot cannot burn credits or grow the store without end. 20 per hour is the
-#: chosen default, the bot wake limit's number (#54414). A person is not limited, and
+#: chosen default, the same number as the per-Bot bot wake limit. A person is not limited, and
 #: a Bot's answer to a person's post is neither held nor counted
 #: (:meth:`Writer.answers_person`).
 BOT_POST_LIMIT = 20
