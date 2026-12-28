@@ -82,6 +82,11 @@ class _State:
         self.created_origins: list[Any] = []
         self.subagents: Any = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self.superseded: list[tuple[str, int]] = []
+        self.sessions = SimpleNamespace(supersede=self._supersede)
+
+    def _supersede(self, key: str, *, grace_secs: int) -> None:
+        self.superseded.append((key, grace_secs))
 
     def get_or_create_slot(self, name: Any, *, origin: Any = None, **_: Any) -> _ChatSlot:
         self.created_origins.append(origin)
@@ -464,6 +469,16 @@ async def test_new_opens_another_chat_and_it_becomes_current(panel: _Panel) -> N
     assert state["slot"] == second["slot"]
 
 
+@pytest.mark.asyncio
+async def test_only_the_chat_that_new_leaves_is_given_up_soon(panel: _Panel) -> None:
+    _s, first = await panel.call("POST", f"{BASE}/ask", {"new": True})
+    await panel.call("POST", f"{BASE}/ask")
+    await panel.call("POST", f"{BASE}/summon", {"new": True})
+    assert panel.state.superseded == []
+    await panel.call("POST", f"{BASE}/ask", {"new": True})
+    assert panel.state.superseded == [(first["session_key"], 300)]
+
+
 @pytest.mark.parametrize("value", ["true", 1, None, [], {}])
 @pytest.mark.asyncio
 async def test_new_must_be_a_bool(panel: _Panel, value: Any) -> None:
@@ -586,6 +601,8 @@ class _Sessions:
 
     def get_native_fork(self, _key: str) -> None:
         return None
+
+    def supersede(self, _key: str, *, grace_secs: int) -> None: ...
 
 
 @pytest.fixture
@@ -1396,8 +1413,9 @@ def test_the_front_app_is_the_frontmost_one(desk) -> None:
     assert front is not None and front.name == "Mail"
 
 
-def test_an_app_on_another_desktop_is_not_what_the_person_has_in_front(desk) -> None:
-    parked = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", other_space=True)
+@pytest.mark.parametrize("where", [{"other_space": True}, {"off_screen": "minimized"}])
+def test_an_app_nobody_sees_is_not_what_the_person_has_in_front(desk, where) -> None:
+    parked = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", **where)
     for frontmost in (False, True):  # its app can be the active one with no window here
         desk.svc = _Svc([CREW, parked], {11: not frontmost, 13: frontmost})
         assert mod.read_front_app() is None

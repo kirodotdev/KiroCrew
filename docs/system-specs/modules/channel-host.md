@@ -1614,7 +1614,8 @@ from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed
 it keeps; the time lives in cron instead of the inbox store.
 
 - **Tools.** `schedule` (`text`, and one of `at` or `in_seconds` for once, or `cron` with
-  `timezone` for a time of day that repeats; `to` may only be `self`), `list` and `cancel` (by
+  `timezone` for a time of day that repeats, or `idle_seconds` to repeat after quiet time; `to`
+  may only be `self`), `list` and `cancel` (by
   id), on `kirocrew-core` in the `automation` domain (`mcp_tools/automation.py`). The tool sends
   one copy of its arguments; the route checks the running turn's open call against that copy,
   all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
@@ -1639,6 +1640,34 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Quiet time.** `schedule(idle_seconds=N)` (15 to 86,400, today's `idle_secs` clamp) repeats
+  once the chat has been quiet N seconds, with the timing rules of a `monitor_start` loop
+  (`scheduling/idle.py`; behaviour rows NU-A1, A2, A7, A8, A9, A17, A19, A31, A33). It is an
+  `every` job of the second engine, the only form that makes one. Its event waits in the inbox
+  until its deadline: N after the end of the last turn it started (kept with
+  its wake count in a file beside the schedules' store, written only after a first wake), or the
+  engine's fire before the first. Any turn of the chat, a person's above all, holds it; a
+  deadline still ahead when that turn ends comes at its time, one that passed during it comes
+  10 s after that turn ends, and no wait is longer than N from now. The reader sets it aside
+  with the rows a look leaves, so other events still start, and looks again when the hold ends
+  or a new event comes (at most every 30 s). Of one job's events only the newest runs, and the
+  engine fires an overdue job once: one wake at most for the time a gateway was off. A send the
+  store refuses is tried again after 15 s doubling to 300 s (never past N) within the run's
+  time limit. Its own turn ends before the full N starts again, so a chat cannot loop faster
+  than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
+  after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
+  count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
+  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
+  `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
+  check before the turn starts, and holds the wake while the job store is not loaded or could
+  not be read. So `cancel` differs by kind: a quiet-time schedule's waiting wake is dropped,
+  a one-time or cron schedule's last event still comes once. Only a wake this gateway
+  signed for a job of this chat moves its count and deadline; an outside event's id never
+  does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
+  no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
+  names it `after N quiet`, with its deadline as next. The `monitor_start` loop and its engine
+  are unchanged.
 - **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
   `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
   nothing.
