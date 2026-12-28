@@ -1662,6 +1662,39 @@ handle._mcp_report = McpSessionReport()
   factory's `settle_kas_model_select` stub: the real runtime alone is enough. On a
   branch where #38761's file still used `__new__`, the guard failed and named it.
 
+### A test double takes the signature of what it replaces
+
+A hand-written stand-in copies the parameter list of one day. When the real function
+gains a parameter, the product passes it, and the stand-in raises `TypeError`. One change
+made `pending_ids` take the source whose sends it lists (#59887). Another added a test
+with a zero-argument stand-in for it (#59902). Each was green on its base. Merged, the
+`TypeError` was raised off the test's own call path, so
+`test_a_wake_armed_before_recovery_reads_the_store_is_charged_once` timed out, and it
+failed every run on `main` until the stand-in took the argument (#60453).
+
+```python
+pending_ids = rig.source._events.pending_ids
+
+# WRONG: accepts fewer arguments than the product passes
+def looked() -> list[str]:
+    armed.set()
+    return pending_ids()
+
+# RIGHT: a wrapper forwards whatever it is called with, so a new parameter reaches the
+# real function
+def looked(*args: Any, **kwargs: Any) -> list[str]:
+    armed.set()
+    return pending_ids(*args, **kwargs)
+```
+
+- **A stand-in that wraps the real function forwards `*args, **kwargs`.**
+- **A stand-in that replaces it declares the same parameters**, names and keyword-only
+  markers included, or is built with `mock.create_autospec(real)`, which refuses a call
+  the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
+  call, so it cannot show that the product calls the function wrongly.
+- **When a change adds a parameter, grep `test/` for the function's name** and update
+  the stand-ins in the same change.
+
 ### Channel wire fakes: borrow the library's read side, do not model it
 
 `kiro_crew.testing.fake_channel_wire` fakes a channel's `aiohttp` session one layer
@@ -5053,6 +5086,34 @@ publishes itself, then `rt._answer_tasks` draining for the answers those frames 
 For state published on the way to a broadcast, the frame arriving on the owner's queue IS
 the barrier — the demux snapshots before it broadcasts, so the frame proves the snapshot
 ran.
+
+**A fake clock awaits the work, it does not poll for it.** A fake `sleep` often holds
+fake time still until background work is done. Written as
+`while busy(): await asyncio.sleep(0)`, the loop thread never rests while that work runs
+on `asyncio.to_thread`: the worker thread contends for the GIL at every step, and a
+coverage tracer makes every turn of the loop dearer. In
+`test_events_resource_source.py` the flood test's call took 274 s under coverage on
+Python 3.12.16 and hit `--timeout` on `main`, against 3.7 s without coverage. Awaiting
+the drainer tasks brought the covered call to 3.75 s with every assertion unchanged
+(#60497). `sleep(0)` yields one turn; it is not a way to wait.
+
+```python
+# WRONG: spins the loop thread for as long as the worker thread needs
+async def sleep(self, secs: float) -> None:
+    while self.busy():
+        await asyncio.sleep(0)
+    self.now += secs
+
+# RIGHT: busy() returns the pending tasks, and the loop idles until they finish
+async def sleep(self, secs: float) -> None:
+    while tasks := self.busy():
+        await asyncio.wait(tasks)
+    self.now += secs
+    await asyncio.sleep(0)
+```
+
+Where there is no task to hold, await an `asyncio.Event` the work sets (from a thread,
+through `loop.call_soon_threadsafe`).
 
 **A scripted stream that ends at once races any task its events start.** The stream
 loop schedules a held peer steer's boundary flush as a TASK on a tool result
