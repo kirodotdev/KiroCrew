@@ -4770,6 +4770,7 @@
       "server_copy_antigravity_verified_only": "{{productName}} yalnızca Google Antigravity ACP {{versions}} sürümlerini doğrular ve diğer sürümleri reddeder.",
       "agent_not_installed": "Yüklü değil",
       "agent_ready_to_use": "{{name}} yüklü ve kullanıma hazır.",
+      "agent_version_unreadable_detail": "{{name}} yüklü, ancak {{productName}} sürümünü burada okuyamıyor. {{productName}} yalnızca {{version}} sürümüyle çalışır. Başka bir sürümde ilk mesaj reddedilir.",
       "agent_recheck_failed": "{{name}} için kontrol başarısız oldu. “Yeniden denetle” düğmesine basın.",
       "agent_policy_denied": "İlke tarafından engellendi",
       "agent_restart_needed": "Yüklü, henüz etkin değil",
