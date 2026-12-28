@@ -1630,6 +1630,11 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself" and
+  "remind me here" in a dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
+  because `schedule` starts the session's next turn in that chat, while an agent job's
+  results go to the bell or its own tab. The gateway's own
+  name check of the cron tools (`_list_tool_names`) skips the config read this needs.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
