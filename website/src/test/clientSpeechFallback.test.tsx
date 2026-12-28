@@ -64,6 +64,20 @@ describe('clientSpeech helper', () => {
     expect(onPlaying).not.toHaveBeenCalled()
   })
 
+  it('does not wake the engine to say it is there, nor to stop it when nothing plays', () => {
+    // The first read of `speechSynthesis` loads the system's voices on the browser's main thread.
+    const { getCancelCount } = installSpeechSynthesis()
+    const engine = window.speechSynthesis
+    let reads = 0
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, get: () => { reads += 1; return engine } })
+    expect(clientSpeechAvailable()).toBe(true)
+    stopClientSpeech()
+    expect([reads, getCancelCount()]).toEqual([0, 0])
+    expect(speakOnClient('x', { onPlaying: vi.fn(), onError: vi.fn() })).toBe(true)
+    stopClientSpeech()
+    expect(getCancelCount()).toBe(1)
+  })
+
   it('speaks on the client and brackets playback with onPlaying', () => {
     const { spoken } = installSpeechSynthesis()
     expect(clientSpeechAvailable()).toBe(true)

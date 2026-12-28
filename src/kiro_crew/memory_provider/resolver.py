@@ -181,6 +181,15 @@ def provider_configured(config: Any = None) -> bool:
     return mode != MODE_BUILTIN or bool(provider_id)
 
 
+def provider_app(config: Any = None) -> str:
+    """The app that serves Crew's memory, or ``""`` when none was chosen."""
+    from kiro_crew.memory_provider.app_client import split_id
+
+    mode, provider_id = _chosen(_load_config(config).memory.provider)
+    parts = split_id(provider_id) if mode != MODE_BUILTIN else None
+    return parts[0] if parts else ""
+
+
 def _store_opts_out(config: Any, store_id: str | None) -> bool:
     if not store_id or store_id == "default":
         return False

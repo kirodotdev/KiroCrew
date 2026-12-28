@@ -37,6 +37,11 @@ def _forget_channel_host_start():
         bm_boot = sys.modules.get("kiro_crew.channel_host.bot_messaging_boot")
         if bm_boot is not None:
             bm_boot.started_with_preview = False
+        card_notice = sys.modules.get("kiro_crew.channel_host.card_notice")
+        if card_notice is not None:
+            # A turn one test left running must not take another test's card lines.
+            card_notice._origins.clear()
+            card_notice._posting.clear()
         auto_detect = sys.modules.get("kiro_crew.channel_host.auto_detect")
         if auto_detect is not None:
             # Keyed by the server entry alone: one test's injected client or clock

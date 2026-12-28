@@ -21,6 +21,10 @@ The flow for one request (``POST /api/owner-actions/agent/request``):
 8. The request waits for the answer up to its wait (the tool's own timeout less a margin,
    never more than the tool approval timeout), then answers ``owner_no_answer``; the
    question stays, and a later yes still acts (on the facts the owner saw, or not at all).
+   The same question asked again while its card is open is that card's: no second one.
+
+An action that outlasts the wait goes on, and the tool hears ``approved``: the owner said
+yes and the end is not known yet. The asking chat's next turn reads how it ended.
 
 Every answer is one :func:`outcome`: ``{"state", "kind", "request_id", ...}``.
 """
@@ -34,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
+from kiro_crew.change_card_owner_action import OUTCOME_UNKNOWN
 from kiro_crew.owner_actions import callers
 from kiro_crew.owner_actions.model import SYSTEM, VIA_TOOL, Actor, Answerer, session_digest
 from kiro_crew.owner_actions.request_kinds import BadRequest, RequestKind, spec_of
@@ -59,13 +64,26 @@ NO_APPROVAL_SURFACE = "no_approval_surface"
 FACTS_CHANGED = "facts_changed"
 NEEDS_DASHBOARD = "needs_dashboard"
 INVALID_ARGUMENT = "invalid_argument"
+APP_NOT_ENABLED = "app_not_enabled"
+#: The facts were still being read when the asking tool's time ran out: nobody was asked.
+FACTS_NOT_IN_TIME = "facts_not_in_time"
 
 #: How long a question stays answerable after it was asked.
 REQUEST_TTL_SECS = 3600.0
 #: The most requests kept at once; the oldest finished ones go first.
 MAX_REQUESTS = 256
+#: The least an action that needs no question gets before its tool stops waiting: the relay
+#: waits longer than this past the tool's own wait.
+MIN_ACT_SECS = 5.0
 
 _SENTENCES = {
+    APPROVED: (
+        "This was allowed and is still being done. This chat's next turn reads how it "
+        "ended; if nothing comes, check before you ask again."
+    ),
+    OUTCOME_UNKNOWN: (
+        "This was allowed, but whether it was done is not known; check before asking again."
+    ),
     DECLINED: "The owner said no; do not ask again in this turn.",
     OWNER_NO_ANSWER: (
         "The owner did not answer in time. The question stays in the chat for an hour, and "
@@ -78,6 +96,11 @@ _SENTENCES = {
     NO_APPROVAL_SURFACE: "This chat cannot ask the owner; ask in the owner's dashboard chat.",
     FACTS_CHANGED: "What the owner saw has changed since, so nothing was done; ask again.",
     NEEDS_DASHBOARD: "The owner types this in their dashboard chat; ask from there.",
+    APP_NOT_ENABLED: "The app is not enabled, so nothing was done.",
+    FACTS_NOT_IN_TIME: (
+        "What the owner would see could not be read in time, so nobody was asked and "
+        "nothing was done."
+    ),
 }
 
 
@@ -133,6 +156,10 @@ class OwnerRequest:
     card_id: str = ""
     answer: Optional[dict[str, Any]] = None
     waiter: Optional[asyncio.Future] = None
+    #: How many tools wait on :attr:`waiter`: the same question asked twice is one request.
+    waiting: int = 0
+    #: Whether the owner's yes is being acted on now.
+    acting: bool = False
     #: A carrier's own task that waits for the owner's press (a channel prompt).
     pending: Any = None
     #: Who sent the asking turn (``callers.turn_sender``): the answerer of a yes no person
@@ -171,14 +198,25 @@ def find(state: Any, request_id: str) -> Optional[OwnerRequest]:
     return _registry(state).get(request_id)
 
 
-def remember(state: Any, req: OwnerRequest) -> None:
+def remember(state: Any, req: OwnerRequest) -> bool:
+    """Keep *req*, or answer ``False`` when :data:`MAX_REQUESTS` are kept and none may
+    go. A request a tool waits on, or whose yes is being acted on, is never dropped for
+    it: a tool that asks the same meanwhile waits on that one."""
     reg = _registry(state)
     now = time.time()
-    for key in [k for k, r in reg.items() if r.expires_at and r.expires_at < now]:
-        reg.pop(key, None)
-    while len(reg) >= MAX_REQUESTS:
-        reg.pop(next(iter(reg)), None)
+    idle = [r for r in reg.values() if not r.acting and not r.waiting]
+    for old in idle:
+        if old.expires_at and old.expires_at < now:
+            reg.pop(old.id, None)
+    # Room is made from the answered ones first, then the oldest nobody waits on.
+    for old in sorted(idle, key=lambda r: r.answer is None):
+        if len(reg) < MAX_REQUESTS:
+            break
+        reg.pop(old.id, None)
+    if len(reg) >= MAX_REQUESTS and req.id not in reg:
+        return False
     reg[req.id] = req
+    return True
 
 
 def settle(state: Any, request_id: str, answer: dict[str, Any]) -> bool:
@@ -202,6 +240,11 @@ class Carrier(Protocol):
     def serves(self, chat: callers.AskingChat) -> bool: ...
 
     async def ask(self, state: Any, req: OwnerRequest) -> bool: ...
+
+    async def standing(self, state: Any, req: OwnerRequest) -> Optional[OwnerRequest]:
+        """The open question that asks exactly what *req* does, or ``None``: what an
+        :meth:`ask` that was refused may have repeated."""
+        ...
 
     async def still_open(self, state: Any, req: OwnerRequest) -> Optional[dict[str, Any]]:
         """``None`` while the question stands, else the answer it ended with."""
@@ -262,9 +305,13 @@ async def _may_ask(app: str, kind: str, args: Any) -> bool:
     host (``for_app``): the one thing the owner approved for that is the calling app's
     exact ``=/api/hosts/attached`` entry, as the attach lane's cross-app rule reads it
     (``core_route_grants.app_holds_exact_entry``); its ``ownerActions`` need not list it.
+    ``for_app`` names another app only for core's kinds: an app's own kind may take an
+    argument of that name, which its own route reads.
     """
+    from kiro_crew.apps.owner_actions_manifest import is_core_kind
+
     target = args.get("for_app") if isinstance(args, dict) else None
-    if target is not None and target != app:
+    if target is not None and target != app and is_core_kind(kind):
         if kind not in CROSS_APP_KINDS:
             return False
         from kiro_crew.apps.core_route_grants import app_holds_exact_entry
@@ -276,6 +323,13 @@ async def _may_ask(app: str, kind: str, args: Any) -> bool:
         if await asyncio.to_thread(app_holds_exact_entry, app, CROSS_APP_ENTRY):
             return True
     return kind in await asyncio.to_thread(_declared_kinds, app)
+
+
+def _app_enabled(app: str) -> bool:
+    """Whether *app* is still enabled. Blocking."""
+    from kiro_crew.apps.manager import is_app_enabled
+
+    return is_app_enabled(app)
 
 
 def _app_label(app: str) -> str:
@@ -331,6 +385,9 @@ async def run_now(
         # Read again at the yes: an update that changed the kind's declaration holds it
         # back until the owner approves it, so a late yes never runs the changed one.
         return outcome(REFUSED, req.kind, req.id, via=via, code=KIND_NOT_DECLARED)
+    if not await asyncio.to_thread(_app_enabled, req.app):
+        # Read after the facts were read again: an app disabled meanwhile acts on nothing.
+        return outcome(REFUSED, req.kind, req.id, via=via, code=APP_NOT_ENABLED)
     actor = req.actor(via, by)
     if kind.secret:
         return await _run_secret(state, kind, req, actor, secret)
@@ -342,11 +399,10 @@ async def run_now(
         await asyncio.to_thread(notes.keep, req, told)
     if kind.run is not None:
         # An app's own kind: core calls the app's declared route as the owner.
-        status, body = await kind.run(state, req, actor)
+        status, body = await _ended(req, kind.run(state, req, actor))
     else:
-        status, body = await perform(
-            state, req.kind, kind.perform_args(req.args, req.facts, req.app), actor
-        )
+        args = kind.perform_args(req.args, req.facts, req.app)
+        status, body = await _ended(req, perform(state, req.kind, args, actor))
     if ends_turn:
         # A cutover that could only stage the new checkout (``staged_only``) restarted
         # nothing: its answer carries the manual restart, and no restart line is told.
@@ -359,6 +415,8 @@ async def run_now(
             req.told = True
         else:
             await asyncio.to_thread(notes.forget_kept, req.id)
+    if _not_known(status, body):
+        return outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
     if req.kind == "host.sign_in_code":
         body = _sign_in_view(body)
     if 200 <= status < 300:
@@ -375,6 +433,22 @@ async def run_now(
     )
 
 
+async def _ended(
+    req: OwnerRequest, action: Awaitable[tuple[int, dict[str, Any]]]
+) -> tuple[int, dict[str, Any]]:
+    """*action*'s answer; one that raised may have been done, so its end is not known."""
+    try:
+        return await action
+    except Exception as exc:  # noqa: BLE001 - the owner said yes: every end is answered
+        # The type alone: an exception's text can quote the value of a secret kind.
+        logger.warning("owner action %s (%s) raised %s", req.id, req.kind, type(exc).__name__)
+        return 500, {"code": OUTCOME_UNKNOWN}
+
+
+def _not_known(status: int, body: dict[str, Any]) -> bool:
+    return status >= 300 and body.get("code") == OUTCOME_UNKNOWN
+
+
 async def _run_secret(
     state: Any, kind: RequestKind, req: OwnerRequest, actor: Actor, secret: str
 ) -> dict[str, Any]:
@@ -387,7 +461,9 @@ async def _run_secret(
         )
     args = kind.perform_args(req.args, req.facts, req.app)
     args[kind.secret] = secret
-    status, body = await perform(state, req.kind, args, actor)
+    status, body = await _ended(req, perform(state, req.kind, args, actor))
+    if _not_known(status, body):
+        return outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
     if 200 <= status < 300:
         return outcome(DONE, req.kind, req.id, via=via, result={"saved": True})
     # The action's own words only: its code and its sentence, never its body.
@@ -413,28 +489,96 @@ def _sign_in_view(body: dict[str, Any]) -> dict[str, Any]:
     return {**{k: body[k] for k in ("code", "error") if k in body}, **renewed}
 
 
+async def _act(state: Any, req: OwnerRequest, via: str, wait_secs: float) -> dict[str, Any]:
+    """:func:`run_now` for a yes no person gave (a grant, the chat's mode, a read with no
+    question). It goes on past *wait_secs*, and the asking chat is then told how it ended."""
+    from kiro_crew.owner_actions import notes
+
+    task = asyncio.ensure_future(run_now(state, req, via))
+    running = getattr(state, "owner_action_tasks", None)
+    if not isinstance(running, set):
+        running = state.owner_action_tasks = set()
+    running.add(task)
+    waiting = True
+
+    def ended(finished: asyncio.Task) -> None:
+        running.discard(finished)
+        if waiting or finished.cancelled():
+            return
+        error = finished.exception()
+        if error is not None:
+            logger.warning("owner action %s failed after its tool's wait", req.id, exc_info=error)
+            answer = outcome(APPROVED, req.kind, req.id, via=via, code=OUTCOME_UNKNOWN)
+        else:
+            answer = finished.result()
+        if not req.told:
+            notes.leave(state, req, notes.text_for(req, answer, req.actor(via)))
+
+    task.add_done_callback(ended)
+    try:
+        await asyncio.wait({task}, timeout=max(wait_secs, MIN_ACT_SECS))
+    finally:
+        waiting = False
+    if task.done():
+        return task.result()
+    return outcome(APPROVED, req.kind, req.id, via=via)
+
+
+async def ask_owner(state: Any, carrier: Carrier, req: OwnerRequest) -> Optional[OwnerRequest]:
+    """Ask *req* and return the request to wait on: *req*, or the one whose open question
+    asks exactly the same. ``None`` when nobody could be asked, a full registry included."""
+    if remember(state, req) and await carrier.ask(state, req):
+        return req
+    _registry(state).pop(req.id, None)
+    # Read only now: two tools may ask the same at one moment, and one card is raised.
+    return await carrier.standing(state, req)
+
+
 async def _wait(
     state: Any, req: OwnerRequest, carrier: Carrier, wait_secs: float
 ) -> dict[str, Any]:
     if req.answer is not None:
         return req.answer
     loop = asyncio.get_running_loop()
-    req.waiter = loop.create_future()
+    if req.waiter is None:
+        req.waiter = loop.create_future()
+    waiter = req.waiter
+    req.waiting += 1
     deadline = loop.time() + max(0.0, wait_secs)
     try:
         while True:
             left = deadline - loop.time()
             if left <= 0:
-                return outcome(OWNER_NO_ANSWER, req.kind, req.id, card_id=req.card_id or None)
+                if req.acting:
+                    return outcome(APPROVED, req.kind, req.id, card_id=req.card_id or None)
+                return _no_answer(req, carrier)
             try:
-                return await asyncio.wait_for(asyncio.shield(req.waiter), min(left, 1.0))
+                return await asyncio.wait_for(asyncio.shield(waiter), min(left, 1.0))
             except asyncio.TimeoutError:
                 ended = await carrier.still_open(state, req)
                 if ended is not None:
                     settle(state, req.id, ended)
                     return ended
     finally:
-        req.waiter = None
+        req.waiting -= 1
+        if req.waiting <= 0:
+            req.waiter = None
+
+
+def _no_answer(req: OwnerRequest, carrier: Carrier) -> dict[str, Any]:
+    """``owner_no_answer`` in the words of *carrier*: how long its question stays is its own
+    (a card an hour, a channel's prompt only as long as that prompt lasts)."""
+    message = getattr(carrier, "no_answer", None)
+    return outcome(
+        OWNER_NO_ANSWER, req.kind, req.id, card_id=req.card_id or None, message=message or None
+    )
+
+
+async def _in_time(end: Optional[float], step: Awaitable[Any]) -> Any:
+    """*step*, cut at *end* (a loop time; ``None`` for no end) with ``asyncio.TimeoutError``."""
+    if end is None:
+        return await step
+    return await asyncio.wait_for(step, max(0.0, end - asyncio.get_running_loop().time()))
 
 
 def _secret_names_refusal(args: Any) -> str:
@@ -471,12 +615,29 @@ async def handle(
     args: Any,
     chat: callers.AskingChat,
     wait_secs: float,
+    act_secs: float = 0.0,
     turn_by: Optional[Answerer] = None,
+    waits: bool = False,
+    deadline: Optional[float] = None,
 ) -> dict[str, Any]:
     """The whole flow for one request; the module docstring says each step.
 
+    *wait_secs* is how long the owner's answer is waited for, *act_secs* how long an action
+    that needs no answer may take before the tool stops waiting for it.
     *turn_by* is who sent the asking turn, when the caller read it already
-    (``callers.turn_sender``)."""
+    (``callers.turn_sender``).
+
+    *waits* says the tool waits for the answer: with no wait left it hears
+    ``owner_no_answer``, and ``asked`` is only what a tool that does not wait hears.
+    *deadline* is the loop time (``loop.time()``) the asking tool stops listening at. Every
+    step before the question shares it: facts still being read then are refused
+    ``facts_not_in_time`` and nothing is asked, and the reading and the action of a yes no
+    person gave together end by it (or :data:`MIN_ACT_SECS` after the request came, when
+    that is later). The answer is then waited only until then too.
+    """
+    end = None
+    if deadline is not None:
+        end = max(deadline, asyncio.get_running_loop().time() + MIN_ACT_SECS)
     spec = await spec_of(app, kind)
     if spec is None:
         return outcome(REFUSED, kind, code=UNKNOWN_KIND)
@@ -493,9 +654,12 @@ async def handle(
         return outcome(REFUSED, kind, code=INVALID_ARGUMENT, error=refusal)
     try:
         cleaned = spec.clean(args)
-        facts = await spec.resolve(state, cleaned, app)
+        facts = await _in_time(end, spec.resolve(state, cleaned, app))
     except BadRequest as exc:
         return outcome(REFUSED, kind, code=exc.code, error=exc.error, **exc.extra)
+    except asyncio.TimeoutError:
+        # Before any question: the late facts are dropped and nothing is published.
+        return outcome(REFUSED, kind, code=FACTS_NOT_IN_TIME)
     refusal = _credential_refusal(cleaned, facts)
     if refusal:
         # Before any decider, carrier or action: no surface shows or keeps a credential.
@@ -515,12 +679,17 @@ async def handle(
         turn_by=turn_by or callers.turn_sender(state, chat),
     )
     req.expires_at = req.created_at + REQUEST_TTL_SECS
+
+    def left(secs: float) -> float:
+        """*secs*, or less: what is left until *end*."""
+        return secs if end is None else min(secs, end - asyncio.get_running_loop().time())
+
     if not spec.needs_answer(cleaned):
-        return await run_now(state, req, VIA_TOOL)
+        return await _act(state, req, VIA_TOOL, left(act_secs if end is None else float("inf")))
     for decide in DECIDERS:
         via = await decide(state, req, chat)
         if via:
-            return await run_now(state, req, via)
+            return await _act(state, req, via, left(act_secs if end is None else float("inf")))
     if spec.secret and chat.kind == callers.CHANNEL:
         # A secret is typed into the owner's dashboard card, never into a channel.
         return outcome(REFUSED, kind, code=NEEDS_DASHBOARD)
@@ -529,18 +698,22 @@ async def handle(
     carrier = next((c for c in CARRIERS if c.serves(chat)), None)
     if carrier is None:
         return outcome(REFUSED, kind, code=NO_APPROVAL_SURFACE)
-    remember(state, req)
     req.carrier = carrier.name
-    if not await carrier.ask(state, req):
-        _registry(state).pop(req.id, None)
+    asked = await ask_owner(state, carrier, req)
+    if asked is None:
         return outcome(REFUSED, kind, code=NO_APPROVAL_SURFACE)
-    if wait_secs <= 0:
+    req = asked
+    wait = left(wait_secs)
+    if wait <= 0:
+        if waits:
+            return _no_answer(req, carrier)
         return outcome(ASKED, kind, req.id, card_id=req.card_id or None)
-    return await _wait(state, req, carrier, wait_secs)
+    return await _wait(state, req, carrier, wait)
 
 
 __all__ = [
     "APPROVED",
+    "APP_NOT_ENABLED",
     "ASKED",
     "CALLER_UNATTRIBUTABLE",
     "CARRIERS",
@@ -551,18 +724,21 @@ __all__ = [
     "DECLINED",
     "DONE",
     "FACTS_CHANGED",
+    "FACTS_NOT_IN_TIME",
     "KIND_NOT_DECLARED",
     "INVALID_ARGUMENT",
     "NEEDS_DASHBOARD",
     "NOT_OWNER_CHAT",
     "NO_APPROVAL_SURFACE",
     "OWNER_ABSENT",
+    "OUTCOME_UNKNOWN",
     "OWNER_NO_ANSWER",
     "OwnerRequest",
     "REFUSED",
     "REQUEST_TTL_SECS",
     "STATES",
     "UNKNOWN_KIND",
+    "ask_owner",
     "find",
     "grant_needed",
     "handle",

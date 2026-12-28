@@ -69,6 +69,7 @@ from kiro_crew.dashboard.crew_api_response_records import MAX_REQUEST_BYTES, req
 from kiro_crew.dashboard.crew_api_responses import Refusal, parse_request
 from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag, readable_run, runs_of
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.host_timezone import is_local_timezone
 from kiro_crew.shared_crew.admission_entry import run_initiator
 from kiro_crew.validation import MAX_CRON_MESSAGE
@@ -520,7 +521,7 @@ async def _create_now(
             record = (
                 None
                 if store is None
-                else await asyncio.to_thread(store.load, conversation, Caller(who.grant_id))
+                else await stream_ask(request, store.load, conversation, Caller(who.grant_id))
             )
         except OSError:
             return await _unavailable(request, op)

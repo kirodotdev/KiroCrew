@@ -1401,7 +1401,7 @@ yet decided: install from a committed constraints file, or set
 | `pod-boot-windows` | Boots a real worktree Pod under Windows Task Scheduler and pins three canary tests. A PR carrying `ci:pod-scenarios` before its next push also runs the 55-test Pod scenario suite against a built SPA |
 | `backend-test-windows-fail-closed` | Same actor-gated Windows routing, single `-n0` run of `test/test_windows_fail_closed_optin.py` BY NODE ID with the pass count grepped, so a silent skip cannot go green. It boots a real gateway and drives one ACP prompt turn on Windows against real filesystem state |
 | `new-test-stability` | Two matrix jobs, one Linux and one Windows. Each takes the large CodeBuild fleet when the `changes` resolver admitted the run and the pull request changes fewer than 100 files; otherwise its platform's larger-runner group here, and `ubuntu-latest` / `windows-latest` in a fork. The file bound is the fleet's 60-minute build timeout ([the smaller lanes on the fleet](#the-smaller-lanes-on-the-fleet)). On a pull request where `changes.outputs.leaf_tests` is not already `true` (leaf PRs are already covered by `backend-test`'s LEAF_REPEAT loop), selects `test_*.py` files directly under `test/` that the PR adds or modifies (`scripts/new_test_stability_scope.py`), excluding corpus-scanning gates and — on Windows — `test/windows-collect-ignore.txt` via `platform_ignore_names("win32")`. Scope uses `HEAD^1..HEAD` on a merge-commit checkout (where `HEAD^1` is the base-branch tip and `HEAD` is the merge commit), so main-branch commits landing after the PR was opened do not inflate the scope. Runs the file list `LEAF_REPEAT` (= 3) times, on argv with `-p scripts.explicit_file_targets` (pytest walks `test/` once per file argument; the plugin skips that walk and keeps the same node ids in the same order), with `-q -n auto --timeout=120` (Linux) / `--timeout=180` (Windows) `--no-cov -m "not ipv6_required and not real_venv" --max-worker-restart=0`. Each pass also loads `scripts.ci_pytest_progress`, whose `CI_PROGRESS` log lines show how far a pass got when a runner is lost mid-step; its JSONL files are not uploaded, because a lost runner runs no later step. Exits 0 immediately when the filtered list is empty. A failure fails the CI workflow, which PR Readiness reads as blocking |
-| `backend-test-sandbox` | The one job that clears the AppArmor userns restriction, so the tests guarded by `skipif(not userns_available())` EXECUTE instead of skipping. Runs the explicitly listed sandbox-dependent suites, including the real Connected computers bubblewrap/seccomp self-test and outside-write refusal. Installs the Ubuntu bubblewrap package before these tests; a capable runner missing it fails rather than skipping. The shards collect the same files — nothing is deselected — but there the sandbox-guarded tests skip, so this is the only lane where those assertions (the `~/.kiro/crew` keystone among them) actually execute. **Skipped on a frontend-only diff** (`only_frontend`) |
+| `backend-test-sandbox` | The one job that clears the AppArmor userns restriction, so the tests guarded by `skipif(not userns_available())` EXECUTE instead of skipping. Runs the explicitly listed sandbox-dependent suites, including the real Connected computers bubblewrap/seccomp self-test and outside-write refusal. Installs the Ubuntu bubblewrap package before these tests; a capable runner missing it fails rather than skipping. It also installs ripgrep and runs `test/test_file_grep.py`: the Linux and Windows shard images have no `rg`, so this is where the content search's rg cases run, confined by the real sandbox. The shards collect the same files — nothing is deselected — but there the sandbox-guarded tests skip, so this is the only lane where those assertions (the `~/.kiro/crew` keystone among them) actually execute. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `backend-test-crew-container` | "Backend Tests (crew container)". The only lane that runs the crew container image's suite (`crew_image/runtime/container_tests/`). It is separate from the shards because it installs the image's own runtime pins (`container/requirements.txt`: fastapi, uvicorn, httpx, boto3), which that file's header forbids becoming dependencies of the application, and the shards' environment IS the application's, so there the suite's conftest collects nothing. Sets `CREW_CONTAINER_TESTS_REQUIRED=1`, which turns every reason that conftest would decline to collect into a hard error and checks the collection against the tree: every module and every named test the source declares must yield an item, and the total must be at or above `_MIN_COLLECTED` and no more than `_FLOOR_MARGIN` above it. A declared module or test name that stops yielding an item reds on its own name, with no number involved; the count is what catches a test whose parametrize cases drain while its name is still collected. `_MIN_COLLECTED`'s own comment states what that does and does not catch, and is the only place that bound is spelled out. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `real-adapter-contract` | "Real Adapter Contract Tests". The one lane that INSTALLS the adapters the codex and opencode projections were measured against — `@agentclientprotocol/codex-acp` and `opencode-ai`, `npm ci` from the locked manifest in `test/real_adapters/` (its own manifest, not the product's; a bump is its own PR, [harness-auto-update.md](../guides/harness-auto-update.md), so drift shows up there) — so the four contract tests that drive a real adapter execute instead of skipping. Everywhere else they skip, which left the element shape, the child environment, the refused transports and the eviction verb resting on one local run. Selects them by the `real_adapter` marker, so one added later is included rather than left out of a list. Sets `KIROCREW_E2E_REQUIRE=1` — the repository's existing "this job declared its preconditions must hold" switch, shared with the E2E suites — which turns an absent adapter into a failure, and then asserts on the junit report that at least the known contracts ran and none was skipped, so a broken install cannot report a green lane that measured nothing. The codex inner-sandbox tests decide which result to require from an up-front host probe, never from the step's output: codex's own bubblewrap preflight (`bwrap --unshare-user --unshare-net --ro-bind / / /bin/true`), run with the bubblewrap codex picks (the first `bwrap` on PATH, else the one it bundles). Crew's own userns probe answers only when that preflight gives no verdict, because AppArmor judges each binary by its own profile: on an `ubuntu-26.04` image Crew's probe is refused while codex's sandbox runs every step. A runner whose preflight is refused loopback or uid-map setup must show codex's fail-closed `bwrap:` refusal; any other runner must run the step. It also runs the harness probe (`test/test_real_adapter_harness_probe.py`): claude, codex, opencode, goose, pi, DeepSeek Harness and Strands, each through Crew's own session code against a loopback model, checked against `test/real_adapters/harness_probe/expectations.json` for literal-env mounts, `${VAR}` expansion, the harness's own user/project MCP config leaking in, and the bytes of Crew's tool specs on a request. goose comes from a pinned release checked by sha256 (`goose.json`), Strands' Python project from a hash-locked `strands-requirements.txt`. A probe check that matches its expectation and records a known defect is xfail with its tracking issue; the junit check accepts that xfail from that one module only. The same module's smoke checks (`test_the_harness_passes_the_smoke_scenario`, driven by `harness_probe/harness_smoke.py`) run claude, opencode, goose, pi, DeepSeek Harness and Strands through turn, tool call, permission denied, cancel mid-tool, close then resume and close; a harness the stub cannot serve a turn to (DeepSeek Harness, Strands) is checked on resume and close only, and the weekly report lists its other scenarios as skipped. `harness-smoke-weekly.yml` runs those checks every Monday at the pins and at `latest` (`test/real_adapters/install_adapters.py --latest`) |
 | `coverage-combine` then `coverage-gate` | Combines the 3.12 shard data, then enforces the project line-rate floors, plus a per-file floor with a shrink-only baseline (all floors live in the job's `env:` block). **CodeBuild-hosted runner** (pilot, below) except for forks. The combine analyses the coverage data once, with `scripts/ci/coverage_chunked_report.py`: it deals the measured files into one contiguous range per CPU (at most 8) of about equal source size, runs `coverage xml` on every range side by side, merges the XML into the file the gate reads, and derives the per-file table in the log from that merged XML, in the layout `coverage report` prints; `coverage report` itself does not run. The log also names the CPU count and each range's time. The script exits non-zero when a command does, when a range's XML does not parse or disagrees with its own lines, when the merged XML does not hold every measured file exactly once, and when the table's totals differ from the XML's (`test/test_ci_coverage_chunked_report.py`). Each uses a sparse checkout of only what it reads: `src/`, `setup.cfg`, `pyproject.toml` and that script for the combine; the gate script, `.github/coverage-baselines/` and `pyproject.toml` for the gate. A measured file outside the combine list fails the script's `coverage xml` with "No source for code"; `test/test_ci_coverage_sparse_checkout.py` holds both lists against what the jobs read |
@@ -1578,7 +1578,7 @@ On the full suite, the step before `Run tests` in both jobs runs
 `scripts/ci_rewrite_prewarm.py` (an experiment, #39368). Every xdist worker
 collects the whole shard and, on a fresh runner, rewrites the asserts of each
 test file because no cached pyc exists. The step writes those pycs once, one
-process per core, with pytest's own rewrite functions, under the cache root the
+process per core (61 at most on Windows, where one wait holds no more), with pytest's own rewrite functions, under the cache root the
 rootdir conftest sets (`sys.pycache_prefix`), for the test files the shard owns
 and every `conftest.py` (the two loaded before the conftest redirects
 bytecode, the rootdir one and `test/conftest.py`, are still read from the
@@ -1637,7 +1637,7 @@ extrapolation from shard count. Full-run coverage combines ordinary shards with
 the required IPv6 artifact.
 
 The Linux coverage command retains the `kiro_crew` package-name boundary. It
-additionally selects only the AWS Control crew packaging directory: it contains
+additionally selects only the crew packaging directory: it contains
 source already included in that boundary's reports, but synthetic builder module
 names can otherwise lose executed lines depending on import order. Selecting
 all of `src/kiro_crew` instead also admits vendored libraries, standalone skill
@@ -3769,7 +3769,7 @@ PR-time proof only, no publishing.
   and `build-desktop.yml`, which builds the shipped bytes, is unchanged.
 - **`smoke-install-macos`** runs when the matrix includes `macos-15`: it
   installs the DMG with `scripts/smoke-macos-install.sh`, launches the app,
-  checks that the packaged gateway answers `/api/health` with the bundled KAS
+  checks that the packaged gateway answers `/api/ready` with the bundled KAS
   engine handed to it (`KIROCREW_BUNDLED_KAS_DIR` read off the gateway child,
   and the installed `kirocrew kas status` reporting `(built into the app)` from
   that root; `BUNDLE_KAS=0` skips the KAS part with a logged line), and refuses
@@ -4297,7 +4297,7 @@ from `dashboard/server_runtime/security_middleware.py`, the dashboard's in
 `dashboard/server_runtime/api_entrypoint.py` (the filter takes
 `src/kiro_crew/dashboard/server_runtime/**` and `src/kiro_crew/dashboard/server_*.py`
 with `server.py`),
-and the liveness payload in `dashboard/handlers/core.py`). It builds the image from
+and the liveness payload in `dashboard/liveness.py`). It builds the image from
 a locally-built wheel and proves, across a real container boundary, that
 `KIROCREW_BIND=0.0.0.0` makes the gateway reachable from the host, that token auth
 still guards the API on that non-loopback path, that `/api/health` works (the image
@@ -4332,8 +4332,7 @@ AL2023 repositories, PyPI and the pinned kiro-cli tarball. Measured cold: ~100 s
 build for a 1.5 GB image. Like `docker-smoke.yml` it is absent from `pr-readiness.yml`'s lane list: that file
 resolves lanes by workflow file and a lane reading "(not started)" freezes the verdict at
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
-runs belongs to the aws-control app, so the workflow leaves the repository with that app;
-Kiro Crew core does not depend on it.
+runs is core's own `src/kiro_crew/crew_image/`.
 
 **`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
 `.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then
@@ -4856,9 +4855,9 @@ use it.
 
 | Round | When | What the lane reads | What can block |
 |---|---|---|---|
-| First | no earlier completed review is on record, or nothing is open and the goal changed | the whole diff. GPT makes eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass. Opus makes its two passes, and neither one caps the list | every item that passes the BLOCK BAR |
+| First | no earlier completed review is on record | the whole diff. GPT makes eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass. Opus makes its two passes, and neither one caps the list | every item that passes the BLOCK BAR |
 | Later | the pull request's own patch changed, or an item is open | the open items, and what the author changed since the last review | an open item that still fails; a new item within 10 lines of a line the author changed; a new item in a dangerous class anywhere |
-| Carried | nothing is open, and neither the patch nor the goal changed (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
+| Carried | nothing is open, and the patch is the same (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
 
 - **What the author changed** is what git finds (`round_delta` in `review-round.sh`). It
   merges the change the last review read onto the current base (`git merge-tree`), then
@@ -4867,8 +4866,9 @@ use it.
   leaves no markers, such as a file the base deleted, cannot be compared, and the lane
   reviews the whole diff. The merge starts at the fork point that review recorded, so a
   pull request that moves to another target branch shows the commits this adds.
-- **The goal** is the title, and the description above its `## What changed` heading. What
-  stands below that heading says how, and an author updates it with every fix.
+- **An edit of the title or the description** starts nothing over. The code is the one the
+  lane read, and a second full reading of it only draws a new sample. A stacked pull
+  request names its parent's commit in the description and edits it with every push.
 - **A later push with more than 300 changed lines** gets GPT's eight passes too, because
   what one pass misses in new code would count as reviewed from then on.
 - **A new item on unchanged code** moves to a `Later` list at the end of the comment. It
@@ -4879,6 +4879,10 @@ use it.
   item's Anchor names a `residual/` class, a security rule or one of four other rules, or
   its Trigger or Outcome says so (`data loss`, `credential`). A test keeps the lists in
   `is_dangerous` equal to the fence.
+- **From round 3 (`WEIGH_RULES_FROM`)** the GPT adjudicator weighs a finding anchored to a
+  rule with `blocking: true`. In the first two rounds the flag alone upholds it. The script
+  writes the line that tells the adjudicator (`weigh`). A finding about a permission, an
+  approval or the sandbox, and a dangerous class, are never weighed.
 - **After round 5 (`ROUND_LIMIT`)** only a dangerous class blocks. Every other item moves
   to `Later`, and the author lists what is left in one follow-up issue. An open item
   still blocks while the author has not changed its file since the last review, so a push
@@ -4900,7 +4904,8 @@ use it.
 **Design and First Principles give one verdict**, so they keep the head they passed. A
 later push keeps the pass, and no model runs, until one of these is true:
 
-- The goal changed.
+- The goal changed: the title, or the description above its `## What changed` heading.
+  What stands below that heading says how, and an author updates it with every fix.
 - The author changed more than 100 lines **and** more than half as many lines as the
   judged patch has (`STAY_LINES`, `STAY_SHARE`). The count runs from the head that was
   judged, not from the last push, so many small pushes add up. A changed binary file has
@@ -7124,7 +7129,8 @@ GPT runs two passes. Pass 1 discovers candidates, in eight calls when it reads m
 code and in one otherwise (see "Review rounds"); pass 2 attempts to falsify each
 candidate and emits the only GPT verdict exposed to the comment and gate. Blocking candidates may then receive a
 separate, conditional Opus 5.5 adjudication. It rules on two sets. An ordinary finding is
-downgraded when its remedy costs more than the harm it prevents. A security-class finding
+downgraded when its remedy costs more than the harm it prevents. A finding anchored to a
+rule with `blocking: true` is upheld for the flag alone until round 3. A security-class finding
 is never downgraded for cost. On a pull request from this repository it is released only
 by a `FLAG`: the adjudicator confirmed the finding, and every condition that reaches it is
 so extreme that it does not block. The comment lists it with the reason and the commit,

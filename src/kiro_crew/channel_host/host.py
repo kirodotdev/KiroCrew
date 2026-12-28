@@ -229,7 +229,7 @@ class ServerProcess:
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = asyncio.Event()
         #: Counts this server's starts and stops: a poll answer is believed only
-        #: while the number it was asked under still stands (``EventsShim._vouched``).
+        #: while the number it was asked under still stands (``EventsShim._stream``).
         self.start = 0
         #: The secret the running start's server made and handed over
         #: (:meth:`_take_secret`), empty for none. Under it the server vouches for
@@ -875,6 +875,7 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
+            stops=server.spec.stops,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:
@@ -982,6 +983,18 @@ class ChannelHost:
         if server is None or not server.ready.is_set():
             raise OSError(f"channel server {server_name!r} is not running")
         async with McpHttpClient(server.url, server.ui_key) as client:
+            return await client.call_tool(tool, args, timeout=30)
+
+    async def bot_call(
+        self, server_name: str, bot: str, tool: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Call one of *server_name*'s tools as *bot* itself, with the action key its
+        facade holds: the server's own checks (posting, conversation policy, reply
+        grants) judge it as they judge the bot's own call."""
+        server = self.server(server_name)
+        if server is None or not server.ready.is_set() or bot not in server.action_keys:
+            raise OSError(f"channel server {server_name!r} is not running for {bot!r}")
+        async with McpHttpClient(server.url, server.action_keys[bot]) as client:
             return await client.call_tool(tool, args, timeout=30)
 
     async def run(self) -> None:

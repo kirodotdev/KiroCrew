@@ -10,6 +10,7 @@ Supports both exact paths and path parameters (e.g. /tasks/{task_id}/comments).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -18,10 +19,23 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.apps import boot_start
 from kiro_crew.apps.context import AppContext
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
-from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
+from kiro_crew.apps.module_loader import import_off_loop, load_app_module, unload_app_modules
 from kiro_crew.sel import sel
+
+#: The code of the 502 that answers for an app route handler that raised.
+ROUTE_FAILED = "app_route_failed"
+
+
+class RouteFailed(web.Response):
+    """Core's own 502 for an app route handler that raised (:data:`ROUTE_FAILED`).
+
+    Its type, never its body, tells it from an app's own answer: an app may answer the
+    same code itself (``apps.owner_action_calls`` reads a raised ``perform`` handler as an
+    end nobody knows, and an app's own answer as the app's)."""
+
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +194,7 @@ class RouteRegistry:
         Sets health_status to degraded on failure.
         """
         try:
-            register_fn = load_app_module(app_name, app_dir, hook_path)
+            register_fn = await import_off_loop(load_app_module, app_name, app_dir, hook_path)
         except (ImportError, ValueError) as exc:
             logger.error("Failed to load route module for app %s: %s", app_name, exc)
             ctx.health.mark_degraded(f"Route module load failed: {exc}")
@@ -352,14 +366,17 @@ class RouteRegistry:
                 exc,
             )
             logger.debug("App %s route %s traceback", app_name, route_name, exc_info=True)
-            return web.json_response(
-                {
-                    "error": "app route failed",
-                    "code": "app_route_failed",
-                    "app": app_name,
-                    "route": route_name,
-                },
+            return RouteFailed(
+                text=json.dumps(
+                    {
+                        "error": "app route failed",
+                        "code": ROUTE_FAILED,
+                        "app": app_name,
+                        "route": route_name,
+                    }
+                ),
                 status=502,
+                content_type="application/json",
             )
 
     async def dispatch(self, request: web.Request) -> web.Response:
@@ -367,11 +384,15 @@ class RouteRegistry:
 
         Supports both exact paths and path parameters.
         Matching priority: exact match first, then pattern match.
+        A request for an app that has not started starts it and waits for its routes.
         """
         app_name = request.match_info.get("app_name", "")
         path = "/" + request.match_info.get("path", "")
         method = request.method
 
+        starting = await boot_start.start_or_refuse(app_name, backend=False)
+        if starting is not None:
+            return starting
         app_routes = self._routes.get(app_name)
         if not app_routes:
             sel().log_api_access(

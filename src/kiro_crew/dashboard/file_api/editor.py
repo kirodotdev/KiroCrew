@@ -234,13 +234,22 @@ async def api_file_read(request: web.Request) -> web.Response:
             # redacted output exposes. A read that stops short of its bound holds
             # the whole file. A full one is first cut back to an end no token
             # crosses (``_read_safe_end``), so the whole-read pass is one batch
-            # call that never sees a severed token.
-            content = redact_fn(as_written)
-            if truncated:
-                whole = outcome.content
+            # call that never sees a severed token. It runs off the loop, as
+            # ``api_file_diff`` masks the ``original`` and ``current`` the panel
+            # compares this body with, so a body past the decoded reading's loop
+            # bound (``security.redaction.reads_as_written_here``) reads alike there.
+            redact, read = redact_fn, outcome.content
+
+            def masked() -> str:
+                shown = redact(as_written)
+                if not truncated:
+                    return shown
+                whole = read
                 if len(whole) >= read_cap + _STREAM_HOLDBACK_JWT_MAX:
                     whole = whole[: _read_safe_end(whole, read_cap)]
-                content = os.path.commonprefix([content, redact_fn(whole)])
+                return os.path.commonprefix([shown, redact(whole)])
+
+            content = await asyncio.to_thread(masked)
         _sel().log_tool_invocation(
             session_key="dashboard", tool_name="file_read", outcome="success", resources=path
         )

@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 import yarl
 from aiohttp import web
 
+from kiro_crew import remote_turn
 from kiro_crew.dashboard.prompt_above import PROMPT_ABOVE_SCAN_ROWS, newest_durable_prompt_before
 
 if TYPE_CHECKING:
@@ -223,24 +224,27 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
     (:class:`card_turn`), the routes in :data:`_DELEGATION_ROUTES` answer 403: what they
     start would read the thread's trust or run as a turn nobody marked as a card's.
     Every other request, and every request from a session that runs no card turn,
-    passes untouched. Written to the SEL like every other card decision.
+    passes untouched. Written to the SEL like every other card decision. A turn of the
+    owner's remote credential is refused the same routes, also once it has ended.
     """
-    if (
-        request.get("internal_auth") is True
-        and is_delegation_route(request.method, request.path)
-        and card_turn_seen(request, request.headers.get("X-Session-Key", "").strip())
-    ):
-        return _delegation_refusal(request)
+    if request.get("internal_auth") is True and is_delegation_route(request.method, request.path):
+        caller = request.headers.get("X-Session-Key", "").strip()
+        refusal = _delegation_refusal(request, caller)
+        if refusal is not None:
+            return refusal
     return await handler(request)
 
 
-def _delegation_refusal(request: web.Request) -> web.Response:
-    """The 403 for work a card's turn may not hand on, and its SEL record."""
-    refusal = _refuse(
-        403,
-        "card_turn_delegation_refused",
-        "a turn started by a Dashboard card cannot hand work to another session or job",
-    )
+def _delegation_refusal(request: web.Request, session_key: str) -> web.Response | None:
+    """The audited 403 when *session_key* runs a card's turn or is a remote credential's
+    (:mod:`kiro_crew.remote_turn`)."""
+    if card_turn_seen(request, session_key):
+        code, who = "card_turn_delegation_refused", "a turn started by a Dashboard card"
+    elif remote_turn.is_turn(session_key):
+        code, who = remote_turn.CODE, "a remote credential's turn"
+    else:
+        return None
+    refusal = _refuse(403, code, f"{who} cannot hand work to another session or job")
     _audit(request, None, refusal)
     return refusal
 
@@ -248,29 +252,30 @@ def _delegation_refusal(request: web.Request) -> web.Response:
 def card_turn_queue_refusal(
     request: web.Request, session_key: str, action: str
 ) -> web.Response | None:
-    """The 403 for session-control queue *action* called from a card turn, or ``None``.
+    """The 403 for session-control queue *action* called from a card or remote turn, or ``None``.
 
     Listing and moving share ``POST /api/session-control/queue``, so its handler asks
-    here with the action the body names. Listing passes. Moving a message decides what
-    another session runs next, so it is refused, and so is any action added later.
+    here with the action the body names. Listing passes this check; a remote turn is then
+    refused by ``authorize_target``. Moving a message decides what another session runs
+    next, so it is refused here, and so is any action added later.
     """
-    if action == "list" or not card_turn_seen(request, session_key):
+    if action == "list":
         return None
-    return _delegation_refusal(request)
+    return _delegation_refusal(request, session_key)
 
 
 def card_turn_cron_tool_refusal(
     request: web.Request, session_key: str, tool_name: str
 ) -> web.Response | None:
-    """The 403 for cron tool *tool_name* called from a card turn, or ``None``.
+    """The 403 for cron tool *tool_name* called from a card or remote turn, or ``None``.
 
     ``POST /api/crons/tools`` calls this with the tool name it already validated and
     the session it already verified. Reads and stops pass; a tool that schedules,
     runs or re-arms work is refused like any other delegation route.
     """
-    if tool_name in _CARD_TURN_CRON_TOOLS or not card_turn_seen(request, session_key):
+    if tool_name in _CARD_TURN_CRON_TOOLS:
         return None
-    return _delegation_refusal(request)
+    return _delegation_refusal(request, session_key)
 
 
 def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:

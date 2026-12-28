@@ -1,14 +1,14 @@
 """A tree longer than the response cap keeps its notes, and the rows it cuts refuse.
 
-The transport keeps only the first ``MAX_RESPONSE_LEN`` characters of a result. A
-1,200-node page with long rows renders past that; a cut there would land mid-row and
-take the truncation notes, the window origin line and the screenshot path with it,
-and leave every index past it in the cache to be acted on unseen. The renderer stops
-at a row boundary under ``TREE_RESPONSE_BUDGET`` with every note kept, names the
-response size as the cause, and the cache keeps only the rows the model saw. What a
+A reply longer than ``REPLY_LIMIT`` reaches a model on KAS as its two ends only. A
+1,200-node page renders past that; a cut there would take the rows, the truncation
+notes and the window origin line with it, and leave every index in the cache to be
+acted on unseen. The renderer leaves out whole rows until the tree is under
+``TREE_RESPONSE_BUDGET`` with every note kept, names the response size as the cause,
+and the cache keeps only the rows the model saw. What a
 reply writes ahead of the tree (a launch line, an action's line, a refusal) is cut to
 ``AHEAD_LIMIT`` from its middle, so a window title or app name with no bound of its own
-cannot push the tree's last rows past the transport's cut.
+cannot push the whole reply past the limit.
 """
 
 from __future__ import annotations
@@ -20,6 +20,13 @@ from typing import Iterator
 
 import pytest
 from computer_use_token_fixtures import WINDOWS, ModeledWindowBackend, WindowModel
+from test_desktop_agent_drawing import (  # noqa: F401 -- the fixtures are requested by name
+    DESK,
+    RING,
+    WHOLE,
+    editor,
+    world,
+)
 
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import index as cu_index
@@ -40,14 +47,13 @@ from kiro_crew.computer_use.types import (
     Snapshot,
 )
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 
 _SESSION = "dashboard:main"
 _APP = AppRef(name="Fixture", pid=4242, bundle_id="dev.kirocrew.fixture", window_id=7)
 _BOUNDS = (10.0, 20.0, 800.0, 600.0)
 _ORIGIN = WINDOW_ORIGIN_NOTE.format(x=10, y=20, width=800, height=600)
 _SHOT = "/tmp/kirocrew-computer-shots/shot-1-abc.jpeg"
-#: Added to every titled row of the long-row page, so its walk renders past the cap.
+#: Added to every titled row of the long-row page, so its walk renders past the limit.
 _LONGER = " and the rest of a heading long enough to fill a wide row"
 
 
@@ -73,15 +79,16 @@ class TestTheCutKeepsTheNotes:
     def test_a_tree_over_the_budget_ends_at_a_row_with_its_notes(self):
         snap = _snap(3000)
         text = render.render_tree(snap, text_limit=500)
-        assert len(text) <= render.TREE_RESPONSE_BUDGET
+        assert render.reply_length(text) <= render.TREE_RESPONSE_BUDGET
         assert text.shown is not None
         shown = len(text.shown)
         assert 0 < shown < 3000
         note = render.RESPONSE_CUT_NOTE.format(shown=shown, total=3000)
         lines = text.splitlines()
         cut_at = lines.index(note)
-        # The line before the note is the last shown row, whole.
-        assert lines[cut_at - 1].endswith(
+        # The line before the note counts the rest; the one before it is a whole row.
+        assert lines[cut_at - 1] == f"    … {3000 - shown} more elements"
+        assert lines[cut_at - 2].endswith(
             f'{shown - 1} button "{snap.elements[shown - 1].title}" [AXPress]'
         )
         assert text.shown == frozenset(range(shown))
@@ -172,7 +179,7 @@ class TestThroughTheDispatcher:
         modeled.serve(model)
         app = model.app.name
         shown = cu_tools.dispatch_tool(TOOL_GET_STATE, {"app": app}, session_key=_SESSION)
-        assert len(shown) <= MAX_RESPONSE_LEN
+        assert len(shown) <= render.REPLY_LIMIT
         assert "to fit the response size" in shown
         x, y, width, height = model.bounds
         origin = WINDOW_ORIGIN_NOTE.format(
@@ -180,10 +187,12 @@ class TestThroughTheDispatcher:
         )
         assert origin in shown
 
-        # The walk read DEFAULT_MAX_TREE_NODES rows; the first one past the cut was
-        # walked and cached, but not shown, so it refuses.
-        count = int(shown.split("[tree cut after ", 1)[1].split(" ", 1)[0])
-        assert 0 < count < DEFAULT_MAX_TREE_NODES
+        # The walk read DEFAULT_MAX_TREE_NODES rows; one that was walked and cached, but
+        # not shown, refuses.
+        rows = (line.split() for line in shown.splitlines())
+        listed = {int(row[0]) for row in rows if row and row[0].isdigit()}
+        assert f"[tree cut to {len(listed)} of {DEFAULT_MAX_TREE_NODES} elements" in shown
+        count = min(set(range(DEFAULT_MAX_TREE_NODES)) - listed)
         refused = cu_tools.dispatch_tool(
             TOOL_CLICK, {"app": app, "element_index": count}, session_key=_SESSION
         )
@@ -193,7 +202,7 @@ class TestThroughTheDispatcher:
 
         # The last row shown is still acted on.
         cu_tools.dispatch_tool(
-            TOOL_CLICK, {"app": app, "element_index": count - 1}, session_key=_SESSION
+            TOOL_CLICK, {"app": app, "element_index": max(listed)}, session_key=_SESSION
         )
         assert modeled.acted is True
 
@@ -212,10 +221,10 @@ def _long_page(**app: str) -> WindowModel:
 
 
 def _ahead(out: str, header: str) -> str:
-    """What *out* writes ahead of its tree, once the whole reply fits the transport."""
+    """What *out* writes ahead of its tree, once the whole reply fits."""
     head, sep, tree = out.partition(header)
     assert sep, out[:300]
-    assert len(out) <= MAX_RESPONSE_LEN
+    assert len(out) <= render.REPLY_LIMIT
     assert len(head) <= render.AHEAD_LIMIT
     # The tree's own cut note survived, so every row it shows reached the model.
     assert "to fit the response size" in tree
@@ -293,3 +302,19 @@ class TestFitAhead:
         assert len(cut) <= render.AHEAD_LIMIT
         assert start and end
         assert len(start) % len(family) == 0 and len(end) % len(family) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_row_of_a_cut_tree_gets_its_ring(world, editor) -> None:  # noqa: F811
+    """The whole walk is still known: it says that no other element is just like it."""
+    whole = editor.fresh = replace(editor.snap, elements=WHOLE)
+    shown = tuple(rec for rec in WHOLE if rec.index in (0, RING["element"]))
+    editor.snap = replace(whole, elements=shown, narrowed=True, walked=WHOLE)
+    assert (await world.draw(RING, app="Editor"))["drawn"] == 1
+    # One just like it stands beside it, and the model was not shown it.
+    ringed = next(rec for rec in WHOLE if rec.index == RING["element"])
+    twins = (*WHOLE, replace(ringed, index=700))
+    editor.fresh = replace(whole, elements=twins)
+    editor.snap = replace(editor.snap, walked=twins)
+    await world.drawings.clear(DESK)
+    assert (await world.draw(RING, app="Editor"))["drawn"] == 0

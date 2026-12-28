@@ -204,6 +204,7 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
     ),
     # A held edit can carry any key, the ones above included.
     OwnerRule("config_pending.resolve", Reason.SECURITY, ("/api/security/config-pending/**",)),
+    OwnerRule("bots_missing.resolve", Reason.SECURITY, ("/api/security/bots-missing/**",)),
     OwnerRule(
         "config.security",
         Reason.SECURITY,
@@ -296,7 +297,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         held_in="kiro_crew.dashboard.handlers.workflows",
     ),
     # -- credentials that would outlive a teammate's access ----------------------
-    # Which stored secret or AWS profile agents and sign-ins use. The vault itself and the
+    # Which stored secret or AWS profile agents and sign-ins use. An MCP store source's key
+    # is one, and its address says who gets that key. The vault itself and the
     # webhook tokens are refused by the relay limits (``teammate_access``).
     OwnerRule(
         "saved_credentials.write",
@@ -304,12 +306,16 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         (
             "/api/aws/project-profile",
             "/api/mcp/client-secret/**",
+            "/api/mcp/sources/**",
             "/api/connections/oauth-clients/{slug}",
+            "/api/connections/{slug}/access-token",
             "/api/deploy/profiles/**",
             "/api/deploy/config",
         ),
     ),
     OwnerRule("cron_secrets.grant", Reason.SECURITY, ("/api/crons/{id}/secrets",), methods=ANY),
+    # Start now on a queued chat turn trades another person's wait for the caller's.
+    OwnerRule("start_now.use", Reason.SECURITY, ("/api/chat/slots/{slot}/start-now",), methods=ANY),
     # The archive holds the raw config and settings documents, and an import replaces them.
     OwnerRule(
         "crew_backup.transfer",
@@ -322,6 +328,14 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/v1/crew/owner/grants/**", "/v1/crew/owner/grant-requests/**"),
         held_in="kiro_crew.dashboard.crew_api_grant_requests",
+    ),
+    # An answer says what the owner's agent may do next, and a link can hold a sign-in.
+    OwnerRule(
+        "chat_questions.answer",
+        Reason.SECURITY,
+        ("/v1/crew/owner/questions/**",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_questions",
     ),
     # -- the owner's machine and accounts ----------------------------------------
     OwnerRule(
@@ -336,7 +350,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
     OwnerRule("hosts.attach", Reason.SECURITY, ("/api/hosts/attached/**",), methods=ANY),
     # Chooses the code the gateway runs next.
     OwnerRule(
-        "gateway.cutover", Reason.SECURITY, ("/api/gateway/live-target/cutover/**",), methods=ANY
+        "gateway.cutover",
+        Reason.SECURITY,
+        ("/api/gateway/live-target/cutover/**", "/api/gateway/live-target/restore/**"),
+        methods=ANY,
     ),
     OwnerRule(
         "desktop.watch",

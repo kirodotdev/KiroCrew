@@ -1699,10 +1699,12 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # operator's own and already wins. The writer stamp is config.json's own.
         if not _overlay_supplies(local_data, "agent.default_agent"):
             base_meta = (doc.base_shadow if "meta" in doc.overlay_keys else data).get("meta")
+            # The one row the rule reads; each row costs every load a full conversion.
+            star = {n: asdict(row) for n, row in cfg.agents.items() if n == cfg.default_agent}
             carried = _migration.star_default_template_due(
                 cfg.agent.default_agent,
                 cfg.default_agent,
-                {name: asdict(row) for name, row in cfg.agents.items()},
+                star,
                 writer_stamp=(
                     base_meta.get("lastTouchedVersion") if isinstance(base_meta, dict) else None
                 ),

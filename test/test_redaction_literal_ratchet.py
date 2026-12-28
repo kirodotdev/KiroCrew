@@ -55,8 +55,6 @@ _BASELINE: dict[str, int] = {
     "test_artifacts_handlers_update.py": 1,
     "test_autonudge_banner.py": 2,
     "test_autonudge_handlers_cov80.py": 1,
-    "test_aws_control_backup_job.py": 1,
-    "test_aws_control_storage.py": 1,
     "test_capability_agents_plugins.py": 1,
     "test_chat_title.py": 1,
     "test_connections_mint_flow.py": 8,

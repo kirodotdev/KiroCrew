@@ -607,7 +607,17 @@ async def test_a_typed_answer_channel_shows_one_card_at_a_time(name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ("webex", "whatsapp"))
-async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name):
+async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name, _floor_monkeypatch):
+    answered = late_cards.TurnCards.answered
+
+    async def _all_answered(cards, *args) -> bool:
+        """The turn's wait, ended by the last answer: Trust answers the second call off the
+        loop, and the agent can be told of the first one before that."""
+        told = await answered(cards, *args)
+        await async_wait_until(lambda: not cards._cards)
+        return told
+
+    _floor_monkeypatch.setattr(late_cards.TurnCards, "answered", _all_answered)
     trusted: list[bool] = []
     turn = _Turn(
         name,

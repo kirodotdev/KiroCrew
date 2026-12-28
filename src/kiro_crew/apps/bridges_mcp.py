@@ -27,11 +27,10 @@ from kiro_crew import platform_compat
 from kiro_crew.apps import deps_boot as _deps_boot_module
 from kiro_crew.apps.bridges_agents import _is_within, _register_agents
 from kiro_crew.apps.bridges_mcp_config import (
-    _health_reconcile_guard,
+    _change_mcp_json,
     _mcp_lock,
     _read_mcp_json_unlocked,
     _sync_app_tool_refs,
-    _write_mcp_json_unlocked,
 )
 from kiro_crew.apps.bridges_sources import _registration_denied, _registration_source
 from kiro_crew.apps.execution import shipped_builtin_app_root
@@ -1086,10 +1085,12 @@ def _register_mcp_servers(
     _maybe_provision_backendless_deps(app_name, manifest)
     registered: list[str] = []
     skipped: list[str] = []
-    # Reconcile guard OUTSIDE _mcp_lock: that order is fixed everywhere, so a health
-    # transition and a lifecycle registration can never deadlock against each other.
-    with _health_reconcile_guard(), _mcp_lock():
-        mcp_data = _read_mcp_json_unlocked(strict=True)
+
+    changed: list[str] = []
+
+    def _put(mcp_data: dict[str, Any]) -> bool:
+        for names in (registered, skipped, changed):
+            names.clear()
         servers = mcp_data.setdefault("mcpServers", {})
         for server_name, server_config in manifest.mcpServers.items():
             namespaced = f"{app_name}:{server_name}"
@@ -1115,7 +1116,8 @@ def _register_mcp_servers(
                 # which keeps a self-managed url for exactly this reason. The two writers
                 # must agree, or registration scrubs the entry and the next rebuild writes
                 # it straight back.
-                servers.pop(namespaced, None)
+                if servers.pop(namespaced, None) is not None:
+                    changed.append(namespaced)
                 skipped.append(namespaced)
                 continue
             if is_http:
@@ -1146,6 +1148,8 @@ def _register_mcp_servers(
                 # The rebuild stamps the entries it mounts the same way; the stamp
                 # is how the app's ownership of the mounted alias is read back.
                 cfg = {**cfg, SOURCE_KEY: namespaced}
+            if servers.get(namespaced) != cfg:
+                changed.append(namespaced)
             servers[namespaced] = cfg
             registered.append(namespaced)
         # LAST governance pass before this map hits disk. A verb an entry here
@@ -1168,8 +1172,9 @@ def _register_mcp_servers(
             )
         )
         _sync_app_tool_refs(mcp_data, app_name)
-        written = _write_mcp_json_unlocked(mcp_data)
-    if not written:
+        return True
+
+    if not _change_mcp_json(_put):
         # A settled foreign-owner refusal left the shared spec unchanged, so this
         # instance registered no app MCP entries.
         logger.info(
@@ -1178,7 +1183,8 @@ def _register_mcp_servers(
             app_name,
         )
         return []
-    logger.info(
+    logger.log(
+        logging.INFO if changed else logging.DEBUG,
         "Registered %d MCP server(s) for app %s (live_port=%s); skipped %d HTTP server(s) "
         "with no live backend: %s",
         len(registered),
@@ -1323,6 +1329,26 @@ def scrub_backend_mcp_url(app_name: str, unreconciled: list[str] | None = None) 
     return _register_mcp_servers(app_name, manifest, live_port=None)
 
 
+def _shared_mcp_names() -> tuple[str, ...]:
+    """The server names in the shared file, read once per pass while it is unchanged.
+
+    Read without its lock: the file is replaced whole, and a name found here is looked
+    for again under the lock before anything is removed.
+    """
+    from kiro_crew.build_reuse import SHARED_MCP_NAMES, reuse_file
+
+    return reuse_file(
+        SHARED_MCP_NAMES,
+        _LEGACY_SHARED_MCP_PATH,
+        lambda: tuple(
+            loads_mcp_config(_LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8")).get(
+                "mcpServers", {}
+            )
+        ),
+        weight=lambda names: sum(map(len, names)),
+    )
+
+
 def _scrub_legacy_shared_mcp(app_name: str) -> int:
     """Remove an app's entries from the pre-fix shared ~/.kiro/settings/mcp.json.
 
@@ -1335,6 +1361,8 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
     prefix = f"{app_name}:"
     try:
         if not _LEGACY_SHARED_MCP_PATH.is_file():
+            return 0
+        if not any(name.startswith(prefix) for name in _shared_mcp_names()):
             return 0
         # Hold the shared file's own lock across read+remove+write: this file can
         # be written concurrently (Kiro IDE, another kiro-cli agent, another
@@ -1361,27 +1389,28 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
 def _deregister_mcp_servers(app_name: str) -> int:
     """Remove an app's MCP servers from the agent config (and the legacy shared file)."""
     prefix = f"{app_name}:"
-    with _health_reconcile_guard(), _mcp_lock():
-        mcp_data = _read_mcp_json_unlocked(strict=True)
+    removed: list[str] = []
+
+    def _drop(mcp_data: dict[str, Any]) -> bool:
         servers = mcp_data.get("mcpServers", {})
-        to_remove = [k for k in servers if k.startswith(prefix)]
-        for k in to_remove:
+        removed[:] = [k for k in servers if k.startswith(prefix)]
+        for k in removed:
             del servers[k]
         before = mcp_data.get("tools")
         _sync_app_tool_refs(mcp_data, app_name)
-        # A refused write (this data home does not own the shared spec) removed
-        # nothing: the owner's entries stay on disk, so report none removed.
-        tools_changed = mcp_data.get("tools") != before
-        if (to_remove or tools_changed) and not _write_mcp_json_unlocked(mcp_data, removal=True):
-            to_remove = []
+        return bool(removed) or mcp_data.get("tools") != before
+
+    if not _change_mcp_json(_drop, removal=True):
+        # Another data home owns the shared spec: its entries stay, so none was removed.
+        removed.clear()
     # NOT scrubbed here: the legacy shared ~/.kiro/settings/mcp.json is held by
     # OTHER processes (Kiro IDE, other kiro-cli agents), so its cross-process
     # flock can block indefinitely. deregister_app() runs synchronously on the
     # gateway event loop (dashboard disable/update/uninstall), and a stall here
     # would freeze all chat and heartbeat tasks. The scrub is idempotent and is
     # performed for every enabled app by the boot reconcile in
-    # start_enabled_app_backends(), which the gateway runs off-loop via
+    # vet_enabled_apps(), which the gateway runs off-loop via
     # run_in_executor — so the migration still lands, just not on this hot path.
-    if to_remove:
-        logger.info("Deregistered %d MCP server(s) for app %s", len(to_remove), app_name)
-    return len(to_remove)
+    if removed:
+        logger.info("Deregistered %d MCP server(s) for app %s", len(removed), app_name)
+    return len(removed)

@@ -11,11 +11,14 @@ Pinned here:
 * the resolver's script says ``true`` for every event except a pull request
   that changed no Windows-packaging input (executed, not string-matched);
 * every repository path the job's own steps name is covered by the filter, so
-  editing what the job runs cannot skip the job that runs it.
+  editing what the job runs cannot skip the job that runs it;
+* so is every module a gateway start and its boot image go through first, which differ
+  on Windows.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
@@ -46,7 +49,7 @@ def _covered(path: str, patterns: list[str]) -> bool:
             # A directory the job works in counts as the whole tree under it.
             if path == pattern[:-3] or path.startswith(pattern[:-2]):
                 return True
-        elif path == pattern:
+        elif fnmatch.fnmatchcase(path, pattern):
             return True
     return False
 
@@ -166,3 +169,25 @@ def test_the_installer_scripts_add_type_source_has_no_dollar_sign() -> None:
     assert sources, "the script no longer compiles a C# helper with Add-Type"
     for source in sources:
         assert "$" not in source, "a $ in the Add-Type source is expanded by PowerShell"
+
+
+def test_the_filter_covers_what_a_start_goes_through_first(jobs: dict) -> None:
+    """The build stops when the boot image cannot be made, and only Windows reads the
+    start's files ahead. So a change that breaks one of these fails on its own pull
+    request, not at the release."""
+    patterns = _filter_paths(jobs)
+    for name in (
+        "_bootstrap",
+        "boot_image",
+        "boot_image_fill",
+        "boot_image_refresh",
+        "boot_prefetch",
+        "docstring_drop",
+        "gateway_early_start",
+        "gateway_entry",
+        "gateway_imports",
+        "staged_start",
+    ):
+        path = f"src/kiro_crew/{name}.py"
+        assert (ROOT / path).is_file(), path
+        assert _covered(path, patterns), path

@@ -196,6 +196,7 @@ def test_loader_marks_a_non_object_workspaces_table_as_degraded(tmp_path, monkey
     # Both documents are the same size, and two writes can land in one
     # filesystem clock tick; the load cache keys on the file's stat times and
     # size, so give the edit a later mtime the way a real edit has one.
-    later_ns = first_mtime_ns + 1_000_000_000
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    later_ns = first_mtime_ns + 2_000_000_000
     os.utime(cfgp, ns=(later_ns, later_ns))
     assert DEGRADED_WORKSPACES not in KiroCrewConfig.load().degraded_sections

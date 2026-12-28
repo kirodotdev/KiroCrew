@@ -255,7 +255,11 @@ def close_run(
     back to ``prior_status`` / ``prior_error`` / ``prior_error_kind``, what the job
     held when the run began, so the registry is not handed a blank status or a
     stale error as this run's. A stopped run that had already recorded its
-    outcome keeps it.
+    outcome keeps it. The record of a ``delete_after_run`` job's run stopped
+    before ``_execute`` carries ``run_never_started``: the run ran nothing, so
+    ``one_shot_consume_owed`` keeps the job instead of consuming it on the
+    previous run's ``last_status``. The mark is the record's, not the shared
+    job's, whose own flag the next ``_execute`` resets.
     """
     # For 'every' jobs, use started_at to prevent cumulative drift.
     # `_execute` bound this run's retry count to the `last_run_ts` it
@@ -305,6 +309,10 @@ def close_run(
     # The merge copies this run's fields to the disk copy field by
     # field; a shallow copy freezes them as this run left them.
     terminal = copy.copy(job)
+    if being_cancelled and not dispatched and job.delete_after_run:
+        # The run ran nothing, so its record says so and ``one_shot_consume_owed``
+        # keeps the job. On the copy, not the shared job: the mark is this run's.
+        terminal.run_never_started = True
     # The record's generation, which the merge compares against the
     # one the store holds and stamps on it. Set on the copy, not
     # the shared job -- only a merge moves the store's generation,
@@ -344,10 +352,13 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # sole authority for user-controlled pause/resume state.
     # Propagate the fired/parked disable for at-jobs — including a
     # fire-time-DENIED one (parked disabled instead of deleted so
-    # it cannot refire every tick yet stays re-enableable).
-    if run_parks_one_shot(run):
-        target.enabled = run.enabled
-        target.user_paused = not run.enabled
+    # it cannot refire every tick yet stays re-enableable). A park
+    # lands only from a record that says the job is disabled: a run
+    # stop() cut before that disable leaves the store's own enabled
+    # and user_paused alone, a pause another writer saved included.
+    if run_parks_one_shot(run) and not run.enabled:
+        target.enabled = False
+        target.user_paused = True
     # auto_paused is execution-owned (repeated-failure auto-pause and
     # its reset on success), so propagate it for every job — unlike
     # `enabled`, which must not be clobbered for recurring jobs. Also

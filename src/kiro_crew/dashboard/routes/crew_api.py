@@ -10,7 +10,9 @@ a Bot's goals and their writes (``crew_api_owner_goals``), the list of change ca
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+own routes do not have (``crew_api_approvals``). Nor have the question routes: they name
+a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
+Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
@@ -29,8 +31,10 @@ gate. ``/v1/models`` also serves a verified app
 credential with an empty list until a grant carries a Bot range or a route lets
 an app run an agent. The owner gets the full catalog; the four ``/v1/responses``
 routes, the six ``/v1/conversations`` routes, the event stream and the two read-only
-approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
-the machine owner and a verified app credential; the app's ``agents`` come from its
+approval routes serve the owner, an app within its grant's scopes and, on some of them,
+the owner's remote credential (``crew_api_owner_remote.ROUTES``).
+``/v1/crew/capabilities`` and ``/v1/crew/info`` serve the machine owner and a verified
+app credential, and ``info`` also the remote one; the app's ``agents`` come from its
 grant alone.
 ``POST /v1/crew/approvals/{approval_id}/decision`` is not behind ``owner_route`` either:
 it takes only the embed credential, which the embed page under ``/embed`` holds after
@@ -99,6 +103,7 @@ from kiro_crew.dashboard import (
     crew_api_grant_requests,
     crew_api_idempotency,
     crew_api_owner_artifacts,
+    crew_api_questions,
     handlers,
 )
 from kiro_crew.dashboard.crew_api_artifact_changes import (
@@ -234,6 +239,11 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/grants/{grant_id}/resume",
         owner_route(crew_api_grant_changes.resume_grant, crew_api_grant_changes.RESUME_OPERATION),
     )
+    # A new secret and expiry for the owner's own remote credential.
+    app.router.add_post(
+        "/v1/crew/owner/grants/{grant_id}/renew",
+        owner_route(crew_api_entry_grants.renew_grant, crew_api_entry_grants.RENEW_OPERATION),
+    )
     app.router.add_post(
         "/v1/crew/owner/grant-requests/{request_id}/decision",
         owner_route(crew_api_grant_requests.decide_grant_request, "crew_api.grant_requests.decide"),
@@ -249,6 +259,13 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
+    )
+    app.router.add_get("/v1/crew/owner/questions", crew_api_questions.api_list_questions)
+    app.router.add_get(
+        "/v1/crew/owner/questions/{question_id}", crew_api_questions.api_read_question
+    )
+    app.router.add_post(
+        "/v1/crew/owner/questions/{question_id}/answer", crew_api_questions.api_answer_question
     )
     # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
     # GET /api/artifacts/{slug}/comments, for the machine owner alone

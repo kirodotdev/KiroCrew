@@ -24,9 +24,12 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Hashable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew import platform_compat
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.deferred_approvals import YesHolds
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,11 @@ _Key = tuple[str, str, Hashable]
 #: Where the approver being waited on says that its card was not what a person answered.
 _answered_by_mode: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
     "late_approval_answered_by_mode", default=None
+)
+
+#: Where it leaves what a later use of the yes depends on.
+_yes_holds: contextvars.ContextVar[list[YesHolds] | None] = contextvars.ContextVar(
+    "late_approval_yes_holds", default=None
 )
 
 #: How long the card being asked for here may stay open, when its run does not wait it out.
@@ -73,6 +81,14 @@ def answered_by_mode_note() -> Callable[[], None]:
 def note_answered_by_mode() -> None:
     """Make :func:`answered_by_mode_note`'s mark on the approval being waited on here."""
     answered_by_mode_note()()
+
+
+def note_yes_holds(holds: YesHolds) -> None:
+    """The yes to the approval being waited on here is used only while *holds* says so
+    (``deferred_approvals.yes_holds_while``)."""
+    holder = _yes_holds.get()
+    if holder is not None:
+        holder.append(holds)
 
 
 def card_secs(waited_out: float) -> float:
@@ -120,6 +136,7 @@ class _Card:
     #: The yeses the same call already had. They come back with a yes to this card, each
     #: with its own deadline, and end with it on any other answer.
     earlier: dict[_Key, _Yes]
+    holds: list[YesHolds]
 
 
 @dataclass(eq=False)
@@ -128,6 +145,7 @@ class _Yes:
 
     answer: Any
     expires_at: float
+    holds: YesHolds | None = None
 
 
 @dataclass(eq=False)
@@ -213,7 +231,15 @@ class LateApprovals:
         if not call or window == float("inf") or any(key == said for said, _ in had):
             return await start()
         kept = self._yeses.pop(key, None)
-        if kept is not None and platform_compat.deadline_now() < kept.expires_at:
+        if (
+            kept is not None
+            and platform_compat.deadline_now() < kept.expires_at
+            and await deferred_approvals.still_holds(kept.holds)
+            # Asked again, as things are now. Await nothing from here to the answer.
+            and platform_compat.deadline_now() < kept.expires_at
+            and deferred_approvals.holds_now(kept.holds)
+            and key == (call, kind, (self._authority(), self._directed))
+        ):
             self._note_had(call_id, key, kept)
             return kept.answer
         for card in self._cards:
@@ -224,6 +250,8 @@ class LateApprovals:
             return await start()
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
+        holds: list[YesHolds] = []
+        held = _yes_holds.set(holds)
         secs = _card_secs.set(None if self._window is None else self._window())
         yields = _card_yields.set(self._yields)
         try:
@@ -232,6 +260,7 @@ class LateApprovals:
         finally:
             _card_yields.reset(yields)
             _card_secs.reset(secs)
+            _yes_holds.reset(held)
             _answered_by_mode.reset(token)
         try:
             done, _ = await asyncio.wait({task}, timeout=window)
@@ -241,13 +270,15 @@ class LateApprovals:
         if done:
             answer = task.result()
             if persons_yes(answer) and not by_mode:
-                self._note_had(call_id, key, _yes(answer))
+                self._note_had(call_id, key, _yes(answer, holds))
             return answer
         self.held_at = None
         self._waiting(False)
         counted_at = self._asked.get(call_id, call)
         earlier = dict(self._had.pop(call_id, []))
-        card = _Card(key, task, _named(event), client, persons_yes, by_mode, counted_at, earlier)
+        card = _Card(
+            key, task, _named(event), client, persons_yes, by_mode, counted_at, earlier, holds
+        )
         self._cards.append(card)
         task.add_done_callback(lambda _task: self._on_answer(card))
         raise ApprovalDeferred
@@ -288,7 +319,7 @@ class LateApprovals:
         by_person = approved and card.persons_yes(answer) and not card.by_mode
         yes = None
         if by_person:
-            yes = self._yeses[card.key] = _yes(answer)
+            yes = self._yeses[card.key] = _yes(answer, card.holds)
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
         expired = error is not None or getattr(answer, "expired", False) is True
@@ -424,10 +455,10 @@ async def _answered(start: Callable[[], Awaitable[T]]) -> T:
     return await start()
 
 
-def _yes(answer: Any) -> _Yes:
+def _yes(answer: Any, holds: list[YesHolds]) -> _Yes:
     from kiro_crew.dashboard.deferred_approvals import late_answer_deadline
 
-    return _Yes(answer, late_answer_deadline())
+    return _Yes(answer, late_answer_deadline(), holds[-1] if holds else None)
 
 
 def _named(event: Any) -> str:

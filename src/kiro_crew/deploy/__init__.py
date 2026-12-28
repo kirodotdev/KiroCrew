@@ -29,6 +29,30 @@ _SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 _MANAGED_MARKER = ".kirocrew-managed"
 
 
+def _is_current_copy(copy: Path, source: Path) -> bool:
+    """Whether the managed *copy* holds exactly what copying *source* again would.
+
+    The same entries, modes and bytes, the marker aside. An edited, added, missing,
+    linked or unreadable entry answers False, and so does a compile cache beside a
+    script, so the copy is made again.
+    """
+    # Imported here for the reason _register_core_skills gives.
+    from kiro_crew.skills_builtin_provenance import _tree_entries
+
+    held = [entry for entry in _tree_entries(copy) if entry[0] != _MANAGED_MARKER]
+    wanted = list(_tree_entries(source, assume_owner_rwx_dirs=True))
+    if held != wanted or any(kind == "unreadable" for _rel, kind, _detail in wanted):
+        return False
+    try:
+        return all(
+            (copy / rel).read_bytes() == (source / rel).read_bytes()
+            for rel, kind, _detail in wanted
+            if kind == "file"
+        )
+    except OSError:
+        return False
+
+
 def _publish_copy(packaged: Path, copy: Path, *, keep_old: bool) -> None:
     """Replace the managed copy at *copy* with *packaged*, by folder renames.
 
@@ -164,7 +188,8 @@ def _register_core_skills(only: str | None = None) -> None:
     check sees the skill files as living inside the skill root. A symlink whose
     target is in site-packages resolves outside the root and gets pruned.
 
-    Called at gateway startup. Uses config_dir() so pods/tests isolate correctly.
+    Called at gateway startup, where a copy that is already current is left alone.
+    Uses config_dir() so pods/tests isolate correctly.
 
     Safety: only removes/replaces directories that contain a `.kirocrew-managed`
     marker file (written by us on creation). User-placed directories with the
@@ -217,6 +242,8 @@ def _register_core_skills(only: str | None = None) -> None:
                     link,
                 )
                 continue
+            if _is_current_copy(link, skill_dir):
+                continue
             # On Windows a held file would stop the removal below part way, with
             # the marker already gone, so there renames replace the copy.
             if platform_compat.IS_WINDOWS:
@@ -224,8 +251,7 @@ def _register_core_skills(only: str | None = None) -> None:
                 continue
             # A managed copy made from a read-only source carries read-only
             # FILES (copytree preserves file modes), which plain rmtree
-            # refuses on Windows -- and this runs at startup, so that refusal
-            # aborts the gateway. rmtree_force clears the read-only bit and
+            # refuses on Windows. rmtree_force clears the read-only bit and
             # retries; a tree that still survives is a genuinely failed
             # install and keeps the fail-loud contract below.
             if not rmtree_force(link):
@@ -236,9 +262,8 @@ def _register_core_skills(only: str | None = None) -> None:
             shutil.copytree(skill_dir, link)
             # copytree preserves source modes verbatim, so a read-only
             # install source (0o555 -- a Nix store path, a read-only mount)
-            # yields a copy whose directories reject the marker write below,
-            # which the OSError re-raise turns into a gateway abort. Add
-            # owner rwx to the copy's directories first: marker creation
+            # yields a copy whose directories reject the marker write below.
+            # Add owner rwx to the copy's directories first: marker creation
             # needs a writable and searchable parent.
             ensure_owner_rwx_dirs(link)
             # Write the managed marker so future refreshes know it's ours

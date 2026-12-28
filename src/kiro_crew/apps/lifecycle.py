@@ -1,7 +1,8 @@
 """Lifecycle Hook Dispatcher — invokes app Python hooks at gateway lifecycle events.
 
 Hooks are loaded via the module_loader (same isolation as routes) and invoked
-in deterministic order (lexicographic by app name for startup, reverse for shutdown).
+for one app at its start (``apps.boot_start``), its enable or its disable, and for every
+enabled app, in reverse name order, at the gateway's stop.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from kiro_crew.apps.module_loader import (
     cache_http_app_grant,
     cache_shutdown_callable,
     cached_http_app_grant,
+    import_off_loop,
     load_app_module,
     loaded_callable,
     resolve_loaded_callable,
@@ -31,9 +33,9 @@ logger = logging.getLogger(__name__)
 
 #: Per-hook wall-clock deadline (seconds) applied to async startup hooks.
 #:
-#: An ``on_startup`` hook awaiting a wedged resource would otherwise stall the
-#: serial dispatch loop and keep the gateway from ever reaching readiness. The
-#: timeout bounds that startup wait so independent apps still get their turn.
+#: An ``on_startup`` hook awaiting a wedged resource would otherwise keep its app's
+#: start from ever ending, and with it the lifecycle lock that start runs under: the
+#: app could not be turned off or updated, and each run of its jobs would go on waiting.
 #: Shutdown is deliberately different: teardown must not report trust revoked
 #: while third-party hook code still retains its ``AppContext`` capabilities, so
 #: an ``on_shutdown`` task is awaited to completion and never detached. The
@@ -556,18 +558,52 @@ class LifecycleDispatcher:
             turn_host=self._http_app,
         )
 
+    @staticmethod
+    def _startup_is_retained(app_name: str, hook_path: str, ctx: AppContext) -> bool:
+        """Refuse a startup hook of *app_name* while one is retained; whether it was.
+
+        The readiness deadline releases the caller while retaining the live task. A later
+        enable/retry may hold the lifecycle lock correctly and still arrive after that
+        release, so caller-side serialization alone cannot prevent duplicate startup work.
+        Checked and registered without an intervening await: event-loop atomicity makes
+        this the final admission point for boot, dashboard enable, and direct dispatcher
+        callers.
+        """
+        owned = tuple(_DETACHED_HOOK_TASKS.get(app_name, ()))
+        for owned_task in owned:
+            if owned_task.cancelled():
+                _mark_cancelled_startup_residual(app_name)
+        if app_name not in _DETACHED_HOOK_RESIDUALS and all(task.done() for task in owned):
+            return False
+        detail = "retained startup hook is already active"
+        logger.error(
+            "Refusing duplicate lifecycle startup hook %s for app %s: %s",
+            hook_path,
+            app_name,
+            detail,
+        )
+        ctx.health.mark_degraded(f"Lifecycle hook refused during startup: {hook_path}")
+        sel().log_api_access(
+            caller=f"app:{app_name}",
+            operation="lifecycle_hook_invoke",
+            outcome="failed",
+            resources=hook_path,
+            error=detail,
+        )
+        return True
+
     async def _invoke(self, app_name: str, hook_path: str, ctx: AppContext, *, phase: str) -> bool:
         """Import and call a hook via module_loader (same isolation as routes).
 
         ``phase`` is ``"startup"`` or ``"shutdown"``. Async startup hooks are
-        bounded because one app must not hold gateway readiness forever. Async
+        bounded because one must not hold its app's lifecycle lock forever. Async
         shutdown hooks are instead awaited to completion: returning from trust
         revocation while an in-process task still owns ``AppContext`` capabilities
         would leave third-party code running after teardown reports success.
 
         Startup uses ``asyncio.wait`` rather than ``wait_for``: ``wait_for``
         cancels on expiry and then waits for cancellation to finish, so a hook
-        that catches ``CancelledError`` can still hold gateway startup forever.
+        that catches ``CancelledError`` can still hold its app's start forever.
         On expiry the dispatcher retains and observes the task in the background
         without cancelling it, records the timeout, and continues. Synchronous
         hooks return before the ``iscoroutine`` check and are unaffected.
@@ -576,36 +612,8 @@ class LifecycleDispatcher:
         """
 
         try:
-            # The readiness deadline releases the caller while retaining the live
-            # task. A later enable/retry may hold the lifecycle lock correctly and
-            # still arrive after that release, so caller-side serialization alone
-            # cannot prevent duplicate startup work. Check and register without an
-            # intervening await: event-loop atomicity makes this the final admission
-            # point for boot, dashboard enable, and direct dispatcher callers.
-            if phase == "startup":
-                owned = tuple(_DETACHED_HOOK_TASKS.get(app_name, ()))
-                for owned_task in owned:
-                    if owned_task.cancelled():
-                        _mark_cancelled_startup_residual(app_name)
-                if app_name in _DETACHED_HOOK_RESIDUALS or any(
-                    not owned_task.done() for owned_task in owned
-                ):
-                    detail = "retained startup hook is already active"
-                    logger.error(
-                        "Refusing duplicate lifecycle startup hook %s for app %s: %s",
-                        hook_path,
-                        app_name,
-                        detail,
-                    )
-                    ctx.health.mark_degraded(f"Lifecycle hook refused during {phase}: {hook_path}")
-                    sel().log_api_access(
-                        caller=f"app:{app_name}",
-                        operation="lifecycle_hook_invoke",
-                        outcome="failed",
-                        resources=hook_path,
-                        error=detail,
-                    )
-                    return False
+            if phase == "startup" and self._startup_is_retained(app_name, hook_path, ctx):
+                return False
 
             # Through _resolve_hook, NOT load_app_module directly: for a shipped
             # builtin the latter does a file-path load and registers a SECOND
@@ -629,7 +637,13 @@ class LifecycleDispatcher:
             if phase == "shutdown":
                 func = resolve_loaded_callable(app_name, hook_path)
             if func is None:
-                func = self._resolve_hook(app_name, hook_path)
+                if phase == "startup":
+                    func = await import_off_loop(self._resolve_hook, app_name, hook_path)
+                    # Asked again with no await left before the hook is owned.
+                    if self._startup_is_retained(app_name, hook_path, ctx):
+                        return False
+                else:
+                    func = self._resolve_hook(app_name, hook_path)
             if func is None:
                 raise ImportError(f"hook {hook_path!r} did not resolve for app {app_name!r}")
             result = func(ctx)

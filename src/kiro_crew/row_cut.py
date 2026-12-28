@@ -27,10 +27,10 @@ def cut_text(text: str, limit: int, redact: Callable[[str], str] = redact_row) -
     """The start of *text*, at most *limit* characters, ending inside no credential.
 
     A start is safe when *redact* reads it as it reads the same stretch of the whole
-    text, and its last character is not part of what was redacted. From *limit* the
-    cut moves back to such a place, so a credential that ends before it is kept as
-    written and one that crosses it is left out. When the text starts with a
-    credential that long, nothing is safe and the cut is taken on the redacted text.
+    text, and nothing redacted runs on past it. From *limit* the cut moves back to
+    such a place, so a credential that ends by it is kept as written and one that
+    crosses it is left out. When the text starts with a credential longer than
+    *limit*, nothing is safe and the cut is taken on the redacted text.
     """
     if len(text) <= limit:
         return text
@@ -49,7 +49,9 @@ def cut_text(text: str, limit: int, redact: Callable[[str], str] = redact_row) -
         if same < len(seen):
             # The start of the parted credential is in the open: step back over it.
             end -= len(seen) - same
-        elif seen.endswith(text[end - 1]):
+        elif seen.endswith(text[end - 1]) or redact(text[end:]) == whole[same:]:
+            # A plain character, or a credential that ends here: the rest reads alone
+            # as it does after it.
             return text[:end]
         else:
             # The end adds nothing to what is read. Find where that starts: after the

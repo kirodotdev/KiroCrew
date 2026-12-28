@@ -68,6 +68,7 @@ from kiro_crew.knowledge.folder_watcher import (
 )
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.kiroignore import MAX_RULES
+from kiro_crew.knowledge.partial_index import partial_documents, partial_sources
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade serves source_spend
     source_progress,
@@ -468,6 +469,7 @@ async def list_sources(request: web.Request) -> web.Response:
     whole = not request.query.get("uri") and not hidden
     for sid, estimate in (await _spend_estimates(owed, uris, prune=whole)).items():
         spend[sid]["estimated_llm_calls_remaining"] = estimate
+    cut = await asyncio.to_thread(partial_sources, store)
     # Reads the consent store from disk, so off the loop like the spend scan.
     await asyncio.to_thread(_mark_bedrock_searchable, sources)
     bots = await asyncio.to_thread(audience_bot_names)
@@ -476,6 +478,8 @@ async def list_sources(request: web.Request) -> web.Response:
         source["audience_bot"] = bots.get(source.get("audience") or "")
         source["scanning"] = source["id"] in scanning
         source["spend"] = spend.get(source["id"], {})
+        # Null unless it holds a document the chunker cut (partial_sources).
+        source["partial"] = cut.get(source["id"])
         # Whether POST /sources/{id}/sync can do anything for this row. The
         # Sources list offers Sync from this flag, so the button and the 409
         # source_not_syncable refusal in _sync_source_body share one rule.
@@ -1567,7 +1571,7 @@ def _folder_file_rows(store, source_id: str) -> list:
     thread gets its own connection.
     """
     return store.db.execute(
-        "SELECT file_path, status, error_message, mtime, content_hash, item_ids, last_seen "
+        "SELECT file_path, status, error_message, mtime, content_hash, text_hash, item_ids, last_seen "
         "FROM folder_file_state WHERE source_id = ? ORDER BY last_seen DESC",
         (source_id,),
     ).fetchall()
@@ -1584,6 +1588,7 @@ async def list_source_files(request: web.Request) -> web.Response:
     store = _store(request)
     source_id = request.match_info["id"]
     rows = await asyncio.to_thread(_folder_file_rows, store, source_id)
+    cut = await asyncio.to_thread(partial_documents, store, source_id)
     files = [
         {
             "file_path": r["file_path"],
@@ -1591,6 +1596,8 @@ async def list_source_files(request: web.Request) -> web.Response:
             "error_message": _redact(r["error_message"]) if r["error_message"] else None,
             "mtime": r["mtime"],
             "item_count": len(json.loads(r["item_ids"] or "[]")),
+            # Only on a file the chunker cut: indexed_lines and document_lines.
+            **cut.get(r["text_hash"] or r["content_hash"], {}),
         }
         for r in rows
     ]

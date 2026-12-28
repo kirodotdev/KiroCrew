@@ -22,14 +22,26 @@ import contextvars
 import json
 import logging
 import os
+import re
+import signal
 import subprocess
+import time
 from typing import Any, Iterator, Optional
 
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
 from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
+from kiro_crew.platform_compat import (
+    IS_LINUX,
+    IS_POSIX,
+    get_process_start_id,
+    kill_popen_tree,
+    pinned_descendants,
+    read_proc_stat,
+    signal_pid_pinned,
+    terminate_pids_pinned,
+)
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
@@ -256,6 +268,7 @@ class AWSError(Exception):
     account id or role ARN) and ``detail`` AWS's own text, whole, for a surface
     that shows the sentence and folds the text under it. Both are "" when the
     failure has no plain cause; the message is then all there is.
+    ``denials`` holds the text of each refusal by itself: ``stderr`` alone unless given.
     """
 
     def __init__(
@@ -268,6 +281,7 @@ class AWSError(Exception):
         stderr: str = "",
         summary: str = "",
         detail: str = "",
+        denials: Optional[list[str]] = None,
     ) -> None:
         super().__init__(message)
         self.action = action
@@ -276,6 +290,7 @@ class AWSError(Exception):
         self.stderr = stderr
         self.summary = summary
         self.detail = detail
+        self.denials = [stderr] if denials is None else denials
 
 
 def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
@@ -296,9 +311,10 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
-# and a process it started that inherited the piped stdout/stderr keeps their write
-# ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out CLI is killed. On POSIX a process it started can
+# outlive it (:func:`end_timed_out_aws` ends those it sees), and one that inherited the
+# piped stdout/stderr keeps their write ends open, so a drain with no bound lasts until
+# that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
@@ -306,15 +322,16 @@ def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
     Returns "" when the bound expires. On POSIX a process the CLI started still
-    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
-    it would need the CLI in a group of its own, and neither form is safe here. A new
+    holds the pipes then, and it is not signalled here: it runs until it exits. Reaching
+    every one would need the CLI in a group of its own, and neither form is safe here. A new
     session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
     A new group in the terminal's session is a background group, which the terminal
     stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
     instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
     walks it by parent pid, so no group is needed), so a ``credential_process``
     helper ends with the CLI; the bound still returns the call when a process that
-    left the tree before the kill holds a pipe.
+    left the tree before the kill holds a pipe. Under the Linux sandbox launcher the
+    caller ends the tree by pid first (:func:`end_timed_out_aws`).
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -388,6 +405,42 @@ def run_aws(
     return result
 
 
+def end_timed_out_aws(proc: "subprocess.Popen[str]") -> None:
+    """End a timed-out call on POSIX: on Linux what runs under *proc* first, then *proc*.
+
+    The Linux sandbox launcher forks the CLI and only waits for it, so killing *proc*
+    alone leaves the CLI running. The launcher goes last because it collects the CLI:
+    once it is gone, a container whose first process collects no orphans keeps the CLI
+    as a zombie, which the grace of ``terminate_pids_pinned`` would wait out.
+    """
+    try:
+        if IS_LINUX:
+            with contextlib.suppress(Exception):  # a failed read must not reach the caller
+                start_id = get_process_start_id(proc.pid) or ""
+                tree = pinned_descendants(proc.pid)
+                # No child yet: stopped, the launcher cannot fork the CLI behind the next look.
+                if (
+                    not tree
+                    and proc.poll() is None
+                    and signal_pid_pinned(proc.pid, start_id, signal.SIGSTOP)
+                ):
+                    for _ in range(20):  # about 100 ms: a slow read delays the stop
+                        stat = read_proc_stat(proc.pid)
+                        if stat is None or stat.state in ("T", "Z"):  # stands, or has exited
+                            break
+                        time.sleep(0.005)
+                    tree = pinned_descendants(proc.pid)
+                    if tree:  # it has to run to collect the CLI
+                        signal_pid_pinned(proc.pid, start_id, signal.SIGCONT)
+                # A ``proc_sink`` holder polls too. Uncollected now, the pid was ours at each look.
+                if tree and proc.poll() is None:
+                    # A helper that stays a zombie costs the whole 3 s grace. Accepted: it only
+                    # delays an answer that is late already, and nothing is left running.
+                    terminate_pids_pinned(list(reversed(tree)))
+    finally:
+        proc.kill()
+
+
 def _run_aws_once(
     args: list[str],
     argv: list[str],
@@ -455,8 +508,10 @@ def _run_aws_once(
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if IS_POSIX:
-                proc.kill()
+            if IS_POSIX and not cleanup:
+                proc.kill()  # no launcher: this is the CLI itself
+            elif IS_POSIX:
+                end_timed_out_aws(proc)
             else:
                 kill_popen_tree(proc)
             out = _drain_killed_call(proc)
@@ -545,6 +600,18 @@ _DENY_QUOTE_CHARS = 120
 def is_explicit_deny(stderr: str) -> bool:
     """True when *stderr* is a refusal by a Deny statement, which no grant lifts."""
     return is_access_denied(stderr) and _EXPLICIT_DENY_MARK in stderr
+
+
+#: The service's words for a refusal by a limit above the identity's own policies.
+_POLICY_CEILING_RE = re.compile(
+    r"because no (?:(?:service control|resource control|session|resource-based|VPC endpoint) policy"
+    r"|permissions boundary) allows"
+)
+
+
+def is_policy_ceiling(stderr: str) -> bool:
+    """True when *stderr* is a refusal that a policy on the user or role cannot lift."""
+    return is_access_denied(stderr) and _POLICY_CEILING_RE.search(stderr) is not None
 
 
 def grant_remedy(missing: str, stderr: str, *, see_policy: bool = True) -> str:

@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import source_corpus
 from session_helpers import cfg_fixture  # noqa: F401 - the cfg fixture, by name
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
 from test_slack_sender_trust import Sessions
@@ -1523,17 +1524,16 @@ _ADMISSION_SITES = {
 
 def test_only_the_named_sites_admit_a_shared_user() -> None:
     import ast
-    from pathlib import Path
 
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     callers = set()
-    for path in root.rglob("*.py"):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("is_shared_user",), skip_syntax_errors=False
+    ):
         rel = path.relative_to(root).as_posix()
         if rel in ("slack/handler_runtime/access.py", "slack/shared_access.py"):
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 fn = node.func
                 name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")

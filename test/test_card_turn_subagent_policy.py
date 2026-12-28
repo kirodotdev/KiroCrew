@@ -12,6 +12,7 @@ policy, because other writers rewrite that policy.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,9 +25,11 @@ from kiro_crew.testing.wait import await_until
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
 
 _PARENT = "dashboard:chat-1"
+#: The session key of a turn of the owner's remote credential.
+_REMOTE = "dashboard:resp-r-" + "1" * 32
 
 
-def _spawn(*, card_turn: bool, policy: str = "", **spawn_kwargs):
+def _spawn(*, card_turn: bool, policy: str = "", parent: str = _PARENT, **spawn_kwargs):
     sessions = _mock_sessions()
     # Whatever a profile write left in the store; the gate must not read it.
     sessions.get_approval_policy = MagicMock(return_value=policy)
@@ -50,7 +53,7 @@ def _spawn(*, card_turn: bool, policy: str = "", **spawn_kwargs):
             with card_send.card_turn(_PARENT):
                 info = manager.spawn("do the thing", parent_session_key=_PARENT, **spawn_kwargs)
         else:
-            info = manager.spawn("do the thing", parent_session_key=_PARENT, **spawn_kwargs)
+            info = manager.spawn("do the thing", parent_session_key=parent, **spawn_kwargs)
     return manager, info, audit
 
 
@@ -499,3 +502,54 @@ async def test_the_delegation_middleware_refuses_only_a_marked_internal_caller(
                 assert (await resp.json())["code"] == "card_turn_delegation_refused"
     refused = [c.kwargs for c in audit.log_api_access.call_args_list if c.kwargs.get("error")]
     assert bool(refused) is (status == 403)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
+async def test_a_remote_credentials_turn_hands_no_work_on(remote):
+    """A job, a wake or another session would run in the Bot's own mode after a revoke. No
+    session is open here: a request that arrives after the turn has ended is refused too."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def _ok(_request):
+        return web.json_response({"ok": True})
+
+    caller = _REMOTE if remote else _PARENT
+    app = _delegation_app(True)
+    paths = [
+        "/api/crons",
+        "/api/resource-subscriptions",
+        "/api/workflows/run",
+        "/api/taskrunner/start",
+        "/api/monitors",
+        "/api/spawn/a1/steer",
+    ]
+    for path in paths:
+        app.router.add_post(path, _ok)
+    with patch("kiro_crew.dashboard.chat_handlers.sel", MagicMock()):
+        async with TestClient(TestServer(app)) as client:
+            for path in [*paths, "/api/session-control/send"]:
+                resp = await client.post(path, headers={"X-Session-Key": caller})
+                code = (await resp.json()).get("code")
+                want = (403, "remote_credential_caller") if remote else (200, None)
+                assert (resp.status, code) == want, path
+        request = SimpleNamespace(app=app, headers={}, get=lambda *_: None, method="POST")
+        request.path, request.remote = "/api/crons/tools", ""
+        added = card_send.card_turn_cron_tool_refusal(request, caller, "cron_add")
+        assert (added is not None) is remote
+        assert card_send.card_turn_cron_tool_refusal(request, caller, "cron_list") is None
+
+
+@pytest.mark.asyncio
+async def test_a_remote_credentials_turn_starts_no_sub_agent():
+    """The gate itself, for a caller that reaches it without the tool or the route."""
+    manager, info, audit = _spawn(card_turn=False, parent=_REMOTE, batch_id="w", batch_total=2)
+    await asyncio.sleep(0)
+    assert info.done and info.error.endswith("[remote_credential_caller]")
+    assert info.id not in manager._tasks and "w" not in manager._batch_submitted
+    rows = audit.return_value.log_tool_invocation.call_args_list
+    assert [c.kwargs["outcome"] for c in rows] == ["rejected_remote_credential_turn"]
+    manager.record_lost_submission("w", 2, "unknown member", parent_session_key=_REMOTE)
+    assert "w" not in manager._batch_submitted
+    manager.test_on_done.assert_not_awaited()

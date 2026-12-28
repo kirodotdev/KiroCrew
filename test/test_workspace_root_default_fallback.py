@@ -43,7 +43,7 @@ def _fallback(home: Path) -> Path:
 def _dead_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the default base at a link to a volume that is not there; return the link."""
     link = tmp_path / "workplace"
-    link.symlink_to(tmp_path / "gone")
+    link.symlink_to(tmp_path / "gone", target_is_directory=True)
     monkeypatch.setattr(loader, "_default_workspace_base", lambda: link)
     return link
 
@@ -77,7 +77,9 @@ def test_a_dead_home_workplace_link_falls_back_on_this_platform(
     user_home.mkdir()
     monkeypatch.setenv("HOME", str(user_home))
     monkeypatch.setenv("USERPROFILE", str(user_home))
-    (user_home / "workplace").symlink_to(tmp_path / "gone-volume" / "workplace")
+    (user_home / "workplace").symlink_to(
+        tmp_path / "gone-volume" / "workplace", target_is_directory=True
+    )
 
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         root = loader.workspace_root()
@@ -267,7 +269,7 @@ def test_an_in_app_restart_does_not_inherit_the_fallback_as_a_choice(
     # `kirocrew setup` saved a root on a volume that is not mounted yet.
     volume = tmp_path / "saved-volume"
     saved_link = tmp_path / "saved"
-    saved_link.symlink_to(volume)
+    saved_link.symlink_to(volume, target_is_directory=True)
     (no_choice / "workspace_dir").write_text(f"{saved_link / 'ws'}\n", encoding="utf-8")
     runtime._drop_workspace_fallback_for_successor()
     monkeypatch.setattr(loader_locations, "_fallen_back", None)  # the successor image
@@ -365,7 +367,7 @@ def test_an_override_that_cannot_be_made_keeps_its_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_choice: Path
 ) -> None:
     link = tmp_path / "workplace"
-    link.symlink_to(tmp_path / "gone")
+    link.symlink_to(tmp_path / "gone", target_is_directory=True)
     monkeypatch.setenv("KIROCREW_WORKSPACE", str(link / "ws"))
 
     with pytest.raises(NotADirectoryError):

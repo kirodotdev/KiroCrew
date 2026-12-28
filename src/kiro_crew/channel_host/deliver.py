@@ -87,12 +87,15 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     A name is text its owner can change, so it is folded to its compatibility form
     (a full-width bracket becomes a bracket), stripped of control, format and line
     separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
-    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). It is shown for
-    memory and addressing; ids decide who is who.
+    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). A credential in it
+    is redacted here, whatever the display setting: without its marks a later reader
+    could not find it. It is shown for memory and addressing; ids decide who is who.
     """
     folded = unicodedata.normalize("NFKC", str(value or ""))
     # Characters no reader sees go first: one inside a credential would hide it.
     folded = "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+    # Then a credential, while the marks it is found by are still there.
+    folded = redact_row(folded)
     if limit is None:
         return _shown_name(folded)
     return _cut_cleaned(folded, limit, _shown_name).strip()
@@ -191,10 +194,14 @@ def _role_block(
     return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
 
 
-#: The words of a ``[Channel message`` or ``[MCP event`` header, whatever spacing,
-#: zero-width or punctuation sits inside them. A ``[`` before them, with only such
-#: characters between, reads as the header's own (:func:`_unheadered`).
-_HEADER_WORDS = re.compile(r"channel[\W_]*message|mcp[\W_]*event", re.IGNORECASE)
+#: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
+#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: inside them. A ``[`` before them, with only such characters between, reads as the
+#: header's own (:func:`_unheadered`).
+_HEADER_WORDS = re.compile(
+    r"channel[\W_]*message|mcp[\W_]*event|wake[\W_]*up[\W_]*(?:this[\W_]*chat|untrusted)",
+    re.IGNORECASE,
+)
 #: A string of compact JSON, still escaped.
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 
@@ -305,6 +312,42 @@ def _json_framed(text: str) -> str:
     return kept if scrubbed.startswith(kept) else kept.replace("[", "(")
 
 
+def sender_meta(
+    event: dict[str, Any], *, owner: bool, trusted: bool, member: str, entry_owner: str = ""
+) -> dict[str, Any] | None:
+    """The row meta that gives a Slack sender's turn its ``[SLACK SENDER]`` block, or None.
+
+    Only for a person's own post the host proved (*trusted*, the host's one answer)
+    on a Slack entry (*member*, the entry's ``channel_type``) that is not the
+    owner's (*owner*, which ``[role owner]`` already names): bots, apps' posts,
+    reactions, button presses and unproven messages get none, so their turn reads
+    as before. The stamp holds the proven workspace and *entry_owner*, so the turn
+    reads the people record only where :func:`_role_block` reads it
+    (``sender_label.record_workspace``).
+    """
+    d = event["data"]
+    user_id = d.get("user_id")
+    if member != "slack" or owner or not trusted or not person_message(event):
+        return None
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack.sender_label import channel_server_meta
+
+    if not isinstance(user_id, str) or not is_slack_user_id(user_id):
+        return None
+    from kiro_crew.slack import handler, shared_access
+
+    # With nobody on the shared list the turn reads as before (no line, no block).
+    if not shared_access.listed_ids(handler.slack_cfg()):
+        return None
+    workspace = d.get("workspace")
+    return channel_server_meta(
+        user_id,
+        display_name(d.get("user_name")),
+        workspace=workspace if isinstance(workspace, str) else "",
+        entry_owner=entry_owner,
+    )
+
+
 def event_text(
     server: str,
     event: dict[str, Any],
@@ -379,12 +422,16 @@ def mcp_event_text(server: str, event: dict[str, Any]) -> str:
 
 
 async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["_ChatSlot"]:
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    return await _resolve_tab(state, slot_key_for(session_key))
+
+
+async def _resolve_tab(state: "DashboardState", slot_key: str) -> Optional["_ChatSlot"]:
     from kiro_crew.dashboard import channel_slots
     from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
-    from kiro_crew.dashboard.resource_wakes import slot_key_for
     from kiro_crew.dashboard.state import load_window_off_loop
 
-    slot_key = slot_key_for(session_key)
     slot = state.get_slot(slot_key)
     if slot is None:
         if channel_slots.slot_closed_since(state, slot_key, 0.0):
@@ -463,6 +510,11 @@ async def deliver_to_session(
     verified: bool = False,
     owner: bool = False,
     delivery_id: str = "",
+    crew: bool = False,
+    tab: str = "",
+    turn_ids: tuple[str, ...] = (),
+    row_meta: dict[str, Any] | None = None,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -494,11 +546,21 @@ async def deliver_to_session(
     or steers the running one, with the owner's provenance, as the owner's text
     typed into the chat does (``session_deliver.Origin.owner``); never under the
     launch flag, and never for anyone else's words.
+    *crew* (with *trusted*) says the chat's own agent wrote the text, proven by the
+    gateway's signature (``channel_host.wake_rights``): its turn is one of the chat's own
+    background turns, whose rights ``deny_override.turn_opens_in_chat_mode`` decides.
+    *tab* names the one tab of the session that may take it.
     *delivery_id* (with *admit*) names a message its source may hand over again: the
     row it starts a turn with carries the id, and a chat that holds that row answers
     True once the row is on disk, with no second turn. Before a turn starts the saved
     chat is read too, without its archive: another tab of the session, or a long chat,
-    holds a window without the row.
+    holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
+    the ids of every message one turn takes: the row carries them all.
+    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    its queue entry, so the turn names its Slack sender.
+    *on_turn* is called with the resolved chat slot when *text* starts a turn of its
+    own, before the save is awaited (``slot.task`` is that turn). A message that only
+    joins the chat's queue does not call it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -521,9 +583,10 @@ async def deliver_to_session(
     # answer read here holds for the turn.
     # shortcut: that withholds the session's Trust as well under the launch flag;
     # carry the channel origin on the turn to withhold the launch grant alone.
-    untrusted = not trusted or safety_override().is_cli_launch is True
+    # A turn of the chat's own (*crew*) is no chat message: that grant is for it as well.
+    untrusted = not trusted or (not crew and safety_override().is_cli_launch is True)
     owner = owner and verified and not untrusted
-    slot = await _resolve_slot(state, session_key)
+    slot = await (_resolve_tab(state, tab) if tab else _resolve_slot(state, session_key))
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
@@ -606,23 +669,35 @@ async def deliver_to_session(
                 untrusted=untrusted,
                 start_only=admit is not None,
                 owner=owner,
-                outside_text=not untrusted and not owner,
+                outside_text=not untrusted and not owner and not crew,
             ),
-            queue_meta=(
-                {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None
-            ),
+            queue_meta={
+                **(row_meta or {}),
+                # One turn that takes several messages lists them all (``wake_batch``).
+                **(
+                    {session_deliver.DELIVERY_ID_META_KEY: list(turn_ids) or delivery_id}
+                    if delivery_id
+                    else {}
+                ),
+            }
+            or None,
             author=author,
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
+        on_turn(slot)
     return await _saved(state, slot, session_key)
 
 
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
+    """Whether a row carries *delivery_id*: as its id, or in the list of a turn's ids (a list
+    only this gateway writes; a store's id is always text, compared whole)."""
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
     metas = (row.get("meta") for row in rows)
-    return any(isinstance(m, dict) and m.get(DELIVERY_ID_META_KEY) == delivery_id for m in metas)
+    carried = (m.get(DELIVERY_ID_META_KEY) for m in metas if isinstance(m, dict))
+    return any(c == delivery_id or (isinstance(c, list) and delivery_id in c) for c in carried)
 
 
 def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
@@ -631,11 +706,21 @@ def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
     Its current rows only. One that rotation has moved to the archive is not found, and
     its message runs again: that needs a lost ack and a long chat in between.
     """
-    if log is None:
-        return False
-    return bool(
-        log.read_newest_first(key, lambda rows: _holds_delivery(rows, delivery_id), chained=True)
-    )
+    return delivery_id in _ids_on_disk(log, key, {delivery_id})
+
+
+def _ids_on_disk(log: Any, key: str, wanted: set[str]) -> set[str]:
+    """Which of *wanted* the saved chat *key* holds a row for, in one read. Blocking."""
+
+    def found(rows: Iterable[dict[str, Any]]) -> set[str]:
+        held: set[str] = set()
+        for row in rows:
+            held |= {i for i in wanted - held if _holds_delivery((row,), i)}
+            if held == wanted:
+                break
+        return held
+
+    return set(log.read_newest_first(key, found, chained=True)) if log is not None else set()
 
 
 async def _steer_settled(slot: Any) -> None:

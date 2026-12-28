@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         DashboardState,
         HistoryLockTimeout,
         KiroCrewConfig,
+        RestoreReads,
         SlotRegistry,
         TakeoverNote,
         _attach_variants,
@@ -42,7 +43,6 @@ if TYPE_CHECKING:
         _reconcile_mcp_app_claims,
         _restored_agent_name,
         _restored_rows,
-        _seed_session_tree,
         _takeover_ordering,
         _window_tail,
         _write_guards,
@@ -70,7 +70,11 @@ _IDENTITY_UNRESOLVED: tuple[str, str] = ("", "__unresolved__")
 
 
 async def _commit_tab_id_backfills(
-    conv_log: ConversationLog, pending_backfills: list[tuple[str, dict]], *, driver: str
+    state: DashboardState,
+    pending_backfills: list[tuple[str, dict]],
+    *,
+    driver: str,
+    limit_s: float | None = None,
 ) -> None:
     """Commit the tab-id backfills a restore driver collected, before it returns.
 
@@ -79,24 +83,35 @@ async def _commit_tab_id_backfills(
     of a file still mid-replace raises ``PermissionError`` on Windows, and a
     turn's admission reads the session's execution carrier outside the
     transcript lock while that replace holds it. So every async driver that
-    can mint one awaits it here, one at a time and off the loop.
+    can mint one awaits it here, one at a time and off the loop. It waits for *limit_s* at
+    most, by default as long as a late merge gets: a backfill behind the lock of its chat,
+    which such a merge holds while its write is stuck, then goes on by itself.
 
     ``update_metadata_if(require_existing=True)``, not ``update_metadata``: a
     ``DELETE /api/sessions/{key}`` during the restore must not be undone by
     recreating a metadata-only transcript that reopens as an empty tab.
     Best-effort: the slot already holds this metadata, so a failure is logged.
     """
-    for key, fields in pending_backfills:
-        try:
-            await asyncio.to_thread(
-                conv_log.update_metadata_if,
-                key,
-                fields,
-                lambda _meta: True,
-                require_existing=True,
-            )
-        except Exception:  # noqa: BLE001 - best-effort metadata backfill
-            logger.warning("%s: tab-id backfill failed for %s", driver, key, exc_info=True)
+    from kiro_crew.dashboard import late_merges
+
+    if state.conversation_log is None or not pending_backfills:
+        return
+    update = state.conversation_log.update_metadata_if
+
+    async def _commit() -> None:
+        for key, fields in pending_backfills:
+            try:
+                await asyncio.to_thread(
+                    update, key, fields, lambda _meta: True, require_existing=True
+                )
+            except Exception:  # noqa: BLE001 - best-effort metadata backfill
+                logger.warning("%s: tab-id backfill failed for %s", driver, key, exc_info=True)
+
+    limit_s = late_merges.READ_LIMIT_S if limit_s is None else limit_s
+    commit = asyncio.create_task(_commit(), name="tab-id-backfills")
+    state._background_tasks.add(commit)
+    commit.add_done_callback(state._background_tasks.discard)
+    await asyncio.wait({commit}, timeout=limit_s)
 
 
 def _prefetch_rehydrate_inputs(
@@ -107,14 +122,17 @@ def _prefetch_rehydrate_inputs(
     kiro_model_map: dict[str, str] | None = None,
     with_status: bool = False,
     tail_window_above: int | None = None,
+    reads: RestoreReads | None = None,
 ) -> tuple[
     dict, bool, list[dict] | None, dict[str, str] | None, tuple[str, str] | None, str | None, bool
 ]:
     """Read everything :func:`_rehydrate_slot_from_history` needs, off the loop.
 
     The one prefetch seam shared by every async restore path — the metadata line,
-    the chained message walk and (when the caller has no shared copy) the
-    agent→model map. All three are blocking disk work; none of them touches slot
+    the chained message walk and the two files every chat reads alike, the config and
+    (when the line has no ``model`` and the caller no map of its own) the agent→model
+    map. *reads* holds those two for the apply half, and for the next chat of a caller
+    that shares it. All of it is blocking disk work; none of it touches slot
     state, so the whole function is safe to hand to ``asyncio.to_thread`` while
     the loop-affine slot mutation stays on the event loop. See
     :func:`rehydrate_slot_from_history_async` for why that split is mandatory
@@ -149,7 +167,9 @@ def _prefetch_rehydrate_inputs(
         meta, readable = conv_log.get_metadata(history_key), True
     if not readable or not meta or (meta.get("closed") and not adopt_closed):
         return meta or {}, readable, None, None, None, None, False
-    _seed_session_tree(meta)
+    reads = reads if reads is not None else RestoreReads()
+    reads.session_tree(meta)
+    reads.config()
     messages: Any = None
     # A local-turn marker or held notes are settled against the loaded rows, so a
     # window that omits the rows they refer to would duplicate or re-deliver them.
@@ -166,12 +186,14 @@ def _prefetch_rehydrate_inputs(
         meta,
         readable,
         messages,
-        kiro_model_map if kiro_model_map is not None else _build_kiro_model_map(),
+        kiro_model_map if kiro_model_map is not None else reads.model_map(meta),
         # The transcript key is "dashboard:" + slot name; identity is a
         # property of the slot name.
         _member_restore_identity(history_key.removeprefix("dashboard:")),
         _restored_agent_name(
-            _metadata_codec.own_linked_session_key(meta, history_key) or history_key, meta
+            _metadata_codec.own_linked_session_key(meta, history_key) or history_key,
+            meta,
+            line_of=(conv_log, history_key),
         ),
         _has_validated_effort_marker(meta.get("reasoning_effort")),
     )
@@ -197,6 +219,7 @@ def _apply_restored_open_slot(
     dropped: set[str] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
     history_key: str | None = None,
+    reads: RestoreReads | None = None,
 ) -> int:
     """Turn one prefetched open-tab read into a slot; return 1 if it restored.
 
@@ -220,6 +243,8 @@ def _apply_restored_open_slot(
     passed only by the async driver, whose read happened in a worker thread. The
     synchronous generator reads inline with no suspension point, so its pre-read
     answers cannot have gone stale and it would only pay for redundant work.
+
+    *reads* is the config the prefetch half loaded; without it the build loads one here.
 
     *preserve_remote_only* carries :func:`_transcripts_may_be_remote_only`: when
     the authority pair was restored from a remote snapshot without the
@@ -314,6 +339,7 @@ def _apply_restored_open_slot(
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
         _history_key=history_key,
+        _reads=reads,
     )
     if slot is None and member_identity is _DEFER_MEMBER_RESTORE:
         # A crewmate thread whose binding waits on the Crew config: kept in the
@@ -491,6 +517,7 @@ def _rehydrate_slot_from_history(
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
     _history_key: str | None = None,
+    _reads: RestoreReads | None = None,
 ) -> _ChatSlot | None:
     """Rehydrate a single dashboard slot from persisted history.
 
@@ -504,7 +531,8 @@ def _rehydrate_slot_from_history(
 
     *kiro_model_map* lets a bulk caller build the agent→model map once and share
     it across every slot instead of paying a fresh directory glob + JSON parse
-    per tab; omit it and one is built on demand for single-slot callers.
+    per tab; omit it and one is built on demand for single-slot callers. *_reads* does
+    the same for the config, which an async caller's prefetch half loaded off the loop.
 
     *pending_backfills* collects the ``(key, fields)`` of any tab-id metadata
     backfill this slot mints, instead of firing it off the loop here. Every async
@@ -560,7 +588,7 @@ def _rehydrate_slot_from_history(
     # ever asking for that.
     if meta.get("closed") and not adopt_closed:
         return None
-    _restore_cfg = _load_restore_cfg()
+    _restore_cfg = _load_restore_cfg() if _reads is None else _reads.config()
     # Same kiro-agent model map as restore_recent_sessions so legacy sessions
     # without a persisted `model` still resolve correctly. Reuse the caller's
     # when bulk-restoring — it is identical for every slot.
@@ -586,6 +614,9 @@ def _rehydrate_slot_from_history(
     )
     if _member_identity is _SKIP_MEMBER_RESTORE or _member_identity is _DEFER_MEMBER_RESTORE:
         return None
+    from kiro_crew.dashboard import owed_tabs
+    from kiro_crew.dashboard.chat_utils_slots import _publish_saved_link
+
     purpose = _metadata_codec.Restore(
         name=slot_name,
         member=_member_identity,
@@ -597,7 +628,8 @@ def _rehydrate_slot_from_history(
         transcript_key=_history_key or "",
     )
     try:
-        slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
+        with owed_tabs.building(state, slot_name):
+            slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
         # Every field the line carries is applied through the one field table
         # (``slot_persistence.metadata_codec``), from the metadata line already
         # read above. The title deliberately does not come from
@@ -605,6 +637,7 @@ def _rehydrate_slot_from_history(
         # session file, once per restored slot -- a boot with many open tabs then
         # blocks the event loop long enough to trip the LoopStallWatchdog.
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        _publish_saved_link(state, slot)
         # The generation of the line read above, before the rows the count is taken from.
         slot._disk_older_generation = _write_guards.rotation_generation(meta)
         # A chained read (not read_messages) so the loaded window walks
@@ -680,6 +713,10 @@ async def rehydrate_slot_from_history_async(
 ) -> _ChatSlot | None:
     """:func:`_rehydrate_slot_from_history_noted`, retracting its note when it publishes nothing.
 
+    A chat the startup restore still owes is that restore's to build: this waits for it
+    first and returns the restore's slot. ``owed_tabs.ChatStillLoading`` when it does not
+    come in time, or the restore stopped or could not read it.
+
     The body notes its takeover before its own refusal checks (a deletion
     landing during the read, the ``messages is None`` read), so a rehydrate
     refused after noting has moved the key's teardown watch and stands behind
@@ -699,6 +736,9 @@ async def rehydrate_slot_from_history_async(
     the deletion that followed is the user's.
     """
     slot_name = _normalize_slot_key(slot_name)
+    from kiro_crew.dashboard import owed_tabs
+
+    await owed_tabs.until_not_owed(state, slot_name)
     noted: dict[str, TakeoverNote | None] = {"note": None}
 
     def _noted(note: TakeoverNote) -> None:
@@ -744,12 +784,22 @@ async def rehydrate_slot_from_history_async(
     # Exit work too, so a deletion during it is the retired case below.
     if state.conversation_log is not None:
         await _commit_tab_id_backfills(
-            state.conversation_log, pending_backfills, driver="rehydrate_slot_from_history_async"
+            state, pending_backfills, driver="rehydrate_slot_from_history_async"
         )
+    if registered:
+        # A chat the startup restore could not read still waits for its approval mode.
+        from kiro_crew.dashboard import chat_trust_restart
+
+        await chat_trust_restart.chat_opened_late(state, slot_name)
     # Synchronous, after the last await: a slot that held the key as the body
     # returned and does not hold it now was retired meanwhile.
     if registered and state._slots.get(slot_name) is not published:
         return None
+    if registered:
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        if mate_thread_wakes.has_pending_report(state, slot_name):
+            mate_thread_wakes.schedule_flush(state, slot_name)
     return published
 
 
@@ -788,7 +838,8 @@ async def _rehydrate_slot_from_history_noted(
     immediately before the build so no await can reopen them: the close tombstone
     (a ✕ during the read) and :func:`_deletion_during_read` (the session deleted,
     or deleted and recreated, during the read). Returning ``None`` for either is
-    part of the contract — the callers already handle a ``None`` result.
+    part of the contract — the callers already handle a ``None`` result. A delete still
+    under way raises ``HistoryLockTimeout``, as a save in flight does.
 
     A rebuilt slot also gets its MCP-app claim recovery here, so every caller has
     it without asking; see the comment at that call for why it is not each
@@ -861,6 +912,7 @@ async def _rehydrate_slot_from_history_noted(
                 "a takeover-losing save is still in flight for its key"
             )
 
+    reads = RestoreReads()
     _meta, _readable, messages, model_map, _member_id, agent, effort_marker = (
         await asyncio.to_thread(
             _prefetch_rehydrate_inputs,
@@ -868,6 +920,7 @@ async def _rehydrate_slot_from_history_noted(
             history_key,
             adopt_closed=adopt_closed,
             kiro_model_map=kiro_model_map,
+            reads=reads,
         )
     )
     # ``messages is None`` covers both "never persisted" and "closed with ✕"
@@ -915,6 +968,10 @@ async def _rehydrate_slot_from_history_noted(
     #
     # Synchronous and immediately before the build, so no await can reopen the
     # window it closes.
+    if conv_log.delete_in_flight(history_key):
+        # That delete has already looked for the slot it must remove, and can still be
+        # refused: neither "gone" nor a chat to build. The caller asks again.
+        raise HistoryLockTimeout(f"{slot_name!r} is being deleted")
     gone = _deletion_during_read(conv_log, history_key, meta, messages)
     if gone is not None:
         logger.info(
@@ -936,6 +993,7 @@ async def _rehydrate_slot_from_history_noted(
         _prefetched_effort_marker=effort_marker,
         _prefetched_first_row_at=first_row_at,
         pending_backfills=pending_backfills,
+        _reads=reads,
     )
     if _restored is not None:
         # Claim recovery belongs HERE, not in each caller: this function is how
@@ -1015,6 +1073,7 @@ def _prefetch_recent_session(
         Callable[[ConversationLog, str, dict, str, tuple[str, str] | None], list[dict] | None]
         | None
     ) = None,
+    reads: RestoreReads | None = None,
 ) -> tuple[
     dict | None, list[dict] | None, tuple[str, str] | None, str | None, bool, list[dict] | None
 ]:
@@ -1030,20 +1089,36 @@ def _prefetch_recent_session(
     messages value is ``None``), or ``None`` to read the window as usual. The
     sixth value is that tail.
 
-    Returns ``(None, None, None, None, False, None)`` for a session this pass must skip (not
-    folder'd / pinned under ``folders_only``, closed with ✕, or outside the
-    mtime window). The third element is the prefetched
+    *reads* is filled here with what the build of this session takes from it, the config
+    and the agent→model map, so the build reads no file.
+
+    Raises ``OSError`` for a session whose line cannot be read, whatever the read raised,
+    while its row says this pass builds it: it was not shown to be closed. Returns
+    ``(None, None, None, None, False, None)``
+    for a session this pass must skip (not folder'd / pinned under ``folders_only``, closed
+    with ✕, or outside the mtime window). The third element is the prefetched
     ``_member_restore_identity`` answer — dm.json is file IO too, and the apply
     half is loop-affine. Pure disk work: no slot state is touched, so the whole
     function is safe in ``asyncio.to_thread`` while the loop-affine apply half
     stays on the loop.
     """
-    meta = conv_log.get_metadata(key)
+    failed: Exception | None = None
+    try:
+        meta, readable = conv_log.get_metadata_status(key)
+    except Exception as error:  # noqa: BLE001 -- one more way a line cannot be read
+        meta, readable, failed = {}, False, error
+    if not readable:
+        if not recent_session_wanted(session, session, folders_only=folders_only, cutoff=cutoff):
+            return None, None, None, None, False, None
+        from kiro_crew import history_patience
+
+        history_patience.refuse_silent(conv_log._path(key))
+        raise OSError("its first line cannot be read") from failed
     if not meta:
         # No metadata line at all. ``list_sessions()`` is a SNAPSHOT taken one
         # thread hop before this read, so a session can be
-        # deleted in between and still appear in the list — or the read itself
-        # came back empty. Either way there is nothing to build from, and
+        # deleted in between and still appear in the list. There is nothing to build
+        # from, and
         # building anyway is destructive rather than merely useless: an empty
         # ``meta`` sails past the folder/pin/closed/cutoff filters below (all of
         # which read falsy), reaches ``get_or_create_slot``, and registers a
@@ -1054,12 +1129,16 @@ def _prefetch_recent_session(
         return None, None, None, None, False, None
     if not recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff):
         return None, None, None, None, False, None
-    _seed_session_tree(meta)
+    (reads if reads is not None else RestoreReads()).session_tree(meta)
+    if reads is not None:
+        reads.config()
+        reads.model_map(meta)
     slot_name = _recent_session_slot_name(key) or ""
     member_identity = _member_restore_identity(slot_name)
     agent = _restored_agent_name(
         _metadata_codec.own_linked_session_key(meta, key) or slot_transcript_key(slot_name or key),
         meta,
+        line_of=(conv_log, key),
     )
     effort_marker = _has_validated_effort_marker(meta.get("reasoning_effort"))
     tail = (
@@ -1135,6 +1214,9 @@ def _apply_recent_session(
         return
     if _is_app_owned_channel_row(meta, key):
         return
+    from kiro_crew.dashboard import owed_tabs
+    from kiro_crew.dashboard.chat_utils_slots import _publish_saved_link
+
     purpose = _metadata_codec.Recent(
         name=slot_name,
         member=_member_identity,
@@ -1155,11 +1237,13 @@ def _apply_recent_session(
     # channel-born session never reaches this — ``channel_slot_reconciler`` owns
     # surfacing those.
     try:
-        slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
+        with owed_tabs.building(state, slot_name):
+            slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
         # The title is the session list's (it names an untitled session after its
         # first message); every other field comes from the line, through the one
         # field table (``slot_persistence.metadata_codec``).
         applied = _metadata_codec.apply(state, slot, meta, purpose)
+        _publish_saved_link(state, slot)
         slot._disk_older_generation = _write_guards.rotation_generation(meta)
         if applied.minted_tab_id is not None:
             slot._disk_tab_files.deletes = conv_log.watch_tab(applied.minted_tab_id)

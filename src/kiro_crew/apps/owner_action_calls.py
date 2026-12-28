@@ -20,7 +20,12 @@ calling the same route by a marker only core can set:
   request that reached it from outside.
 
 A disabled app is never called (``app_not_enabled``); an app with neither a registered
-route nor a reachable backend answers ``app_route_unavailable``.
+route nor a reachable backend answers ``app_route_unavailable``. An app that took the
+``perform`` call and did not answer it in time, raised, was cancelled, redirected, or
+answered a body core cannot read, answers ``outcome_unknown``: it may still do the action,
+so nobody is told that it was not done. An answer whose status arrived and whose body broke
+off is that status with no body. The same ``check`` call is refused instead, so nothing is
+asked on facts core did not read.
 """
 
 from __future__ import annotations
@@ -28,7 +33,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Any, Optional
+
+from kiro_crew.apps.route_registry import ROUTE_FAILED, RouteFailed
+from kiro_crew.change_card_owner_action import OUTCOME_UNKNOWN
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +46,7 @@ OWNER_ACTION_CALL_KEY = "owner_action_call"
 APP_NOT_ENABLED = "app_not_enabled"
 APP_ROUTE_UNAVAILABLE = "app_route_unavailable"
 APP_ANSWER_TOO_LARGE = "app_answer_too_large"
+APP_ANSWER_UNREADABLE = "app_answer_unreadable"
 #: Seconds core waits for an app's owner action route.
 CALL_TIMEOUT_SECS = 60.0
 _MAX_ANSWER_BYTES = 64 * 1024
@@ -83,9 +92,25 @@ def is_owner_action_call(request: Any) -> bool:
     return isinstance(request, OwnerActionCall) and request.get(OWNER_ACTION_CALL_KEY) is True
 
 
-def _parse(status: int, raw: bytes) -> Answer:
-    """The app's answer; one over the cap is refused, on both paths."""
+def _performs(payload: dict[str, Any]) -> bool:
+    """Whether *payload* asks the app to do the action, and not only for its facts."""
+    body = payload.get("owner_action")
+    return isinstance(body, dict) and body.get("phase") == "perform"
+
+
+def _not_known(error: str) -> Answer:
+    return 504, {"code": OUTCOME_UNKNOWN, "error": error}
+
+
+def _parse(status: int, raw: bytes, *, performed: bool = False) -> Answer:
+    """The app's answer; facts over the cap are refused, on both paths. For an action that
+    was *performed* only the answer's text is dropped: it was done. A redirect after
+    ``perform`` is no answer: the action may have been done before it."""
+    if performed and 300 <= status < 400:
+        return _not_known("the app redirected after it was asked to do this")
     if len(raw) > _MAX_ANSWER_BYTES:
+        if performed and 200 <= status < 300:
+            return status, {"truncated": True}
         return 502, {"code": APP_ANSWER_TOO_LARGE, "error": "the app answered too much"}
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -96,18 +121,56 @@ def _parse(status: int, raw: bytes) -> Answer:
     return status, body
 
 
+async def _body_bytes(response: Any) -> Optional[bytes]:
+    """The bytes of an in-gateway *response*'s body, ``None`` for a body core cannot read."""
+    from aiohttp.payload import BytesPayload
+
+    raw = getattr(response, "body", None)
+    if raw is None:
+        return b""
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        return bytes(raw)
+    reader = getattr(raw, "as_bytes", None)
+    if isinstance(raw, BytesPayload) and reader is not None:
+        # In memory and sized: ``web.Response(body=memoryview(...))``, a JSON payload.
+        data = await reader()
+        return bytes(data) if isinstance(data, (bytes, bytearray, memoryview)) else None
+    return None
+
+
 async def _in_gateway(registry: Any, app: str, route: str, payload: dict[str, Any]) -> Answer:
     from aiohttp import web
 
+    performed = _performs(payload)
+    # A task of its own, so a ``CancelledError`` the handler let out of itself is told
+    # apart from this call being cancelled: only the second one is this caller's to raise.
+    task = asyncio.ensure_future(
+        registry.call_owner_action(app, route, OwnerActionCall(app, route, payload))
+    )
     try:
-        response = await registry.call_owner_action(
-            app, route, OwnerActionCall(app, route, payload)
-        )
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task.cancelled():
+        logger.info("owner action route of %s was cancelled by itself", app)
+        if performed:
+            return _not_known("the app was cancelled while it did this")
+        return 502, {"code": ROUTE_FAILED, "error": "the app was cancelled"}
+    try:
+        response = task.result()
     except web.HTTPException as exc:
         # A route that answers by raising (``HTTPConflict``) answers like one that returns.
         response = exc
-    raw = getattr(response, "body", b"") or b""
-    return _parse(int(response.status), raw if isinstance(raw, bytes) else b"")
+    if performed and isinstance(response, RouteFailed):
+        # Core's own answer for a handler that raised, which may be after the action.
+        return _not_known("the app failed while it did this")
+    raw = await _body_bytes(response)
+    if raw is None:
+        if performed:
+            return _not_known("the app's answer could not be read")
+        return 502, {"code": APP_ANSWER_UNREADABLE, "error": "the app's answer could not be read"}
+    return _parse(int(response.status), raw, performed=performed)
 
 
 async def _read_capped(stream: Any) -> bytes:
@@ -152,14 +215,26 @@ async def _to_backend(app: str, route: str, payload: dict[str, Any]) -> Answer:
         secret=secret,
     )
     timeout = aiohttp.ClientTimeout(total=CALL_TIMEOUT_SECS)
+    performed = _performs(payload)
     try:
         async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
             async with session.post(
                 url, data=body, headers=headers, timeout=timeout, allow_redirects=False
             ) as resp:
-                return _parse(resp.status, await _read_capped(resp.content))
+                try:
+                    raw = await _read_capped(resp.content)
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    if not performed:
+                        raise
+                    # The status arrived: it is the app's answer, without its body.
+                    logger.info("owner action answer of %s broke off: %s", app, type(exc).__name__)
+                    return _parse(resp.status, b"", performed=True)
+                return _parse(resp.status, raw, performed=performed)
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         logger.info("owner action call to %s failed: %s", app, type(exc).__name__)
+        if performed and not isinstance(exc, aiohttp.ClientConnectorError):
+            # The app has the call and may still do it.
+            return _not_known("the app did not answer in time")
         return 502, {"code": APP_ROUTE_UNAVAILABLE, "error": "the app did not answer"}
 
 
@@ -177,6 +252,7 @@ async def call(app: str, route: str, payload: dict[str, Any]) -> Answer:
 
 
 __all__ = [
+    "APP_ANSWER_UNREADABLE",
     "APP_NOT_ENABLED",
     "APP_ROUTE_UNAVAILABLE",
     "CALL_TIMEOUT_SECS",

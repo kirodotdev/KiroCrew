@@ -140,6 +140,12 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: reservation
             for site in {
+                # The desktop agent's run: a turn, also one still in admission, ends it
+                # itself, so the watch waits for that end.
+                ("desktop_run_end.py", "_watch"),
+                # A Stop on the chat page: the end of the turn it finds ends the desktop
+                # run, and with none this does.
+                ("stop_report_hold.py", "hold"),
                 # A crewmate's first greeting (Mate's, or a new crewmate's goal
                 # question) must not land on a slot a send has already reserved,
                 # so it reads the reservation, not the turn.
@@ -163,6 +169,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
+                # A summon starts the panel's chat ahead only while no send has
+                # reserved it: that send starts the session itself.
+                ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -182,6 +191,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("app_chat_launch_resume.py", "_newborn_taken_reason"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
+                # A webhook message to a busy chat is kept on disk first, and a new chat
+                # that cannot start its turn is released only while nothing runs on it.
+                ("handlers/webhook_connections.py", "_deliver_kept"),
+                ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
@@ -381,6 +394,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A guide or card tool call is admitted only from the turn this
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),
+                # A schedule is set from inside the turn that calls, not from a reservation.
+                ("handlers/automation.py", "_calling_slot"),
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),
@@ -429,7 +444,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.
                 ("handlers/crew_workers.py", "_deliver_as_person"),
-                ("chat_api/slot_detail.py", "api_chat_slot_detail"),
+                ("chat_api/slot_detail.py", "_slot_detail"),
                 ("chat_api/chat_send.py", "_api_chat_send"),
                 ("responsive_chat.py", "accept"),
                 ("chat_regenerate.py", "_destructive_history_busy"),

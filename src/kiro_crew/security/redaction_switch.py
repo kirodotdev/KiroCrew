@@ -358,3 +358,15 @@ def set_enabled(enabled: bool, *, changed_at: str) -> RedactionState:
 def publish_verdict(state: RedactionState) -> None:
     """Tell this process's output seams the setting *state* holds (the gateway only)."""
     redaction_seams.publish(not state.enabled)
+
+
+def publish_in_force() -> RedactionState:
+    """Publish the setting on disk to this process, and return it. BLOCKING.
+
+    Read and published under the lock an owner's write holds, so a write cannot land
+    between the two and be overwritten by this older read.
+    """
+    with _STORE_LOCK:
+        state = read_state()
+        publish_verdict(state)
+    return state

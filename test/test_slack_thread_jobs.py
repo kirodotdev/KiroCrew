@@ -250,6 +250,37 @@ async def test_a_credential_split_by_emphasis_is_not_shown_whole(provider):
     assert token[4:] not in reply and split not in reply
 
 
+#: A credential only the active platform policy knows, not the built-in redactor.
+POLICY_TOKEN = "COMPANION-SSO-COOKIE-9f3a2b4c7d1e"
+
+
+def install_policy_redactor() -> None:
+    """Compose a context whose credential policy also redacts :data:`POLICY_TOKEN`."""
+    import dataclasses
+
+    from kiro_crew import security
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import build_default_context, set_context
+
+    class _Policy:
+        def redact(self, text: str) -> str:
+            return security.redact(text).replace(POLICY_TOKEN, "[REDACTED: policy]")
+
+    base = build_default_context(KiroCrewConfig())
+    set_context(dataclasses.replace(base, credentials=_Policy()))
+
+
+@pytest.mark.asyncio
+async def test_a_credential_the_platform_policy_knows_is_redacted(provider):
+    assert POLICY_TOKEN in thread_jobs.slack_display(POLICY_TOKEN)  # the built-in misses it
+    install_policy_redactor()
+    bt.STORE.upsert(
+        SID, bt.BACKEND_KAS, "j5", status=bt.STATUS_RUNNING, description=f"x {POLICY_TOKEN}"
+    )
+    reply, _ = await _run("", provider)
+    assert POLICY_TOKEN not in reply and "[REDACTED: policy]" in reply
+
+
 # ── the router ──
 
 

@@ -220,6 +220,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
     # of up to 4096 characters, JSON-escaped, and two flags.
     "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers/gateway_cutover.py::api_gateway_restore": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     # One diagram source, read under the default body cap.
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),
@@ -277,6 +278,11 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # The desktop agent's ask: one `new` flag, so the route caps the body at 4 KiB.
     "handlers/computer_use_desktop_agent.py::api_desktop_agent_ask": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's summon: one `new` flag, so the same 4 KiB cap.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_summon": (
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
@@ -584,6 +590,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "ELICITATION_BODY_MAX_BYTES",
         _BOUNDED_EXPLICIT,
     ),
+    # The machine owner's answer to the same form through the Crew API.
+    "crew_api_questions.py::answer_question": ("ELICITATION_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
     "chat_api/slot_settings.py::api_chat_slot_color": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/pending_context.py::api_chat_slot_context": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/slot_note.py::api_chat_slot_note": ("None", _UNBOUNDED_USER_CONTENT),
@@ -594,6 +602,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # the reviewed version's signature
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # when the loss was found, and the version the owner was shown
+    "handlers/bots_missing.py::_asked": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an id, a verdict and one more id, each at most 600 characters
@@ -610,6 +620,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
+    "handlers/automation.py::api_automation": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused
     "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # a label, a target, an instruction of at most 2,000 characters and one switch
@@ -617,6 +629,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a name, one address, a key of at most 4096 characters and one switch
+    "handlers/mcp_sources.py::api_mcp_source_add": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/mcp_sources.py::api_mcp_source_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A server name and one client secret of at most 4096 characters, JSON-escaped.
     "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),

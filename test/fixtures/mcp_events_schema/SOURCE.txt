@@ -8,6 +8,8 @@ schema.json is a byte-for-byte copy of the official MCP Events extension schema:
               schema/beta/spec.LICENSE: specification contributions are
               Apache-2.0, older ones MIT until relicensed)
 
-It is used only by test/test_kirocrew_watch_schema.py, which checks the
-kirocrew-watch server's real stdio answers against it. To update it, copy the
+It is used by test/test_kirocrew_watch_schema.py, which checks the
+kirocrew-watch server's real stdio answers against it, and by
+test/channel_bot_messaging/test_channel_bot_messaging_events.py, which checks
+the Bot messaging server's real HTTP answers. To update it, copy the
 file again from a newer commit and change the commit above.

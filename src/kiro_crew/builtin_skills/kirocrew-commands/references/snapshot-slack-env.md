@@ -21,6 +21,8 @@ Moved verbatim from the kirocrew-commands `SKILL.md` core.
 
 ## Slack Commands
 
+`kirocrew slack-posts [--days N] [--channel ID] [--sender S] [--json]` lists the Slack posts this install's app made (time, channel, ts, thread, kind, sender); no message text is kept.
+
 ### All Allowed Users
 | Command | Description |
 |---------|-------------|

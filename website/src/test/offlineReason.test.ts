@@ -86,6 +86,11 @@ describe('offlineReason', () => {
       expect(offlineCover({ ...down, cause: 'refused' })).toBeNull()
     })
 
+    it('leaves an embedded pane that keeps its reading uncovered', () => {
+      expect(offlineCover({ ...down, readingKept: true })).toBeNull()
+      expect(offlineCover({ ...down, readingKept: false })).toBe('host')
+    })
+
     it('covers nothing while connected, still connecting, or signed out', () => {
       for (const relayCrewWindow of [false, true]) {
         expect(offlineCover({ ...down, relayCrewWindow, connected: true })).toBeNull()

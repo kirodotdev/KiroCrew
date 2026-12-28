@@ -1502,7 +1502,9 @@ jobs:
             #     a-many-git-test-stubs-the-hook-scan,
             #     a-later-review-round-only-shrinks-the-list,
             #     reviews-read-recorded-decisions-from-the-base,
-            #     an-agent-record-quotes-the-persons-permission, and the
+            #     an-agent-record-quotes-the-persons-permission,
+            #     one-reaper-for-an-asyncio-child,
+            #     a-per-platform-list-runs-every-branch, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:
@@ -1558,6 +1560,10 @@ jobs:
           # echo it.
           cp .review-prompts-gpt/gpt-block-adjudication.md .review-adjudication/prompt.md
           sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md
+          # From the third review on the adjudicator weighs a rule's `blocking: true`. The script
+          # says when. A base without this command prints nothing, and the flag still decides.
+          python3 -I "$RUNNER_TEMP/review-round/review_rounds.py" weigh --lane gpt \
+            --out "$RUNNER_TEMP/review-round" >> .review-adjudication/prompt.md 2> /dev/null || true
           memory="$RUNNER_TEMP/review-round/memory.md"
           if [ -s "$memory" ]; then
             cat "$memory" >> .review-adjudication/prompt.md

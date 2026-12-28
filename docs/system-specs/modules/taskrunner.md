@@ -1386,7 +1386,7 @@ side effects.
 
 ## Self-Review
 
-Independent review using separate session (`taskrunner:{task_id}:review`):
+Review by the run's own agent in a separate session (`taskrunner:{task_id}:review`). No second agent or model takes part, and the step's prompt says so (`build_task_prompt`):
 
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds

@@ -31,7 +31,7 @@ from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
-from kiro_crew.dashboard.handlers.source_providers import (
+from kiro_crew.dashboard.owner_identity import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )
@@ -53,7 +53,8 @@ CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
 # Most tool calls finish well inside it, so their result is not thrown away. A
 # client whose steer reaches the model at its next step (``steer_reaches_next_step``)
-# is never cancelled for it.
+# is never cancelled for it, and one that is moving the running command to the
+# background (``steer_moving_command``) gets the same time again.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -658,6 +659,13 @@ def _owner_sent(request: web.Request) -> bool:
     return is_host_owner_dashboard_request(request)
 
 
+def _teammate_sent(request: web.Request) -> tuple[str, ...]:
+    """Who sent it, when it is a Shared Crew teammate's: the owner's turn rights in a session."""
+    from kiro_crew.shared_crew.turn_sender import sender_of
+
+    return sender_of(request)
+
+
 def observe_user_message(request: web.Request, message: str) -> None:
     """Notify the optional edition observer without blocking message delivery."""
     try:
@@ -728,6 +736,7 @@ async def accept(
         message,
         directive_user_origin=True,
         directive_owner_origin=_owner_sent(request),
+        directive_teammate_origin=_teammate_sent(request),
         send_id=normalize_send_id((meta or {}).get("sendId")),
         attachments=attachment_meta(meta),
         quote=quote_meta(meta).get("quote"),
@@ -934,6 +943,7 @@ async def _steer_first(
         send_id=(meta or {}).get("sendId"),
         user_origin=True,
         owner_origin=_owner_sent(request),
+        teammate_origin=_teammate_sent(request),
         admission=containment_meta(state, slot),
         attachments=meta,
         delivery_id=delivery_id,
@@ -985,9 +995,15 @@ def _arm_grace(
 async def _grace(
     state: Any, slot: Any, turn: ResponsiveTurn, owner: Any, key: str, stop_generation: int
 ) -> None:
-    await _grace_sleep(STEER_GRACE_SECONDS)
-    if turn.owner is not owner or turn.grace is not asyncio.current_task():
-        return
+    while True:
+        await _grace_sleep(STEER_GRACE_SECONDS)
+        if turn.owner is not owner or turn.grace is not asyncio.current_task():
+            return
+        if getattr(slot._acp_client, "steer_moving_command", False) is not True:
+            break
+        # The model reads the steer once the command is out of its way, and a cancel
+        # would kill the command. It ends: each command is moved once, and a command
+        # whose move failed does not count.
     waiting = [m for m in turn.grace_steers if steer_unconsumed(slot, m)]
     turn.grace = None
     turn.grace_steers.clear()
