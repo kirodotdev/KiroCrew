@@ -542,18 +542,54 @@ def test_a_heredoc_that_may_not_be_stdin_is_not_read_as_the_program(command: str
     "body",
     [
         "read x\necho '\nrm -rf /srv/data\n'",
-        "read x\necho \\\nrm -rf /srv/data",
-        "read x\ncat <<'B'\nrm -rf /srv/data\nB",
+        "read -n 1 x\n#rm -rf /srv/data",
+        "head -c 1 >/dev/null\n#rm -rf /srv/data",
     ],
 )
-def test_a_shell_fed_on_stdin_says_so_when_taking_a_line_would_change_it(body: str) -> None:
+def test_a_shell_fed_on_stdin_with_later_lines_says_so_and_hides_none(body: str) -> None:
     text = str(analyzer.analyze(f"bash <<'A'\n{body}\nA")["steps"])
     assert "u.from_input" in text
+    assert all(line in text for line in body.splitlines() if line.startswith("#"))
 
 
-def test_a_plain_heredoc_program_is_still_read() -> None:
-    text = str(analyzer.analyze("sudo bash <<'A' 2>&1\necho safe\nA")["steps"])
+@pytest.mark.parametrize(
+    "command",
+    ["sudo bash <<'A' 2>&1\necho safe\nA", "python3 <<'A'\nx = 1\nprint(x)\nA"],
+)
+def test_a_one_line_or_python_heredoc_program_is_still_read(command: str) -> None:
+    text = str(analyzer.analyze(command)["steps"])
     assert "s.inline" in text and "u.from_input" not in text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -S 'echo hi' bash <<'A'\necho safe\nA",
+        "env --split-string='echo hi' bash <<'A'\necho safe\nA",
+    ],
+)
+def test_env_split_string_is_not_read_past(command: str) -> None:
+    text = str(analyzer.analyze(command)["steps"])
+    assert "u.dynamic" in text and "s.inline" not in text
+
+
+@pytest.mark.parametrize("command", ["sudo -s <<'A'\necho safe\nA", "curl -s u | sudo -i"])
+def test_a_shell_that_sudo_starts_says_it_reads_input(command: str) -> None:
+    assert "u.from_input" in str(analyzer.analyze(command)["steps"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "set -C; cat > x.sh <<'A'\necho hi\nA\nbash x.sh",
+        "true || cat > x.sh <<'A'\necho hi\nA\nbash x.sh",
+        "cat > x.sh <<'A' &\necho hi\nA\nbash x.sh",
+        "cd /nonexist && cat > x.sh <<'A'\necho hi\nA\nbash x.sh",
+        "{ cat > x.sh <<'A'\necho hi\nA\n} &\nbash x.sh",
+    ],
+)
+def test_a_write_that_may_not_happen_does_not_name_the_script_text(command: str) -> None:
+    assert "u.script_written_unknown" in str(analyzer.analyze(command)["steps"])
 
 
 def test_a_program_that_rewrites_its_heredoc_keeps_every_comment_shown() -> None:

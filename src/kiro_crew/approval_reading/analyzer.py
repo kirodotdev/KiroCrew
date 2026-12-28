@@ -260,18 +260,6 @@ def _stdin_heredoc(command: ShellCommand) -> HereDoc | None:
     return None
 
 
-def _lines_stand_alone(code: str) -> bool:
-    """Whether shell *code* reads the same after a command in it takes some of its lines.
-
-    A shell fed on stdin shares that input with what it runs, so a later line can
-    start the program afresh, out of a quote, continuation or here-document.
-    """
-    return "\\\n" not in code and not any(
-        command.heredocs or any("\n" in word.raw for word in command.words)
-        for command in read_commands(code, heredocs=True, nested=False)
-    )
-
-
 def _flag_tip(program: str, raw: str) -> str:
     tip = rules()["flags"].get(program, {}).get(raw.split("=", 1)[0])
     return f"f.{tip}" if tip else ""
@@ -450,11 +438,20 @@ class _Shell:
                 find = python_comments if path.endswith(".py") else shell_comments
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
                 self.bodies.append((body.start, body.end))
+            # The text is the file's only if the write surely ran before anything else:
+            # an earlier command can skip it or forbid it, and ``&`` can race it.
+            sure = (
+                self.depth == 0
+                and command.words[0].raw == "cat"
+                and not self.source[: command.steps[0].start].strip()
+                and command.separator not in ("&", "|", "|&")
+            )
             joined = reading.join(path)
             if not joined:
                 reading.dirty = True
             else:
-                reading.written[joined] = body.body if body is not None and not append else None
+                kept = sure and not append
+                reading.written[joined] = body.body if body is not None and kept else None
 
     def _unchecked_name(self, name: str) -> tuple[str, str] | None:
         """Why *name* cannot be taken for the program the rule table describes."""
@@ -531,6 +528,12 @@ class _Shell:
         index = 0
         while index < len(args):
             raw = args[index].raw
+            if wrapper == "env" and re.match(
+                r"--split-string|-[A-Za-z0-9]*S", _value(args[index]) or ""
+            ):
+                # ``env -S`` makes its value the program, so what follows is not it.
+                reading.unread(step, "u.dynamic", name=raw)
+                return
             if raw in takes:
                 index += 2
             elif raw.startswith("-") or (wrapper == "env" and _ASSIGNMENT.fullmatch(raw)):
@@ -548,6 +551,11 @@ class _Shell:
             if wrapper == "xargs":
                 for noun in reading.losses:
                     reading.losses[noun] = 0
+        elif wrapper == "sudo" and any(
+            re.fullmatch(r"--shell|--login|-[A-Za-z]*[si][A-Za-z]*", w.raw) for w in args
+        ):
+            # With no program named, sudo starts a shell that runs what it is fed.
+            reading.unread(step, "u.from_input", name="sudo")
 
     def _known(
         self,
@@ -967,12 +975,20 @@ class _Shell:
         if body is not None:
             step.say("s.inline", _PROGRAM)
             step.fold = (body.start, body.end)
+            # A shell fed on stdin shares it with what it runs: a command can take part
+            # of a later line, so no line after the first is sure, comments included.
+            shared = language == "shell" and "\n" in body.body.strip()
             if not _as_written(command):
                 reading.unread(step, "u.expanded")
-            else:
-                find = python_comments if language == "python" else shell_comments
-                self.skip += [(body.start + x, body.start + y) for x, y in find(body.body)]
-            if language == "shell" and not _lines_stand_alone(body.body):
+            elif language == "python":
+                self.skip += [
+                    (body.start + x, body.start + y) for x, y in python_comments(body.body)
+                ]
+            elif not shared:
+                self.skip += [
+                    (body.start + x, body.start + y) for x, y in shell_comments(body.body)
+                ]
+            if shared:
                 reading.unread(step, "u.from_input", name=base)
             read(body.body, step)
             self.bodies.append((body.start, body.end))
