@@ -519,6 +519,11 @@ HOOK_MATCHER_MODES = ("glob", "regex", "contains")
 #: Set by :func:`uncounted_gate`; read by ``ToolHookResult._count`` and
 #: ``_audit_governance``.
 _GATE_UNCOUNTED: ContextVar[bool] = ContextVar("kirocrew_gate_uncounted", default=False)
+#: The refusal of a call whose governance check raised on an unattended turn
+#: (``hook_runtime.governance_gate``): no verdict, as against a policy's denial.
+GOVERNANCE_UNEVALUATED = (
+    "Blocked by governance policy: it could not be evaluated for an unattended turn"
+)
 
 
 @contextmanager

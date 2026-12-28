@@ -549,6 +549,8 @@ export interface ChatSlot extends TurnIdentityFields {
   /** What the chat's start waits for (`startWaitText`), or `seat` on a conductor whose
    *  dispatched starts wait for a free session while its own turn may run. Absent while nothing waits. */
   start_wait?: string
+  /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
+  admission_queue_ids?: string[]
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */

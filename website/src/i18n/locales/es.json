@@ -23730,7 +23730,7 @@
     "start_now": "Iniciar ahora",
     "start_now_cost": "Ejecuta este turno por encima del límite del Crew. Los demás turnos en cola conservan su lugar. Se pueden iniciar antes hasta dos a la vez.",
     "start_now_label": "Iniciar ahora este mensaje en cola",
-    "start_now_limit": "Los dos inicios anticipados están en uso. Inténtalo de nuevo cuando termine uno.",
+    "start_now_limit": "Ya hay dos turnos iniciados antes de tiempo. Inténtalo de nuevo cuando termine uno.",
     "start_now_memory": "El host no puede confirmar que haya suficiente memoria disponible. Inténtalo de nuevo en un momento.",
     "start_now_failed": "No se pudo iniciar ahora.",
     "started_ahead": "El propietario de la Crew inició un turno por delante de la cola.",

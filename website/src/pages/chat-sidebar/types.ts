@@ -13,6 +13,8 @@ export interface Slot {
   admission_work_id?: string
   /** What this chat's start waits for (`startWaitText`); absent while it waits for nothing. */
   start_wait?: string
+  /** The queue ids of the drained sends the waiting turn runs. */
+  admission_queue_ids?: string[]
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).

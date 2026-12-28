@@ -183,6 +183,9 @@ def run_steps(
             ):
                 m.setattr(cli, name, note(name, answer))
             m.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+            # A checkout a gateway has started from holds a boot image, and with one a
+            # plain start is a staged one: no image, as on a fresh checkout.
+            m.setenv("KIROCREW_BOOT_IMAGE", "0")
             m.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
             m.setenv("KIROCREW_SANDBOX_LEVEL", "strict")
             m.delenv("KIROCREW_PROJECT_DIR", raising=False)
@@ -403,6 +406,8 @@ def test_the_short_way_loads_no_other_command(tmp_path: Path) -> None:
             "USERPROFILE": str(tmp_path),
             "KIROCREW_HOME": str(home),
             "KIROCREW_PROJECT_DIR": str(tmp_path),
+            # Else a staged start opens the real listener on the default port.
+            "KIROCREW_BOOT_IMAGE": "0",
             "PYTHONPATH": SRC,
             "PYTHONDONTWRITEBYTECODE": "1",
         },
