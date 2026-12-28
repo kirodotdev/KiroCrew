@@ -2284,6 +2284,18 @@ against sweep completeness, and are torn down at `close_all`.
   placeholder, so it is kept even when the echo never comes; only text with no
   tool call after it is dropped. That is a known trade-off: a turn whose steer
   is requeued keeps the text it wrote before a tool call.
+  **A background job's notice is new input.** KAS gives the end of a job that
+  finishes while a turn runs to that turn's next model call, so a turn can read
+  one after its quiet end. The first reply text or tool call after the notice takes the
+  quiet end back (`_ChatTurn.leave_quiet_end`): that text is the reply, the usual
+  empty-reply handling applies again, and a later `nothing_to_do` ends the turn
+  anew. When nothing but blank text or the backend's placeholder follows the
+  notice, the quiet end stands. The event names
+  such a notice by its KAS id (`AcpEvent.job_notice`,
+  `kas_background_jobs.is_job_notice`), never by its text. A Slack thread's plain
+  monitor wake follows the same rule and posts only the text after the notice
+  (`DirectiveTracker.restarts_reply`); a turn
+  `TurnDriver` runs keeps every text after any steer it took in.
   **The end token.** The `nothing_to_do` result asks the model to reply with
   exactly `session_directive.QUIET_END_TOKEN` and nothing else, so
   the backend's history ends on an assistant message. A history that ends on

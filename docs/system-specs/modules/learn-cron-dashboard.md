@@ -5264,8 +5264,9 @@ rest of the turn still reads (`test_queued_send_after_reply_saved.py`).
 
 **Backend — segment cut where the turn takes the steer in.** The model can go on
 with the old answer after the first cut, so that text and the answer to the steer
-would share one segment. When the backend's echo settles a pending steer,
-`_on_steer_consumed` sets `turn._steer_break_owed`, and the next text chunk
+would share one segment. When the backend echoes a steer the turn took in, a
+person's or one no person sent (a PreToolUse hook's note, a background job's
+notice), `_on_steer_consumed` sets `turn._steer_break_owed`, and the next text chunk
 (`_on_text_chunk`) first cuts the open segment with `_notice_segment_cut`, so the
 answer is a row of its own and a credential split across the steer is still
 redacted whole. A backend control notice, or text held after a quiet end and
@@ -5275,7 +5276,8 @@ before the cut; while the new text continues the placeholder, the hold goes on a
 the cut stays owed. `_steer_break_owed` counts the held chunks from before the
 steer, so the replay (`_settle_echo_hold`) keeps the later ones with the answer.
 The cut waits for the next text because the echo can arrive before the steer's row
-is written.
+is written. An echo with no text, or one fanned out to every session on the
+process, cuts nothing.
 
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
