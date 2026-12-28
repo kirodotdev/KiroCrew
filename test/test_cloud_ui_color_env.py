@@ -1,27 +1,23 @@
 """The cloud UI's terminal decisions: ``TERM=dumb`` is plain text, an empty ``NO_COLOR`` is unset.
 
-``ui._ENABLE_COLOR`` is bound at import, so each case executes a private copy of
-the module (never registered in ``sys.modules``) under the case's environment,
-with stdout reported as a terminal that renders escapes.
+``ui._ENABLE_COLOR`` is bound at import, so each case loads a private copy of
+the module (``load_private_copy``) under the case's environment, with stdout
+reported as a terminal that renders escapes.
 """
 
 from __future__ import annotations
 
-import importlib.util
 from types import ModuleType
 
 import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.cloud import ui
+from kiro_crew.testing.module_table import load_private_copy
 
 
-def _fresh_ui() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("_cloud_ui_color_probe", ui.__file__)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _fresh_ui(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    return load_private_copy(ui.__name__, "_cloud_ui_color_probe", monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -40,7 +36,7 @@ def test_color_follows_no_color_and_term(env, expected, monkeypatch):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(platform_compat, "stdout_renders_escapes", lambda: True)
-    assert _fresh_ui()._ENABLE_COLOR is expected
+    assert _fresh_ui(monkeypatch)._ENABLE_COLOR is expected
 
 
 class _Tty:
