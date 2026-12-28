@@ -222,6 +222,36 @@ class ExtractedMeta:
     """
 
 
+#: Cloud metadata / platform addresses that are NOT link-local (or, for the
+#: Azure wire server, report ``is_global=True`` in Python's :mod:`ipaddress`).
+#: Refused in both the default rule and ``allow_private``.
+_CLOUD_METADATA_IPV4 = frozenset(
+    (
+        ipaddress.IPv4Address("168.63.129.16"),  # Azure wire server
+        ipaddress.IPv4Address("192.0.0.192"),  # OCI metadata
+    )
+)
+_CLOUD_METADATA_IPV6 = frozenset(
+    (
+        # Named from the always-on IMDS shell floor's own constant, so the two cannot drift.
+        ipaddress.IPv6Address(_IMDS_IPV6),  # AWS EC2 IMDSv6 (fd00:ec2::254)
+        ipaddress.IPv6Address("fd00:ec2::23"),  # AWS EKS Pod Identity IPv6
+    )
+)
+#: Compared by ``.packed`` bytes so a scoped spelling (``fd00:ec2::23%0``)
+#: matches like the bare form; ``==`` treats a scope id as a different address.
+_CLOUD_METADATA_IPV6_PACKED = frozenset(addr.packed for addr in _CLOUD_METADATA_IPV6)
+
+
+def _is_cloud_metadata(
+    ip: "ipaddress.IPv4Address | ipaddress.IPv6Address",
+) -> bool:
+    """Whether *ip* is a known non-link-local cloud metadata or wire-server address."""
+    if ip.version == 4:
+        return ip in _CLOUD_METADATA_IPV4
+    return ip.packed in _CLOUD_METADATA_IPV6_PACKED
+
+
 def _is_not_public(
     ip: "ipaddress.IPv4Address | ipaddress.IPv6Address",
 ) -> bool:
@@ -252,6 +282,8 @@ def _is_not_public(
         or ip.is_unspecified
         # IPv6-only; absent on IPv4Address.
         or getattr(ip, "is_site_local", False)
+        # Azure wire server (168.63.129.16) reports is_global=True in ipaddress.
+        or _is_cloud_metadata(ip)
     )
 
 
@@ -337,40 +369,30 @@ def _reject_if_internal_ip(candidate: str) -> None:
         raise UnfurlRejected("blocked_url")
 
 
-#: The cloud metadata endpoint that is NOT link-local: dual-stack EC2 serves it from
-#: a ULA address. The IPv4 endpoint sits in the link-local range, refused whole.
-#: Named from the always-on IMDS shell floor's own constant, so the two cannot drift.
-_METADATA_IPV6 = ipaddress.IPv6Address(_IMDS_IPV6)
-
-
 def _literal_is_metadata(
     ip: "ipaddress.IPv4Address | ipaddress.IPv6Address",
 ) -> bool:
-    """Whether a parsed literal is link-local or the cloud metadata endpoint.
+    """Whether a parsed literal is link-local or a cloud metadata / wire-server address.
 
     The rule :func:`vet_unfurl_url` applies under ``allow_private``. Tunnel
     encodings are unwrapped as :func:`_literal_is_not_public` unwraps them, so an
-    IPv4-mapped or 6to4 spelling of a link-local address is refused too. So is
-    its NAT64 spelling (``64:ff9b::a9fe:a9fe``): a DNS64/NAT64 host translates it
-    to the IPv4 address in its low 32 bits. The default rule needs no such step,
-    because ``64:ff9b::/96`` is not ``is_global`` and is refused whole.
+    IPv4-mapped or 6to4 spelling of a link-local or metadata address is refused
+    too. So is its NAT64 spelling (``64:ff9b::a9fe:a9fe``): a DNS64/NAT64 host
+    translates it to the IPv4 address in its low 32 bits. The default rule needs
+    no NAT64 step, because ``64:ff9b::/96`` is not ``is_global`` and is refused
+    whole.
     """
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
     sixtofour = getattr(ip, "sixtofour", None)
-    if sixtofour is not None and sixtofour.is_link_local:
+    if sixtofour is not None and (sixtofour.is_link_local or _is_cloud_metadata(sixtofour)):
         return True
     if ip.version == 6 and ip in _NAT64:
-        if ipaddress.IPv4Address(ip.packed[-4:]).is_link_local:
+        v4 = ipaddress.IPv4Address(ip.packed[-4:])
+        if v4.is_link_local or _is_cloud_metadata(v4):
             return True
-    # ``.packed`` is the address bytes with no scope id, so a scoped spelling of
-    # the metadata endpoint (``fd00:ec2::254%0``, which ``==`` treats as a
-    # different, non-link-local address) is caught like the bare form. The
-    # version guard keeps an IPv4 literal's 4 bytes from ever matching by length.
-    return ip.is_link_local or (
-        ip.version == _METADATA_IPV6.version and ip.packed == _METADATA_IPV6.packed
-    )
+    return ip.is_link_local or _is_cloud_metadata(ip)
 
 
 def _reject_if_metadata_ip(candidate: str) -> None:
