@@ -12377,7 +12377,6 @@
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
-          "bot_messaging": true,
           "installed_app_crew_api": true
         },
         "qr_session_until_restart": true,
@@ -12962,11 +12961,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except bot_messaging and installed_app_crew_api, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "bot_messaging": true,
         "installed_app_crew_api": true
       }
     },
@@ -13052,7 +13050,7 @@
       "help": "Turn on the 'bot_messaging' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.feature_previews.bridge_approvals",
@@ -13316,6 +13314,20 @@
       "tags": [],
       "label": "Feature preview: visual_refresh",
       "help": "Turn on the 'visual_refresh' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.wecom_v2",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: wecom_v2",
+      "help": "Turn on the 'wecom_v2' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

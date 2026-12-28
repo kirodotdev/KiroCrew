@@ -77,22 +77,21 @@ Because the classic CRM scope names (`crm.objects.contacts.read` and friends) ar
 ## 5. Enter the credentials in Kiro Crew
 
 1. Open the Kiro Crew dashboard and go to **Settings → Connections & MCP**.
-2. Find the **HubSpot** card.
+2. Press **Connect** on the **HubSpot** card.
 3. Paste the **Client ID** from the MCP auth app details page into **Client ID**.
 4. Paste the **Client secret** into **Client secret**.
-5. Use the card's copy button for the redirect URI to confirm it reads `http://localhost:48107/callback`, matching what you entered in section 2.
-6. Save.
+5. Use the copy button beside **Redirect URL** to confirm it reads `http://localhost:48107/callback`, matching what you entered in section 2.
+6. Press **Save and sign in**.
 
 Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS_HUBSPOT_CLIENT_ID` and `KIROCREW_CONNECTIONS_HUBSPOT_CLIENT_SECRET` on the gateway process. Environment variables override dashboard values.
 
 ## 6. Verify the connection
 
-1. In the dashboard open **Settings → Connections & MCP**. The HubSpot card should have changed from "Needs configuration" to **Connect**.
-2. Click **Connect**. A browser tab opens HubSpot's authorization page. HubSpot describes the three steps you will see: "Select the HubSpot account to connect. Grant permissions to the app. Authorize the connection."
-3. Choose the account, review the permission list (untick write items if you want read-only), and authorize.
-4. If the gateway runs on the same machine as the browser, the tab lands on the loopback callback and the card shows **Connected**. If the gateway is remote, copy the landing URL from the address bar and paste it into the dashboard prompt.
-5. Ask the agent something read-only, for example "how many open deals are in HubSpot?". HubSpot's own smoke test is the `get_user_details` tool, which returns the connected user, account and available tools.
-6. Confirm the install landed: in HubSpot click the **settings icon** → **Integrations → Connected Apps**; the app appears under **My apps** with your name as installer.
+1. Press **Save and sign in**. If environment variables hold the credentials, press **Connect** on the card instead. A browser tab opens HubSpot's authorization page. HubSpot describes the three steps you will see: "Select the HubSpot account to connect. Grant permissions to the app. Authorize the connection."
+2. Choose the account, review the permission list (untick write items if you want read-only), and authorize.
+3. If the gateway runs on the same machine as the browser, the tab lands on the loopback callback and the card shows **Connected**. If the gateway is remote, copy the landing URL from the address bar and paste it into the dashboard prompt.
+4. Ask the agent something read-only, for example "how many open deals are in HubSpot?". HubSpot's own smoke test is the `get_user_details` tool, which returns the connected user, account and available tools.
+5. Confirm the install landed: in HubSpot click the **settings icon** → **Integrations → Connected Apps**; the app appears under **My apps** with your name as installer.
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|

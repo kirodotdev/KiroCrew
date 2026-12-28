@@ -254,6 +254,10 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
+    # The macOS swap watch's claims: which stop took each job, and how many watches run.
+    swap = sys.modules.get("kiro_crew.dashboard.background_job_swap_watch")
+    if swap is not None:
+        _floor_monkeypatch.setattr(swap, "_CLAIMS", swap._Claims())
 
 
 _DASH = "kiro_crew.dashboard."
@@ -458,6 +462,42 @@ def _forget_background_compaction():
         if scope is not None:
             scope._FALLBACK.clear()
             scope._COVERED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_page_summary_runs():
+    """No summary run, queued tick or once-only book note one test left for the next.
+
+    ``page_summaries`` holds its runs in flight (``_TASKS``, ``_RUNNING``, ``_AGAIN``, ``_MOVED``)
+    and logs an unreadable book once a path (``_UNREADABLE_LOGGED``), and the turn-offs
+    the send permits the gate reads (``_PERMITS``); a later test on
+    the worker would otherwise find a Bot already running or a note already given.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.page_summaries")
+        if module is None:
+            return
+        # `_TASKS` holds the runs strongly; each is cancelled, which may meet a loop its
+        # test already closed.
+        for task in list(module._TASKS):
+            try:
+                task.cancel()
+            except RuntimeError:
+                pass
+        module._TASKS.clear()
+        module._RUNNING.clear()
+        module._AGAIN.clear()
+        module._MOVED.clear()
+        # The send permits the gate reads: one test's waiting prompt is no later test's.
+        module._PERMITS.clear()
+        module._UNREADABLE_LOGGED.clear()
 
     clear()
     try:
