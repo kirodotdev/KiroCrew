@@ -40,15 +40,16 @@ def _command_git_config(env: dict[str, object]) -> list[tuple[object, object]]:
 
 
 def _assert_credential_transport_hardening(
-    env: dict[str, object], raw_url: str, public_url: str
+    env: dict[str, object], raw_url: str, public_url: str, dest
 ) -> None:
     pairs = _command_git_config(env)
     assert (f"url.{raw_url}.insteadOf", public_url) in pairs
-    assert pairs[-4:] == [
+    assert pairs[-5:] == [
         ("core.fsmonitor", "false"),
         ("credential.helper", ""),
         ("core.askPass", ""),
         ("core.hooksPath", os.devnull),
+        ("safe.directory", dest.as_posix()),
     ]
 
 
@@ -133,7 +134,7 @@ async def test_clone_stream_never_emits_embedded_https_credentials(monkeypatch, 
         ("credential.helper", "!malicious-helper"),
         ("filter.leak.process", "malicious-filter"),
     ]
-    _assert_credential_transport_hardening(transport_env, raw_url, public_url)
+    _assert_credential_transport_hardening(transport_env, raw_url, public_url, tmp_path / "demo")
 
 
 @pytest.mark.asyncio
@@ -212,15 +213,17 @@ async def test_credentialed_pull_appends_exec_neutralizers_after_inherited_confi
         ("credential.helper", "!malicious-helper"),
         ("filter.leak.process", "malicious-filter"),
     ]
-    _assert_credential_transport_hardening(transport_env, raw_url, public_url)
+    _assert_credential_transport_hardening(transport_env, raw_url, public_url, tmp_path / "demo")
     for argv, kwargs in spawned:
         if "fetch" not in argv:
             # The local steps of an INSTALL carry the inherited command config
             # untouched and are NOT masked (``mask_local_git_config`` is the
             # prewarm's flag): masking would disable Git LFS for the installed tree.
+            # The four inherited pairs ride through untouched; the one pair the
+            # install itself appends is safe.directory naming this checkout.
             assert kwargs["env"] == {
                 "BASE": "1",
-                "GIT_CONFIG_COUNT": "4",
+                "GIT_CONFIG_COUNT": "5",
                 "GIT_CONFIG_KEY_0": "core.hooksPath",
                 "GIT_CONFIG_VALUE_0": "/tmp/repository-controlled-hooks",
                 "GIT_CONFIG_KEY_1": "core.fsmonitor",
@@ -229,6 +232,8 @@ async def test_credentialed_pull_appends_exec_neutralizers_after_inherited_confi
                 "GIT_CONFIG_VALUE_2": "!malicious-helper",
                 "GIT_CONFIG_KEY_3": "filter.leak.process",
                 "GIT_CONFIG_VALUE_3": "malicious-filter",
+                "GIT_CONFIG_KEY_4": "safe.directory",
+                "GIT_CONFIG_VALUE_4": dest.as_posix(),
             }
 
 
@@ -652,7 +657,7 @@ async def test_pinned_fetch_isolates_credentials_to_network_transport(monkeypatc
         process_env = kwargs["env"]
         assert isinstance(process_env, dict)
         if "fetch" in argv:
-            _assert_credential_transport_hardening(process_env, raw_url, public_url)
+            _assert_credential_transport_hardening(process_env, raw_url, public_url, dest)
         else:
             assert secret not in repr(process_env)
 

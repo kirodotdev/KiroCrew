@@ -1161,9 +1161,131 @@ class TestCloneOriginProbeOffLoop:
             ),
             patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
             patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
         ):
             assert await reg._clone_origin_url(dest) == origin
 
         assert [_real_argv(a) for a in spawned] == [["git", "remote", "get-url", "origin"]]
         assert probe_threads, "the .git probe never ran"
         assert loop_thread not in probe_threads, "the .git probe ran on the event loop thread"
+
+
+class TestCheckoutSafeDirectory:
+    """A gateway-managed checkout on a filesystem without ownership (exFAT)
+    must not fail git's dubious-ownership check: the masked global config
+    leaves the operator no safe.directory to add, so each registry git spawn
+    names exactly its own checkout at command scope.
+    """
+
+    def test_helper_appends_exact_dest_after_existing_pairs(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "app"
+        env = reg._with_safe_directory(
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.longpaths",
+                "GIT_CONFIG_VALUE_0": "true",
+            },
+            dest,
+        )
+        assert env["GIT_CONFIG_COUNT"] == "2"
+        assert env["GIT_CONFIG_KEY_0"] == "core.longpaths"
+        assert env["GIT_CONFIG_KEY_1"] == "safe.directory"
+        assert env["GIT_CONFIG_VALUE_1"] == dest.as_posix()
+
+    @pytest.mark.asyncio
+    async def test_origin_read_names_the_checkout_as_safe(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "app"
+        (dest / ".git").mkdir(parents=True)
+        origin = "https://example.com/team/app.git"
+        spawned_envs: list[dict] = []
+
+        class _OriginProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (origin.encode() + b"\n", None)
+
+        async def _fake_spawn(*argv, **kwargs):
+            spawned_envs.append(kwargs["env"])
+            return _OriginProc()
+
+        with (
+            patch(
+                "kiro_crew.apps.registry.wrap_argv",
+                side_effect=lambda a, mode="standard", **_k: (a, None),
+            ),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
+            patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
+            patch("kiro_crew.apps.registry._app_sources_dir", return_value=tmp_path),
+        ):
+            assert await reg._clone_origin_url(dest) == origin
+
+        assert len(spawned_envs) == 1
+        env = spawned_envs[0]
+        pairs = [
+            (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
+            for i in range(int(env["GIT_CONFIG_COUNT"]))
+        ]
+        assert ("safe.directory", dest.as_posix()) in pairs
+
+    @pytest.mark.asyncio
+    async def test_origin_read_outside_managed_root_keeps_ownership_check(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "elsewhere" / "app"
+        (dest / ".git").mkdir(parents=True)
+        origin = "https://example.com/team/app.git"
+        spawned_envs: list[dict] = []
+
+        class _OriginProc:
+            returncode = 0
+
+            async def communicate(self):
+                return (origin.encode() + b"\n", None)
+
+        async def _fake_spawn(*argv, **kwargs):
+            spawned_envs.append(kwargs["env"])
+            return _OriginProc()
+
+        with (
+            patch(
+                "kiro_crew.apps.registry.wrap_argv",
+                side_effect=lambda a, mode="standard", **_k: (a, None),
+            ),
+            patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
+            patch("kiro_crew.apps.registry.create_subprocess_limited", side_effect=_fake_spawn),
+            patch("kiro_crew.apps.registry._trusted_git", return_value="/usr/bin/git"),
+            patch(
+                "kiro_crew.apps.registry._app_sources_dir",
+                return_value=tmp_path / "app-sources",
+            ),
+        ):
+            assert await reg._clone_origin_url(dest) == origin
+
+        assert len(spawned_envs) == 1
+        env = spawned_envs[0]
+        pairs = [
+            (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
+            for i in range(int(env.get("GIT_CONFIG_COUNT", "0")))
+        ]
+        assert all(key != "safe.directory" for key, _value in pairs)
+
+    def test_helper_keeps_ownership_check_for_foreign_checkout(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "app"
+        with patch("kiro_crew.apps.registry._safe_directory_allowed", return_value=False):
+            env = reg._with_safe_directory({}, dest)
+        assert "GIT_CONFIG_COUNT" not in env
+
+    def test_helper_refuses_checkout_outside_managed_root(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "elsewhere" / "app"
+        env = reg._with_safe_directory({}, dest, tmp_path / "app-sources")
+        assert "GIT_CONFIG_COUNT" not in env

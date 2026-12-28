@@ -73,6 +73,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _index_tls_config,
     _proxy_env_has_credentials,
     _uses_http_proxy,
+    _with_safe_directory,
     _with_windows_longpaths,
     anonymous_git_env,
     minimal_env,
@@ -417,13 +418,17 @@ async def _clone_origin_url(dest: Path) -> str | None:
         _prepare=wrap_argv,
     )
     origin_cmd = cgroup_scope_argv(origin_cmd)
+    # Resolve + ownership probe off the loop, like the .git probe above.
+    origin_env = await asyncio.to_thread(
+        _with_safe_directory, anonymous_git_env(), dest, _app_sources_dir()
+    )
     try:
         proc = await create_subprocess_limited(
             *origin_cmd,
             cwd=str(dest),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            env=anonymous_git_env(),
+            env=origin_env,
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
         )
@@ -686,7 +691,9 @@ async def _local_checkout(
         _prepare=wrap_argv,
     )
     sandboxed = cgroup_scope_argv(sandboxed)
-    env = {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}
+    env = await asyncio.to_thread(
+        _with_safe_directory, {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}, dest
+    )
     # The LFS smudge may authenticate over ssh through the agent. When the wrap
     # actually kept the forward, point SSH_AUTH_SOCK at the same live socket the
     # transfer step uses (only the socket: no transfer credential or config is
@@ -958,6 +965,7 @@ async def _git_fetch_ref(
             )
         else:
             process_env = clone_env
+        process_env = await asyncio.to_thread(_with_safe_directory, process_env, dest)
         # The local init/checkout steps keep *clone_env*, HOME included, so an install
         # still resolves the operator's filter drivers and Git LFS.
         with contextlib.ExitStack() as home_stack:
@@ -1778,6 +1786,7 @@ async def _git_clone_or_pull(
         # so a ``store`` helper or ``.netrc`` still authenticates. A fresh ``git
         # clone`` writes the checkout's config itself, so there is no reused config
         # file to read here.
+        transport_env = await asyncio.to_thread(_with_safe_directory, transport_env, dest)
         with contextlib.ExitStack() as home_stack:
             transport_env = {
                 **transport_env,
