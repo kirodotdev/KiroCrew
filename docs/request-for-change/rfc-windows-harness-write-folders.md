@@ -160,7 +160,8 @@ owner names, and to no folder the owner did not name.
 
 - Writing at the top of the user folder (`%USERPROFILE%\hello.txt`). It stays
   refused (option F, section 6).
-- `HKCU`. A `reg add HKCU\...` at Low fails today (#60922), and that stays.
+- `HKCU`. Low can write only keys labelled Low, such as `HKCU\Software\AppDataLow`.
+  A `reg add` to any other key in `HKCU` fails today (#60922), and that stays.
 - A grant per chat or per approval (option G).
 - A command that takes labels off. The mask RFC's section 7 already names it as a
   follow-up.
@@ -294,7 +295,7 @@ The Start Menu, Startup, SendTo, `Documents` and both AppData roots are resolved
 through their known-folder IDs, never from the environment, because folder
 redirection and OneDrive can move them and the child's environment can name anything. The registry `PATH` is
 read because the owner's later programs search it, and it can differ from the
-gateway's. The last row closes a gap the project folder has too: today a policy
+gateway's. The policy-targets row closes a gap the project folder has too: today a policy
 file that does not exist yet is not in the plan's `ceiling`, so a write folder that
 holds its path passes. The rules are by path, whether or not the folder exists yet,
 so `Documents` itself is refused (it holds the PowerShell folders) and only its
