@@ -1819,10 +1819,6 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
                         return True
             return False
         except _TwinCapReached:
-            if not any(char in text_lower for char in "'\"\\"):
-                # No quote or escape to twin and no quoted payload to bind: the
-                # text as written is the whole verdict.
-                return bool(predicate(text_lower, *args, raw_text=raw_text, **kw))
             return _may_name_mint(text_lower)
 
     judged.__wrapped__ = predicate  # type: ignore[attr-defined]

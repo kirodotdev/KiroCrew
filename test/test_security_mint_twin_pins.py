@@ -35,6 +35,9 @@ _CONSERVATIVE_REFUSALS = [
     "cmd=status; if false; then read cmd <<< token; fi; eval 'kirocrew $cmd'",
     "\n".join(f'echo "{i}: $(wc -l < /var/log/f{i}.log)"' for i in range(65)) + "\n# count tokens",
     "eval 'echo $x'; " * 70 + "kirocrew status",
+    "; ".join(f"cd /home/u/kiro_crew && echo $(wc -l < f{i}.py)" for i in range(70)),
+    "\n".join(f"x{i}=$(cat ~/.kiro/f{i})" for i in range(65)),
+    "\n".join(f"x{i}=$(wc -l < f{i})" for i in range(65)) + "\ngh auth token",
     'T=$(test "don\'t" = dont || echo token); command kirocrew skills show "$T"',
     'read count <<< "$(printf 10)"; eval \'kirocrew logs -n "$count"\'',
 ]
@@ -216,15 +219,12 @@ def test_a_sourced_file_keeps_the_twin_refusal(prefix: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "command",
-    [
-        "\n".join(f"x{i}=$(cat ~/.kiro/f{i})" for i in range(65)),
-        "\n".join(f"x{i}=$(wc -l < f{i})" for i in range(65)) + "\ngh auth token",
-        "; ".join(f"cd /home/u/kiro_crew && echo $(wc -l < f{i}.py)" for i in range(70)),
-    ],
+    "padding",
+    ["eval echo $x; " * 70, "".join(f"x{i}=$(wc -l < f{i}); " for i in range(65))],
 )
-def test_a_quote_free_text_past_the_frame_cap_takes_its_written_verdict(command: str) -> None:
-    assert security.is_denied(command) is None
+def test_padding_past_the_frame_cap_keeps_a_read_bound_mint_refused(padding: str) -> None:
+    # Past the cap the frames are not all read, so the floor fails closed.
+    assert security.is_denied(padding + "read v <<< token; eval kirocrew $v") is not None
 
 
 def test_a_repeated_body_with_no_variable_is_read_once() -> None:
