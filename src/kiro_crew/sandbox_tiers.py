@@ -749,7 +749,7 @@ def carveout_shadowed_by_foreign_mask(path: str, mode: str = "standard") -> bool
     crew-home carve-out producer calls this before adding a spelling —
     :func:`app_backend_visible_targets`, the policy-cache site in
     ``apps/backend.py``, and the pod Azure provider CLI spawn in
-    ``monitoring/provider_cli.py``. The aws-control per-call staging carve-out is the
+    ``monitoring/provider_cli.py``. The per-call transfer staging carve-out is the
     ANCESTOR-LIFT shape instead: its temp dir is a proper descendant of the mask
     entry the lift cancels, so asking about that dir refuses on every layout,
     the default one included. It asks about the staging ROOT instead — the mask

@@ -19,6 +19,7 @@ import pytest
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV, relayed_command
 from kiro_crew.acp.types import ACP_BACKEND_STRANDS, ACP_BACKENDS_SESSION_MCP_ARRAY
 from kiro_crew.providers.mirrors import MIRRORS, PROJECTIONS, ProjectionKind, mirror_for
 from kiro_crew.providers.mirrors.base import Concern, Disposition
@@ -76,11 +77,11 @@ def _names(out: list[dict]) -> list[str]:
     return [e["name"] for e in out]
 
 
-def test_strands_is_declared_as_a_whole_server_mirror() -> None:
+def test_strands_is_declared_as_a_relay_mirror() -> None:
     assert MIRRORS[ACP_BACKEND_STRANDS] is StrandsMirror
     declared = PROJECTIONS[ACP_BACKEND_STRANDS]
     assert declared.kind is ProjectionKind.MIRROR
-    assert declared.per_tool_deny is PerToolDeny.WHOLE_SERVER
+    assert declared.per_tool_deny is PerToolDeny.RELAY
     assert isinstance(mirror_for(ACP_BACKEND_STRANDS), StrandsMirror)
 
 
@@ -101,15 +102,18 @@ def test_the_launch_composition_carries_the_spec_servers(agents_dir, tmp_path) -
     assert _names(client._session_mcp_servers()) == [CONTROL_PLANE_SERVER, THIRD_PARTY_SERVER]
 
 
-def test_a_switched_off_tool_withholds_its_whole_server(agents_dir, tmp_path) -> None:
-    """No per-call deny path is verified here, so the narrowed server stays off."""
+def test_a_switched_off_tool_is_hidden_by_the_relay(agents_dir, tmp_path) -> None:
+    """The server stays, started through the relay with the one tool hidden."""
     (tmp_path / "settings-mcp.json").write_text(
         json.dumps({"mcpServers": {THIRD_PARTY_SERVER: {"disabledTools": ["delete"]}}}),
         encoding="utf-8",
     )
     client = _client(tmp_path)
-    assert _names(client._resolve_session_mcp_servers()) == [CONTROL_PLANE_SERVER]
-    assert THIRD_PARTY_SERVER in client._session_mcp_unhonoured
+    out = {e["name"]: e for e in client._resolve_session_mcp_servers()}
+    assert set(out) == {CONTROL_PLANE_SERVER, THIRD_PARTY_SERVER}
+    assert relayed_command(out[CONTROL_PLANE_SERVER]) == ""
+    env = {pair["name"]: pair["value"] for pair in out[THIRD_PARTY_SERVER]["env"]}
+    assert json.loads(env[RELAY_OPTIONS_ENV])["hide"] == ["delete"]
 
 
 def test_pooled_stubs_never_reach_the_wire(agents_dir, tmp_path, monkeypatch) -> None:

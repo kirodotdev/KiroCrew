@@ -10,7 +10,7 @@ full-width bubble -- a regression with no test failure anywhere else.
 import re
 from pathlib import Path
 
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.state import (
     REFUSAL_RECOVERY_PREFIX,
     STALE_RECOVERY_PREFIX,
@@ -64,5 +64,5 @@ def test_a_rejection_note_is_written_as_the_card_reads_it() -> None:
         )
         if found
     )
-    text = chat_runner._answer_text("make deploy", False, "use staging")
+    text = deferred_approvals.answer_text("make deploy", False, written="use staging")
     assert text.endswith(f"make deploy\n{lead}use staging{end}")

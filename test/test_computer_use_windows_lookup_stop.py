@@ -382,15 +382,8 @@ class TestTheLookupStopsAtItsIndex:
     @pytest.mark.parametrize(
         "text_limit", [8, DEFAULT_TEXT_LIMIT + 100], ids=["below-default", "above-default"]
     )
-    def test_a_long_name_resolves_at_the_text_limit_the_model_was_shown(
-        self, com, monkeypatch, text_limit
-    ) -> None:
-        """The lookup clips the live name where the model's walk clipped ``rec.title``.
-
-        A name longer than the model's limit is shown clipped. Clipped at any other
-        length, the name the lookup reads differs from that title, so a click on an
-        unchanged control is refused as drift.
-        """
+    def test_a_long_name_is_compared_whole(self, com, monkeypatch, text_limit) -> None:
+        """A name longer than the model's limit is shown clipped and compared as it is."""
         long_name = " ".join(f"part {n}" for n in range(120))
         assert len(long_name) > DEFAULT_TEXT_LIMIT + 100
         root = _Node(
@@ -399,7 +392,7 @@ class TestTheLookupStopsAtItsIndex:
         _window(com, root, monkeypatch)
         model_budget = SnapshotRequest(text_limit=text_limit)
         rec = S.build_snapshot(_APP, model_budget).elements[1]
-        assert rec.title == long_name[:text_limit]
+        assert rec.title == long_name
         invoked: list[str] = []
 
         def invoke(element: Any) -> int:
@@ -413,9 +406,6 @@ class TestTheLookupStopsAtItsIndex:
         assert result.ok, result.text
         assert invoked == [long_name]
         assert com.leaked() == [] and com.faults == []
-
-
-_TEXT_LIMIT = 37
 
 
 def _element_verbs(budget: SnapshotRequest) -> "dict[str, Any]":
@@ -440,10 +430,8 @@ def _element_verbs(budget: SnapshotRequest) -> "dict[str, Any]":
 
 
 @pytest.mark.parametrize("verb", sorted(_element_verbs(SnapshotRequest())))
-def test_every_element_verb_looks_up_at_the_models_text_limit_and_depth(
-    monkeypatch, verb: str
-) -> None:
-    """Each verb hands its lookup the model's text limit and depth, and the ceiling's node cap."""
+def test_every_element_verb_looks_up_at_the_models_depth(monkeypatch, verb: str) -> None:
+    """Each verb hands its lookup the model's depth, and the ceiling's node cap."""
     seen: list[SnapshotRequest] = []
 
     @contextlib.contextmanager
@@ -461,10 +449,8 @@ def test_every_element_verb_looks_up_at_the_models_text_limit_and_depth(
     monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
     # A scroll looks its element up with the containers around it.
     monkeypatch.setattr(S, "addressed_chain", gone_chain)
-    model = SnapshotRequest(text_limit=_TEXT_LIMIT, max_depth=9)
+    model = SnapshotRequest(max_depth=9)
     result = _element_verbs(model)[verb](WindowsBackend())
     assert not result.ok
     ceiling = WindowsBackend._action_budget()
-    assert [(r.text_limit, r.max_nodes, r.max_depth) for r in seen] == [
-        (_TEXT_LIMIT, ceiling.max_nodes, model.max_depth)
-    ]
+    assert [(r.max_nodes, r.max_depth) for r in seen] == [(ceiling.max_nodes, model.max_depth)]

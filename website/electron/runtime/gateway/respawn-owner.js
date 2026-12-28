@@ -32,10 +32,11 @@ function createRespawnOwner({ startGateway, getInstallEpoch, isInstallingUpdate,
 
   /**
    * Respawn the gateway, or join the respawn already running.
+   * @param {object} [options]  passed on to the launch this call starts.
    * @returns {Promise<boolean|typeof RESPAWN_SUPERSEDED>} what startGateway
    *   resolved to, or RESPAWN_SUPERSEDED when an install took over.
    */
-  function respawnGateway() {
+  function respawnGateway(options = {}) {
     if (isInstallingUpdate()) {
       log("respawn: an update install is in flight; not starting a gateway");
       return Promise.resolve(RESPAWN_SUPERSEDED);
@@ -54,7 +55,7 @@ function createRespawnOwner({ startGateway, getInstallEpoch, isInstallingUpdate,
     entry.promise = (async () => {
       if (previous) await previous.catch(() => {});
       if (stale() || isInstallingUpdate()) return RESPAWN_SUPERSEDED;
-      const started = await startGateway({ isStale: stale });
+      const started = await startGateway({ ...options, isStale: stale });
       return stale() ? RESPAWN_SUPERSEDED : started;
     })().finally(() => {
       if (inFlight === entry) inFlight = null;

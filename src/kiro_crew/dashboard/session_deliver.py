@@ -115,8 +115,15 @@ class Origin:
     #: The id of the webhook connection the text came on, so what it queued ends with it
     #: (``dashboard.webhook_queue``).
     connection: str = ""
-    #: When that call came in, before its token was checked.
-    admitted_at: float = 0.0
+    #: That connection's ``webhooks.cut_mark``, read before the call's token was checked.
+    cut_mark: str = ""
+    #: The id the webhook inbox keeps a waiting message under (``webhook_inbox``): its
+    #: queue entry and the row its turn writes carry it, so a restart can tell a message
+    #: whose turn started from one still owed.
+    delivery_id: str = ""
+    #: Asked at the moment the webhook message would join the queue, with nothing
+    #: between: False takes nothing (the webhook inbox's drop rule, ``webhook_inbox``).
+    admit: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -199,19 +206,29 @@ def resource(server: str, subscription_id: str, *, delta: bool = False) -> Origi
 
 
 def webhook(
-    label: str, *, connection: str = "", admitted_at: float = 0.0, untrusted: bool = False
+    label: str,
+    *,
+    connection: str = "",
+    cut_mark: str = "",
+    untrusted: bool = False,
+    delivery_id: str = "",
+    admit: "Callable[[], bool] | None" = None,
 ) -> Origin:
     """A message a program sent on the webhook connection called *label*.
 
-    *connection* is its id and *admitted_at* when the call came in. *untrusted*: an app
+    *connection* is its id and *cut_mark* its cuts as the call came in. *untrusted*: an app
     made it, so its turn takes no Trust or YOLO, as the app's own wake takes none.
+    *delivery_id*: the id the webhook inbox keeps it under, or ``""``; *admit*, when
+    given, is asked right before the message joins the queue.
     """
     return Origin(
         ORIGIN_WEBHOOK,
         label=label,
         connection=connection,
-        admitted_at=admitted_at,
+        cut_mark=cut_mark,
         untrusted=untrusted,
+        delivery_id=delivery_id,
+        admit=admit,
     )
 
 
@@ -553,11 +570,13 @@ def _queue_entry(
             WEBHOOK_MESSAGE_KIND,
         )
         from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
-        from kiro_crew.dashboard.webhook_queue import ADMITTED_META_KEY, CONNECTION_META_KEY
+        from kiro_crew.dashboard.webhook_queue import CONNECTION_META_KEY, CUT_META_KEY
         from kiro_crew.external_message_contract import with_out_of_memory
 
         if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
             return QUEUE_FULL
+        if origin.admit is not None and not origin.admit():
+            return NOT_DELIVERED
         # Both keys ride the entry onto the row the drain writes: the name the card
         # shows, and the mark that keeps the row and its whole turn out of memory.
         named = with_out_of_memory({"webhookLabel": origin.label})
@@ -567,9 +586,12 @@ def _queue_entry(
         entry_meta = {**named, **literal, **(admission or {})}
         if origin.connection:
             entry_meta[CONNECTION_META_KEY] = origin.connection
-            entry_meta[ADMITTED_META_KEY] = origin.admitted_at
+            entry_meta[CUT_META_KEY] = origin.cut_mark
         if origin.untrusted:
             entry_meta[CARD_ORIGIN_META_KEY] = True
+        if origin.delivery_id:
+            # Rides onto the row the drain writes, as every entry meta key does.
+            entry_meta[DELIVERY_ID_META_KEY] = origin.delivery_id
         qid = slot.queue_append(text, kind=WEBHOOK_MESSAGE_KIND, meta=entry_meta)
         slot.append(
             "queued",

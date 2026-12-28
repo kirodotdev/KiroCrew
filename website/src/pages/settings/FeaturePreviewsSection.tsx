@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -16,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -106,11 +107,11 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_FOLDER_CONDUCTOR: return i18nT('pages.developer.featurePreviewsTab.folder_conductor')
     case PREVIEW_BRIDGE_APPROVALS: return i18nT('pages.developer.featurePreviewsTab.bridge_approvals')
     case PREVIEW_SLACK_V2: return i18nT('pages.developer.featurePreviewsTab.slack_v2')
+    case PREVIEW_WECOM_V2: return i18nT('pages.developer.featurePreviewsTab.wecom_v2')
     case PREVIEW_MCP_EVENTS: return i18nT('pages.developer.featurePreviewsTab.mcp_events')
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
-    case PREVIEW_BACKGROUND_COMPACTION: return i18nT('pages.developer.featurePreviewsTab.background_compaction')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
     case PREVIEW_ASK_KIRO_CREW: return i18nT('desktopAgent.ask')
@@ -228,11 +229,16 @@ export function FeaturePreviewsSection() {
   const slackV2Saved = usePreviewFlag(PREVIEW_SLACK_V2)
   const slackV2Missing = previewMissing(PREVIEW_SLACK_V2, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
   const slackV2 = slackV2Saved && slackV2Missing.length === 0
+  // WeCom v2 likewise needs MCP events, and is read only at gateway start: a flip
+  // since this page opened waits for a restart.
+  const wecomV2Saved = usePreviewFlag(PREVIEW_WECOM_V2)
+  const wecomV2Missing = previewMissing(PREVIEW_WECOM_V2, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
+  const wecomV2 = wecomV2Saved && wecomV2Missing.length === 0
   // The gateway reads this switch only at start, so a saved flip it has not applied
   // still needs a restart after a reload; the baseline is what it started with.
   const slackV2StatusQuery = useQuery({
     queryKey: ['slack-v2-at-start'],
-    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown },
+    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown; wecom_v2_at_start?: unknown },
     // Re-read on a timer too: a restart from outside this row keeps the page, and
     // the new gateway's start value replaces the baseline.
     staleTime: 30_000,
@@ -253,6 +259,10 @@ export function FeaturePreviewsSection() {
     mcpEventsAtLoad = mcpEventsAtStart
   }
   if (mcpEventsAtLoad === undefined) mcpEventsAtLoad = mcpEvents
+  // WeCom v2 likewise: the baseline is the gateway's start value, so a reload after
+  // an unapplied flip still shows the restart badge. Unknown reads as no change.
+  const wecomV2AtStart = slackV2Status?.wecom_v2_at_start
+  const wecomV2NeedsRestart = typeof wecomV2AtStart === 'boolean' && wecomV2 !== wecomV2AtStart
   // MCP events is read at start like Slack v2: a flip waits for a restart.
   const mcpEventsNeedsRestart = mcpEvents !== mcpEventsAtLoad
   const slackV2NeedsRestart = slackV2 !== slackV2AtLoad
@@ -261,7 +271,6 @@ export function FeaturePreviewsSection() {
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
-  const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const automationsPage = usePreviewFlag(PREVIEW_AUTOMATIONS)
@@ -627,6 +636,23 @@ export function FeaturePreviewsSection() {
             {restartRow === 'slack' && slackV2RestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_unanswered')} testId="slack-v2-restart-unanswered" />}
           </div>
         )}
+        {/* WeCom v2 (`wecom_v2`): each Bot's own WeCom Bot ID as a channel server,
+            read once at gateway start (`channel_host/app_previews.py`), in force only
+            while MCP events is on. Set up on a Bot's Profile card > Channels. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.wecom_v2')}
+            hint={i18nT('pages.developer.featurePreviewsTab.wecom_v2_desc')}
+            descriptionBadge={wecomV2NeedsRestart ? restartBadge : undefined}
+            checked={wecomV2}
+            disabled={wecomV2Missing.length > 0}
+            onChange={v => setPreviewFlag(PREVIEW_WECOM_V2, v)}
+          />
+        )}
+        {!previewsOff && wecomV2Missing.length > 0 && (
+          <NeedsMcpEvents saved={wecomV2Saved} testId="wecom-v2-needs-mcp-events" />
+        )}
         {/* Bot messaging (`bot_messaging`): a gateway switch read once at start
             (`channel_host/bot_messaging_boot.py`). It needs no other preview: its own
             host delivers its server's events, so MCP events may stay off. */}
@@ -834,19 +860,6 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
           />
         )}
-        {/* Background compaction (`background_compaction`): a gateway switch
-            (`edition_locks.preview_on("background_compaction")`). NO ingress button: the
-            switch to a fresh session happens between two turns of a KAS chat. */}
-        {!previewsOff && (
-          <SettingsToggle
-            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
-            label={i18nT('pages.developer.featurePreviewsTab.background_compaction')}
-            description={i18nT('pages.developer.featurePreviewsTab.background_compaction_cost')}
-            hint={i18nT('pages.developer.featurePreviewsTab.background_compaction_desc')}
-            checked={backgroundCompaction}
-            onChange={v => setPreviewFlag(PREVIEW_BACKGROUND_COMPACTION, v)}
-          />
-        )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at
             each Bot chat's session start (`kiro_crew.bot_chat_app_tools.preview_on`).
             NO ingress button: the per-app part lives on the app's own page. */}
@@ -922,13 +935,15 @@ export function FeaturePreviewsSection() {
             the reader decides is whose sign-in a pod uses. A title, one line and
             the switch: NO ingress button, since core links to no specific app. */}
         {!previewsOff && (
-          <SettingsToggle
-            label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
-            description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
-            hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
-            checked={podHostSignIn}
-            onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsToggle
+              label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
+              description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
+              hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
+              checked={podHostSignIn}
+              onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
+            />
+          </OwnerOnly>
         )}
       </PreviewGroup>
 

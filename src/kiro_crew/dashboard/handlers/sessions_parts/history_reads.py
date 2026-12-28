@@ -77,7 +77,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 def _open_slot_transcript_keys(
     state: DashboardState, slots: list[_ChatSlot] | None = None
 ) -> set[str]:
-    """Every transcript key and filename stem a live slot could be reading.
+    """Every transcript key and filename stem an open tab could be reading.
 
     A session in this set is reachable as an open tab. That single fact drives
     two callers: the bulk delete must not touch it, and the Older-sessions list
@@ -100,22 +100,28 @@ def _open_slot_transcript_keys(
     in either direction — it can only protect, or hide, a transcript that one
     slot could itself be showing.
 
+    A saved tab the startup restore still builds is open too, though it has no slot yet
+    (:func:`owed_tabs.coming_transcripts`): without it a restart lists the person's open
+    chats a second time as older ones, and a bulk delete takes them.
+
     *slots* is a snapshot the caller already took; by default this takes its own.
     """
+    from kiro_crew.dashboard import owed_tabs
     from kiro_crew.dashboard.chat_utils import slot_history_key, slot_transcript_key
 
-    keys: set[str] = set()
+    candidates = owed_tabs.coming_transcripts(state)
     # Snapshot the values: a concurrent turn can add or remove a slot while this
     # iterates, and a dict mutated mid-iteration raises.
     for slot in list(state._slots.values()) if slots is None else slots:
-        for candidate in (slot_history_key(slot), slot_transcript_key(slot.key)):
-            keys.add(candidate)
-            keys.update(transcript_stems(candidate))
+        candidates += (slot_history_key(slot), slot_transcript_key(slot.key))
+    keys = set(candidates)
+    for candidate in candidates:
+        keys.update(transcript_stems(candidate))
     return keys
 
 
 def _open_row_test(
-    state: DashboardState, slots: list[_ChatSlot] | None = None
+    state: DashboardState, slots: list[_ChatSlot] | None = None, *, unread: bool = False
 ) -> Callable[[str], bool]:
     """Whether a session row's ``key`` names a transcript an open tab owns.
 
@@ -125,8 +131,17 @@ def _open_row_test(
     ``list_sessions`` and ``search_sessions`` deduplicate by canonical name but
     report the RAW stem of whichever file won on mtime, so a resume round-trip's
     ``dashboard_dashboard_<name>`` file arrives under a name no slot produces.
+
+    *unread* counts the open chats this start could not read as open too
+    (:func:`owed_tabs.unread_transcripts`), for a reader that deletes the rest. The lists
+    leave it off: such a chat is in no tab, so its row here is where a person opens it.
     """
     open_keys = _open_slot_transcript_keys(state, slots)
+    if unread:
+        from kiro_crew.dashboard import owed_tabs
+
+        for candidate in owed_tabs.unread_transcripts(state):
+            open_keys.update((candidate, *transcript_stems(candidate)))
     log = getattr(state, "conversation_log", None)
     canon = getattr(log, "_canonical_key", None) or (lambda key: key)
     return lambda key: key in open_keys or canon(key) in open_keys

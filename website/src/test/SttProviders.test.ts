@@ -28,6 +28,7 @@ import {
   UNAVAILABLE_CODE_KEY,
   downloadLabel,
   localeLanguage,
+  modalUnavailableMessage,
   nextTranscribeLanguages,
   streamErrorMessage,
 } from '../lib/sttProviders'
@@ -112,6 +113,7 @@ describe('availability reasons', () => {
       'stt_codex_missing',
       'stt_codex_sandbox_unavailable',
       'stt_codex_voice_unavailable',
+      'stt_custom_model_unusable',
       'stt_disabled',
       'stt_extra_missing',
       'stt_import_failed',
@@ -270,6 +272,11 @@ describe('a streaming session that failed', () => {
     )
   })
 
+  it("says it in the page's language when the user's own model file fails", () => {
+    expect(streamErrorMessage('stt_custom_model_unusable', 'the gateway sentence')).toBe(manualStt.unavailable_custom_model)
+    expect(modalUnavailableMessage('stt_custom_model_unusable')).toBe(manualStt.unavailable_custom_model)
+  })
+
   it('falls back to the availability vocabulary for a setup failure', () => {
     // A missing extra or an unusable wheel travels through the socket unchanged, and
     // its remedy is the same sentence the settings panel already renders — so it is
@@ -277,6 +284,15 @@ describe('a streaming session that failed', () => {
     expect(streamErrorMessage('stt_extra_missing', 'raw english')).toBe(
       manualStt.unavailable_extra_missing,
     )
+  })
+
+  it('a registered provider that cannot run says its own reason and what to sign in to', () => {
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not signed in to Acme.', 'Acme account')).toBe(
+      'Not signed in to Acme. Sign in with your Acme account to use it.',
+    )
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not installed.')).toBe('Not installed.')
+    // One that names no reason gets the sentence Settings shows, in the page's language.
+    expect(streamErrorMessage('stt_provider_unavailable', '')).toBe("This provider can't run right now.")
   })
 
   it('keeps the server sentence for a code this build does not know', () => {

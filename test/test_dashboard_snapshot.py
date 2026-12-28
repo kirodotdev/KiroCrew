@@ -34,6 +34,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from fake_devtools_browser import FakeBrowser
+from node_vm_child import require_node
 
 from kiro_crew import (
     dashboard_frame,
@@ -241,12 +242,9 @@ _EXPRESSION_CASES: dict[str, tuple[str, str]] = {
 @pytest.fixture(scope="module")
 def expression_answers() -> dict[str, Any]:
     """TEXT_EXPRESSION's answer for each case, from ONE node child over fake documents."""
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     cases = ",".join(
         f"{json.dumps(name)}: () => {{ const marks = {marks};"
         "globalThis.document = {querySelectorAll: () => marks,"

@@ -25,9 +25,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from facade_borrow_helpers import borrowed_owners, imported_owners
 from source_corpus import repo_files_named, repo_root
 
 import kiro_crew.dashboard.chat_handlers as ch
@@ -412,8 +414,8 @@ async def test_resume_without_a_conversation_log_is_refused_by_the_route_and_the
 def test_the_resume_records_keep_their_fields() -> None:
     """``session_control`` builds and reads these by field name and by position."""
     assert ch.ResumeRefusal._fields == ("error", "code", "status")
-    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total")
-    assert ch.ResumeOutcome() == (None, None, False, 0)
+    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total", "generation")
+    assert ch.ResumeOutcome() == (None, None, False, 0, None)
 
 
 @pytest.mark.asyncio
@@ -566,8 +568,7 @@ slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
-resume | _normalise_structured_content | function
-resume | _redact_history_rows | function
+slot_detail | _slot_detail | async function
 resume | _materialise_slot_from_history | function
 resume | _hydrate_slot_from_history | function
 resume | api_chat_slot_resume | async function
@@ -577,6 +578,8 @@ resume_live | _resume_session_identity | function
 resume_live | _live_slot_for_resume | async function
 resume_live | _live_slot_resume_payload | async function
 resume_window | _reconcile_slot_window | async function
+resume_window | _normalise_structured_content | function
+resume_window | _redact_history_rows | function
 slot_repair | api_chat_slot_reset_conversation | async function
 slot_lifecycle | _slot_still_ours | function
 slot_lifecycle | _NudgeRetireFailed | class
@@ -992,19 +995,6 @@ def _type_checking_nodes(tree: ast.Module) -> set[int]:
     }
 
 
-def _owner_importers(source: str, package: str) -> list[int]:
-    """Lines where a module imports an owner, in any spelling and under
-    ``TYPE_CHECKING`` too."""
-    tree = ast.parse(source)
-    return sorted(
-        {
-            node.lineno
-            for node, target in _import_targets(tree, package)
-            if _within(target, _OWNER_PACKAGE)
-        }
-    )
-
-
 def _owner_runtime_edges(source: str, package: str) -> list[int]:
     """Lines where an owner imports the facade or an owner outside ``TYPE_CHECKING``."""
     tree = ast.parse(source)
@@ -1048,8 +1038,9 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface, so no
-    production module reaches past it."""
-    importers = []
+    production module reaches past it. The one second namespace runs copies of owner
+    functions before the facade is loaded, and imports the owners it borrows and no other."""
+    importers = {}
     for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
         resolved = path.resolve()
         if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
@@ -1057,10 +1048,12 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
         text = path.read_text(encoding="utf-8")
         if "chat_api" not in text:
             continue
-        importers.extend(
-            f"{path.relative_to(_SRC)}:{line}" for line in _owner_importers(text, _package_of(path))
-        )
-    assert importers == []
+        targets = _import_targets(ast.parse(text), _package_of(path))
+        if owners := imported_owners(targets, _OWNER_PACKAGE):
+            importers[path.relative_to(_SRC).as_posix()] = owners
+    borrower = "kiro_crew/dashboard/first_stage_chat.py"
+    borrowed = borrowed_owners((_SRC / borrower).read_text(encoding="utf-8"), _OWNER_PACKAGE)
+    assert borrowed and importers == {borrower: borrowed}
 
 
 def test_an_owner_imports_the_facade_and_its_siblings_only_for_type_checking() -> None:
@@ -1281,6 +1274,7 @@ def _patched_names_in(text: str) -> set[str]:
     return found
 
 
+@source_corpus.untraced()
 def _facade_patched_names() -> set[str]:
     root = repo_root()
     here = Path(__file__).resolve()
@@ -1409,6 +1403,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_handlers_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
     """An owner that imported, defaulted or evaluated a rebound name when it loaded
     would keep that object, and a patch of the facade would silently stop applying

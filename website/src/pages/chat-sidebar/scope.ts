@@ -285,9 +285,13 @@ export interface SidebarScope {
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
+  /** Clearing them all is the Crew owner's, and this tab is not. */
+  clearSessionsHeld: boolean
   deleteColumnWithConfirm: (columnId: string) => void
   deleteFolderWithConfirm: (folder: ChatFolder) => void
   deleteHistorySessionWithConfirm: (key: string) => void
+  /** Whether this tab may delete that past session: the owner any, a teammate their own. */
+  mayDeleteHistorySession: (session: HistoryItem) => boolean
 
   // From `useAppDispatch`
   dispatch: ReturnType<typeof useAppDispatch>
@@ -366,6 +370,8 @@ export interface SidebarScope {
   /** The key of a tab here that reads an Older Sessions hit's transcript and that the
    *  chat page can show, or null when there is none. */
   openHitSlot: (hitKey: string) => string | null
+  /** The slot key the closed session on its way will have (`RowStatus.openingSlot`). */
+  openingSlot: string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>

@@ -24,7 +24,9 @@ function scriptedHttp(answer) {
       queueMicrotask(() => {
         const status = answer(String(url));
         if (status === null) return request.emit("error", new Error("connection refused"));
-        onResponse(Object.assign(new EventEmitter(), { statusCode: status, resume() {} }));
+        const response = Object.assign(new EventEmitter(), { statusCode: status, resume() {} });
+        onResponse(response);
+        response.emit("end");
       });
       return request;
     },
@@ -104,8 +106,9 @@ async function signedInConnect(onLoad, { target = BACKEND, main = true, onWait =
     paintLoadingScreen: (target) => target.webContents.loadFile(),
     revealWindowForConnect() {},
     revealForUserDecision() {},
-    waitForBackend: async () => { seen.waits += 1; onWait(seen.waits); },
-    mintLocalToken: async () => "token",
+    // The later wait, with the page up, is for the end of the start.
+    waitForBackend: async (_window, url) => { if (url) { seen.waits += 1; onWait(seen.waits); } },
+    mintLocalTokenAtBoot: async () => "token",
     fadeLoadingScreen: async () => {},
     loadDashboardWithToken,
     dashboardEntryUrl: (url) => `${url}/`,

@@ -2,8 +2,9 @@
 
 Kiro Crew's channel host starts it with the Slack token in its environment and
 talks to it over Streamable HTTP on loopback. A bot reaches it through Kiro
-Crew's stdio facade with its own action key; Kiro Crew's events shim polls it
-with that bot's events key. No bot ever holds the Slack token.
+Crew's stdio facade with its own action key; Kiro Crew's events shim streams its
+SEP-3415 events (``events.py``) with that bot's events key. No bot ever holds the
+Slack token.
 
 Environment (all set by the channel host):
 
@@ -54,10 +55,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import re
-import stat
-import sys
 import time
 import urllib.parse
 from collections import defaultdict
@@ -77,18 +74,25 @@ from slack_sdk.http_retry.builtin_handlers import (
 from slack_sdk.web import WebClient
 
 from kirocrew_channel_kit import files as kit_files
-from kirocrew_channel_kit.guard import (
-    AUDIENCE,
-    AUDIENCE_HARNESS,
-    AUDIENCE_MODEL,
-    Guard,
-    Keys,
-    Posting,
+from kirocrew_channel_kit.events import ChannelEvents
+from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, Guard, Keys, Posting, request_headers
+from kirocrew_channel_kit.harness import (
+    _LOG_TIME,
+    add_set_posting,
+    fill_schemas,
+    json_env,
+    log,
+    model_bot,
 )
-from kirocrew_channel_kit.inbox import MAX_TIMEOUT_MS, PAGE, Inbox, _hears
+from kirocrew_channel_kit.harness import read_env_file as _read_env_file
+from kirocrew_channel_kit.harness import (
+    redactor,
+)
+from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
+from kirocrew_channel_slack.events import InboxSource
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -128,8 +132,6 @@ RELAY_FILES_HELP = (
 RELAY_URL_ENV = "CHANNEL_SLACK_RELAY_URL"
 RELAY_KEY_ENV = "CHANNEL_SLACK_RELAY_KEY"
 #: Web API methods sent as a form body; real Slack reads these only that way.
-#: The events shim's side query while a message is held: Stop presses only.
-STOP_QUERY = "message.stop"
 _FORM_METHODS = frozenset({"conversations.history", "conversations.replies", "search.messages"})
 #: Methods that post or rewrite message text; each is sent with unfurls off.
 _POST_METHODS = frozenset({"chat.postMessage", "chat.update"})
@@ -143,8 +145,6 @@ _CONNECTION_ERRORS = frozenset({"URLError", "ConnectionResetError", "RemoteDisco
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
 _TOKEN_NAMES = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
-#: The time on every line of the server's log, in UTC.
-_LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def quiet_sdk_log() -> None:
@@ -245,24 +245,7 @@ class SlackApi:
 
 def read_env_file(path: Path) -> dict[str, str]:
     """Tokens from a ``KEY=value`` file only its owner can read. Values are never logged."""
-    st = path.stat()
-    uid = getattr(os, "getuid", None)  # POSIX only; Windows has no mode bits to check
-    if uid is not None and (st.st_mode & (stat.S_IRWXG | stat.S_IRWXO) or st.st_uid != uid()):
-        raise SystemExit(f"{path} must be owned by this user with mode 0600")
-    out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        name, sep, value = line.strip().partition("=")
-        if sep and name.strip() in _TOKEN_NAMES:
-            out[name.strip()] = value.strip().strip("'\"")
-    return out
-
-
-def _json_env(env: Mapping[str, str], name: str) -> dict[str, Any]:
-    raw = env.get(name) or "{}"
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        raise SystemExit(f"{name} must be a JSON object")
-    return value
+    return _read_env_file(path, _TOKEN_NAMES)
 
 
 def _vet_base(base: str, real: bool) -> str:
@@ -286,21 +269,6 @@ def _vet_relay_base(base: str) -> str:
     if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(f"{RELAY_URL_ENV} must be the gateway's loopback http:// door")
     return base
-
-
-def _redactor(real: bool) -> Callable[[str], str] | None:
-    """Kiro Crew's URL and credential scrub for a bot's text, the built-in posts' one.
-
-    It ships in the same package. A real Slack server without it does not start; a
-    fake Slack run in a bare environment goes without it.
-    """
-    try:
-        from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
-    except ImportError:
-        if real:
-            raise SystemExit("Kiro Crew's text scrub is not importable; refusing real Slack")
-        return None
-    return redact_exfiltration_urls_then_credentials
 
 
 #: The ``channels`` member this server is, whatever its entry is called.
@@ -353,13 +321,9 @@ class ReplyGrants:
         }[kind]
 
 
-#: A poll's nonce as the host's shim makes it.
-_NONCE = re.compile(r"[0-9a-f]{32}")
-
-
 def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]:
     """The server for *env*. *secret* is what this process handed the host
-    (``owner.host_secret``, empty for none): it vouches for a poll answer under it."""
+    (``owner.host_secret``, empty for none): it vouches for each events answer under it."""
     real = env.get("CHANNEL_REAL") == "1"
     if real and env.get("CHANNEL_TYPE") != CHANNEL_MEMBER:
         # The host gates and posture-checks an entry by its channel_type; a real
@@ -415,9 +379,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # (slack/scope_probe.py): auth.test's x-oauth-scopes header.
     headers = {str(k).lower(): str(v) for k, v in (auth.headers or {}).items()}
     scopes = frozenset(s.strip() for s in headers.get("x-oauth-scopes", "").split(",") if s.strip())
-    keys = Keys(_json_env(env, "CHANNEL_ACTION_KEYS"), _json_env(env, "CHANNEL_EVENT_KEYS"))
+    keys = Keys(json_env(env, "CHANNEL_ACTION_KEYS"), json_env(env, "CHANNEL_EVENT_KEYS"))
     posting = Posting(
-        _redactor(real),
+        redactor(real, "Slack"),
         # Every conversation a bot names on real Slack is asked of the posture's
         # allowed_channel_ids, as the built-in Slack asks of each read and write.
         (
@@ -428,7 +392,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     )
     allow = {
         str(b): [str(u) for u in users]
-        for b, users in _json_env(env, "CHANNEL_ALLOW_SENDERS").items()
+        for b, users in json_env(env, "CHANNEL_ALLOW_SENDERS").items()
     }
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
@@ -473,12 +437,6 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # The fake Slack's answer to this process, as a socket envelope is.
         return [{**u, "live": True} for u in r.get("updates") or []]
 
-    def log(event: str, /, **fields: Any) -> None:
-        # stderr goes to the host's server.log; fields never carry a token or a message text.
-        # Positional-only: callers pass details such as ``kind=`` without a clash.
-        at = time.strftime(_LOG_TIME, time.gmtime())
-        print(json.dumps({"at": at, "event": event, **fields}), file=sys.stderr, flush=True)
-
     inbox = Inbox(
         "slack",
         env.get("CHANNEL_ACCOUNT", "default"),
@@ -492,7 +450,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # messages restored just above would otherwise start a turn before it ran.
         held=relay,
         conversations=(
-            _json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
+            json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
     )
     if relay:
@@ -538,6 +496,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 if feed is not None:
                     feed.stop()
 
+    def events_bot(ctx: Any) -> str | None:
+        who = keys.lookup(request_headers(ctx))
+        return who[0] if who is not None and who[1] == AUDIENCE_HARNESS else None
+
+    # The host believes ``live`` and ``workspace`` only with this: a MAC under the
+    # secret this process handed it, over the request's own nonce and each answer.
+    from kiro_crew.channel_host.shim import frame_mac
+
+    def sign(nonce: str, n: int, method: str, params: dict[str, Any]) -> str:
+        return frame_mac(secret, nonce, n, method, params)
+
     schemas: dict[str, tuple[str, frozenset[str]]] = {}
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-slack",
@@ -554,28 +523,20 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
+        # The workspace is the organization, else the team, this token signed in to.
+        extensions=[
+            ChannelEvents(InboxSource(inbox, workspace), events_bot, sign if secret else None)
+        ],
     )
 
     def bot_of(ctx: Context) -> str:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_MODEL:
-            raise ToolError("this caller is not allowed to use this channel")
-        return who[0]
-
-    async def may_write(bot: str, conversation: str) -> bool:
-        """Kiro Crew's grant and conversation policy, asked again before a further write."""
-        if bot not in posting.allowed:
-            return False
-        if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
-            return False
-        # Asked again: set_posting(False) may have landed during the await above.
-        return bot in posting.allowed
+        return model_bot(keys, ctx)
 
     async def write(bot: str, method: str, body: dict[str, Any], **where: Any) -> dict[str, Any]:
         """One post or edit; a block Slack refuses is sent again as its text alone."""
 
         def may() -> Awaitable[bool]:
-            return may_write(bot, where["channel"])
+            return posting.may_write(bot, where["channel"])
 
         try:
             return await api.web_call(method, may, **where, **body)
@@ -585,7 +546,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 or str(exc).rsplit(": ", 1)[-1] not in slack_md.BLOCK_REFUSALS
             ):
                 raise
-            if not await may_write(bot, where["channel"]):
+            if not await posting.may_write(bot, where["channel"]):
                 raise ToolError(_REVOKED) from None
             # An edit clears the refused message's old blocks; a new post has none.
             cleared = {"blocks": []} if method == "chat.update" else {}
@@ -601,7 +562,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             raise ToolError(str(exc)) from None
         ids: list[str] = []
         for body in parts:
-            if ids and not await may_write(bot, conversation):
+            if ids and not await posting.may_write(bot, conversation):
                 # Kiro Crew revoked posting while the earlier parts were in flight.
                 raise ToolError(
                     f"{_REVOKED}; parts 1-{len(ids)} of {len(parts)} were posted first "
@@ -846,64 +807,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # token with search:read), so the bot is not shown a tool that always fails.
         mcp.tool(description="Search Slack messages the workspace lets this bot search.")(search)
 
-    @mcp.tool(
-        name="events_poll",
-        meta={AUDIENCE: AUDIENCE_HARNESS},
-        description="Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor.",
-    )
-    async def events_poll(
-        ctx: Context,
-        name: str = "message.received",
-        cursor: str = "0",
-        timeoutMs: int = 30_000,
-        nonce: str = "",
-    ) -> dict[str, Any]:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_HARNESS:
-            raise ToolError("events_poll is for Kiro Crew's events shim, not for the model")
-        if name == STOP_QUERY:
-            # The shim's side query while a message is held: Stop presses only, no
-            # ack, no wait, and the cursor it sent comes back unchanged.
-            evs = inbox.stops(who[0], int(cursor or 0))
-            # The cursor is the side query's own page position, never an ack.
-            last = evs[-1]["cursor"] if evs else str(cursor)
-            return {"events": evs, "cursor": last, "hasMore": len(evs) == PAGE, "nextPollMs": 0}
-        if name != "message.received":
-            raise ToolError(f"no event {name!r}")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        page = await inbox.poll(who[0], int(cursor or 0), wait)
-        # The workspace is the organization, else the team, this token signed in to.
-        answer = {**page, "workspace": workspace}
-        if secret and _NONCE.fullmatch(nonce):
-            # The host believes ``live`` and ``workspace`` only with this: a MAC
-            # under the secret this process handed it, over the poll's own nonce
-            # and the whole answer, every event record included.
-            from kiro_crew.channel_host.shim import answer_mac
-
-            answer["mac"] = answer_mac(secret, nonce, answer)
-        return answer
-
-    @mcp.tool(
-        meta={AUDIENCE: AUDIENCE_HARNESS},
-        description="Kiro Crew only: whether this bot may use the channel now.",
-    )
-    async def set_posting(ctx: Context, allowed: bool) -> dict[str, Any]:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_HARNESS:
-            raise ToolError("posting is set by Kiro Crew, not by the model")
-        if allowed:
-            posting.allowed.add(who[0])
-        else:
-            posting.allowed.discard(who[0])
-        return {"ok": True}
+    add_set_posting(mcp, keys, posting)
 
     if relay:
         # The relay carries no file: no tool that would always fail.
         mcp.remove_tool("upload_file")
         mcp.remove_tool("download_file")
 
-    # Pinned SDK: the tool manager holds each registered tool's own argument schema.
-    for tool in mcp._tool_manager.list_tools():
-        audience = str((tool.meta or {}).get(AUDIENCE) or AUDIENCE_MODEL)
-        schemas[tool.name] = (audience, frozenset((tool.parameters or {}).get("properties", {})))
+    fill_schemas(mcp, schemas)
     return mcp

@@ -23,6 +23,7 @@ from kiro_crew.monitoring.pull_request import (
     opaque_provider_check_identity,
     provider_error_result,
     provider_failure_result,
+    provider_timestamp,
 )
 from kiro_crew.monitoring.targets import (
     AzureDevOpsPullRequestTarget,
@@ -131,6 +132,7 @@ class AzureDevOpsPullRequestProvider:
                 threads_complete=threads_complete,
                 policies_complete=policies_complete,
             )
+            ended_at = provider_timestamp(pull_request.get("closedDate"))
         except PullRequestProviderError as exc:
             return provider_failure_result(exc)
         except PermissionError:
@@ -152,6 +154,7 @@ class AzureDevOpsPullRequestProvider:
         return build_pull_request_probe_result(
             facts,
             previous_observation=previous_observation,
+            ended_at=ended_at,
         )
 
     @staticmethod

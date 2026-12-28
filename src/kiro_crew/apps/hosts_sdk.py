@@ -28,9 +28,9 @@ add and remove such a machine by itself. This seam gives an app that, and only t
   backoff (:func:`removal_backoff_secs`).
 * no credential. The device-code sign-in prompt, AWS's raw error text and the failure
   log never cross; the error line passes the app credential pass. A launch skips the
-  Kiro sign-in unless the app asks for it (``sign_in``, App Kit level 111). With
-  ``sign_in="device_code"`` the owner finishes it on the Remote Crew card; with
-  ``sign_in="api_key"`` the gateway hands the host this computer's saved Kiro API key
+  Kiro sign-in unless the app asks for it. With ``skip_signin=False`` the owner
+  finishes it on the Remote Crew card; with ``sign_in="api_key"`` (App Kit level 111)
+  the gateway hands the host this computer's saved Kiro API key
   (``cloud/launch_api_key.py``). The app names the mode only: the key never reaches it.
 
 A lane whose row asks the operator to confirm a credential recipient
@@ -42,7 +42,8 @@ Every call, allowed, refused or failed, writes one Security Event Log row with t
 the caller (``app:<name>``) and source ``app_context``: operation ``hosts.providers``,
 ``hosts.limits``, ``hosts.list``, ``hosts.launch``, ``hosts.status`` or ``hosts.remove``,
 naming the job id, lane and size, never a profile, key or token. The sweep writes
-``hosts.expire`` with source ``app_hosts_sweep``.
+``hosts.expire`` (``hosts.remove`` for a removal asked before the lifetime ended) with
+source ``app_hosts_sweep``.
 
 Level 109 adds pods on those hosts: :meth:`AppHostsSDK.pod`, :meth:`~AppHostsSDK.pod_api`,
 :meth:`~AppHostsSDK.pod_open` and :meth:`~AppHostsSDK.pod_close`, whose work is in
@@ -66,6 +67,11 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Optional
 
 from kiro_crew.apps import flag_grant
+from kiro_crew.apps.hosts_removal_facts import (
+    ERROR_LINE_CHARS,
+    may_remain,
+    removal_failure_texts,
+)
 from kiro_crew.cloud import launch_api_key, pod_key_seam
 
 logger = logging.getLogger(__name__)
@@ -89,6 +95,9 @@ UNKNOWN_PROVIDER = "unknown_provider"
 UNKNOWN_PROFILE = "unknown_profile"
 #: Refused: the size key is not in ``app_hosts.sizes``.
 SIZE_NOT_ALLOWED = "size_not_allowed"
+#: Refused: the lane declares its own sizes (``size_shapes``) and the size key is not one
+#: of them, so its engine could not launch it.
+SIZE_NOT_ON_LANE = "size_not_on_lane"
 #: Refused: the lifetime asked for is longer than ``app_hosts.lifetime_hours``.
 LIFETIME_TOO_LONG = "lifetime_too_long"
 #: Refused: the app already has ``app_hosts.max_live_per_app`` hosts.
@@ -99,6 +108,10 @@ LAUNCH_ALREADY_RUNNING = "launch_already_running"
 LAUNCH_RECORD_UNREADABLE = "launch_record_unreadable"
 #: Refused: a config layer could not be read, so the owner's limits are not known.
 LIMITS_UNREADABLE = "limits_unreadable"
+_INSTALL_UNREADABLE_TEXT = (
+    "the secret of this app cannot be read, so a host cannot be launched for this install; "
+    "install the app again"
+)
 _LIMITS_UNREADABLE_TEXT = (
     "the owner's config could not be read, so no new host starts until it is fixed; "
     "removing a host still works"
@@ -123,8 +136,6 @@ NO_STACK_ID_TEXT = (
     "Kiro Crew kept no stack id for this host, so it does not delete the host by itself. "
     "The owner checks the stack and removes it from Remote Crew."
 )
-#: The longest one-line error a host's record keeps; the whole text is in its detail.
-ERROR_LINE_CHARS = 400
 #: What ``host_view``'s ``error_source`` says ``error`` and ``error_detail`` carry.
 ERROR_FROM_REMOVAL = "removal"
 ERROR_FROM_LAUNCH = "launch"
@@ -134,7 +145,7 @@ ERROR_FROM_LAUNCH = "launch"
 #: card an app has no access to.
 _RUNNING_OWN = (
     "this app's host {job_id} is still being launched, and one launch runs at a time: "
-    "wait for it to finish, or remove it with ctx.hosts.remove"
+    "wait for it to finish, or remove that host from this app"
 )
 _RUNNING_OTHER_APP = (
     "a host another app started is being launched, and one launch runs at a time: wait "
@@ -218,6 +229,8 @@ class _Row:
         #: The owner's profile name a failure on this row must not show the app (a pod
         #: call sets it once it reads the host's profile; ``host_pods_sdk._hidden``).
         self.hide: str = ""
+        #: ``(state, host id)`` of a call ``host_pods_sdk._host`` counts until it ends.
+        self.host_call: Any = None
 
 
 def _audit(app_name: str, row: _Row, source: str = _SOURCE) -> None:
@@ -349,36 +362,115 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
 
     Plain descriptor data (``RemoteProvisioner``), no behaviour: ``id``, ``kind``,
     ``label``; ``short_label`` (``label`` when the lane gives none); ``pods`` (``False``, or
-    ``{"send", "open"}``: ``host_pods_sdk.pods_offered``) and ``carries_pods``, whether it is
+    ``{"send", "open"}``: ``host_pods_sdk.pods_offered``), so a lane carries pods when it is
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
-    ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice"}``: the one
-    line the page shows before the owner confirms, with ``{user}`` the ``remote_user`` the
-    attach route answers; such a lane has no sizes. ``removal`` names what removing one of
-    its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
-    lanes in this repository fill.
+    ``app_hosts.sizes`` in the owner's order, the first of them the default. ``attach`` is ``False`` for a lane that launches, else ``{"notice",
+    "key_notice", "notice_id", "key_notice_id"}``: the one line the page shows before the
+    owner confirms, with ``{user}`` the ``remote_user`` the attach route answers, and that
+    line while pods sign in with the key saved for them (the route answers which applies,
+    with its ``notice_id``), and their ids, under which a page translates them; such a lane
+    has no sizes. ``removal`` names what removing one of
+    its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. A lane that declares
+    them adds ``billing`` (what its machines are billed for: ``"instance"``,
+    ``"run_command"``, ``"session"``) and ``shapes`` (each offered size's ``machine``,
+    ``vcpu`` and ``memory_gb``); such a lane offers each machine once, under the first of
+    its size keys the owner allows. A lane whose hosts' pod status is reused for a while
+    adds ``status_cache_secs``, those seconds capped at the cache's own bound
+    (``host_pods_status_cache.MAX_KEEP_SECS``). Every key is one the lanes in this
+    repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE
+    from kiro_crew.cloud.attach_engine import (
+        ATTACH_KEY_NOTICE,
+        ATTACH_KEY_NOTICE_ID,
+        ATTACH_NOTICE,
+        ATTACH_NOTICE_ID,
+    )
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
     attaches = getattr(lane, "attaches", False) is True
-    sizes = [] if attaches else list(allowed_sizes)
+    sizes = lane_sizes(lane, allowed_sizes)
+    shapes = _size_shapes(lane)
+    if shapes is not None:
+        machines: set = set()
+        offered = []
+        for key in sizes:
+            if key in shapes and shapes[key]["machine"] not in machines:
+                machines.add(shapes[key]["machine"])
+                offered.append(key)
+        sizes = offered
     label = str(getattr(lane, "label", "") or lane.id)
+    facts: dict[str, Any] = {}
+    billing = tuple(getattr(lane, "billing", ()) or ())
+    if billing:
+        facts["billing"] = [str(b) for b in billing]
+    if shapes is not None:
+        facts["shapes"] = {key: dict(shapes[key]) for key in sizes}
+    cache_secs = float(getattr(lane, "status_cache_secs", 0) or 0)
+    if cache_secs > 0:
+        from kiro_crew.apps.host_pods_status_cache import MAX_KEEP_SECS
+
+        facts["status_cache_secs"] = min(cache_secs, MAX_KEEP_SECS)
     return {
         "id": lane.id,
         "kind": lane.kind,
         "label": label,
         "short_label": str(getattr(lane, "short_label", "") or "") or label,
         "pods": pods,
-        "carries_pods": pods is not False,
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
-        "default_size": sizes[0] if sizes else "",
-        "attach": {"notice": ATTACH_NOTICE} if attaches else False,
+        "attach": (
+            {
+                "notice": ATTACH_NOTICE,
+                "key_notice": ATTACH_KEY_NOTICE,
+                "notice_id": ATTACH_NOTICE_ID,
+                "key_notice_id": ATTACH_KEY_NOTICE_ID,
+            }
+            if attaches
+            else False
+        ),
         "removal": "detach" if attaches else "delete",
+        **facts,
+    }
+
+
+def lane_sizes(lane: Any, allowed_sizes: Sequence[str]) -> list[str]:
+    """The size keys an app may launch *lane* with, in the owner's order.
+
+    The owner's ``app_hosts.sizes`` that the lane knows: on a lane that declares
+    ``size_shapes``, only its own keys; on one that declares none, every key of the list.
+    None on a lane that attaches. ``lane_row`` offers these and ``launch`` admits only
+    these, so a key the lane does not know is refused before anything is created.
+    """
+    if getattr(lane, "attaches", False) is True:
+        return []
+    shapes = _size_shapes(lane)
+    return [key for key in allowed_sizes if shapes is None or key in shapes]
+
+
+def _size_on_lane(row: _Row, lane: Any, size: str, allowed_sizes: Sequence[str]) -> None:
+    """Refuse ``size_not_on_lane`` (through ``row``) when *lane* cannot take *size*."""
+    if size in lane_sizes(lane, allowed_sizes):
+        return
+    own = list(_size_shapes(lane) or {})
+    raise _refuse(
+        row,
+        SIZE_NOT_ON_LANE,
+        f"lane {lane.id!r} launches the sizes {own}; the owner allows "
+        f"{list(allowed_sizes)}, so this lane may use {lane_sizes(lane, allowed_sizes)}",
+    )
+
+
+def _size_shapes(lane: Any) -> Optional[dict[str, dict[str, Any]]]:
+    """The lane's ``size_shapes`` by size key, or ``None`` when it declares none."""
+    rows = tuple(getattr(lane, "size_shapes", ()) or ())
+    if not rows:
+        return None
+    return {
+        str(key): {"machine": str(machine), "vcpu": int(vcpu), "memory_gb": int(memory)}
+        for key, machine, vcpu, memory in rows
     }
 
 
@@ -401,16 +493,22 @@ def is_gone(job: Any) -> bool:
     return not job.instance_id and provision in (lj.STEP_PENDING, lj.STEP_SKIPPED)
 
 
-def is_live(job: Any, app_name: str) -> bool:
-    """Whether *job* is a host *app_name* launched that may still be running.
+def is_live(job: Any, app_name: str, install: str = "") -> bool:
+    """Whether *job* is a host *app_name* launched that may still be running. Blocking.
 
-    An attached host is not one: it costs nothing here and counts against its own limit
+    One an earlier install under the name launched is not: it is not this app's. An
+    attached host is not one: it costs nothing here and counts against its own limit
     (``app_hosts.max_attached_per_app``).
     """
+    from kiro_crew.apps.hosts_attach import is_of_current_install
     from kiro_crew.cloud.attach_engine import is_attached
 
     return (
-        bool(app_name) and job.launched_by == app_name and not is_gone(job) and not is_attached(job)
+        bool(app_name)
+        and job.launched_by == app_name
+        and not is_gone(job)
+        and not is_attached(job)
+        and is_of_current_install(job, install)
     )
 
 
@@ -430,7 +528,7 @@ def in_preflight(job: Any) -> bool:
         return False
 
 
-def counts_against_limit(job: Any, app_name: str) -> bool:
+def counts_against_limit(job: Any, app_name: str, install: str = "") -> bool:
     """Whether *job* counts against *app_name*'s ``max_live_per_app``.
 
     A host counts from the moment its provision step starts, when a create call can be
@@ -439,7 +537,7 @@ def counts_against_limit(job: Any, app_name: str) -> bool:
     refuses leaves ``created_nothing``, and a second launch is refused meanwhile by the
     one-launch-at-a-time rule (``launch_already_running``), not by the limit.
     """
-    return is_live(job, app_name) and not in_preflight(job)
+    return is_live(job, app_name, install) and not in_preflight(job)
 
 
 def _error_fields(job: Any) -> tuple[str, str, str]:
@@ -489,6 +587,7 @@ def host_view(job: Any) -> dict[str, Any]:
 
     attached = is_attached(job)
     error, error_detail, error_source = _error_fields(job)
+    hidden = _owner_profile(job)
     return {
         "job_id": job.id,
         "provider_id": job.provider_id,
@@ -498,11 +597,7 @@ def host_view(job: Any) -> dict[str, Any]:
         "size_key": job.size_key,
         "label": job.label,
         "status": job.status,
-        "steps": (
-            []
-            if attached
-            else [{"key": s.key, "label": s.label, "state": s.state} for s in job.steps]
-        ),
+        "steps": [] if attached else [_step_view(s, hidden) for s in job.steps],
         "tag": job.tag,
         "instance_id": job.instance_id,
         "signin_skipped": job.signin_skipped,
@@ -528,11 +623,23 @@ def host_view(job: Any) -> dict[str, Any]:
         "error_detail": error_detail,
         "error_source": error_source,
         "forget_allowed_at": forget_allowed_at(job),
+        "may_remain": may_remain(job) if job.removal_failures and not job.removed_at else {},
         "pods": builtins.list(job.app_pods),
         "pods_offered": _pods_offered(job.provider_id),
         "can_run_pods": _can_run_pods(job),
         "removal": "detach" if attached else "delete",
         "attach": _attach_view(job) if attached else False,
+    }
+
+
+def _step_view(step: Any, hidden: str) -> dict[str, Any]:
+    """One launch step as an app sees it; ``detail`` is the lane's current sub-phase while
+    the step runs (``Closing the host's public ports``, ``Installing ...``), redacted."""
+    return {
+        "key": step.key,
+        "label": step.label,
+        "state": step.state,
+        "detail": _hide_name(_redacted(str(step.detail or "")), hidden),
     }
 
 
@@ -550,7 +657,10 @@ def _attach_view(job: Any) -> dict[str, Any]:
     (``0``: the owner's ssh configuration's),
     ``remote_user`` and ``hostname`` as ``ssh -G`` resolved them, ``host_key_checked``,
     ``via_proxy``, ``attached_at`` and the last ``preflight`` (with ``driver`` and
-    ``driver_reason``), ``{}`` before the first."""
+    ``driver_reason``), ``{}`` before the first; and the pods' key there
+    (``host_pods_key.view``): ``key_acknowledged``, ``key_delivered``,
+    ``key_remove_pending`` and ``key_remove_error``."""
+    from kiro_crew.apps.host_pods_key import view as key_view
     from kiro_crew.cloud.attach_engine import attach_port
 
     facts = getattr(job, "attach", None) or {}
@@ -564,6 +674,7 @@ def _attach_view(job: Any) -> dict[str, Any]:
         "via_proxy": facts.get("via_proxy") is True,
         "attached_at": facts.get("attached_at") or 0,
         "preflight": dict(preflight) if isinstance(preflight, dict) else {},
+        **key_view(job),
     }
 
 
@@ -637,7 +748,10 @@ def _resolve_profile(profile: str, region: str, row: _Row) -> tuple[str, str]:
             region = ec2.validate_region(region)
     except ValidationError as exc:
         raise _refuse(row, INVALID_ARGUMENT, str(exc)) from None
-    resolved = profiles.resolve_profile(profile)
+    try:
+        resolved = profiles.resolve_profile(profile, strict=True)
+    except profiles.RegistryUnreadableError:
+        raise _refuse(row, UNKNOWN_PROFILE, "the owner's profile registry cannot be read") from None
     if resolved is None:
         raise _refuse(row, UNKNOWN_PROFILE, "the profile is not in the owner's profile registry")
     name, registered_region = resolved
@@ -756,14 +870,19 @@ class AppHostsSDK:
         from kiro_crew.cloud.host_pod_bundle import MAX_BUNDLE_BYTES
 
         cfg = await asyncio.to_thread(_limits)
+        attached = await asyncio.to_thread(
+            lambda: [j for j in attached_jobs(builtins.list(jobs)) if self._mine(j)]
+        )
         # Limits that cannot be read allow no launch (``limits_unreadable``): say so.
         return {
             "max_live_per_app": cfg.max_live_per_app if cfg is not None else 0,
             "lifetime_hours": cfg.lifetime_hours if cfg is not None else 0,
             "sizes": builtins.list(cfg.sizes) if cfg is not None else [],
-            "live": sum(1 for j in jobs if counts_against_limit(j, self._app_name)),
+            "live": await asyncio.to_thread(
+                lambda: sum(1 for j in jobs if counts_against_limit(j, self._app_name))
+            ),
             "max_attached_per_app": cfg.max_attached_per_app if cfg is not None else 0,
-            "attached": len(attached_jobs(builtins.list(jobs), self._app_name)),
+            "attached": len(attached),
             "max_pods_per_host": MAX_PODS_PER_HOST,
             "max_bundle_bytes": MAX_BUNDLE_BYTES,
             "max_pod_phase_secs": MAX_POD_PHASE_SECS,
@@ -773,8 +892,17 @@ class AppHostsSDK:
             "has_saved_pod_key": await asyncio.to_thread(pod_key_seam.has_pod_key_to_send),
         }
 
+    def _mine(self, job: Any) -> bool:
+        """Whether *job* is this app's: a host launched or attached for an earlier install
+        under the same name is not. Blocking."""
+        from kiro_crew.apps.hosts_attach import is_of_current_install
+
+        return job.launched_by == self._app_name and is_of_current_install(job)
+
     async def _hosts(self, jobs: Sequence[Any]) -> builtins.list[dict[str, Any]]:
-        mine = [j for j in jobs if j.launched_by == self._app_name and not j.removed_at]
+        mine = await asyncio.to_thread(
+            lambda: [j for j in jobs if self._mine(j) and not j.removed_at]
+        )
         return [await asyncio.to_thread(host_view, j) for j in mine]
 
     async def providers(self) -> builtins.list[dict[str, Any]]:
@@ -898,11 +1026,11 @@ class AppHostsSDK:
         store = await hc._astore(state)
         job = await asyncio.to_thread(store.get, job_id)
         checked = False
-        if job is not None and job.launched_by == self._app_name:
+        if job is not None and await asyncio.to_thread(self._mine, job):
             if await confirm_due(state, [job], app_name=self._app_name):
                 checked = True
                 job = await asyncio.to_thread(store.get, job_id) or job
-        if job is None or job.launched_by != self._app_name:
+        if job is None or not await asyncio.to_thread(self._mine, job):
             # One answer for none, another app's and the owner's own: an app learns
             # nothing about a host it did not launch, not even that one exists.
             raise _refuse(row, UNKNOWN_HOST)
@@ -931,10 +1059,9 @@ class AppHostsSDK:
         *ttl_hours* is the host's lifetime, at most ``app_hosts.lifetime_hours`` (the
         default). The launch runs in the background: poll :meth:`status`. With
         *skip_signin* False the host waits for the owner to sign it in on the Remote Crew
-        card, and the code is never shown here. *sign_in* (level 111), when given,
-        decides instead of *skip_signin*: ``"skip"``, ``"device_code"`` (as
-        ``skip_signin=False``) or ``"api_key"``, which signs the host in with this
-        computer's saved Kiro API key (refused ``no_saved_key`` without one).
+        card, and the code is never shown here. ``sign_in="api_key"`` (level 111) signs
+        the host in with this computer's saved Kiro API key (refused ``no_saved_key``
+        without one), whatever *skip_signin* says.
         Raises :class:`AppHostRefused` with nothing started.
         """
         row = _Row(_OP_LAUNCH, "provider=<invalid>")
@@ -959,17 +1086,18 @@ class AppHostsSDK:
             cfg = await asyncio.to_thread(_limits)
             if cfg is None:
                 raise _refuse(row, LIMITS_UNREADABLE, _LIMITS_UNREADABLE_TEXT)
-            hours = _ttl_hours(ttl_hours, cfg.lifetime_hours, row)
-            if size not in cfg.sizes:
-                raise _refuse(row, SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}")
-            if cfg.max_live_per_app <= 0:
-                raise _refuse(row, HOST_LIMIT_REACHED, "the owner allows no app hosts")
             lanes = await asyncio.to_thread(offered_lanes)
             provisioner = next((r for r in lanes if r.id == lane), None)
             if provisioner is None:
                 raise _refuse(row, UNKNOWN_PROVIDER, f"no lane {lane!r} is offered to apps")
             if getattr(provisioner, "attaches", False):
                 raise _refuse(row, ATTACH_ONLY, "the owner attaches this lane's hosts")
+            hours = _ttl_hours(ttl_hours, cfg.lifetime_hours, row)
+            if size not in cfg.sizes:
+                raise _refuse(row, SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}")
+            if cfg.max_live_per_app <= 0:
+                raise _refuse(row, HOST_LIMIT_REACHED, "the owner allows no app hosts")
+            _size_on_lane(row, provisioner, size, cfg.sizes)
             name, resolved_region = await asyncio.to_thread(
                 _resolve_profile, wanted_profile, wanted_region, row
             )
@@ -1013,9 +1141,11 @@ class AppHostsSDK:
         skip_signin: bool,
         signin_mode: str,
     ) -> Any:
+        from kiro_crew.apps.hosts_attach import INSTALL_UNREADABLE, current_install
         from kiro_crew.dashboard.cloud_launch_start import LaunchRefused, start_launch
 
         app = self._app_name
+        install = await asyncio.to_thread(current_install, app)
 
         async def admit(existing: Sequence[Any]) -> None:
             # Inside the launch lock: no other launch lands between this count and the
@@ -1024,6 +1154,10 @@ class AppHostsSDK:
             refusal = await asyncio.to_thread(grant_refusal, app)
             if refusal:
                 raise LaunchRefused(refusal, refusal)
+            # The host is counted and recorded by this install: one that cannot be read
+            # would count none of the app's hosts, and any later install would own this one.
+            if not install:
+                raise LaunchRefused(INSTALL_UNREADABLE, _INSTALL_UNREADABLE_TEXT)
             cfg = await asyncio.to_thread(_limits)
             if cfg is None:
                 raise LaunchRefused(LIMITS_UNREADABLE, _LIMITS_UNREADABLE_TEXT)
@@ -1031,11 +1165,17 @@ class AppHostsSDK:
                 raise LaunchRefused(
                     SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}"
                 )
+            if size not in lane_sizes(provisioner, cfg.sizes):
+                raise LaunchRefused(
+                    SIZE_NOT_ON_LANE, f"lane {provisioner.id!r} has no size {size!r}"
+                )
             if hours > cfg.lifetime_hours:
                 raise LaunchRefused(
                     LIFETIME_TOO_LONG, f"the owner allows at most {cfg.lifetime_hours} hours"
                 )
-            mine = [j for j in existing if counts_against_limit(j, app)]
+            mine = await asyncio.to_thread(
+                lambda: [j for j in existing if counts_against_limit(j, app, install)]
+            )
             if len(mine) >= cfg.max_live_per_app:
                 raise LaunchRefused(
                     HOST_LIMIT_REACHED,
@@ -1054,6 +1194,7 @@ class AppHostsSDK:
                 skip_signin=skip_signin,
                 signin_mode=signin_mode,
                 launched_by=app,
+                app_install=install,
                 expires_at=time.time() + hours * 3600.0,
                 label=label,
                 admit=admit,
@@ -1077,7 +1218,8 @@ class AppHostsSDK:
         Removing a host already removed answers it again. Removing an attached host
         detaches it: the answer's ``removal`` is ``"detach"`` and it also carries the detach's
         ``left_behind`` (core's sentence on what stays on the host), ``pods_stopped``,
-        ``pods_left`` and ``cleaned``. Raises :class:`AppHostRefused`
+        ``pods_left``, ``cleaned`` and ``key_left`` (the pods' Kiro API key may still be
+        there). Raises :class:`AppHostRefused`
         for a host this app did not launch, and :class:`AppHostFailed` when the lane's
         teardown did not remove it; the host then stays live and the sweep retries it.
         """
@@ -1233,26 +1375,6 @@ def forget_allowed_at(job: Any) -> float:
     return job.removal_requested_at + REMOVAL_CONFIRM_GRACE_SECS
 
 
-def may_remain(job: Any) -> dict[str, str]:
-    """The names of what *job*'s launch may have left in the cloud, for a check by hand."""
-    from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
-
-    # The profile is a name from the owner's registry, which no app page is shown.
-    names = {
-        "provider_id": job.provider_id,
-        "region": job.region,
-        "tag": job.tag,
-        "instance_id": job.instance_id,
-    }
-    if job.provider_id == BUILTIN_PROVISIONER_ID and job.tag:
-        from kiro_crew.cloud import ec2
-
-        names["stack"] = ec2.stack_name(job.tag)
-        names["role"] = f"kirocrew-ec2-{job.tag}"
-        names["instance_profile"] = f"kirocrew-ec2-{job.tag}"
-    return names
-
-
 def removal_backoff_secs(failures: int) -> float:
     """The wait before the next try after *failures* failed removals in a row."""
     steps = max(failures - 1, 0)
@@ -1265,29 +1387,34 @@ async def _update_job(state: Any, job: Any, change: Any) -> Any:
     A lane's teardown may delete the job's record itself; then *change* is applied to a
     copy of the last known *job*, which is returned and not saved.
     """
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
+
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
         # The store's own lock covers the read and the save, which the launch worker's
         # saves take too, so this never writes back a copy older than the worker's.
         fresh = await asyncio.to_thread(store.update, job.id, change)
-        if fresh is None:
-            ghost = dataclasses.replace(job)
-            change(ghost)
-            return ghost
-        return fresh
+    if fresh is None:
+        fresh = dataclasses.replace(job)
+        change(fresh)
+    announce_launch_change(state)
+    return fresh
 
 
-async def _mark_removed(state: Any, job: Any) -> Any:
-    """Record that the lane confirmed *job*'s host gone, and forget its pods with it."""
+async def _mark_removed(state: Any, job: Any, attach: Optional[dict] = None) -> Any:
+    """Record that the lane confirmed *job*'s host gone, and forget its pods with it; merge
+    *attach* into an attached host's facts in the same write (its detach's answer)."""
 
     def change(j: Any) -> None:
+        j.attach = {**j.attach, **attach} if attach and j.attach else j.attach
         if not j.removed_at:
             j.removed_at = time.time()
         j.removal_requested_at = j.removal_requested_at or j.removed_at
         j.removal_retry_at = 0.0
         j.app_pods = []
         j.removal_checks = 0
+        j.removal_accepted_at = 0.0
         j.removal_error = j.removal_error_detail = ""
 
     return await _update_job(state, job, change)
@@ -1300,33 +1427,15 @@ async def _mark_requested(state: Any, job: Any) -> Optional[Any]:
     The store writes the ask again on each later save of a launch still running, whose
     worker saves its own copy without it (``LaunchJobStore.keep_removal_request``).
     """
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
+
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
-        return await asyncio.to_thread(store.keep_removal_request, job.id, time.time())
-
-
-def removal_failure_texts(failure: Any) -> tuple[str, str]:
-    """``(line, whole)`` for a failed removal: the record keeps both, redacted.
-
-    *failure* is the exception the lane raised, or the text of an unconfirmed teardown.
-    The line is the plain cause when the cloud call names one (``AWSError.summary``),
-    else the message, cut by ``clip_words``; the whole text adds AWS's own words.
-    """
-    from kiro_crew.cloud.launch_failure_log import clip_words, kept_text
-
-    message = str(failure)
-    summary = str(getattr(failure, "summary", "") or "")
-    detail = str(getattr(failure, "detail", "") or getattr(failure, "stderr", "") or "")
-    if summary and detail:
-        whole = f"{summary}\n{detail}"
-    elif detail and detail not in message:
-        whole = f"{message}\n{detail}"
-    else:
-        whole = message
-    line = summary or (message.splitlines()[0] if message.strip() else type(failure).__name__)
-    whole = whole or line
-    return clip_words(kept_text(line), ERROR_LINE_CHARS), kept_text(whole)
+        asked = await asyncio.to_thread(store.keep_removal_request, job.id, time.time())
+    if asked is not None and not job.removal_requested_at:
+        announce_launch_change(state)
+    return asked
 
 
 async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
@@ -1339,6 +1448,7 @@ async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
         j.removal_failures += 1
         j.removal_retry_at = now + removal_backoff_secs(j.removal_failures)
         j.removal_checks = 0
+        j.removal_accepted_at = 0.0
         j.removal_error, j.removal_error_detail = line, whole
 
     updated = await _update_job(state, job, change)
@@ -1352,14 +1462,25 @@ async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
     return updated
 
 
+def _note_accepted(j: Any) -> None:
+    """One more wait on a delete the lane accepted: the first also keeps when it did."""
+    now = time.time()
+    if not j.removal_checks:
+        j.removal_accepted_at = now
+    j.removal_retry_at = now + confirm_check_delay(j.removal_checks)
+    j.removal_checks += 1
+
+
+def _note_owner_delete(j: Any) -> None:
+    """The owner's delete sent this host's ``delete-stack``: check it as the sweep's own."""
+    if j.terminal and not j.removal_checks and not j.removed_at:
+        _note_accepted(j)
+
+
 async def _mark_pending(state: Any, job: Any) -> Any:
     """Record that the lane accepted *job*'s removal, and when to check it next."""
 
-    def change(j: Any) -> None:
-        j.removal_retry_at = time.time() + confirm_check_delay(j.removal_checks)
-        j.removal_checks += 1
-
-    updated = await _update_job(state, job, change)
+    updated = await _update_job(state, job, _note_accepted)
     # A sweep asleep for its interval wakes to schedule this check.
     wake = getattr(state, "app_hosts_sweep_wake", None)
     if wake is not None:
@@ -1373,20 +1494,32 @@ def tearing_down(state: Any, job_id: str) -> bool:
 
 
 def note_owner_removal(
-    store: Any, jobs: Sequence[Any], tag: str, profile: str, region: str
+    store: Any,
+    jobs: Sequence[Any],
+    tag: str,
+    profile: str,
+    region: str,
+    out: Optional[dict] = None,
 ) -> None:
     """Record that the owner deleted *tag* from Remote Crew, on the app host it names in
     the same *profile* and *region*: a delete aimed elsewhere asks nothing of the app's.
 
     The lifetime sweep then removes each through the app's own removal path, which
-    confirms it gone and frees the app's slot; its delete finds the stack absent or
-    already being deleted. Blocking.
+    confirms it gone and frees the app's slot. *out* is the delete's answer: a built-in
+    one that sent the delete, or found the stack gone, is checked from there and sends no
+    second ``delete-stack``. Blocking.
     """
+    from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+
+    answer = out or {}
+    sent = bool(answer.get("already_absent") or answer.get("destroyed"))
     now = time.time()
     for job in jobs:
         same_place = job.profile == profile and job.region == region
         if job.tag == tag and same_place and job.launched_by and not job.removed_at:
             store.keep_removal_request(job.id, now)
+            if sent and job.provider_id == BUILTIN_PROVISIONER_ID:
+                store.update(job.id, _note_owner_delete)
 
 
 def accepted_for_at_least(checks: int) -> float:
@@ -1398,16 +1531,19 @@ def accepted_for_at_least(checks: int) -> float:
     return sum(confirm_check_delay(n) for n in range(max(checks, 0)))
 
 
-def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
+def _teardown_confirmed(
+    lane: str, out: Any, checks: int, accepted_at: float = 0.0
+) -> Optional[bool]:
     """Whether the lane says the host is gone: True, False (it failed) or None (pending).
 
     A lane with its own teardown answers ``ok``. The built-in EC2 delete is accepted at
     once and confirmed only once the stack is absent; a check *checks* + 1 that still
     finds the stack :data:`REMOVAL_CONFIRM_GRACE_SECS` after the delete was accepted is a
     failure, so a stack stuck in ``DELETE_FAILED`` backs off and logs like any other
-    failed removal. The grace counts from that acceptance, not from the first ask: a
-    removal refused for hours (a denied delete) still gets the whole grace once the
-    delete goes through.
+    failed removal. The grace counts from that acceptance (*accepted_at*, on the clock, so
+    time the gateway was down counts), not from the first ask: a removal refused for
+    hours (a denied delete) still gets the whole grace once the delete goes through. The
+    waits between the checks are its floor, and all a record without the time has.
     """
     from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
@@ -1416,28 +1552,34 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
         return bool(answer.get("ok"))
     if answer.get("already_absent") or (answer.get("waited") and answer.get("destroyed")):
         return True
-    if checks and accepted_for_at_least(checks) >= REMOVAL_CONFIRM_GRACE_SECS:
+    waited = accepted_for_at_least(checks)
+    if accepted_at:
+        waited = max(waited, time.time() - accepted_at)
+    if checks and waited >= REMOVAL_CONFIRM_GRACE_SECS:
         return False
     return None
 
 
 #: What a detach adds to :meth:`AppHostsSDK.remove`'s answer for an attached host.
-DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned")
+DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned", "key_left")
 
 
-async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[str, Any]]:
+async def remove_host_facts(
+    state: Any, job: Any, row: _Row, *, tell: bool = False
+) -> tuple[Any, dict[str, Any]]:
     """:func:`remove_host`, plus a detach's facts (``left_behind`` and the rest) for an
-    attached host that was still attached; ``{}`` for every other host."""
+    attached host that was still attached, or the one it kept for one detached already;
+    ``{}`` for every other host. *tell* is :func:`~kiro_crew.apps.hosts_attach.detach`'s."""
     from kiro_crew.cloud.attach_engine import is_attached
 
     if not job.removed_at and is_attached(job):
         from kiro_crew.apps.hosts_attach import detach
 
         try:
-            return await detach(state, job, clean=False)
+            return await detach(state, job, clean=False, tell=tell)
         except AppHostRefused as exc:
             raise _refuse(row, exc.code, exc.detail) from None
-    return await remove_host(state, job, row), {}
+    return await remove_host(state, job, row), dict((job.attach or {}).get("detached") or {})
 
 
 async def remove_host(state: Any, job: Any, row: _Row) -> Any:
@@ -1460,11 +1602,14 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         # Removing an attached host detaches it: the machine is never deleted or changed.
         updated, _info = await remove_host_facts(state, job, row)
         return updated
+    if not is_gone(job):
+        # Before any branch below returns: a sign-in restart of a host that runs pods
+        # reads as a launch still running, and its forwards must close too.
+        await close_job_forwards(state, job.id)
     if not job.terminal:
         # A launch still running: cancel it. Its rollback deletes the stack by its id, and
         # the job then reads as gone; one whose rollback does not confirm stays live, and
-        # the sweep removes it on a later pass (by the id, or not at all). A pod needs a
-        # finished host, so there is no forward to close until the launch is done.
+        # the sweep removes it on a later pass (by the id, or not at all).
         asked = await _mark_requested(state, job)
         if asked is None:
             return job
@@ -1485,7 +1630,6 @@ async def remove_host(state: Any, job: Any, row: _Row) -> Any:
         # A launch that ended leaving nothing (a failed one the app still reads): no
         # machine to delete and no pod, so neither a forward nor a teardown is tried.
         return await _mark_removed(state, job)
-    await close_job_forwards(state, job.id)
     if not job.tag:
         return await _mark_removed(state, job)
     if not deletes_by_id(job):
@@ -1608,7 +1752,7 @@ async def _tear_down(state: Any, job: Any, row: _Row, lane: str, jobs: Any) -> A
         await _mark_failed(state, job, exc)
         hide = await asyncio.to_thread(_owner_profile, job)
         raise _failed(row, exc, hide) from None
-    confirmed = _teardown_confirmed(lane, out, checks)
+    confirmed = _teardown_confirmed(lane, out, checks, job.removal_accepted_at)
     if confirmed is None:
         row.resources += " state=removing"
         return await _mark_pending(state, job)
@@ -1700,21 +1844,32 @@ def _sweep_due(job: Any, moment: float) -> bool:
     return job.removal_retry_at <= moment
 
 
+def _sweep_op(job: Any, moment: float) -> str:
+    """``hosts.expire`` for a host past its lifetime, or a failed launch's record the sweep
+    retires; ``hosts.remove`` for a removal asked before the lifetime ended. Every attempt
+    marks the ask, so the lifetime decides, not the mark."""
+    expired = bool(job.expires_at) and job.expires_at <= moment
+    return _OP_EXPIRE if expired or not job.removal_requested_at else _OP_REMOVE
+
+
 async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
     """Remove every app host that is due (:func:`_sweep_due`); return those now gone.
 
     The lifetime holds whether or not the app is still installed, enabled or granted, so
     nothing here reads the grant. A failed removal is retried on a later pass after its
-    backoff. Each attempt writes one ``hosts.expire`` row.
+    backoff. Each attempt writes one row (:func:`_sweep_op`).
     """
-    from kiro_crew.apps.host_pods_sdk import pod_work_runs
-    from kiro_crew.apps.hosts_attach import detaching
+    from kiro_crew.apps.hosts_attach import ask_for_gone_apps, detaching, work_runs
     from kiro_crew.cloud.attach_engine import is_attached
 
+    moment = time.time() if now is None else now
+    try:
+        await ask_for_gone_apps(state, moment)
+    except Exception:  # noqa: BLE001 - tried again on the next pass; the rest is swept
+        logger.warning("Could not ask for the machines of removed apps", exc_info=True)
     hc = _hc()
     store = await hc._astore(state)
     jobs = await asyncio.to_thread(store.list)
-    moment = time.time() if now is None else now
     done: list[str] = []
     pending = [j for j in jobs if awaiting_confirmation(j)]
     if await confirm_due(state, pending, now=moment, source=SWEEP_SOURCE):
@@ -1736,12 +1891,12 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
         if job.id in detaching(state):
             # The owner's own detach of this host runs now.
             continue
-        if is_attached(job) and pod_work_runs(state, job.id):
+        if is_attached(job) and work_runs(state, job.id):
             # Its detach would wait for that, and the hosts after it with it.
             continue
-        row = _Row(_OP_EXPIRE, f"job={job.id} provider={job.provider_id}")
+        row = _Row(_sweep_op(job, moment), f"job={job.id} provider={job.provider_id}")
         try:
-            updated = await remove_host(state, job, row)
+            updated, _facts = await remove_host_facts(state, job, row, tell=True)
             row.outcome = "allowed"
             if updated.removed_at:
                 done.append(job.id)
@@ -1771,6 +1926,8 @@ __all__ = [
     "provider_view",
     "REMOVAL_BACKOFF_MAX_SECS",
     "REMOVAL_BACKOFF_SECS",
+    "ERROR_LINE_CHARS",
+    "removal_failure_texts",
     "REMOVAL_CONFIRM_GRACE_SECS",
     "TEARDOWN_UNCONFIRMED",
     "NO_STACK_ID",
@@ -1787,6 +1944,7 @@ __all__ = [
     "NOT_ENABLED",
     "PERMISSION",
     "SIZE_NOT_ALLOWED",
+    "SIZE_NOT_ON_LANE",
     "SWEEP_SOURCE",
     "UNKNOWN_HOST",
     "UNKNOWN_PROFILE",
@@ -1800,6 +1958,7 @@ __all__ = [
     "tearing_down",
     "host_view",
     "lane_row",
+    "lane_sizes",
     "is_gone",
     "is_live",
     "offered_lanes",

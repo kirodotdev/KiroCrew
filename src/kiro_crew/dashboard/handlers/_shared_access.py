@@ -299,6 +299,15 @@ async def require_owner_dashboard_request(
     # in the owner's name; a Shared Crew teammate is refused and audited the same way.
     if (is_host_owner_dashboard_request if host_only else is_owner_dashboard_request)(request):
         return None
+    # The owner's own credential for another machine, on a route of its list alone.
+    from kiro_crew.dashboard.crew_api_owner_remote import admitted
+
+    if admitted(request) is not None:
+        return None
+    from kiro_crew.shared_crew.teammate_access import teammate_owns_target
+
+    if await teammate_owns_target(request):
+        return None
 
     caller = str(request.get("user") or "unknown")
     # The app claim token auth published, so an app token's refusal names the app

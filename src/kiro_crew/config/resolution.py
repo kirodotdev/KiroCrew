@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
+from kiro_crew.config.fields import _declared_fields
 from kiro_crew.user_json import wide_encoding
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -224,6 +225,8 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
     # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
     # RETIRED: webhooks graduated; Settings > Webhooks is always there.
+    # RETIRED: background_compaction left Feature previews for session.background_compaction
+    # (on by default); a stored preview switch is not carried over.
     ("dashboard", "feature_previews"): frozenset(
         {
             "layout_harness",
@@ -231,6 +234,7 @@ _MAP_ENTRIES_RETIRED: dict = {
             "kas_background_jobs",
             "dashboard_stale_fields",
             "webhooks",
+            "background_compaction",
         }
     ),
 }
@@ -294,8 +298,13 @@ _logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
-    recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
-    return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
+    dto: typing.Any = obj if isinstance(obj, type) else type(obj)
+    declared = _declared_fields(dto)
+    return {
+        k: v
+        for k, v in raw.items()
+        if k not in declared and k not in recognized_extra and not k.startswith("_")
+    }
 
 
 def capture_extra_section_keys(data: dict, cfg: object) -> dict:

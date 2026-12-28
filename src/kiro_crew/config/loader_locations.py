@@ -380,7 +380,7 @@ def config_path() -> Path:
     return config_dir() / "config.json"
 
 
-def read_config_text(path: Path) -> str:
+def read_config_text(path: Path, *, any_depth: bool = False) -> str:
     """The text of ``config.json`` / ``config.local.json``, without a leading BOM.
 
     Both files are hand-edited, and an editor that saves "UTF-8 with BOM" puts a
@@ -394,18 +394,33 @@ def read_config_text(path: Path) -> str:
     :func:`~kiro_crew.user_json.strip_utf8_bom` directly.
 
     A file that is not UTF-8 raises :class:`~kiro_crew.config.resolution.ConfigNotUtf8Error`,
-    a ``UnicodeDecodeError`` whose text names the line and the fix.
+    a ``UnicodeDecodeError`` whose text names the line and the fix. One nested too deep
+    to parse raises ``json.JSONDecodeError`` here, so each reader gives it the answer it
+    has for a damaged file, never a crash. *any_depth* returns that text all the same, for
+    a caller that does not parse it or answers for the depth itself.
     """
     try:
-        return strip_utf8_bom(path.read_text(encoding="utf-8"))
+        text = strip_utf8_bom(path.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
         # Deferred: test_owner_modules_import_only_downward pins this module's imports.
         from kiro_crew.config.resolution import ConfigNotUtf8Error
 
         raise ConfigNotUtf8Error(path, exc) from None
+    return text if any_depth else _refuse_too_deep(text)
 
 
-def read_endorsed_config_text(path: Path) -> str:
+def _refuse_too_deep(text: str) -> str:
+    """*text*, unless it is nested too deep to parse; any other fault is the caller's to find."""
+    try:
+        json.loads(text)
+    except RecursionError:
+        raise json.JSONDecodeError("Nested too deep to read", "", 0) from None
+    except ValueError:
+        pass
+    return text
+
+
+def read_endorsed_config_text(path: Path, *, any_depth: bool = False) -> str:
     """:func:`read_config_text` as the loader reads the file at *path*.
 
     For a reader whose answer feeds sandbox or security enforcement, or the read half
@@ -413,18 +428,19 @@ def read_endorsed_config_text(path: Path) -> str:
     unreadable one reads as its gateway-endorsed copy
     (:func:`~kiro_crew.config.loosening_provenance.reconciled_bytes`), so the reader
     agrees with the load. Any other path, and every path elsewhere, reads exactly as
-    :func:`read_config_text`. Raises ``FileNotFoundError`` when there is neither a file
-    nor a copy to serve.
+    :func:`read_config_text`, *any_depth* included. Raises ``FileNotFoundError`` when there
+    is neither a file nor a copy to serve.
     """
     leaf = loosening_provenance.leaf_for(path)
     if leaf is None:
-        return read_config_text(path)
+        return read_config_text(path, any_depth=any_depth)
     content = loosening_provenance.reconciled_bytes(
-        leaf, path, lambda p: read_config_text(p).encode("utf-8")
+        leaf, path, lambda p: read_config_text(p, any_depth=True).encode("utf-8")
     )
     if content is None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
-    return strip_utf8_bom(content.decode("utf-8"))
+    text = strip_utf8_bom(content.decode("utf-8"))
+    return text if any_depth else _refuse_too_deep(text)
 
 
 def read_merged_config_files(*paths: Path, strict: bool = False) -> dict:
@@ -492,7 +508,7 @@ def overlay_entry(*key_path: str) -> tuple[bool, object]:
         node: object = json.loads(
             retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False, None
     for key in key_path[:-1]:
         if not isinstance(node, dict):

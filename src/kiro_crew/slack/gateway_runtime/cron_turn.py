@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         _normalize_slot_key,
         _record_delivered_success,
         _result_hash,
+        _session_work_dir,
         acp_error_is_session_not_found,
         agent_sequence_dispatches,
         approval_wait_marker,
@@ -227,9 +228,24 @@ async def _cron_run_single(
         # A job's own project directory outranks the agent's workspace;
         # a job without one keeps the cwd resolved above.
         from kiro_crew.cron_service.fields import cron_session_cwd
+        from kiro_crew.cron_service.identity import cron_run_session_key
 
-        # The directory of the job version the fire captured, which its waivers are for.
-        _single_cwd = await asyncio.to_thread(cron_session_cwd, cap.deny_view or job, _single_cwd)
+        _job_key = f"cron:{job.id}"
+
+        def _cwd_and_key(cwd: str | None = _single_cwd) -> tuple[str | None, str]:
+            key = cron_run_session_key(cap.session_key, cron_execution, cron_agent)
+            # The directory of the job version the fire captured, which its waivers are for.
+            cwd = cron_session_cwd(cap.deny_view or job, cwd)
+            if not cwd and job.persistent_session and key != _job_key:
+                # A job that names no folder has the one of its own key.
+                cwd = str(_session_work_dir(_job_key))
+            return cwd, key
+
+        _single_cwd, session_key = await asyncio.to_thread(_cwd_and_key)
+        if session_key != cap.session_key and self.cron_svc is not None:
+            # The job's chat has another agent picked: this run is beside it.
+            self.cron_svc.clear_active_session_key(job.id, cap.session_key)
+            self.cron_svc.register_active_session_key(job.id, session_key)
         _dispatch_agent = _single_kagent or cron_agent or None
         # ── Missing-agent guard ──
         # A template name that resolves to no agent (renamed or uninstalled)
@@ -300,11 +316,13 @@ async def _cron_run_single(
                 _live_agent,
                 _dispatch_agent or "",
             )
+            _again = "It runs at its next time" if job.enabled else "It is paused: run it again"
             _defer_cron_before_dispatch(
                 job,
-                f"session retained under agent {_live_agent!r} with work "
-                f"pending; this fire dispatches "
-                f"{_dispatch_agent or ''!r} and will not reuse it",
+                f"this job still has a session open as {_live_agent!r}, so this run did not "
+                f"start as {_dispatch_agent or ''!r}. {_again} once that "
+                "session has ended. If the job has a chat, stop any work there and pick "
+                f"{_dispatch_agent or ''!r} to run it sooner",
             )
             return None
         # After an agent change the session record a previous run left
@@ -528,7 +546,9 @@ async def _cron_run_single(
         # asks at the next call, here and in what this run starts.
         _run_mode_now = run_mode.JobMode(self.cron_svc, job, _fire_mode)
 
+        _late = _held_fires.late_approvals_of(job)
         _turn_kwargs: dict[str, Any] = dict(
+            late=_late,
             job_name=job.name,
             directive_refusals=_directive_refusals,
             directives_completed=_directives,
@@ -791,7 +811,9 @@ async def _cron_run_single(
         # the finally block below resets this session, so the open
         # path can never read the provider live. Routed through
         # broadcast_context_usage by inject_cron_result_to_dashboard.
-        _ctx_reading = context_meter_reading(client)
+        # A run beside the chat is not the session that the tab's meter shows.
+        _beside_chat = job.persistent_session and session_key != _job_key
+        _ctx_reading = None if _beside_chat else context_meter_reading(client)
 
         # ── Per-turn usage row: attribute background spend. ──
         # Best-effort; must never fail the cron turn.
@@ -816,7 +838,7 @@ async def _cron_run_single(
                 # continuation's on a resumed turn.
                 _turn_usage.credits += _carried_credits
             _turn_stats = turn_stats_meta(
-                int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0) * 1000),
+                int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0 - _late.waited) * 1000),
                 float(_turn_usage.credits or 0.0),
                 float(_turn_usage.cost_usd or 0.0),
                 read_turn_model(client),
@@ -842,7 +864,7 @@ async def _cron_run_single(
                 agent=read_effective_agent(client) or cron_agent or "",
                 context_used=_used,
                 context_window=_window,
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
+                elapsed_ms=int((time.monotonic() - _turn_t0 - _late.waited) * 1000),
                 model_source=client,
                 trigger="cron",
             )

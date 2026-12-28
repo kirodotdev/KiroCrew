@@ -100,7 +100,7 @@ from aiohttp import web
 
 from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
-from kiro_crew.env import extend_process_path
+from kiro_crew.env import extend_process_path, rescan_node_all_bin_dirs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -413,7 +413,8 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
     written into this process's probe cache on every request, so the check is what
     bounds that dict to the ids the build knows.
 
-    The clear happens HERE, inline on the event loop, and only the probe is offloaded.
+    The clear happens HERE, inline on the event loop; the folder scan before it and
+    the probe after it are offloaded.
     Reversing that is a defect rather than a preference: readers on the spawn path
     have no ``await`` between their check and their read, so they are atomic against
     other loop tasks and NOT against a worker thread. See
@@ -453,6 +454,9 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
         )
+
+    # Before the clear, so a poll that lands after it reads the new list too.
+    await asyncio.to_thread(rescan_node_all_bin_dirs)
 
     # Windows: a harness installed after this gateway started is on the PATH saved
     # in the registry, not on the one this process copied at start. Its new folders

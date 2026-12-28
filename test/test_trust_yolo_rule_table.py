@@ -80,6 +80,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     LLMEvent,
 )
+from kiro_crew.remote_turn import SLOT_PREFIX
 from kiro_crew.security import deny_scope, is_denied, soft_confirm
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -173,6 +174,12 @@ def answered(**marks: Any) -> dict[str, Any]:
     return {**APPROVAL_ANSWERED.opener, **OpenerMarks("made-up", **marks).run_kwargs()}
 
 
+#: A turn of the owner's remote credential (``crew_api_responses._run``).
+OWNER_REMOTE = Kind(
+    "owner_remote_credential",
+    {"_message_is_typed": False, "_commands_off": True, "_expansions_off": True},
+    key=f"{SLOT_PREFIX}1",
+)
 KINDS = (
     OWNER_CHAT,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
@@ -194,6 +201,7 @@ KINDS = (
     APPROVAL_ANSWERED,
     Kind("approval_answered_of_the_owners_marked_turn", answered(user=True, owner=True)),
     WEBHOOK_MESSAGE,
+    OWNER_REMOTE,
 )
 
 #: The mode of a chat on neither.
@@ -271,7 +279,8 @@ class Chat:
 
         *answers* gives a request's answer, or a tuple of them for the cards it draws in
         turn. Any other card is answered ``rejected``, so a card nobody expected ends the
-        turn and fails the test's own assertion.
+        turn and fails the test's own assertion. A turn it queued behind itself is
+        cancelled once it ends (:meth:`_retire_follow_ups`).
         """
         events = [*script, LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done."), _complete_event()]
 
@@ -294,9 +303,21 @@ class Chat:
                     _run_chat(self.state, self.slot, text, **arguments)
                 )
                 await finished(self.slot.task, "the chat turn completing")
+                await self._retire_follow_ups()
         finally:
             for person in people:
                 await _drain(person)
+
+    async def _retire_follow_ups(self) -> None:
+        """Cancel each turn the scripted one started behind it as it ended.
+
+        A refused call queues an automatic recovery turn, which the turn's end starts at
+        once. Left running, it streams this script again and still holds the chat when
+        the test's next turn starts, so that turn's text goes into it rather than opening
+        a turn of its own, by however far the recovery got.
+        """
+        while (task := self.slot.task) is not None and not task.done():
+            await _drain(task)
 
     @staticmethod
     def _requests(script: tuple[Any, ...]) -> list[str]:
@@ -384,6 +405,18 @@ def chat_of(tmp_path, monkeypatch):
 
     yield _build
     soft_confirm.reset_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_a_refused_call_ends_with_the_chat_idle(chat_of):
+    """The harness's own: the recovery turn the refusal queued does not outlive ``turn``.
+
+    Running on, it held the chat when the test's next turn started, so how far it had
+    got decided whether that turn opened at all.
+    """
+    chat = chat_of(Kind("chat", {}), "trust")
+    await chat.turn(shell(1, CHMOD), _turn_actor="app")
+    assert chat.slot.task is None or chat.slot.task.done()
 
 
 # ── Row 1: an ordinary call, a browser script, a first AWS use ──
@@ -1022,7 +1055,9 @@ def _a_channel_message(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 def _a_channel_runs_end(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The owner typed the turn, and a workflow run a channel started ends into it."""
-    router = SimpleNamespace(observe_from_channel=lambda _message: True)
+    router = SimpleNamespace(
+        observe_from_channel=lambda _message: True, observe_senders=lambda _message: ()
+    )
     monkeypatch.setattr("kiro_crew.kas_workflows.router._ROUTER", router)
     return _TYPED
 
@@ -1044,12 +1079,14 @@ _PLAIN = Kind("chat", {})
 
 
 @_cases(_a_card_reply, _an_apps_chat, _a_listed_sender, _a_teammate, _a_channel_message)
+@pytest.mark.parametrize("kind", [_PLAIN, OWNER_REMOTE], ids=lambda kind: kind.name)
 @both_modes
 @pytest.mark.asyncio
 async def test_a_denied_command_on_an_outside_turn_keeps_its_flat_refusal(
-    chat_of, monkeypatch, case, mode
+    chat_of, monkeypatch, case, kind, mode
 ):
-    chat = chat_of(_PLAIN, mode)
+    """Whatever the session: one of the owner's remote credential lends its mode to none."""
+    chat = chat_of(kind, mode)
     chat.slot._session_approvals = {"deny:permissions"}
     await _outside_turn(chat, monkeypatch, case, shell(1, CHMOD))
     assert chat.cards == {}

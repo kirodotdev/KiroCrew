@@ -12,7 +12,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_close_recorded``,
 ``_closing``, ``_compacting``, ``_coordinator_approvals``, ``_cycle_reached_provider``,
 ``_dashboard_card_exempt``, ``_dashboard_card_identity``, ``_deferred_notes``,
-``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``, ``_full_chat_waits``,
+``_desktop_ask``, ``_desktop_stopping``, ``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``, ``_full_chat_waits``,
 ``_git_repo_touch_overflow``, ``_git_repo_touch_pending``, ``_git_repo_touch_terminal``,
 ``_git_repo_walk_pending``, ``_git_repo_walk_task``, ``_git_repos``, ``_git_repos_evicted``,
 ``_git_repos_evicted_overflow``, ``_git_repos_incomplete``, ``_git_repos_seeded``,
@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
-from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
 from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -261,6 +261,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._task = None
     # A send reserved the next turn and is between admission and dispatch.
     self._turn_admission_reserved = False
+    self._desktop_stopping = False
+    self._desktop_ask = None
     # Monotonic publication history for turn ownership. ``task`` returns to
     # None after teardown, so consumers that span awaits cannot distinguish
     # "stayed idle" from "ran and finished" by comparing task references.
@@ -536,6 +538,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._subagent_delivery_pending = {}
     self._pending_context = []
     self._inflight_merge_contexts = []
+    self._desktop_run = ()
     self._deferred_notes = []
     # Note ids whose remaining delivery obligation ended without a row-based
     # retirement: rebind drops and committed plain notes restored from disk.
@@ -913,13 +916,14 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The three
+    immediately has no queue entry and no later drain to tell anything to. The four
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; the delivery id
-    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for; and
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm. The
+    either arm; and a channel server's Slack sender (``slack_sender`` and
+    ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -1041,11 +1045,23 @@ def enqueue_or_run_prompt(
             row_meta[CARD_ORIGIN_META_KEY] = True
         if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
+        # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
+        # the turn reads it off the row, as a queued entry's drain puts it there.
+        from kiro_crew.slack.sender_label import SENDER_META_KEY
+
+        for _sender_key in (SENDER_META_KEY, "slack_sender"):
+            if _sender_key in (extra_meta or {}):
+                row_meta[_sender_key] = (extra_meta or {})[_sender_key]
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:
             row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
-        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+        # No composer drew this row (every caller is a sender other than the person
+        # typing here), so it is surfaced live, also while a finishing stream reader
+        # is still attached; else it showed only after a reload.
+        append_and_surface(
+            state, self, "user", prompt, "msg msg-u", meta=row_meta or None, broadcast_user=True
+        )
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)
@@ -1074,6 +1090,7 @@ def queue_append(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
@@ -1085,6 +1102,7 @@ def queue_append(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
         source_channels=source_channels,
     )
 
@@ -1105,6 +1123,7 @@ def queue_insert(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
@@ -1120,6 +1139,7 @@ def queue_insert(
         directive_user_origin,
         directive_channel_origin,
         directive_owner_origin,
+        directive_teammate_origin,
         source_channels,
     )
 
@@ -1160,6 +1180,7 @@ def queue_edit_by_id(
     directive_user_origin: bool = False,
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
+    directive_teammate_origin: tuple[str, ...] = (),
 ) -> bool:
     return self._queue_repository.queue_edit_by_id(
         self,
@@ -1168,6 +1189,7 @@ def queue_edit_by_id(
         directive_user_origin=directive_user_origin,
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
+        directive_teammate_origin=directive_teammate_origin,
     )
 
 

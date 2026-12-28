@@ -885,6 +885,16 @@
       "guidable": true
     },
     {
+      "id": "chat.compact-long-chats-in-the-background",
+      "label": "Compact long chats in the background",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Asession.background_compaction",
+      "description": "Each summary is one extra request on the chat's model, which uses credits.",
+      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "configKey": "session.background_compaction",
+      "guidable": true
+    },
+    {
       "id": "chat.compaction-method",
       "label": "Compaction Method",
       "tab": "chat",
@@ -956,7 +966,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -1827,10 +1837,25 @@
       "guidable": false
     },
     {
+      "id": "connections.connections",
+      "label": "Connections",
+      "tab": "connections",
+      "route": "/settings/connections/connections?highlight=connections.connections",
+      "guidable": false
+    },
+    {
+      "id": "connections.mcp-servers",
+      "label": "MCP Servers",
+      "tab": "connections",
+      "route": "/settings/connections/mcp-servers?highlight=connections.mcp-servers",
+      "description": "Tool servers your agent connects to, and how they are shared across chats",
+      "guidable": false
+    },
+    {
       "id": "connections.oauth-client-github",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-github",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-github",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1838,7 +1863,7 @@
       "id": "connections.oauth-client-asana",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-asana",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-asana",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1846,7 +1871,7 @@
       "id": "connections.oauth-client-slack",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-slack",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-slack",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1854,7 +1879,7 @@
       "id": "connections.oauth-client-google",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-google",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-google",
       "description": "One Google OAuth client for Gmail, Drive, Calendar, Sheets, Docs and Slides",
       "guidable": false
     },
@@ -1862,7 +1887,7 @@
       "id": "connections.remember-mcp-sign-ins-across-sessions",
       "label": "Remember MCP sign-ins across sessions",
       "tab": "connections",
-      "route": "/settings/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
+      "route": "/settings/connections/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
       "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "guidable": false
@@ -2048,6 +2073,14 @@
       "guidable": true
     },
     {
+      "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
+      "guidable": true
+    },
+    {
       "id": "developer.jev-api-key",
       "label": "Jev API key",
       "tab": "developer",
@@ -2183,20 +2216,11 @@
       "guidable": true
     },
     {
-      "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "label": "Summarize long Kiro Agent chats ahead of time",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "description": "Each summary is one extra request on the chat's model, which uses credits.",
-      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-      "guidable": true
-    },
-    {
       "id": "developer.three-starter-cards-on-a-new-chat",
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once.",
+      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
       "guidable": true
     },
     {
@@ -2613,6 +2637,13 @@
       "guidable": true
     },
     {
+      "id": "instances.phone-access",
+      "label": "Phone access",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=instances.phone-access",
+      "guidable": false
+    },
+    {
       "id": "instances.remote-control",
       "label": "Remote Control",
       "tab": "instances",
@@ -2701,6 +2732,15 @@
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-heartbeat",
       "description": "Heartbeat task results",
+      "guidable": true
+    },
+    {
+      "id": "notifications.include-remote-crews",
+      "label": "Include remote crews",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
+      "hint": "Each crew needs its own Smart notification on.",
+      "configKey": "dashboard.smart_notification_remote_crews",
       "guidable": true
     },
     {
@@ -2887,6 +2927,14 @@
       "route": "/settings/security/safety?highlight=key%3Amcp.honour_auto_approve",
       "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
       "configKey": "mcp.honour_auto_approve",
+      "guidable": false
+    },
+    {
+      "id": "security.bots-missing",
+      "label": "Bots are missing from your settings",
+      "tab": "security",
+      "route": "/settings/security/posture?highlight=security.bots-missing",
+      "description": "When Bots go missing from your settings, put the earlier settings back or keep the change.",
       "guidable": false
     },
     {

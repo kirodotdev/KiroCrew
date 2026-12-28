@@ -42,8 +42,8 @@ around it.
 | [Dynamic Sub-Agent Sizing](dynamic-subagent-sizing.md) | A free-memory floor, priced by a learned per-agent cost, bounds concurrent sub-agents under a fixed count ceiling |
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
-| [Apps](apps.md) | Two apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
-| [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
+| [Apps](apps.md) | One app ships in the package, and the App Store has the others: an app you turn on can bring its own pages, agents, skills, and MCP tools |
+| [Connections](connections.md) | The services you sign in to: the curated provider catalogue, connecting and disconnecting one, adding your own MCP server beside them, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
 | [Chat Channels](#chat-channels) | DM-based chat with tool approval on ten messaging platforms; the list and per-channel guides are under [Chat Channels](#chat-channels) below |
@@ -71,6 +71,7 @@ around it.
 | [Knowledge Library](knowledge-library-how-it-works.md) | Semantic search over your own documents, folders, and generated artifacts |
 | [Web Deploy](deploy-web.md) | Publish artifacts to a public HTTPS URL on your own AWS (private S3 + CloudFront + OAC) |
 | [Inbound Webhooks](inbound-webhooks.md) | Let a script, a job, a userscript or an app on this computer send a message to a chat or a Bot: recipes, error codes, limits, token rotation, and the older one-off runs |
+| [Watches](event-watches.md) | Check GitHub, GitLab, a file, a command or an MCP server on a timer and wake an agent only when something new appears |
 | [Feature Tips](feature-tips.md) | Occasional personalized tips above the composer pointing at features you have not used yet |
 | [Feature Videos](feature-videos.md) | Short recorded intro clips for features this install has not used yet, picked by a deterministic rule set |
 | [Follow-up Suggestions](followup-suggestions.md) | Agent-proposed next steps above the composer: start in a new chat (in a new git worktree when the project is a git repository), add to this session, or skip |
@@ -105,7 +106,7 @@ documented by their own in-panel help.
 | Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |
-| Connections | Provider cards, each with its OAuth app when the provider needs a registered client; MCP servers have their own MCP Servers page | [Connections](connections.md) |
+| Connections & MCP | Two pages. **Connections**: the services you sign in to, each with its OAuth app when the provider needs a registered client. **MCP Servers**: the same page as Customize → MCP Servers | [Connections](connections.md) |
 | Secrets | The encrypted credential vault | [Secrets vault](secrets-vault.md) |
 | Developer | A list of pages: Feature Previews (with an optional local-gateway toggle), then logs, metrics, storage and the other developer views | [Dashboard](dashboard.md) |
 | About | Gateway status, version, update channel, check for updates, release notes, and license | [Getting Started](getting-started.md) |

@@ -172,6 +172,55 @@ async def _refuse_non_teammate(request: web.Request, operation: str) -> web.Resp
     return await require_owner_for_dashboard_caller(request, operation)
 
 
+async def _refuse_app_without_session_approval(
+    request: web.Request, operation: str, *, recheck: bool = False
+) -> web.Response | None:
+    """Refuse an app caller that lacks ``permissions.sessionApproval``, audited.
+
+    Answering a pending tool request is what that grant covers, as on the chat-slot
+    approve route (``chat_api.slot_approval.deny_session_approval_caller``); a path
+    grant on ``/api/channels`` alone does not. The verdict is that route's own read
+    (``slot_ownership.session_grant``): live, so removing the grant revokes it at
+    once. This helper only judges a caller that carries an app claim.
+
+    An app the grant lets in gets an allowed row too. *recheck* is for a second read
+    in the same request, after its body arrived: it reads the grant afresh and
+    writes only a refusal, so one request leaves one allowed row.
+    """
+    app = str(request.get("app") or "")
+    if not app:
+        return None
+    # Body-scope imports: only an app caller needs them.
+    from kiro_crew.dashboard.session_approval_refusal import session_approval_refusal
+    from kiro_crew.dashboard.slot_ownership import session_grant
+    from kiro_crew.sel import sel_is_warm
+
+    granted = await session_grant(request, app, fresh=recheck)
+    if not (granted and recheck):
+
+        def _audit() -> None:
+            try:
+                sel().log_api_access(
+                    caller=app,
+                    operation=operation,
+                    outcome="allowed" if granted else "denied",
+                    source="app_isolation",
+                    resources="permissions.sessionApproval" if granted else "",
+                    error="" if granted else "session approval permission not granted",
+                )
+            except Exception:  # audit is best-effort: it never changes the answer
+                logger.debug("SEL audit failed for %s app grant decision", operation, exc_info=True)
+
+        # A warm log only enqueues to its writer thread. A log whose start failed
+        # retries it, with file reads, on the first write, so that write runs in a
+        # thread, off the event loop.
+        if sel_is_warm():
+            _audit()
+        else:
+            await asyncio.to_thread(_audit)
+    return None if granted else await session_approval_refusal(app)
+
+
 def _closed_under_us(ch) -> bool:
     """Whether *ch* was closed while this request waited for its lock.
 
@@ -653,6 +702,11 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
     denied = await _refuse_non_teammate(request, "channels.approve_agent")
     if denied is not None:
         return denied
+    # Asked before the channel lookup, so this refusal comes ahead of every 404 and
+    # of the 503 the route answers while the dashboard boots.
+    denied = await _refuse_app_without_session_approval(request, "channels.approve_agent")
+    if denied is not None:
+        return denied
     ch = _mgr(request).get(request.match_info["id"])
     if not ch:
         return web.json_response({"error": "not found"}, status=404)
@@ -660,6 +714,12 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
     if not agent:
         return web.json_response({"error": "agent not found"}, status=404)
     body = await _json_object(request)
+    # Read again: the body upload can outlast the grant the first read saw.
+    denied = await _refuse_app_without_session_approval(
+        request, "channels.approve_agent", recheck=True
+    )
+    if denied is not None:
+        return denied
     action = body.get("action", "rejected")  # approved|rejected|trust|trust_command|trust_base
     if action not in ("approved", "rejected", "trust", "trust_command", "trust_base"):
         return web.json_response({"error": "invalid action"}, status=400)
@@ -679,6 +739,11 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             status=403,
         )
     if agent._approval_future and not agent._approval_future.done():
+        # Only a click on the waiting card answers it. A saved card with no id is an earlier one.
+        if body.get("approval_id") != agent._pending_approval_id:
+            # The words the page reads as final (``isTerminalApprovalRefusal``): the clicked
+            # card is over, and pressing it again gets the same answer.
+            return _deny_trust_grant(agent, action, "approval_superseded", "no pending approval")
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE
             # from the pending approval's canonical shell command (stashed by
@@ -1040,6 +1105,17 @@ async def api_channel_clear_context(request: web.Request) -> web.Response:
                 resources=ch.id,
             )
             return web.json_response({"error": "agent_id required"}, status=400)
+        if not isinstance(agent_id, str):
+            sel().log_api_access(
+                caller="dashboard",
+                operation="channel.clear_context",
+                outcome="denied",
+                source="dashboard",
+                resources=ch.id,
+            )
+            return web.json_response(
+                {"error": "agent_id must be a string", "code": "invalid_field_type"}, status=400
+            )
     # The whole clear runs under the channel's log lock: the resets below AWAIT, so a post
     # cannot reach the inbox mid-clear and one already there refuses its member.
     async with ch._log_lock:

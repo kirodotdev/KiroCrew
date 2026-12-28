@@ -72,7 +72,8 @@ declare global {
   interface ElectronAPI {
     onStatus: (cb: (msg: unknown) => void) => () => void
     onBootReady: (cb: () => void) => () => void
-    bootComplete: () => void
+    /** Tell the shell that the page has drawn its sessions. Optional: absent on an older shell. */
+    pageDrawn?: () => void
     setThemeAccent: (hex: string) => void
     /** Hand the shell the active theme pack's boot-splash art, or null when it
      *  ships none. Optional: absent on a shell older than the feature. */
@@ -256,6 +257,11 @@ declare global {
     owned?: boolean
     /** Whether this build carries the Ask app. Absent in an app that predates it. */
     askApp?: boolean
+    /** The accelerator the app holds now, '' for none: `hotkey` is what is stored, which
+     *  another program may hold. Absent in an app that predates it. */
+    registered?: string
+    /** Whether the app's menu bar icon is shown. Absent in an app that predates it. */
+    menuBarIcon?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,
@@ -267,7 +273,7 @@ declare global {
 
   /** The menu bar item's face, the app's closed list
    *  (`runtime/desktop-agent/tray-face.js`). */
-  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone'
+  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone' | 'needs' | 'mic'
 
   /** The desktop agent's bridge (`electron/` desktop agent owner): its
    *  shortcut, the panel window, the microphone and the tray Stop. macOS
@@ -292,6 +298,9 @@ declare global {
      *  the app took, so the app can stop that run if the panel goes away. */
     reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }) => Promise<boolean>
     hidePanel: () => void
+    /** Clicks go to what lies under the panel's window (true) while the pointer is
+     *  over one of its clear corners. Absent in an app that predates it. */
+    passClicks?: (on: boolean) => void
     /** Never prompts. */
     getMicStatus: () => Promise<DesktopAgentMicStatus>
     /** Asks macOS for the microphone, from a setup click only. */
@@ -305,6 +314,10 @@ declare global {
     /** The panel is in the person's view again: its window shows and no lock
      *  covers it. Absent in an app that predates it. */
     onPanelShown?: (cb: () => void) => () => void
+    /** Where the click that activated the panel's window went down (`down`), then came
+     *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
+     *  predates it. */
+    onFirstClick?: (cb: (at: { down: boolean; x: number; y: number }) => void) => () => void
     /** The panel started listening: a dashboard window's dictation stops. */
     onStopOtherVoice: (cb: () => void) => () => void
     /** The panel takes the microphone; the app tells every other window. */
@@ -506,6 +519,7 @@ declare global {
     installHandoff?: 'windows-installer' | 'automatic-relaunch'
     // On the feed lane's `installing`: the stage of the quit-time install, and
     // whether the app comes back by itself afterwards. Absent from an older shell.
+    // On `downloading`, `preparing`: the bytes are here and Windows unpacks them.
     stage?: 'checking' | 'stopping' | 'preparing' | 'closing'
     reopens?: boolean
     laneVersion?: string
@@ -549,8 +563,9 @@ declare global {
     policyGoverned?: boolean
     /** The version an overnight restart did not bring in; "" when none. */
     overnightFailed?: string
-    /** macOS: the version the start-time retry gave up on, while the app still
-     *  runs the version it left. "" when none. */
+    /** The version that did not install, while the app still runs the version it
+     *  left: on macOS once the start-time retry gave up, on Windows at the next
+     *  start. "" when none. */
     installRetryFailed?: string
   }
 

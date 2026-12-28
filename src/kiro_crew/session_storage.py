@@ -284,6 +284,7 @@ if TYPE_CHECKING:  # each kiro_crew name in _EXPORTS from its home, for type che
         threads_sidecar_for_stem,
         transcript_lock_stems,
     )
+    from kiro_crew.history_archive_text import restore_rotated_record  # noqa: F401
     from kiro_crew.history_index import INDEX_FILENAME, SessionSearchIndex  # noqa: F401
     from kiro_crew.session_map import SESSION_MAP_FILENAME  # noqa: F401
     from kiro_crew.session_storage_parts.store_inventory import (  # noqa: F401

@@ -12,6 +12,7 @@ resolves.
 from __future__ import annotations
 
 import json
+import os
 import re
 import types
 from pathlib import Path
@@ -39,6 +40,7 @@ from kiro_crew.dashboard.handlers.agents import (
     default_template_eligible,
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.event_watch.store import WatchStore
 from kiro_crew.webhooks import token_store
 
 # An AWS key ID is an Identifier with the structured detectors on, so the
@@ -922,6 +924,25 @@ async def test_delete_counts_a_binding_that_lives_only_in_the_overlay(agents_dir
 
 
 @pytest.mark.asyncio
+async def test_delete_refuses_while_a_watch_opens_chats_on_the_template(agents_dir):
+    _write(agents_dir, "reviewer.json")
+    _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
+    row = WatchStore().create(
+        label="Requests",
+        source="github",
+        params={"repo": "example/app"},
+        target={"kind": "new", "id": "reviewer", "label": "reviewer"},
+        instruction="",
+        interval=300,
+    )
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 409
+    assert (await _body(resp))["references"] == [
+        {"kind": "webhook", "id": row["id"], "label": "Requests"}
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pin", _WEBHOOK_PINS)
 async def test_delete_refuses_while_a_webhook_names_the_template(agents_dir, pin):
     _write(agents_dir, "reviewer.json")
@@ -1104,9 +1125,12 @@ async def test_delete_refuses_read_only_specs(agents_dir, filename, reason):
 def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, monkeypatch):
     """The rename to the fresh grave comes first and the older tombstone goes
     only after it succeeded: a refused rename (a sharing lock on Windows) must
-    leave the live file in place AND the previous recovery copy exactly as it was."""
+    leave the live file in place AND the previous recovery copy exactly as it was.
+    The live file keeps its times too: a new change time reads as a save of its owner."""
     spec = agents_dir / "reviewer.json"
     spec.write_text("{}", encoding="utf-8")
+    os.utime(spec, (1_000, 1_000))
+    times = (spec.stat().st_mtime_ns, spec.stat().st_ctime_ns)
     older = agents_dir / "reviewer.json.bak.1"
     older.write_text('{"prompt": "older"}', encoding="utf-8")
 
@@ -1117,7 +1141,7 @@ def test_tombstone_keeps_the_older_grave_when_the_rename_is_refused(agents_dir, 
         mp.setattr(Path, "rename", refuse)
         with pytest.raises(PermissionError):
             agent_templates._tombstone(spec)
-        assert spec.exists()
+        assert (spec.stat().st_mtime_ns, spec.stat().st_ctime_ns) == times
         assert older.read_text(encoding="utf-8") == '{"prompt": "older"}'
     # Two deletes of the same name within one second still get distinct graves.
     grave = agent_templates._tombstone(spec)

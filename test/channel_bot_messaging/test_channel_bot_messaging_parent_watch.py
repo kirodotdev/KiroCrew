@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -43,24 +43,23 @@ HOST = (
 )
 #: The interpreter itself, never a Windows venv's redirector (see ``_Host``).
 _HOST_PYTHON = getattr(sys, "_base_executable", sys.executable)
-#: Starts tried when the port handed out was taken before the server bound it.
-START_TRIES = 5
-
-
-class _PortTaken(Exception):
-    """The server exited because another listener bound its port first."""
+#: The line uvicorn logs once the server listens, naming the port the OS chose.
+#: uvicorn colours the address when its stdout is a terminal.
+LISTENING = re.compile(r"running on (?:\x1b\[[0-9;]*m)?http://127\.0\.0\.1:(\d+)")
 
 
 class _Host:
-    """One stand-in host and the server it started on *port*."""
+    """One stand-in host and the server it started on a port the OS picks."""
 
-    def __init__(self, tmp_path: Path, port: int) -> None:
-        self.port = port
-        self.log = tmp_path / f"server-{port}.log"
+    def __init__(self, tmp_path: Path) -> None:
+        #: The server's port, read from its log once it listens.
+        self.port = 0
+        self.log = tmp_path / "server.log"
         env = {
             **os.environ,
             "PYTHONPATH": str(PKG),
-            "CHANNEL_PORT": str(port),
+            # Picked by the OS as the server binds, so no other process takes it first.
+            "CHANNEL_PORT": "0",
             "CHANNEL_STATE_DIR": str(tmp_path / "state"),
         }
         with unblocked_signals():
@@ -105,14 +104,12 @@ class _Host:
 
     def serving(self) -> bool:
         """True once this server bound its port; raises when it exited first."""
-        if f"running on http://127.0.0.1:{self.port}" in self.text():
+        found = LISTENING.search(self.text())
+        if found:
+            self.port = int(found[1])
             return True
         if self.gone.is_set():
-            text = self.text()
-            # Linux and macOS say "address already in use"; Windows says WinError 10048.
-            if "address already in use" in text.lower() or "10048" in text:
-                raise _PortTaken(self.port)
-            raise AssertionError(text or "the server exited before it listened")
+            raise AssertionError(self.text() or "the server exited before it listened")
         return False
 
     def close(self) -> None:
@@ -132,34 +129,15 @@ class _Host:
             self.proc.stdout.close()
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 @contextlib.contextmanager
 def _serving_host(tmp_path: Path) -> Iterator[_Host]:
-    """A host whose server is listening. The server needs its port number before it
-    binds (``CHANNEL_PORT``), so another process can take that number first: then
-    a new port is tried, as the end-to-end test's start does."""
-    for attempt in range(START_TRIES):
-        host = _Host(tmp_path, _free_port())
-        try:
-            wait_until(host.serving, describe=host.text)
-        except _PortTaken:
-            host.close()
-            if attempt == START_TRIES - 1:
-                raise
-            continue
-        except BaseException:
-            host.close()
-            raise
-        try:
-            yield host
-        finally:
-            host.close()
-        return
+    """A host whose server is listening."""
+    host = _Host(tmp_path)
+    try:
+        wait_until(host.serving, describe=host.text)
+        yield host
+    finally:
+        host.close()
 
 
 def test_a_server_whose_host_is_killed_exits(tmp_path: Path) -> None:
@@ -167,6 +145,12 @@ def test_a_server_whose_host_is_killed_exits(tmp_path: Path) -> None:
         host.proc.kill()  # as a gateway killed without stopping its children
         host.proc.wait(10)
         wait_until(host.gone.is_set, describe=lambda: "the server outlived its host")
+
+
+def test_a_server_with_no_port_set_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CHANNEL_PORT", raising=False)
+    with pytest.raises(SystemExit, match="CHANNEL_PORT is not set"):
+        server_main.main()
 
 
 class _OsWithExit:

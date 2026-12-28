@@ -25,11 +25,14 @@ export const isWaitingNote = (n: Notification): boolean => !isLocalApprovalRow(n
 export const isLiveApprovalRow = (n: Notification, marks: Marks): boolean =>
   isLocalApprovalRow(n) && rowPhase(marks, n.ts).phase === 'live'
 
+/** The id the gateway's inbox gives the request a local approval row shows. */
+export const approvalWaitId = (n: Notification): string => `approval:${n.approval_id ?? ''}:${n.approval_instance ?? ''}`
+
 /** What the tab title and rail count while Smart notification is on: only what waits,
  *  as far as the notifications slice can see it. A pile of unread notes from
  *  before the setting was turned on carries no `inbox` field and holds no count. */
-export function waitingNoteCount(notes: readonly Notification[], marks: Marks): number {
+export function waitingNoteCount(notes: readonly Notification[], marks: Marks, dismissed: readonly string[] = []): number {
   let count = 0
-  for (const n of notes) if ((!isLocalApprovalRow(n) && noteCountsUnread(n, true)) || isLiveApprovalRow(n, marks)) count++
+  for (const n of notes) if ((!isLocalApprovalRow(n) && noteCountsUnread(n, true)) || (isLiveApprovalRow(n, marks) && !dismissed.includes(approvalWaitId(n)))) count++
   return count
 }

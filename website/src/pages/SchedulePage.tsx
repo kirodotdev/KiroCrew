@@ -7,6 +7,8 @@ import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
 import { List, CalendarDays, CalendarClock, Plus, ClipboardList, ChevronRight, Globe, History, Trash2, FolderPlus, MoreHorizontal, Pencil, Folder, LayoutGrid, GitPullRequestArrow, Download, KeyRound, Info, X, Loader2, Clock, FileCode2, SquareTerminal } from 'lucide-react'
 import { api, type MemberRosterRow } from '../api/client'
+import { asFrontRead, frontUntilRead } from '../api/readGate'
+import { cronJobsQuery } from '../api/cronJobsQuery'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useArmedDelete } from '../hooks/useArmedDelete'
@@ -17,13 +19,16 @@ import WeekGrid from '../components/WeekGrid'
 import TimezoneSelect from '../components/TimezoneSelect'
 import JobForm from '../components/JobForm'
 import JobLogsView from '../components/JobLogsView'
+import { JobApprovalsError } from '../components/JobApproval'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector'
 import CrewAvatar from '../components/CrewAvatar'
 import SimpleSelect from '../components/SimpleSelect'
 import InfoTip from '../components/InfoTip'
+import PageIntro from '../components/PageIntro'
 import type { CronJob } from '../types'
+import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -310,6 +315,7 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
+  const intro = usePageIntro('schedule')
   // A held job's note sits in its Next Run cell, or on a phone (that column off
   // screen) on its own row under the job.
   const isMobile = useIsMobile()
@@ -418,7 +424,8 @@ export default function SchedulePage() {
   const queryClient = useQueryClient()
   const { data: cronFolders = [], isError: foldersFailed, error: foldersError } = useQuery({
     queryKey: ['cronFolders'],
-    queryFn: async () => ((await api.cronFolders()) as CronFolder[]) || [],
+    // Fronted with the jobs' first read (`load`), or the rows would be drawn flat and then regrouped.
+    queryFn: async ctx => ((await frontUntilRead(ctx, () => api.cronFolders())) as CronFolder[]) || [],
   })
   const refreshFolders = useCallback(
     () => queryClient.invalidateQueries({ queryKey: ['cronFolders'] }),
@@ -467,9 +474,12 @@ export default function SchedulePage() {
       // before the successful response would let the ?job= effect consume the
       // deep link against the stale list.
       // Jobs are primary -- folders failure must not break the page.
-      const d = await api.crons()
+      // A person waits on the first read, so it goes to the front of the read line. It joins the
+      // one the rail has in flight for the same list; every later load is a read of its own.
+      const fresh: CronJob[] = seq === 1
+        ? await asFrontRead(() => queryClient.fetchQuery({ ...cronJobsQuery, staleTime: 0, retry: false }))
+        : (await api.crons()).jobs || []
       if (seq !== loadSeq.current) return // stale response
-      const fresh: CronJob[] = d.jobs || []
       setLoadError(null)
       setJobs(fresh)
       setSelected(prev => prev ? fresh.find((j: CronJob) => j.id === prev.id) ?? null : null)
@@ -486,7 +496,7 @@ export default function SchedulePage() {
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [])
+  }, [queryClient])
   useEffect(() => { load() }, [load])
 
   // Auto-reload when the cron caches go stale: a 'crons' or 'cron_history'
@@ -779,7 +789,8 @@ export default function SchedulePage() {
             />
           }
         />
-        <div className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${showEmptyState ? 'pb-2' : 'pb-8'}`}>
+        <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${intro.focusable ? 'outline-none' : ''} ${showEmptyState ? 'pb-2' : 'pb-8'} ${showEmptyState && intro.shown ? 'sm:flex sm:flex-col' : ''}`}>
+          {intro.shown && <PageIntro page="schedule" className="-ml-3 sm:-ml-6 pl-rail-offset-4 md:pl-rail-offset-6" onClose={intro.close} onTurnOff={intro.turnOff} />}
           {/* Read failures that used to be silent on the list page: a failed
               agent roster was only forwarded into the job dialog, and a failed
               folder or default-agent fetch fell back to a flat list / the
@@ -834,7 +845,8 @@ export default function SchedulePage() {
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
           ) : jobs.length === 0 && !creating ? (
-            <div className="flex flex-col sm:h-full min-h-0">
+            // Under a page guide this shrinks to the room left, never below its content.
+            <div className="flex flex-col sm:h-full">
               {cronFolders.length > 0 && (
                 <div className="mb-4">
                   {cronFolders.map(f => (
@@ -986,6 +998,8 @@ export default function SchedulePage() {
                 view switcher next to it says which of the three views is on —
                 a "Jobs" heading between them would restate both. */}
             <Card className="p-3 mb-0 overflow-x-auto">
+            {/* Not behind the job dialog: its Logs tab shows the same notice, and its Details tab may hold a draft. */}
+            <JobApprovalsError running={!detailDialogOpen && jobs.some(j => j.is_running && runWaitingUntil(j) === null)} />
             {/* askAgent on: the jobs a batch move touches are already persisted,
                 and the failed ids stay selected across the hand-off's return. */}
             {actionError?.id === 'batch-move' && (

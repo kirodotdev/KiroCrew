@@ -16,10 +16,8 @@ def schemas() -> list[dict[str, Any]]:
             "name": "aws_access",
             "description": (
                 "Ask for AWS access in this chat when `aws` finds no credentials "
-                "here. A person, or this chat's Trust or YOLO, confirms the account "
-                "and role the owner's host setup resolves to; with neither, the "
-                "first call is refused. A person's yes covers every chat until Kiro "
-                "Crew restarts, a mode's only this one. The reply gives a prefix for "
+                "here. The call is refused until the account and role the owner's "
+                "host setup resolves to is confirmed. The reply gives a prefix for "
                 "each `aws` command or SDK script; credentials are never shown. Call "
                 "it once per profile."
             ),

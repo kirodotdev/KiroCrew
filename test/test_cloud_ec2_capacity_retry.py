@@ -172,7 +172,7 @@ def test_every_zone_out_of_capacity_says_so_and_names_another_size(monkeypatch):
 
     message = str(caught.value)
     assert message.startswith(
-        "cloudformation deploy failed: AWS has no m7g.4xlarge capacity right now in any "
+        "creating the stack failed: AWS has no m7g.4xlarge capacity right now in any "
         "zone this launch could use (us-east-1c, us-east-1a): pick the Power (x86_64) "
         "size (--size power-x86), or pick another Region, and retry — aws: [ERROR]:"
     )
@@ -197,7 +197,7 @@ def test_a_chosen_subnet_is_not_moved_and_the_error_names_the_subnet_field(monke
         _deploy(fake, subnet_id="subnet-0123abcd")
 
     assert str(caught.value).startswith(
-        "cloudformation deploy failed: AWS has no m7g.2xlarge capacity in us-east-1c right "
+        "creating the stack failed: AWS has no m7g.2xlarge capacity in us-east-1c right "
         "now: clear the Subnet ID (--subnet) so the launch tries the other zones, or pick "
         "the Development (x86_64) size (--size balanced-x86), or pick another Region, and "
         "retry — aws: [ERROR]:"
@@ -292,7 +292,7 @@ def test_a_cancel_stops_the_retry_and_launches_nothing_new(monkeypatch):
     )
 
     with pytest.raises(aws.AWSError):
-        _deploy(fake, cancelled=lambda: True)
+        _deploy(fake, cancelled=lambda: bool(fake.deployed))  # cancelled once a stack started
 
     assert fake.deployed == ["subnet-0c"]  # no second stack after the cancel
     assert fake.deleted == 0  # the launch job's cancel path removes the refused stack
@@ -317,6 +317,6 @@ def test_a_cancel_during_the_delete_launches_nothing_new(monkeypatch):
     with pytest.raises(aws.AWSError):
         _deploy(fake, cancelled=cancelled)
 
-    assert asked == [False, True]
+    assert asked == [False, False, True]  # before the create, at the refusal, after the delete
     assert fake.deployed == ["subnet-0c"]
     assert fake.deleted == 1

@@ -323,7 +323,7 @@ async def test_a_refusal_for_a_bot_taken_away_meanwhile_is_that_the_bot_is_not_t
         kept = (403, "schedule_limit_reached")
     else:
 
-        def _running(_job_id: str) -> None:
+        def _running(_job_id: str, _response_id: str) -> None:
             _take()
 
         monkeypatch.setattr(held, "expect", _running)

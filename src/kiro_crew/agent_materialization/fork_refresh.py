@@ -23,6 +23,7 @@ from kiro_crew import agent_state, platform_compat, user_json
 from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_materialization import auto_approve
 from kiro_crew.agent_spec_format import is_markdown_spec
+from kiro_crew.build_reuse import drop_if_moved
 
 #: The dashboard-author origin stem, digest-gated in :func:`fork_origin_is_owned`
 #: and :func:`_owned_spec_has_its_own_writer`.
@@ -242,6 +243,7 @@ def _apply_governance_passes(config: dict, *, source: str, audit: bool = True) -
     shared template to ask whether they would remove anything
     (:func:`require_shared_template_within_ceiling`), and never writes the result.
     """
+    drop_if_moved()
     auto_approve._apply_allowed_tools_ceiling(config, source=source, audit=audit)
     servers_map = config.get("mcpServers")
     if isinstance(servers_map, dict):

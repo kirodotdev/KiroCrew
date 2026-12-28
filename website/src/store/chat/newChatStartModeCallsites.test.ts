@@ -25,6 +25,7 @@ const PINNED: Record<string, Counts> = {
   'src/components/AgentSwitchNoticeBanner.tsx': { startMode: 0, other: 1, reason: 'a chat on the agent a notice names' },
   'src/components/ArtifactSendToSession.tsx': { startMode: 0, other: 1, reason: 'hand-off of an artifact' },
   'src/components/EmbedTabStrip.tsx': { startMode: 1, other: 0 },
+  'src/components/PageIntro.tsx': { startMode: 1, other: 0 },
   'src/components/SessionGridView.tsx': { startMode: 1, other: 0 },
   'src/components/commandBar/CommandBarOverlayRootRows.tsx': { startMode: 1, other: 0 },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { startMode: 0, other: 1, reason: 'an app-contributed row' },

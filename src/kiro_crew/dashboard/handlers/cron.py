@@ -138,6 +138,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _show_removal_in_saving_chat,
         _take_contradiction_notices,
         _unique_key_object,
+        _verdict_words,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -162,11 +163,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
+        _audit_sandboxed_ack_denial,
+        _audit_store_unconfirmed,
         _cron_write,
+        _foreign_job_refusal,
         _history_page,
         _member_own_job_guard,
         _note_not_saved,
         _run_target_missing,
+        _sandboxed_caller,
+        _sandboxed_own_jobs,
+        _store_unconfirmed,
         api_cron_ack,
         api_cron_cancel,
         api_cron_history,
@@ -397,4 +404,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         normalize_lesson_category,
         validate_string_field,
         validate_tool_args,
+    )
+    from kiro_crew.vector_memory_constants import (  # noqa: F401
+        _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE,
     )

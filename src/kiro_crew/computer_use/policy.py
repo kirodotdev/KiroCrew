@@ -267,6 +267,17 @@ def title_is_denied(title: str, bot_name: str = "") -> bool:
     ) or _shows_bot_name(subject, bot_name)
 
 
+def title_is_refused(title: str, cfg: PolicyConfig) -> bool:
+    """Does *title* alone refuse a window: by the built-in rule, or by the operator's blocks?
+
+    For telling one window of an app from its others. The allow-list never reads a title, so
+    it is left out, and with it the identity check its entries need.
+    """
+    window = AppRef(name="", pid=0, window_title=title)
+    blocks = replace(cfg, allowed_apps=())
+    return check_app(window, blocks, verify_anchor=None) is not None
+
+
 def check_app(
     app: AppRef,
     cfg: PolicyConfig,

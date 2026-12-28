@@ -260,7 +260,11 @@ class TestServerAppliers:
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
         # Session summaries feed the bell's briefs, so a change of theirs reaches it too.
-        assert sub.prefixes == ("dashboard.smart_notification", "session_summary.enabled")
+        assert sub.prefixes == (
+            "dashboard.smart_notification",
+            "dashboard.smart_notification_remote_crews",
+            "session_summary.enabled",
+        )
         changed = frozenset({"session_summary.enabled"})
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=changed))
         assert state.push_refresh.call_count == 2
@@ -764,6 +768,26 @@ class TestServerAppliers:
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
         state.push_refresh.assert_called_once_with("decisions")
+
+    @pytest.mark.parametrize("name", ["endpoint", "model", "api_key"])
+    def test_a_provider_change_from_outside_the_card_asks_the_decision_model_again(
+        self, name: str
+    ) -> None:
+        """What it last failed with may be put right by the new value."""
+        from kiro_crew.decisions import pause
+        from kiro_crew.decisions.impl_systemone import ProviderHttpError
+
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        apply = self._register(state)["decisions.card"].callback()
+        cfg = KiroCrewConfig()
+        pause.Attempt("m", pause.generation()).failed(ProviderHttpError(401))
+        others = {"decisions.bucket", "decisions.provider.timeout_ms"}
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset(others)))
+        assert pause.held("m")
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({f"decisions.provider.{name}"})))
+        assert not pause.held("m")
 
     @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
     def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:

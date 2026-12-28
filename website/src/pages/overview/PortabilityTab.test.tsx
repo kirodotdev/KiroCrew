@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '../../api/client'
 import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
@@ -127,6 +129,23 @@ describe('importedItemCount', () => {
       'notification-settings (restored)',
       'skills (merged, auto/ skipped)',
     ])).toBe(6)
+  })
+})
+
+describe('PortabilityTab for a teammate', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('turns the export and the import off, and still previews an archive', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      { ok: true, manifest: { version: 1, created_at: 't', hostname: 'archive-host', user: 'u', contents: {} } },
+    ), { status: 200 })))
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    render(<QueryClientProvider client={new QueryClient()}><PortabilityTab held /></QueryClientProvider>)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /download export/i })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/choose import file/i), { target: { files: [new File(['PK'], 'e.zip')] } })
+    await screen.findByText(/archive-host/)
+    expect(screen.getByRole('button', { name: /^import$/i })).toBeDisabled()
   })
 })
 

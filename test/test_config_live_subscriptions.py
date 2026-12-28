@@ -6,6 +6,7 @@ registered after a reload had already been dispatched.
 from __future__ import annotations
 
 import gc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from config_live_helpers import (  # noqa: F401 -- fixtures are used by name
 
 from kiro_crew.config.live import ConfigChange, ConfigWatch
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── subscription lifecycle ────────────────────────────────────────────────
 
@@ -304,9 +306,11 @@ class TestReplayOnRegistration:
     @staticmethod
     def _write_settled(path: Path, doc: dict) -> None:
         """Write *doc* and let the loader's migration write-back land now, so the
-        file's fingerprint afterwards is the one the watcher records."""
+        file's fingerprint afterwards is the one the watcher records. In a thread:
+        a load on the loop writes nothing."""
         _write(path, doc)
-        KiroCrewConfig.load()
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(KiroCrewConfig.load).result(FALLBACK_TIMEOUT_SECS)
 
     @pytest.mark.asyncio
     async def test_a_reload_that_missed_the_registration_is_replayed(self, cfg_file: Path) -> None:
