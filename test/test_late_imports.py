@@ -73,6 +73,20 @@ _WHOLE_FILES = (
     "update_restart_ready.py",
     "work_holders.py",
 )
+#: Everything these files do is the account memory sync round, a held job: its first
+#: round reads the stores and sends records minutes after the start.
+_SYNC_ROUND_FILES = (
+    "memory_cloud_sync/cloud.py",
+    "memory_cloud_sync/control.py",
+    "memory_cloud_sync/engine.py",
+    "memory_cloud_sync/instance.py",
+    "memory_cloud_sync/kinds.py",
+    "memory_cloud_sync/local.py",
+    "memory_cloud_sync/records.py",
+    "memory_cloud_sync/restore_episode.py",
+    "memory_cloud_sync/service.py",
+    "memory_cloud_sync/state.py",
+)
 #: Only these functions do, or run long after the start: a held job, a new agent process.
 #: What ``run`` itself calls behind the ready line is added to them (:func:`_behind_ready`).
 _FUNCTIONS = {
@@ -108,6 +122,13 @@ _FUNCTIONS = {
         "_publish_paused_share_note",
         "_stop_mcp_broker",
         "_stop_mcp_broker_for_exit",
+    },
+    # The check of each record a sync round sends (``records.put_input``).
+    "memory_cloud_sync/restore_stores.py": {
+        "validate_restorable",
+        "_decode",
+        "_semantic",
+        "_lesson_shape",
     },
     "slack/gateway_runtime/memory_lifecycle.py": {"_repair_member_memory", "_stop_memory_startup"},
     "slack/gateway_runtime/service_boot.py": {"_schedule_session_start_sizing"},
@@ -185,7 +206,7 @@ def _registers_a_stop(path: Path) -> bool:
 
 def _paths() -> Iterator[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
     """Every function on the paths, with the file it is in."""
-    for relative in _WHOLE_FILES:
+    for relative in (*_WHOLE_FILES, *_SYNC_ROUND_FILES):
         yield from ((relative, function) for function in _functions(relative))
     for relative, names in _FUNCTIONS.items():
         found = [f for f in _functions(relative) if f.name in names]

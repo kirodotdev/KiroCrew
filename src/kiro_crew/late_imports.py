@@ -148,6 +148,10 @@ HELD_JOBS = (
     "kiro_crew.apps.hosts_sdk",
     "kiro_crew.history_index_worker",
     "kiro_crew.history_vectors_fill",
+    # The first account memory sync round reads episodes and checks each record it
+    # sends, a lesson's trigger included, with these.
+    "kiro_crew.lesson_triggers",
+    "kiro_crew.memory_cloud_sync.restore_stores",
     "kiro_crew.memory_cloud_sync.service",
     "kiro_crew.memory_self_repair",
     "kiro_crew.memory_startup_prebuild",
