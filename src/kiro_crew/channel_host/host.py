@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import GROUPS_NEED_LIST, BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
@@ -451,6 +451,15 @@ class ServerProcess:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
+        if self.spec.policy_member in GROUPS_NEED_LIST:
+            from kiro_crew.channel_host.group_sessions import group_root
+
+            # Each bot's group list, so the server fetches and keeps nothing from a
+            # group no bot takes; and where each group's session works.
+            env["CHANNEL_GROUP_LISTS"] = json.dumps(
+                {b.name: list(b.allow_conversations) for b in self.spec.bots}
+            )
+            env["CHANNEL_GROUP_ROOT"] = str(group_root(self.spec.name))
         env.update(self.host_env)
         return env
 
@@ -765,7 +774,8 @@ class ChannelHost:
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
-        pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
+        pre_route: Callable[[str, str, dict[str, Any]], Awaitable[bool | str]] | None = None,
+        direct: Callable[[str, dict[str, Any]], bool] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
         builtin: bool = False,
@@ -773,7 +783,10 @@ class ChannelHost:
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
-        *pre_route(bot, event)* asks before a routed event is given a session (the
+        *direct(server, event)*: True for an event of a routed server that goes to its
+        bot's own session unrouted (a WeCom one-to-one chat; a group is routed).
+
+        *pre_route(server, bot, event)* asks before a routed event is given a session (the
         policy, and whether *bot* may have it now): True routes it, ``DROPPED``
         takes it with no session, anything else holds it.
 
@@ -815,6 +828,7 @@ class ChannelHost:
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
         self.routed = dict(routed or {})
         self.pre_route = pre_route
+        self.direct = direct
         self.deliveries = {
             name: Delivery(queue_file(state_root, name), self._deliver_for(name), turn=turn)
             for name in self.routed
@@ -844,6 +858,19 @@ class ChannelHost:
 
     def server(self, name: str) -> ServerProcess | None:
         return next((s for s in self.servers if s.spec.name == name), None)
+
+    async def add_routed(self, name: str, routes: Routes) -> None:
+        """Route server *name*'s events per session from now, before it first starts:
+        a routed server saved while the host runs. A name already routed keeps its own."""
+        if name in self.routed:
+            return
+        await asyncio.to_thread(ensure_directory, self.state_root / "queues")
+        delivery = Delivery(
+            queue_file(self.state_root, name), self._deliver_for(name), turn=self.turn
+        )
+        await delivery.resume()
+        self.routed[name] = routes
+        self.deliveries[name] = delivery
 
     def bot_id_holder(self, name: str, bot_id: str) -> str:
         """What signs in on WeCom *bot_id* now besides server *name*: another server
@@ -883,7 +910,9 @@ class ChannelHost:
                     logger.exception("channel host: stop in %r failed", session_key)
                     return False
                 return True
-            if routes is not None:
+            if routes is not None and not (
+                self.direct is not None and self.direct(server.spec.name, event)
+            ):
                 if event["data"].get("kind") == "member":
                     # Who joined or left starts no turn, so it opens no session
                     # (nor takes a seat of the Bot's session cap).
@@ -894,7 +923,7 @@ class ChannelHost:
                         # Asked before routing: a conversation the policy refuses
                         # opens no session and takes no seat of the Bot's cap. The
                         # delivery asks again, for a policy changed while queued.
-                        allowed = await self.pre_route(bot, event)
+                        allowed = await self.pre_route(server.spec.name, bot, event)
                         if allowed is DROPPED:
                             return True
                         if allowed is not True:

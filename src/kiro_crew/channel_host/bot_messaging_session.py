@@ -76,8 +76,14 @@ def chat_prompt(prompt: str, bot: str, channel: str, members: list[dict[str, str
 def channel_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* as a channel session runs it; any other session's *spec* unchanged.
 
-    With bot messaging off it returns *spec* before reading anything.
+    With bot messaging off it returns *spec* before reading anything. A WeCom
+    group's session is shaped by ``group_sessions.group_session_spec``.
     """
+    from kiro_crew.channel_host.group_sessions import group_session_spec
+
+    grouped = group_session_spec(spec, session_key)
+    if grouped is not spec:
+        return grouped
     try:
         if not _enabled():
             return spec

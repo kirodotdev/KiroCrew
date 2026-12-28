@@ -426,7 +426,7 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
         None,  # no channels rule applies to it
         bot_posts_permitted,
         routed={bot_messaging.SERVER: chat.routes},
-        pre_route=admitted,
+        pre_route=lambda _server, bot, event: admitted(bot, event),
         builtin=True,
         turn=lambda session_key: running_turn(orch, session_key),
     )

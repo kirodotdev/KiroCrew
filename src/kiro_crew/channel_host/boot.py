@@ -785,6 +785,78 @@ async def _start_channel_host(
     #: collected mid-flight.
     limit_notices: set[asyncio.Task[None]] = set()
 
+    from kiro_crew.channel_host import group_sessions
+    from kiro_crew.channel_host.routing import Routes
+
+    #: Per server of a chat app whose groups each get a session
+    #: (``group_sessions.ROUTED_MEMBERS``): its routes, made once and kept.
+    group_routes: dict[str, Routes] = {}
+
+    async def routes_for(name: str) -> Routes:
+        """Server *name*'s group routes: each group its own session."""
+        from kiro_crew.owner_only_files import ensure_directory
+
+        routes = group_routes.get(name)
+        if routes is not None:
+            return routes
+
+        async def open_session(bot: str, group: str) -> str | None:
+            spec = bots.get((name, bot))
+            if spec is None or not spec.crew_bot:
+                return None
+            return await group_sessions.open_group_session(
+                lambda: orch.dashboard_state, spec.crew_bot, name, bot, group
+            )
+
+        path = group_sessions.routes_file(home / STATE_DIRNAME, name)
+        await asyncio.to_thread(ensure_directory, path.parent)
+        # Keyed by the entry's own bot name, which names the group's folder too.
+        routes = group_routes[name] = Routes(path, open_session, lambda bot: bot)
+        await routes.load()
+        return routes
+
+    async def pre_route(server: str, bot: str, event: dict[str, Any]) -> bool | str:
+        """Asked before a group's event opens a session: the policy, then whether the
+        bot takes the group (its list), so a refused one opens none."""
+        member = members.get(server)
+        if member is None or (server, bot) not in bots:
+            return False
+        allowed = await admit(permitted, member, event)
+        if allowed is not True:
+            return allowed
+        conversation = str(event.get("data", {}).get("conversation_id") or "")
+        return True if takes(server, bot, conversation) else DROPPED
+
+    def direct(server: str, event: dict[str, Any]) -> bool:
+        """A one-to-one chat goes to the Bot's own chat; only a group is routed."""
+        return not group_sessions.is_group(str(event["data"].get("conversation_id") or ""))
+
+    async def group_moved(
+        server: str, bot: str, session_key: str, event: dict[str, Any]
+    ) -> bool | None:
+        """When the owner closed a group's session: the group gets a new one, and this
+        queue's whole backlog, this event first, moves to it in order. True once moved,
+        False to hold; ``None`` when the session is still open."""
+        from kiro_crew.channel_host.deliver import _resolve_slot
+
+        state = orch.dashboard_state
+        if state is None:
+            return False
+        if await _resolve_slot(state, session_key) is not None:
+            return None
+        delivery = host.deliveries[server]
+        target = await group_routes[server].replace(
+            session_key,
+            bot,
+            event,
+            lambda new: delivery.move(session_key, new, start=False),
+            lambda new: delivery.begin_move(session_key, new),
+        )
+        if target is None:
+            return False
+        delivery.wake(target)
+        return True
+
     def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
         """Whether *bot* takes an event from *conversation*: its own conversation
         list, or on a shared server the one bot the conversation goes to."""
@@ -824,10 +896,15 @@ async def _start_channel_host(
             # the policy's posture does not list: taken, never delivered.
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
+        group = server in group_routes and group_sessions.is_group(conversation)
+        if group and (moved := await group_moved(server, bot, session_key, event)) is not None:
+            return moved
         # Read after the last wait above, with no wait before the trust is decided
         # below: a save that lands meanwhile is judged here, never the entry it replaced.
         spec, member = bots.get((server, bot)), members.get(server)
-        if spec is None or member is None or spec.session != session_key:
+        # A group's session is the one its routes name, which queued this event.
+        expected = session_key if group else (spec.session if spec is not None else "")
+        if spec is None or member is None or expected != session_key:
             # Replaced, removed or given to another chat since this shim took the
             # event: held, and the shim that follows delivers it to the right chat.
             return False
@@ -989,6 +1066,13 @@ async def _start_channel_host(
         permitted_now,
         bot_permitted,
         stop,
+        routed={
+            s.name: await routes_for(s.name)
+            for s in allowed
+            if s.policy_member in group_sessions.ROUTED_MEMBERS
+        },
+        pre_route=pre_route,
+        direct=direct,
         turn=lambda session_key: running_turn(orch, session_key),
         bot_id_outside=lambda bot_id: _builtin_wecom_on(orch, bot_id),
         **host_kwargs,
@@ -1089,6 +1173,10 @@ async def _start_channel_host(
                 await host.stop_shims(name)
             index(wanted.values())
             for name in changed:
+                fresh = wanted.get(name)
+                if fresh is not None and fresh.policy_member in group_sessions.ROUTED_MEMBERS:
+                    # Routed from its first event: a group never reaches the Bot's chat.
+                    await host.add_routed(name, await routes_for(name))
                 await host.apply_server(name, wanted.get(name))
                 if name in wanted:
                     running[name] = wanted[name]

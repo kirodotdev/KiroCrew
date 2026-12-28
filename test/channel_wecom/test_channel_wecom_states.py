@@ -5,7 +5,7 @@ what the server's ``events/poll`` gives to the host's own delivery gate
 (``boot.start_channel_host``'s ``deliver``), as the events shim does once it has
 checked the server's MAC. So a row shows what reaches the Bot's chat, and whether
 its turn follows the chat's grants, not only what the server queued. The rows are
-channel-host.md's "WeCom channel server" table: one-to-one chats only.
+channel-host.md's "WeCom channel server" table; the Bot lists group wrA.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ def _entry(senders: list[str]) -> dict[str, Any]:
         "account": "momo",
         "channel_type": "wecom",
         "managed_by": bot_channels.MANAGED_BY,
-        "bots": {"momo": {"bot": "Momo", "allow_senders": senders}},
+        "bots": {"momo": {"bot": "Momo", "allow_senders": senders, "allow_conversations": ["wrA"]}},
     }
 
 
@@ -64,7 +64,7 @@ async def _host(
 
     class FakeHost:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            captured["args"] = args
+            captured["args"], captured["kwargs"] = args, kwargs
 
         async def run(self) -> None:
             await release.wait()
@@ -106,7 +106,9 @@ async def _host(
     orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
     await boot.start_channel_host(orch, lambda member: True)
     try:
-        yield SimpleNamespace(deliver=captured["args"][2], delivered=delivered)
+        yield SimpleNamespace(
+            deliver=captured["args"][2], delivered=delivered, routing=captured["kwargs"], orch=orch
+        )
     finally:
         release.set()
         await asyncio.wait_for(orch._channel_host_task, 30)
@@ -204,6 +206,40 @@ async def group_refused(run: Run) -> None:
     assert text == "after" and run.fake.media_gets == []
     with pytest.raises(ToolError, match="one-to-one"):
         await run.tool("send_message", conversation="wrGRP", text="x")
+
+
+async def group_routed(run: Run) -> None:
+    from kiro_crew.channel_host import group_sessions
+    from kiro_crew.channel_host.host import DROPPED
+
+    routing, opened = run.host.routing, []
+    group_key = "dashboard:chat-9-1"
+
+    async def open_group_session(get_state: Any, crew_bot: str, *where: str) -> str:
+        opened.append((crew_bot, *where))
+        return group_key
+
+    async def open_slot(state: Any, key: str) -> object:
+        return object()
+
+    run.mp.setattr(group_sessions, "open_group_session", open_group_session)
+    run.mp.setattr(deliver, "_resolve_slot", open_slot)
+    run.host.orch.dashboard_state = SimpleNamespace()
+    await run.fake.callback(text_body("g1", "大家好", chattype="group", chatid="wrA"))
+    [event] = await run.poll(wait_ms=10_000)
+    event = {**event, "data": {**event["data"], "live": "true"}, "vouched": lambda: True}
+    # A group is routed, past the policy and the Bot's list, to a session of its own.
+    assert not routing["direct"](SERVER, event)
+    assert await routing["pre_route"](SERVER, "momo", event) is True
+    assert await routing["routed"][SERVER].route("momo", event) == group_key
+    assert opened == [("Momo", SERVER, "momo", "wrA")]
+    assert await run.host.deliver(SERVER, "momo", group_key, event) is True
+    # Its turn is untrusted, whatever the Bot's chat holds.
+    assert run.host.delivered[-1] == (group_key, False, "大家好")
+    # A group the Bot does not list opens nothing; a one-to-one chat is not routed.
+    other = {**event, "data": {**event["data"], "conversation_id": "wrZ"}}
+    assert await routing["pre_route"](SERVER, "momo", other) == DROPPED
+    assert routing["direct"](SERVER, {"data": {"conversation_id": "u:alice"}})
 
 
 async def stranger(run: Run) -> None:
@@ -473,6 +509,12 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("dm", ["alice"], {}, dm),
     ("send_refused", ["alice"], {}, send_refused),
     ("group_refused", ["alice"], {}, group_refused),
+    (
+        "group_routed",
+        ["alice"],
+        {"CHANNEL_GROUP_LISTS": json.dumps({"momo": ["wrA"]})},
+        group_routed,
+    ),
     ("stranger", ["alice"], {}, stranger),
     ("star_is_no_dm", ["*", "alice"], {}, star_is_no_dm),
     (

@@ -723,7 +723,7 @@ class TestServerProcess:
         async def deliver(*a: Any) -> bool:
             return True
 
-        async def pre_route(bot: str, event: dict[str, Any]) -> bool | str:
+        async def pre_route(server: str, bot: str, event: dict[str, Any]) -> bool | str:
             return verdict[event["data"]["conversation_id"]]
 
         spec = _spec()

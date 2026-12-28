@@ -164,7 +164,8 @@ the WeCom console — re-add it and restart.
 ## Each Bot its own AI bot (WeCom v2, preview)
 
 The channel above is one AI bot all your Bots share. With the **WeCom v2** Feature
-Preview, each Bot can have its own AI bot instead, for one-to-one chats. It is off
+Preview, each Bot can have its own AI bot instead, for one-to-one chats and the
+groups you list. It is off
 by default, and the built-in channel above does not change.
 
 1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
@@ -182,8 +183,22 @@ by default, and the built-in channel above does not change.
 
 How it behaves:
 
-- **One-to-one chats** go to the Bot's own chat. Group chats are not taken yet: a
-  group's message is dropped before anything in it is read.
+- **One-to-one chats** go to the Bot's own chat.
+- **Groups** are taken only when you list them; any other group's message is
+  dropped before anything in it is read. Each listed group gets a session of its
+  own under the Bot, in its own folder, with no memory kept, and in normal mode
+  whatever the Bot chat's approval setting. WeCom hands the Bot only the messages
+  that @mention it, and only from people on the list.
+- **Listing a group.** The Bots page has no field for it yet: add the group's chat
+  ID to the Bot's WeCom entry in `config.json`, under
+  `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart.
+  To find the ID, add the AI bot to the group and @mention it once: the
+  connection's `server.log` (under `channel-host/servers/<entry>/` in the Kiro Crew
+  data folder) gets one line `"event": "dropped_unlisted_group", "group": "<ID>"`.
+  It names the group only, never the message.
+- **Group limits.** In groups, each person gets at most 6 messages a minute and 50
+  a day, and everyone together 300 a day. Past that the Bot stays silent, and
+  `server.log` says so once (`dropped_group_limit`).
 - **User IDs.** The row under the connection names the last five people whose
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.

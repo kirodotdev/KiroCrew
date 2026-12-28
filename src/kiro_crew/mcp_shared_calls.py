@@ -571,6 +571,10 @@ def call_tool_with_logging(
     whose handlers only ever return text (every row-based server, the cron and
     computer servers) keep a ``str`` contract without a cast at each call site;
     only ``kirocrew-core``'s dispatcher admits a deferred.
+
+    Every Kiro Crew MCP server's calls pass here, so a WeCom group's session is
+    held to its short list here, before the tool runs
+    (``channel_host.group_sessions.tool_refusal``).
     """
     try:
         args = validate_fn(name, raw_args)
@@ -601,9 +605,14 @@ def call_tool_with_logging(
         # error" is known, rather than centrally where the real marker lives.
         return f"Error: {neutralize_markers(str(e))}"
 
+    from kiro_crew.channel_host.group_sessions import tool_refusal as group_refusal
     from kiro_crew.remote_turn import tool_refusal, unidentified_refusal
 
-    refused = tool_refusal(name, session_key) or unidentified_refusal(name)
+    refused = (
+        tool_refusal(name, session_key)
+        or unidentified_refusal(name)
+        or group_refusal(session_key, downstream_service, name)
+    )
     result = refused or inner_fn(name, args)
     # Redact the serialized args before they land in the SEL audit resources.
     # Tool args can carry agent-supplied free text (e.g. artifact_post_comment

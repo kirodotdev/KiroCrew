@@ -35,17 +35,45 @@ Bot messaging keeps its own `guard.py` and `posture.py` for now.
 
 Part of [#51563](https://github.com/kirodotdev/KiroCrew/issues/51563). One process per
 WeCom AI bot (智能机器人), on the kit, under its own Feature Preview `wecom_v2`
-(off by default; needs `mcp_events`). One-to-one chats only: each Bot's own WeCom
-AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged.
+(off by default; needs `mcp_events`). Each Bot's own WeCom AI bot: one-to-one chats
+go to the Bot's own chat, and each group the Bot lists to a session of its own
+(below). The built-in WeCom channel is unchanged.
 
 - **Connection.** The built-in channel's own client (`kiro_crew.wecom.client.WeComClient`),
   unchanged: subscribe with the Bot ID and Secret, ping, back off 1 to 30 s on a
   drop, media upload and decrypt. The server imports it lazily, as the Slack server
   imports the scrub.
-- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`). A
-  group's message (or one of no known chat type) is refused in the server before
-  anything is fetched, kept or queued (`dropped_group`); a tool that names anything
-  but `u:<user id>` is refused.
+- **Conversations.** A one-to-one chat is `u:<user id>` (`settings._DM_PREFIX`); a
+  group is its WeCom `chatid`. The host hands the server each bot's
+  `allow_conversations` as `CHANNEL_GROUP_LISTS`: a group no bot lists is refused
+  before anything is fetched, kept or queued, and its id is logged once
+  (`dropped_unlisted_group`, `group`, never a text; capped at 200), which is how an
+  owner finds the id to list. An empty list is one-to-one chats only
+  (`settings.GROUPS_NEED_LIST`, `BotSpec.listens_in`). A message of no known chat
+  type is refused (`dropped_chat_type`). A tool call without the scope header (the
+  Bot's own chat) may name `u:<user id>` only; one with it (a group's session,
+  `X-Bot-Messaging-Only`) may name that group only, while it is listed.
+- **Groups.** A WeCom entry is routed (`group_sessions.ROUTED_MEMBERS`): a one-to-one
+  chat goes to the Bot's own chat unrouted (`ChannelHost(direct=...)`), and each
+  listed group to a session opened under the Bot on its first message
+  (`group_sessions.open_group_session`, routes in
+  `channel-host/routes/<server>.json`). That session is temporary (memory mode
+  tightened before its first turn), runs in its own folder
+  (`group_sessions.group_folder`: `<workspace root>/channel-groups/<server>/<bot>/g-<hash>`,
+  the server's `CHANNEL_GROUP_ROOT`, where its files are kept too and the only place
+  it uploads from), and is put on normal (`settle_channel_seat`), so the Bot's Trust
+  never reaches it; every WeCom turn is untrusted anyway. Its spec
+  (`group_session_spec`, through `channel_session_spec`) has the group brief, the
+  facade with `--only-conversation <group>`, no session or sub-agent harness tool,
+  no pre-allow but `nothing_to_do`, and `mcp_shared_calls` refuses every other Kiro
+  Crew tool (`group_sessions.tool_refusal`). An owner who closes it gets a new one
+  on the group's next message, with the queue moved to it. A group sender must be
+  listed by id, as in a one-to-one chat (shortcut: `*` is not honored in a group).
+- **Caps.** Group messages are capped per server in rolling windows
+  (`kirocrew_channel_wecom.limits`, counts in `group-limits.json`): 6 a minute and 50
+  a day per sender, 300 a day in all. One past a cap is dropped before it is
+  queued, so the Bot stays silent; the log says so once per sender until one gets
+  through again (`dropped_group_limit`, `user`, `limit`).
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
   never admits one, a DM restored from the inbox after a restart included (the
   server drops `*` from every sender set), and the Bots page refuses `*` for WeCom. WeCom sends a plain
@@ -71,7 +99,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   host's `channel_type` (`boot.TRUSTED_LIVE_MEMBERS`; docs/decisions 2026-12-18 and
   2026-12-21), and the owner's label rides only on such a turn, so a WeCom entry
   holds no owner id either.
-- **Messages.** `send_message` is a push (`aibot_send_msg`, chat_type 1) that WeCom
+- **Messages.** `send_message` is a push (`aibot_send_msg`, chat_type 1, or 2 in a group) that WeCom
   confirms on its own `req_id`; an error means WeCom did not confirm it, and the
   person may have it all the same. There is no
   reply on the callback's `req_id`. A callback without a `msgid` is named by its

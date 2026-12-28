@@ -129,7 +129,7 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
     is_in["answer"] = False
     assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) == DROPPED
     # Asked before routing too: such an event opens no session and takes no seat.
-    assert await captured["pre_route"]("momo", other) == DROPPED
+    assert await captured["pre_route"]("bot-messaging", "momo", other) == DROPPED
     is_in["answer"] = OSError("server restarting")
     assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) is False
     assert len(sent) == 2
