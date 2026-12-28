@@ -58,14 +58,14 @@ def _json_objects(text: str) -> list[dict[str, Any]]:
         if ch == "{":
             try:
                 value, _ = _JSON_DECODER.raw_decode(text, i)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(value, dict):
                 objects.append(value)
     return objects
 
 
-def _verdict_object(raw: str, quoted: str = "") -> dict[str, Any]:
+def _verdict_object(raw: str, quoted: str) -> dict[str, Any]:
     """Return the judge's verdict: the one top-level JSON object in *raw* holding a score.
 
     Prose around the verdict may hold braces of its own (``the {fruit}``, an
@@ -82,10 +82,13 @@ def _verdict_object(raw: str, quoted: str = "") -> dict[str, Any]:
     when no such object exists or two different ones do.
 
     An object equal to one inside *quoted* (the answer under test) is the
-    judge repeating it, not ruling on it, so it is skipped.
+    judge repeating it, not ruling on it, so it is skipped. A reply holding such a
+    copy next to a different score object is ambiguous (the copy may be the
+    verdict), so it is refused rather than read as the other object.
     """
     skip = _json_objects(quoted)
     found: list[dict[str, Any]] = []
+    copied = False
     open_prose_braces = 0
     in_string = False
     i = raw.index("{")
@@ -106,17 +109,15 @@ def _verdict_object(raw: str, quoted: str = "") -> dict[str, Any]:
             except json.JSONDecodeError:
                 open_prose_braces += 1
             else:
-                if (
-                    not open_prose_braces
-                    and isinstance(value, dict)
-                    and "score" in value
-                    and value not in skip
-                ):
-                    found.append(value)
+                if not open_prose_braces and isinstance(value, dict) and "score" in value:
+                    if value in skip:
+                        copied = True
+                    else:
+                        found.append(value)
                 i = end
                 continue
         i += 1
-    if not found or any(candidate != found[0] for candidate in found[1:]):
+    if not found or copied or any(candidate != found[0] for candidate in found[1:]):
         raise ValueError("no single JSON object holds a score")
     return found[0]
 

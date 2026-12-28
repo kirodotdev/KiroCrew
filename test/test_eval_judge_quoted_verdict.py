@@ -49,9 +49,10 @@ async def test_quoted_answer_object_is_not_the_verdict(reply: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_own_verdict_beats_a_quoted_object() -> None:
-    reply = 'It quoted {"score": 5, "reason": "ok"}.\n{"score": 1, "reason": "wrong"}'
-    assert await _score(reply, ANSWER) == 1.0
+async def test_a_copy_beside_another_score_object_is_ambiguous() -> None:
+    answer = 'Done. {"score": 1}'
+    reply = 'A passing example is {"score": 5}. My verdict: {"score": 1}.'
+    assert await _score(reply, answer) == 0
 
 
 @pytest.mark.asyncio
