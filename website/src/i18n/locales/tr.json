@@ -20572,8 +20572,8 @@
         "security_sections": "Güvenlik bölümleri",
         "show_pattern": "Deseni göster",
         "softConfirm": {
-          "all_off_body": "Bu {{number}} komut bundan sonra her sohbette, Normal ve Güven modlarında da kart gösterilmeden çalışır. Satırları burada tek tek veya Tümünü aç ile hepsini birden yeniden açabilirsiniz.",
-          "all_off_notice": "Tümü kapatıldı: bu komutlar kart gösterilmeden çalışır. Aşağıdan bir satırı yeniden açın veya Tümünü aç seçeneğini kullanın.",
+          "all_off_body": "Bu {{number}} satırdaki komutlar bundan sonra diğer komutlar gibi onay ayarlarınıza uyar. Satırları burada tek tek veya Tümünü aç ile hepsini birden yeniden açabilirsiniz.",
+          "all_off_notice": "Tümü kapatıldı: Aşağıdan satırını yeniden açana veya Tümünü aç seçeneğini kullanana kadar bir komut, diğerleri gibi onay ayarlarınıza uyar.",
           "all_off_title": "Geri alınamayan tüm bulut komutları kapatılsın mı?",
           "all_title": "Tüm komutlar",
           "cancel": "İptal",
