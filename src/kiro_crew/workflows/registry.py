@@ -712,11 +712,18 @@ class RunRegistry:
         if h is not None:
             self._persist(h)
 
-    async def persist_async(self, run_id: str) -> None:
-        """Snapshot on-loop and serialize the durable mirror off-loop per run."""
+    async def persist_async(self, run_id: str, *, name: Optional[str] = None) -> bool:
+        """Snapshot on-loop and serialize the durable mirror off-loop per run.
+
+        A ``name`` is never skipped for a newer checkpoint and reaches the live handle
+        once its write lands. False: the run left the registry or its write failed.
+        """
         handle = self._runs.get(run_id)
-        if handle is None or self._store is None or not handle.allows_persistence:
-            return
+        if handle is None:
+            return False
+        if self._store is None or not handle.allows_persistence:
+            handle.name = name if name is not None else handle.name
+            return True
         handle._persist_generation += 1
         generation = handle._persist_generation
         if handle._persist_lock is None:
@@ -728,23 +735,33 @@ class RunRegistry:
         # holds the lock and is still the newest, so a replaced one copies nothing.
         payload = None if lock.locked() else handle.to_store_json()
 
-        async def _write_latest() -> None:
+        async def _write_latest() -> bool:
             async with lock:
-                if self._runs.get(run_id) is not handle or not handle.allows_persistence:
-                    return
+                if self._runs.get(run_id) is not handle:
+                    return False
+                if not handle.allows_persistence:
+                    handle.name = name if name is not None else handle.name
+                    return True
                 if payload is not None:
                     record = payload
-                elif generation == handle._persist_generation:
+                elif name is not None or generation == handle._persist_generation:
                     record = handle.to_store_json()
                 else:
-                    return
+                    # shortcut: the newer checkpoint copies this change and records its
+                    # own write's health; wait for it here if a caller needs that result.
+                    return True
+                # Every snapshot carries the committed name, read under the lock.
+                record = {**record, "name": handle.name if name is None else name}
                 handle._persistence_error = await asyncio.to_thread(
                     self._persist_snapshot, run_id, record
                 )
+                if handle._persistence_error is None and name is not None:
+                    handle.name = name
+                return handle._persistence_error is None
 
         # A worker cannot be stopped after dispatch. Retain its lock and drain
         # even repeated cancellations before allowing a successor checkpoint.
-        await _await_owned(asyncio.create_task(_write_latest()))
+        return bool(await _await_owned(asyncio.create_task(_write_latest())))
 
     def delete(self, run_id: str) -> bool:
         """Forget one run and its durable record."""

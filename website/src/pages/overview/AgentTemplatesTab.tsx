@@ -6,6 +6,7 @@ import { FileCode2, MessageSquare, UserPlus, Copy, Trash2, Lock, Plus, X, MoreHo
 import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
 import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
@@ -374,7 +375,7 @@ export default function AgentTemplatesTab() {
 
   const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
-    queryFn: () => api.agentTemplates(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.agentTemplates()),
     // Templates are files another window, a package install or an editor can
     // change underneath us; nothing pushes an invalidation for those.
     staleTime: 0,

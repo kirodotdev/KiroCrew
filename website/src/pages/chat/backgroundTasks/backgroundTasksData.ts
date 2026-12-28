@@ -24,14 +24,17 @@ import type { ChatMessage } from '../../../types'
 import type { LiveWake, WakeOrigin } from './wakeRows'
 
 
-/** The most records kept per chat, as the gateway keeps. */
+/** The most records kept per chat, as the gateway keeps: a running KAS job's record
+ *  is never dropped (its Stop is there), and every other record shares what is left.
+ *  The gateway's rule (`agent_sdk/background_tasks._trim`) reads each record's own
+ *  backend, so this does too. */
 const MAX_TASKS = 100
 
 const STATUSES: ReadonlySet<string> = new Set<BackgroundTaskStatus>([
   'running', 'completed', 'failed', 'cancelled', 'timed_out', 'outcome_unknown', 'detached', 'stopped',
 ])
 const STOP_REASONS: ReadonlySet<string> = new Set<BackgroundTaskStopReason>([
-  'user', 'model', 'session_close', 'shutdown', 'memory_watchdog', 'trust_expired',
+  'user', 'model', 'session_close', 'shutdown', 'memory_watchdog', 'trust_expired', 'time_limit', 'run_deadline',
 ])
 const KINDS: ReadonlySet<string> = new Set(['shell', 'subagent', 'tool'])
 
@@ -91,6 +94,15 @@ function sortTasks(tasks: BackgroundTask[]): BackgroundTask[] {
   return [...tasks].sort((a, b) => newestFirst(a.started_at, b.started_at))
 }
 
+const isRunningKasJob = (t: BackgroundTask) => t.status === 'running' && t.backend === 'kas'
+
+/** Newest first: every running KAS job, and the newest other records up to what is
+ *  left of {@link MAX_TASKS}. */
+function keptTasks(tasks: BackgroundTask[]): BackgroundTask[] {
+  let room = Math.max(0, MAX_TASKS - tasks.filter(isRunningKasJob).length)
+  return sortTasks(tasks).filter(t => isRunningKasJob(t) || room-- > 0)
+}
+
 /** The list response, or a disabled list when the body is not one. */
 export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundTaskList {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
@@ -104,7 +116,7 @@ export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundT
     enabled,
     backend: str(r.backend),
     actions: enabled ? { cancel: a.cancel === true, move: a.move === true, output: a.output === true } : NO_ACTIONS,
-    tasks: sortTasks(tasks).slice(0, MAX_TASKS),
+    tasks: keptTasks(tasks),
     wake_paused_until: enabled ? str(r.wake_paused_until) : null,
   }
 }
@@ -114,7 +126,7 @@ export function parseBackgroundTaskList(raw: unknown, slot: string): BackgroundT
 export function withTaskUpdate(list: BackgroundTaskList | undefined, task: BackgroundTask): BackgroundTaskList | undefined {
   if (!list || !list.enabled) return list
   const rest = list.tasks.filter(t => t.id !== task.id)
-  return { ...list, tasks: sortTasks([task, ...rest]).slice(0, MAX_TASKS) }
+  return { ...list, tasks: keptTasks([task, ...rest]) }
 }
 
 /** Read the list again once no read of it is in flight. A read already on its

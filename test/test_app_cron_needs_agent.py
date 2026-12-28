@@ -1083,7 +1083,7 @@ def test_the_apps_lifecycle_leaves_a_released_child_running(
     # ``sel`` is a name several bridge owners bind, so it is patched through the facade.
     monkeypatch.setattr(bridges, "sel", lambda: sel_calls)
     monkeypatch.setattr(bridges_crons, "_admitted_app_cron_defs", lambda name: ([], Path()))
-    monkeypatch.setattr(bridges_crons, "list_apps", lambda: [{"name": APP, "enabled": False}])
+    monkeypatch.setattr(bridges_crons, "list_apps", lambda **_kw: [{"name": APP, "enabled": False}])
     removed = svc.add_job("removed", "task", every_secs=3600, created_by=f"app:{APP}")
     released = svc.add_job("released", "task", every_secs=3600, session_key=f"cron:{removed.id}")
     svc.remove_jobs_sync([removed.id], actor="cli", source="cli")

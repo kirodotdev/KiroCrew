@@ -123,15 +123,17 @@ def signed_event(
     )
 
 
-def _timing(window_secs: Optional[float] = None) -> dict[str, Any]:
-    """The window (*window_secs* when given, else the default) and the daily cap, and the
+def _timing(
+    window_secs: Optional[float] = None, wakes_per_day: Optional[int] = None
+) -> dict[str, Any]:
+    """The window and the daily cap (each the given value, else the default), and the
     longest text the chat's reader shows."""
     from kiro_crew.channel_host.deliver import _TEXT_MAX
     from kiro_crew.dashboard import resource_wakes
 
     return {
         "window_secs": resource_wakes.COALESCE_WINDOW_SECS if window_secs is None else window_secs,
-        "wakes_per_day": resource_wakes.WAKES_PER_DAY,
+        "wakes_per_day": resource_wakes.WAKES_PER_DAY if wakes_per_day is None else wakes_per_day,
         "wake_chars_max": _TEXT_MAX,
     }
 
@@ -143,14 +145,16 @@ def build_source(
     *,
     events: LocalEvents,
     window_secs: Optional[float] = None,
+    wakes_per_day: Optional[int] = None,
 ) -> ResourceSource:
     """The resource source for *service* on the opened *events*. Call ``start`` on it once."""
     from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
     # Fed no events: it is here for its notices and its slot lookup, which read the chat
-    # as today.
-    reports = ResourceWakeDispatcher(service, state)
+    # as today. Its limit is the source's, so a budget-pause notice names the one in force.
+    timing = _timing(window_secs, wakes_per_day)
+    reports = ResourceWakeDispatcher(service, state, wakes_per_day=timing["wakes_per_day"])
 
     async def address_of(session_key: str) -> Optional[str]:
         current = state()
@@ -181,7 +185,7 @@ def build_source(
         build_event=signed_event,
         redact=redact_via_context,
         async_send=ChatInbox(wakes),
-        **_timing(window_secs),
+        **timing,
     )
 
 
@@ -240,6 +244,7 @@ async def through_events(
     direct: "Callable[[ResourceSubscriptionService], EventSink]",
     closers: list[Any],
     window_secs: Optional[float] = None,
+    wakes_per_day: Optional[int] = None,
 ) -> Any:  # the sink factory the broker passes on, named as it names it
     """*direct*'s place as the holder service's sink factory: the resource source, or
     *direct* itself while the chat wakes are off or the store cannot open, so wakes keep
@@ -267,12 +272,15 @@ async def through_events(
         state = orch.dashboard_state
         if state is None:
             return direct(service)
+        if wakes_per_day is not None:
+            service.wakes_per_day = wakes_per_day
         source = build_source(
             service,
             lambda: orch.dashboard_state,
             lambda: getattr(orch, "_wakes", None),
             events=events,
             window_secs=window_secs,
+            wakes_per_day=wakes_per_day,
         )
         closers.append(source)
         state._resource_events = source

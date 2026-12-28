@@ -19,7 +19,7 @@ from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import interrupted_job_turns as ijt
-from kiro_crew.dashboard import mate_welcome, restart_resume, token_secret
+from kiro_crew.dashboard import mate_welcome, owed_tabs, restart_resume, token_secret
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.runtime_death import RuntimeDeath
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -71,7 +71,9 @@ def turns(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", dispatch)
     monkeypatch.setattr(ijt, "_started_turns_on", lambda: True)
-    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, text: seen.notices.append((key, text)))
+    monkeypatch.setattr(
+        dash_bt, "_notice", lambda _s, key, text, _meta=None: seen.notices.append((key, text))
+    )
     monkeypatch.setattr(dash_bt, "_interrupted_path", lambda: tmp_path / "state" / "i.json")
     monkeypatch.setattr(bt, "provider_session", lambda provider: (provider, bt.BACKEND_KAS))
     monkeypatch.setattr(restart_resume, "running_build", lambda: "1.0")
@@ -213,6 +215,22 @@ async def test_another_backends_job_starts_none(turns):
     )
     await _die(state, runtime)
     assert turns == []
+
+
+@pytest.mark.parametrize("reason", sorted(bt.CREW_STOP_REASONS))
+@pytest.mark.asyncio
+async def test_a_job_kiro_crew_was_stopping_wakes_no_chat_after_a_crash(turns, reason):
+    """Its chat was told of the stop; a turn would start the job again."""
+    only, mixed = _chat("chat-1"), _chat("chat-2")
+    state, runtime = _State(only, mixed), object()
+    _run_job(state, only, runtime, job="stopping-1")
+    _run_job(state, mixed, runtime, job="stopping-2")
+    _run_job(state, mixed, runtime, job="plain", description="npm test")
+    for slot, job in ((only, "stopping-1"), (mixed, "stopping-2")):
+        bt.STORE.mark_crew_stop(f"sid-{slot.key}", job, reason, "Kiro Crew is stopping it.")
+    await _die(state, runtime)
+    assert turns == [("chat-2", ijt.prompt([("plain", "npm test")]))]
+    assert len(turns.notices) == 2  # each chat's row still says its jobs ended
 
 
 def _busy(slot: Any) -> None:
@@ -461,6 +479,15 @@ async def test_planned_restart_wakes_the_idle_chat_once(turns, stopped):
     # Off the disk before the turn: a kill -9 start after this one wakes nobody.
     await _start(_State(_chat()), turns)
     assert len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_job_kiro_crew_was_stopping_wakes_no_chat_after_a_restart(turns, stopped):
+    state, slot = stopped
+    bt.STORE.mark_crew_stop(f"sid-{slot.key}", "toolu_a", bt.STOP_TIME_LIMIT, "Stopping it.")
+    await ijt.record_stop(state, restart=True)
+    await _start(_State(_chat()), turns)
+    assert turns == []
 
 
 @pytest.mark.parametrize("build, woken", [("1.0", 0), ("2.0", 1)], ids=["same-build", "update"])
@@ -950,6 +977,73 @@ async def test_a_restart_while_the_start_still_waits_keeps_the_turn(
     assert turns == []
     await _start(_State(_chat()), turns)
     assert turns == [("chat-1", ijt.prompt([("toolu_a", "npm test")]))]
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["stop", "restart"])
+@pytest.mark.parametrize("minutes, woken", [(0, 1), (31, 0)], ids=["fresh", "too-old"])
+@pytest.mark.asyncio
+async def test_a_stop_while_the_start_still_waits_leaves_the_turn_to_a_start_of_any_build(
+    turns, stopped, monkeypatch, minutes, woken, restart
+):
+    """The first stop left it to every start; the second only came before it was given, and
+    does not make it younger."""
+    from kiro_crew.mcp_gateway import live_manager
+
+    await ijt.record_stop(stopped[0], restart=True)
+    held = asyncio.Event()
+
+    async def boot_apply(_what):
+        await held.wait()
+
+    monkeypatch.setattr(live_manager, "wait_for_boot_apply", boot_apply)
+    second = _State(_chat())
+    bt.STORE = bt.BackgroundTaskStore()
+    ijt.wake_after_start(second, *ijt.take_wake())
+    await _spin()
+    await ijt.record_stop(second, restart=restart)
+    held.set()
+    await _settle(second)
+    assert turns == []
+    body = _record()
+    body["chats"]["chat-1"]["since"] -= minutes * 60
+    _sign(body)
+    assert ijt.pending_wake_names() == frozenset(["chat-1"] * woken)
+    await _start(_State(_chat()), turns)
+    assert [key for key, _text in turns] == ["chat-1"] * woken
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_start_reads_the_record_keeps_it(turns, stopped):
+    """A gateway serves, and can be stopped, before that step of its start has begun."""
+    await ijt.record_stop(stopped[0], restart=True)
+    second = _State()
+    second.kas_workflow_hooks_task = None
+    owed_tabs.expect(second)
+    bt.STORE = bt.BackgroundTaskStore()
+    await ijt.record_stop(second, restart=False)
+    assert list(_record()["chats"]) == ["chat-1"]
+    assert dash_bt.read_interrupted() is not None
+
+
+@pytest.mark.asyncio
+async def test_the_start_waits_for_a_chat_that_is_read_once_more(turns, stopped, monkeypatch):
+    """The other chats are back; this one's file gave no answer the first time."""
+    await ijt.record_stop(stopped[0], restart=True)
+    _start_waits(monkeypatch)
+    fresh, answers = _State(), asyncio.Event()
+
+    async def until_settled(state, key):
+        await answers.wait()
+        state._slots[key] = _chat(key)
+        return True
+
+    monkeypatch.setattr(owed_tabs, "until_settled", until_settled)
+    ijt.wake_after_start(fresh, *ijt.take_wake())
+    await _spin()
+    assert turns == [] and fresh._background_tasks
+    answers.set()
+    await _settle(fresh)
+    assert [key for key, _text in turns] == ["chat-1"]
 
 
 @pytest.mark.parametrize("restart", [True, False])

@@ -272,9 +272,11 @@ _CLEARED_IN_PLACE = {
     _DASH + "warm_task_brief_inputs": ("_live_cache",),
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
-    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
-    # Each test sees its own first scoped-hook miss logged.
+    _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
+    # Each test sees its own first scoped-hook miss logged, and its own first search the
+    # sandbox refused ``rg`` for.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
+    _DASH + "handlers.files": ("_GREP_REFUSALS_LOGGED",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -300,6 +302,9 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # Keyed on the file's modification time alone, so another test's build of the same time
+    # would be answered.
+    _DASH + "page_files": {"_INDEX_HTML_CACHE": None},
     # The last crews answer logged: left set, a test's first answer would log at DEBUG.
     _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
     # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
@@ -343,6 +348,11 @@ def _forget_dashboard_plain_caches():
             module = sys.modules.get(name)
             for attr, empty in empties.items() if module is not None else ():
                 setattr(module, attr, empty() if callable(empty) else empty)
+        # A zone name's lookup, which a test that swaps the zone data would leave behind.
+        usage_rows = sys.modules.get("kiro_crew.usage_rows")
+        zone_clear = getattr(getattr(usage_rows, "_loaded_zone", None), "cache_clear", None)
+        if zone_clear is not None:
+            zone_clear()
 
     clear()
     try:

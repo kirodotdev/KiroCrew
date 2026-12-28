@@ -444,8 +444,9 @@ _NAMED_WORKSPACE_PREFIX = "workspace-"
 #: ``acp/session_mcp.py:1501``, ``acp/kas_skill_scope.py:128``), ``opencode.json``,
 #: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:130-132``), ``.pi``
 #: (``native_allow_stores.py:135``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
-#: (``native_allow_stores.py:141-143``). ``.codex``, ``.goose`` and ``.goosehints`` are those
-#: tools' own project names, named by the security review; nothing in this tree reads them.
+#: (``native_allow_stores.py:141-143``), ``.codex`` (its project ``config.toml`` layers,
+#: ``acp/harness/codex.py:343``). ``.goose`` and ``.goosehints`` are those tools' own
+#: project names, named by the security review; nothing in this tree reads them.
 #: Plain notes are NOT here, see ``_NOTE_NAMES``.
 _AGENT_CONFIG_NAMES = (
     ".claude",

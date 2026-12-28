@@ -25,6 +25,7 @@ from kiro_crew.config.memory_sections import lesson_extraction_enabled
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.learn import Lesson
+from kiro_crew.lesson_validation import LESSON_NEGATIVE_INSTRUCTION
 from kiro_crew.llm_helpers import stream_and_collect_json
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY
@@ -191,10 +192,11 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             f'Error: "{task.error[:500]}"\n\n'
             "Extract a concise lesson. Format as JSON:\n"
             '{"rule": "what to always do", '
-            '"negative": "what to never do", '
+            '"negative": "the thing to avoid", '
             '"category": "tool"}\n\n'
             f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
-            "a longer lesson is refused whole, so state it briefly.\n\n"
+            "a longer lesson is refused whole, so state it briefly.\n"
+            f'"negative": {LESSON_NEGATIVE_INSTRUCTION}\n\n'
             "Respond with ONLY valid JSON."
         )
         agent = run.agent if run else ""

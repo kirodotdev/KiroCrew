@@ -94,10 +94,18 @@ def _only_hosted(prefix: str, current: str, advertised: Sequence[str]) -> bool:
 
 
 def opencode_hosted_fallback_message(shown_model: str) -> str:
-    """The refusal text, naming *shown_model* (already redacted by the caller)."""
+    """The refusal text, naming *shown_model* (already redacted by the caller).
+
+    The model picker comes first: it is the one way out that needs no sign-in. The words
+    before the sign-in text stay short, because Telegram shows only the first 500
+    characters and the sign-in text must fit in them up to the dashboard's Terminal panel.
+    """
+    # One text for every surface, on purpose: Slack, Telegram and scheduled jobs have no
+    # model picker and get the same words as the dashboard. The steps that work there, the
+    # sign-in and a local model on the gateway host, follow in the same message.
     return (
-        "Kiro Crew stopped this chat before sending it: OpenCode would have answered "
-        f"from its own hosted model ({shown_model}). "
+        "Pick a model in the model picker and resend. Kiro Crew stopped OpenCode from "
+        f"using its hosted model ({shown_model}). "
         f"{host_auth.signed_out_message(ACP_BACKEND_OPENCODE)} To use OpenCode's hosted "
         "models on purpose, pick one in the model picker or set it as `model` in "
         "opencode.json."

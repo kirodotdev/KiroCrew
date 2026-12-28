@@ -190,6 +190,7 @@ class TestInitMcpGateway:
         orch._cfg.mcp_gateway.stub_servers = ["alpha-mcp"]
         orch._cfg.mcp_gateway.resource_subscriptions.enabled = enabled
         orch._cfg.mcp_gateway.resource_subscriptions.wake_window_secs = 0.0
+        orch._cfg.mcp_gateway.resource_subscriptions.wakes_per_day = 0
         orch.dashboard_state = MagicMock()
         orch.dashboard_state.open_slots_restored = False
         orch.dashboard_state.slot_exists.return_value = False
@@ -303,6 +304,9 @@ class TestInitMcpGateway:
                 assert dispatcher._service is service
                 # The dispatcher takes its setting from the config, not a constant.
                 assert dispatcher._window == 0.0
+                assert dispatcher._limit == 0
+                # The listing reads the same budget off the service.
+                assert service.wakes_per_day == 0
                 assert (
                     start_service.await_args.kwargs["backend_spawn_wait_secs"]
                     == orch._cfg.mcp_gateway.spawn_queue_wait_secs
@@ -763,6 +767,36 @@ class TestFailedMcpBrokerStartIsRetried:
         assert orch._mcp_gateway_manager is None
         assert getattr(orch, "_mcp_gateway_pending", None) is None
         assert getattr(orch, "_mcp_gateway_start_retry", None) is None
+
+    @pytest.mark.asyncio
+    async def test_a_stop_inside_the_first_start_ends_the_daemon_it_spawns(self, tmp_path):
+        """A restart a few seconds into the start lands here. The start is not cut in
+        the middle of its spawn, and its manager is known to the stop."""
+        orch = self._orchestrator()
+        lock, entered, stopping = asyncio.Lock(), asyncio.Event(), asyncio.Event()
+        daemon: list[str] = []
+
+        async def _start() -> bool:
+            async with lock:
+                entered.set()
+                await stopping.wait()
+                daemon.append("spawned")
+                return True
+
+        async def _shutdown() -> None:
+            stopping.set()
+            async with lock:
+                daemon.append("ended")
+
+        manager = MagicMock(start=_start, shutdown=_shutdown)
+        with contextlib.ExitStack() as stack:
+            self._broker_seams(stack, tmp_path, MagicMock(return_value=manager))
+            orch._mcp_auto_share_task = asyncio.create_task(orch._init_mcp_gateway())
+            await finished(entered.wait(), "the boot start reaching its spawn")
+            await finished(orch._stop_mcp_broker_for_exit(), "the exit stop")
+
+        assert daemon == ["spawned", "ended"]
+        assert orch._mcp_gateway_manager is None and orch._mcp_gateway_pending is None
 
     @pytest.mark.asyncio
     async def test_stop_lets_an_in_flight_retry_start_finish_before_shutdown(self, tmp_path):

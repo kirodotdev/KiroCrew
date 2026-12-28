@@ -43,10 +43,11 @@ function sessionCookie(response) {
 /** The run states a stop tried again later may still stop. */
 const GOING = Object.freeze(["running", "paused"]);
 
-/** Whether `body` is a `State` whose run is known not to be going. Pure. */
+/** Whether `body` is a `State` whose run is known not to be going. A stopped one with
+ *  `helpers` is still being ended: the gateway takes no request until it has. Pure. */
 function runNotGoing(body) {
   const run = body && typeof body === "object" ? body.run : null;
-  return Boolean(run) && typeof run === "object" && NOT_GOING.includes(run.state);
+  return Boolean(run) && typeof run === "object" && NOT_GOING.includes(run.state) && run.helpers !== true;
 }
 
 /**

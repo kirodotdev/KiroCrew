@@ -1674,6 +1674,20 @@ hour of the previous ceiling's list; a path shape or bytes that can never be a s
 retried, and a failure that outlasts the attempts holds the spec with the attempt count in the
 warning.
 
+Inside one rebuild each grant is judged once, not once per spec that lists it
+(`spec_rebuild_memo.py`, over `build_reuse.one_rebuild`): a dozen specs
+derive from the same base, and each asks `may_skip_gate_now` about the same refs. The answer
+is kept only while the ceiling, the profiles, the config files and the watcher's config stand
+still. Those inputs are read before the first answer, again before each spec is derived,
+governed and written, before each app's agents in the start's pass over the apps, and at each
+read of the kept config (`build_reuse.drop_if_moved`), and a move drops every kept answer, so a tightening that lands mid-rebuild reaches every spec
+written after it. `test_spec_rebuild_memo.py` holds every such check to every kind of move.
+Every spec is filtered in full before it is written, and nothing is kept past the rebuild.
+The same block keeps what the rebuild asks about the installed apps (which app owns an MCP
+server name, `mcp_sources._app_owned_mcp_keys`, and each app's parsed record and manifest),
+each only while the files it came from keep their identity (`build_reuse.reuse_file`,
+`once_while_apps_stand`), so an app turned off mid-rebuild is seen at the next ask.
+
 A **governance profile** governs the same lists: the writers ask `may_skip_gate_now`, which
 withholds a grant whenever any configured profile could govern the ref, so a profile saved
 after the spec was written has to re-derive it exactly as a ceiling move does. These writers
@@ -2351,6 +2365,12 @@ chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
 (`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
 degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
 `dashboard:ui` key) is not asked.
+
+`capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands` lists) is asked for the agent the hook belongs to, not the session's. `hook_event_governance.hook_agent` reads it from an agent spec's own hook (`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a sub-agent's hook names the sub-agent on its parent's key too. A Hooks-page hook, a hook file's hook, and a `hooks.json` entry copying that id shape belong to no agent and are judged by the surface profile alone.
+
+`deciding_agents(agent, spec_origin)` names the profiles a check asks, and any refusal refuses (RFC `rfc-task-profile-script-hooks`, option C). A `task` profile that does not name the row says nothing: the surface, or the deny-all an unattended surface resolves without one, decides. One that names it answers in place of the surface, widening or narrowing, for a `user`-origin spec's hook (skills-only included) while the seal holds, since `spec_hooks._user_dir_origin` trusts the seal. `user_specs_sealed` holds when the host is not Windows, `agent.sandbox` is not `off` after the `sandbox.min_level` clamp, a backend is present, the agents tree is not reached through a link the ledger's writer refuses (`host_import_ledger.agents_dir_linked`, which also keeps `spec_imports` from staging a record there), and `sandbox_wrap.sealed_since` is set. That is this process's start, held in memory, and `None` once an unsealed spawn, here or in another process (the sticky `.sandbox-unsealed` marker in the agents tree, not written on Windows; a cron launch has its spawn shim write it once it starts, before the job runs), may write. An unread setting or an error reads as unsealed. A `user` hook also widens only while the spec file it was read from, not a link, has a `ctime` past `sealed_since` and is unchanged since the `agent_discovery.agents_dir_revision` taken before that read, an entry pinned on its bytes while young hashed again through the hardened reader once only its metadata pins it; when another entry changed, the agent is resolved again and must still read that file (`hook_origin`, resolved off the event loop). A spec Crew writes from another source, an app's copy, a fork, or a rewrite of a spec not saved since `sealed_since`, is stamped in the host-import record (`host_import_ledger.crew_written`, also inside `_atomic_json_write`), and reads as unknown history, so it only narrows, until its `ctime` passes that stamp by more than a second. Every other hook is asked with no agent and then under the `task` profile, so it can only be narrowed. The policy ceiling and the LTS lock bound every answer.
+
+`run_script_hook`, the skills-only path in `ScriptHookStore.fire`, KAS's `executeHook` gates and the sub-agent hook projection (`kas_target_hooks._policy_permitted`) all ask with the same agent and origin. The projection asks a task-profile-decided hook's event too; a surface-decided entry covers a task-profile-decided one, or the reverse, only when each passes its own event check (`kas_target_hooks._covers`). A projection builds and compares its records under one profile snapshot and one spec revision taken before it reads a spec (`kas_target_hooks.one_profile_snapshot`). One hook decision reads one profile snapshot across its checks and worker hops (`HookDecision`, `governance_profiles.profile_pin`); a store unloaded at its first read stays unloaded, which denies. The heartbeat pre-check and the host-wide kiro-cli hook materialization ask with no agent: their hooks belong to none. A copy of a hook folded into another so the command runs once (`ScriptHook.joined`: a second agent's spec or a hook file declaring the same event, command and matcher) is judged as its own too, and any refusal refuses. The audit rows of these checks name the agent.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —

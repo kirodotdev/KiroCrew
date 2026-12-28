@@ -204,6 +204,21 @@ def test_no_cache_is_built_between_the_trash_drop_and_the_file_move(stores, monk
     assert _holding(store, "quincefruit") == []
 
 
+def test_a_chat_moved_to_the_trash_leaves_the_saved_listing_rows(stores):
+    from kiro_crew import history_listing_store
+
+    sessions = stores[0] / "sessions"
+    log = _trashable_tab(*stores)
+    log.list_sessions_indexed()
+    assert log.save_listing_index() is True
+    assert b"quincefruit" in history_listing_store.heads_path(sessions).read_bytes()
+
+    assert _trash_first().moved == (SID,)
+
+    assert b"quincefruit" not in history_listing_store.heads_path(sessions).read_bytes()
+    assert list(history_listing_store.load(sessions)) == [csc._safe_key(LATER)]
+
+
 def test_a_chat_restored_from_trash_is_cached_again(stores):
     crew_home, kiro_home = stores
     _trashable_tab(crew_home, kiro_home)

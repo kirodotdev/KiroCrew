@@ -1740,10 +1740,8 @@ or its caller read the re-injection mark (`needs_reinjection` not `None`). Under
 same condition it binds the standing guidance its request prefix starts with
 (`build_message`'s `once_prefix_context`, a Bot conversation's reply-first
 paragraph) in `PREFIX_GUIDANCE_SLOT`. A turn
-that carries the `[APPROVAL MODE]` note binds all but its first line in
-`APPROVAL_SLOT`, and a turn a person sent without the note forgets that slot. A turn
 in a Slack thread binds the block that only names the thread in `THREAD_SLOT`. These
-seven are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
+six are `SEND_ONCE_SLOTS`. A start binds its own `[RUNTIME]` header in
 `RUNTIME_SLOT` with `stands_for` set to the follow-up line: the receipt records
 that line's digest, so the first follow-up on the start's surface is not sent it. A
 channel's follow-up line brings the channel's diff rule, so its digest is recorded
@@ -1769,10 +1767,8 @@ the session start (the re-injection mark read and unset, on a provider that
 reports compaction) adopts them for its own incarnation
 (`EssentialDelivery.adopt_retained`) and binds its essentials unforced, so an
 unchanged snapshot and unchanged send-once lines are not sent again after an idle
-expiry; a changed one still differs in digest and goes out. It does not adopt two
-receipts. The approval note's (`APPROVAL_SLOT`) is one, so a resumed chat is told in
-full what it may do without asking. The `[RUNTIME]`
-line's (`RUNTIME_SLOT`) is the other: a resume builds no
+expiry; a changed one still differs in digest and goes out. It does not adopt the
+`[RUNTIME]` line's receipt (`RUNTIME_SLOT`): a resume builds no
 `[RUNTIME]` follow-up line, while its session header names the resume's own
 surface, so the earlier provider's digest would take the line out of the next
 turn when that turn is back on the earlier surface (a resume from a linked Slack
@@ -2241,6 +2237,9 @@ in [agent-host-contract.md](agent-host-contract.md).
 
 **Key APIs:**
 - `start()` → `AcpClient.ensure_ready()` (spawns process, handshake, session/new)
+- `start()` first waits, for a bounded time and only while the gateway's apps are starting,
+  for their HTTP MCP servers to be written to the config it is about to read
+  (`apps/starting_servers.py`; [app-kit-platform](app-kit-platform.md) §7.5)
 - `stream()` → maps events from `stream_events()`; `allow_image=False` makes the turn text-only (see [acp-client](acp-client.md#image-support)); a `prompt_gate` is handed down to the send (the direct client's `_send_prompt`, or the shared runtime handle's `_run_turn` through `AcpSessionProvider.stream`) and called there under the stdin write lock, once a pending MCP change is applied and the prompt is built, right before the frame is written; what it raises ends the turn with nothing sent
 - `stream_command()` → native slash command execution
 - `approve_tool()`/`reject_tool()` → JSON-RPC response

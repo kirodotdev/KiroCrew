@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,10 +22,15 @@ from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
 from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 
+from kiro_crew import history_patience
 from kiro_crew import kiro_prerequisite as prerequisite_module
 from kiro_crew.dashboard.kiro_readiness import kiro_session_ready
-from kiro_crew.kiro_prerequisite import KiroPrerequisiteService, ProcessResult
-from kiro_crew.testing.wait import await_until
+from kiro_crew.kiro_prerequisite import (
+    KiroPrerequisiteService,
+    ProcessResult,
+    _established_installation,
+)
+from kiro_crew.testing.wait import await_until, wait_until
 
 
 @pytest.fixture
@@ -794,6 +800,40 @@ class TestKiroPrerequisiteWorkflowReadinessLatch:
         warm_up = service.warm_up()
         assert warm_up is not None
         await warm_up  # must not raise
+
+    def test_a_transcript_that_never_answers_does_not_hold_the_start(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It is one that cannot be read: the home is no first run."""
+        transcript = tmp_path / "data-home" / "sessions" / "dashboard_chat-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text('{"_type": "metadata"}\n', encoding="utf-8")
+        stuck, go = threading.Event(), threading.Event()
+        now = 0.0
+        real_open = Path.open
+
+        def _open(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == transcript:
+                stuck.set()
+                go.wait()
+            return real_open(path, *args, **kwargs)
+
+        def _wait(ended: threading.Event, seconds: float) -> None:
+            nonlocal now
+            wait_until(lambda: ended.is_set() or stuck.is_set())
+            if stuck.is_set():
+                # Without the stuck file the pass has no more to wait for than its thread.
+                stuck.clear()
+                now += seconds
+
+        monkeypatch.setattr(Path, "open", _open)
+        monkeypatch.setattr(history_patience, "_wait", _wait)
+        monkeypatch.setattr(history_patience, "time", SimpleNamespace(monotonic=lambda: now))
+        try:
+            assert _established_installation(tmp_path / "data-home") is True
+            assert now == history_patience.SILENT_AFTER_S
+        finally:
+            go.set()
 
     def test_first_run_home_reports_no_established_installation(
         self,

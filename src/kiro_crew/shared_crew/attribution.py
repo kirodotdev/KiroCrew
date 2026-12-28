@@ -249,6 +249,39 @@ def public_attribution_from_meta(
     )
 
 
+def without_owner_creator(row: dict[str, Any]) -> dict[str, Any]:
+    """Catalog *row* with the owner's name out of its attribution, for a copy on disk.
+
+    Only the fallback :func:`public_attribution` fills in for a legacy session: that
+    name is learned after a start (the signed-in e-mail, the Tailscale name), so a
+    stored one would go stale. :func:`with_owner_creator` puts the current one back.
+    Any other row is returned as it is.
+    """
+    value = row.get("attribution")
+    if (
+        not isinstance(value, dict)
+        or value.get("availability") != AttributionAvailability.LEGACY_MISSING.value
+        or creator_of_public(value).is_unknown
+    ):
+        return row
+    return {**row, "attribution": {**value, "creator": None}}
+
+
+def with_owner_creator(row: dict[str, Any], creator: dict[str, Any]) -> dict[str, Any]:
+    """*row* with *creator* (:func:`owner_creator`) where :func:`without_owner_creator` cut one."""
+    value = row.get("attribution")
+    if not isinstance(value, dict) or value.get("creator", creator) is not None:
+        return row
+    return {**row, "attribution": {**value, "creator": creator}}
+
+
+def owner_creator() -> dict[str, Any]:
+    """The public creator a legacy session lists: the owner, under the name known now."""
+    from kiro_crew.shared_crew.owner import owner_principal
+
+    return owner_principal().to_public_dict()
+
+
 def trigger_of_public(raw: object) -> Mapping[str, Any] | None:
     """The ``trigger`` a public attribution value carries, or ``None``."""
     if not isinstance(raw, Mapping):

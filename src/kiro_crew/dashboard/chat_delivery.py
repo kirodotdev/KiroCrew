@@ -613,6 +613,10 @@ async def steer_into_running_turn(
     await steer_retract.wait_for_clear(slot)
     if _steer_target(slot) != aimed_turn or getattr(slot, "_kas_observing", False) is True:
         return STEER_UNAVAILABLE
+    # A desktop Stop is ending this turn: the words wait for the next one. Read here, after
+    # every wait of this call and of its callers.
+    if getattr(slot, "_desktop_stopping", False) is True:
+        return STEER_UNAVAILABLE
     client = getattr(slot, "_acp_client", None)
     if client is None or not getattr(client, "supports_steer", False):
         return STEER_UNAVAILABLE

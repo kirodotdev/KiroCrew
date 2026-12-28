@@ -94,14 +94,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("status", handler);
     return () => ipcRenderer.removeListener("status", handler);
   },
-  // Boot-reveal handshake: main.js sends "boot-ready" once the gateway is up;
-  // loading.html replies "boot-complete" after its reveal animation fades out.
+  // The gateway is up and the dashboard is about to load: loading.html fades.
   onBootReady: (cb) => {
     const handler = () => cb();
     ipcRenderer.on("boot-ready", handler);
     return () => ipcRenderer.removeListener("boot-ready", handler);
   },
-  bootComplete: () => ipcRenderer.send("boot-complete"),
+  // The page has drawn its sessions: the splash above it can go (early-page.js).
+  pageDrawn: () => ipcRenderer.send("page-drawn"),
   // Persist the user's resolved theme accent (a hex string) so the next launch's
   // boot splash (loading.html) can paint in the user's chosen colour. Read back
   // by main.js and injected as a query param — see showLoadingThenConnect.

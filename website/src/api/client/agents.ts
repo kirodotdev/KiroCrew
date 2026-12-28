@@ -12,6 +12,7 @@ import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
 import { isOwnerOnlyRefusal } from '../crewApiError'
+import { askedOnce, whileSessionLoads } from '../sessionLoading'
 import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
@@ -85,6 +86,26 @@ export interface BotChannelConnection {
   denied?: boolean
   /** The host does not run this entry as it is now. */
   restart_needed: boolean
+  /** Why the host held this entry back: its chat app's preview is off, or the
+   *  built-in WeCom or another Bot's entry uses the same WeCom AI bot. '' when not. */
+  held?: '' | 'preview_off' | 'builtin_same_bot' | 'same_bot_twice'
+  /** WeCom: another connection took the bot over, so this one stopped until a restart. */
+  taken_over?: boolean
+  /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
+  credentials_rejected?: boolean
+  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  unreachable?: boolean
+  /** WeCom: started, and WeCom has not answered its first sign-in yet. */
+  connecting?: boolean
+  /** WeCom: an inbox this connection kept cannot be read; it tries again. */
+  inbox_unreadable?: boolean
+  /** WeCom: its Bot ID was changed outside the Bots page; it needs a new connection. */
+  bot_id_changed?: boolean
+  /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
+   *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
+  refused_senders?: { id: string; at: number }[]
+  /** On a `same_bot_twice` hold: the name of the Bot that already uses this Bot ID. */
+  held_by?: string
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
@@ -98,6 +119,8 @@ export interface BotChannelConnection {
   refused_conversation?: string
   has_bot_token?: boolean
   has_app_token?: boolean
+  has_bot_id?: boolean
+  has_secret?: boolean
   /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
   needs_tokens?: boolean
   /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
@@ -136,7 +159,15 @@ export interface BotChannelSave {
   member: string
   create: boolean
   tokens: Record<string, string>
-  allow_senders: string[]
+  /** Left out on an edit, the stored list is kept. */
+  allow_senders?: string[]
+  /** Ids the gateway appends to the stored list under its config lock. */
+  add_senders?: string[]
+  /** Ids the gateway takes out of the stored list under its config lock. */
+  remove_senders?: string[]
+  /** On an edit, the connection the dialog or row was read from: a save made after
+   *  another tab replaced it (a new Bot ID) is refused, never applied to the new one. */
+  entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
@@ -644,7 +675,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // born ONLY through this route (the generic slot-create endpoint refuses
     // mode="member"), so this is also the only place a member slot key comes from.
     memberThread: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j) as Promise<{ slot_key: string; slug: string; member: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j)) as Promise<{ slot_key: string; slug: string; member: string }>,
     // A crewmate's once-only first greeting. The server decides: it starts one
     // turn only on the empty pinned thread of Mate or of a crewmate whose
     // create asked for it (`first_greeting`), at most once
@@ -653,7 +684,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // text to follow, so on a "follow the browser" install it is the only
     // language the server can write the welcome in.
     memberGreet: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j) as Promise<{ outcome: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j)) as Promise<{ outcome: string }>,
     // Fresh start on a crewmate's pinned thread: stop any turn, then drop the
     // conversation so the next turn starts clean. Same slot key; the
     // transcript stays. `reset_at` is the server's time of the reset; `outcome`
@@ -663,7 +694,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // for that fault, so the page's own in-session fold (set from `reset_at`
     // regardless) is what the user sees; only a reload loses it.
     memberFreshStart: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j)) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
     // Export one crewmate as a .crewmate file (owner-only). The preview and the
     // file come from one server-side plan, so the view lists what the file holds.
     memberExportPreview: (slug: string, member: string, choices?: CrewmateExportChoices) =>
@@ -749,12 +780,12 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // Keyed by the slot: the gateway reads every field from that session's own work
     // ledger and crew log, and answers 404 `not_root_session` for a dispatched or
     // adopted one.
-    sessionDashboard: (slot: string, locale = '', preview = false) => {
+    sessionDashboard: (slot: string, locale = '', preview = false, signal?: AbortSignal) => {
       const p = new URLSearchParams()
       if (locale) p.set('locale', locale)
       if (preview) p.set('preview', '1')
       const query = p.toString()
-      return fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard' + (query ? '?' + query : '')).then(j) as Promise<DashboardRead | null>
+      return fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard' + (query ? '?' + query : ''), signal ? { signal } : undefined).then(j) as Promise<DashboardRead | null>
     },
     /** The whole read, after the page refused a patch it could not place in order.
      *
@@ -832,8 +863,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<BotChannelsRead>,
     saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
-    removeBotChannel: (slug: string, kind: string, member: string) =>
-      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // *entry* is the connection the dialog was opened on: a remove made after another
+    // tab replaced it is refused instead of removing the new one.
+    removeBotChannel: (slug: string, kind: string, member: string, entry = '') =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member) + (entry ? '&entry=' + encodeURIComponent(entry) : '')).then(j) as Promise<BotChannelsRead>,
     // Restarts one connection's server from its saved entry; no other server restarts.
     restartBotChannel: (slug: string, member: string, server: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,
@@ -894,10 +927,11 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       // sent via the body-form route PUT /api/agents so a path-normalising
       // proxy cannot decode the path segment to an HTTP delimiter and return 502.
       // Same predicate as the server's `agent_record_write`.
-      if (needsProxySafePath(name)) {
-        return put('/api/agents', { ...body, name }).then(j)
-      }
-      return put('/api/agents/' + encodeURIComponent(name), body).then(j)
+      const send = () => needsProxySafePath(name)
+        ? put('/api/agents', { ...body, name })
+        : put('/api/agents/' + encodeURIComponent(name), body)
+      const { approval_mode: mode } = body as { approval_mode?: unknown }
+      return (mode === undefined ? send() : askedOnce(send)).then(j)
     },
     deleteKirocrewAgent: (name: string) => del(agentPath(name)).then(j),
     /** Stage a crew's picture on the server (a `.pending` file only — the
