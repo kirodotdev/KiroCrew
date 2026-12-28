@@ -7987,6 +7987,9 @@ registry, the dashboard's MCP Servers page for a switch or a url, the Settings
 row that opens a closed feature gate (the managed server's `spec_gate_setting`),
 `mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
 row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`slash_name` (a server whose name holds `/`, unless the worker's `tools` select
+every server: a `@server/tool` selector is read up to the first `/`, so the one
+written for it would not name it),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused

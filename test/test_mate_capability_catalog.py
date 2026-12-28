@@ -210,6 +210,20 @@ def proposed(monkeypatch) -> list[dict[str, Any]]:
     return seen
 
 
+SLASH_SERVERS = ("acme/tools", "acme/", "/acme", "npm:@acme/mcp")
+
+
+@pytest.fixture
+def slash_servers(crewmate, monkeypatch):
+    """The crewmate's gateway also runs servers whose names hold a slash."""
+    rows = [*GATEWAY_ROWS, *(SimpleNamespace(name=n, status="ok", tools=[]) for n in SLASH_SERVERS)]
+    monkeypatch.setattr("kiro_crew.mcp_discovery.list_servers", lambda: rows)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.mcp._find_server_spec_anywhere",
+        lambda name: dict(GITHUB_ENTRY) if name in ("github", *SLASH_SERVERS) else None,
+    )
+
+
 def _ask(state, draft):
     return _post(
         state,
@@ -314,14 +328,91 @@ def test_a_registry_server_takes_the_registry_install_plan(crewmate, proposed, m
             },
             "invalid_additions",
         ),
+        # ``@server/tool`` is read up to the first "/", so the selector a card would
+        # write for such a name names another server, or none.
+        ({"additions": [{"server": "acme/tools", "source": "gateway"}]}, "slash_name"),
+        ({"additions": [{"server": "acme/", "source": "gateway"}]}, "slash_name"),
+        ({"additions": [{"server": "/acme", "source": "gateway"}]}, "slash_name"),
+        ({"additions": [{"server": "npm:@acme/mcp", "source": "gateway"}]}, "slash_name"),
+        # One refused addition refuses the request: the good half gets no card either.
+        (
+            {
+                "additions": [
+                    {"server": "acme/tools", "source": "gateway"},
+                    {"server": "github", "source": "gateway"},
+                ]
+            },
+            "slash_name",
+        ),
+        (
+            {
+                "additions": [
+                    {"server": "github", "source": "gateway"},
+                    {"server": "acme/tools", "source": "gateway"},
+                ]
+            },
+            "slash_name",
+        ),
+        (
+            {"additions": [{"skill": "triage"}, {"server": "acme/tools", "source": "gateway"}]},
+            "slash_name",
+        ),
+        # The gateway's own answers come first, slash or not.
+        ({"additions": [{"server": "no/pe", "source": "gateway"}]}, "not_on_gateway"),
     ],
 )
-def test_an_addition_the_gateway_cannot_vouch_for_is_refused(crewmate, proposed, draft, code):
+def test_an_addition_the_gateway_cannot_vouch_for_is_refused(
+    crewmate, slash_servers, proposed, draft, code
+):
     state = FakeState()
     _thread(state)
     status, body = _ask(state, draft)
     assert (status, body["code"]) == (400, code)
     assert proposed == []
+
+
+def test_a_slash_named_gateway_server_is_refused_by_name(slash_servers, proposed):
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": "acme/tools", "source": "gateway"}]})
+    assert (status, body["code"]) == (400, "slash_name")
+    # Named, so the conductor can ask again without it.
+    assert body["error"].startswith("acme/tools has a '/' in its name")
+    assert "remediation" not in body
+    assert proposed == []
+
+
+def test_a_worker_whose_tools_select_every_server_still_gets_a_slash_named_one(
+    slash_servers, proposed, monkeypatch
+):
+    # Such a worker mounts every server its spec declares, so the entry is what
+    # gives it the server and the card is the one it got before.
+    monkeypatch.setattr(
+        cat, "worker_spec", lambda _m: {**json.loads(json.dumps(WORKER)), "tools": ["*"]}
+    )
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(
+        state,
+        {
+            "additions": [
+                {"server": "acme/tools", "source": "gateway", "auto_approve": ["list_prs"]}
+            ]
+        },
+    )
+    assert status == 200, body
+    (card,) = proposed
+    assert card["params"]["origins"] == {"acme/tools": {"source": "gateway"}}
+    assert card["params"]["draft"]["operations"] == [
+        {
+            "section": "mcpServers",
+            "id": "acme/tools",
+            "action": "set",
+            "value": {"command": "gh-mcp", "args": ["--stdio"]},
+        },
+        {"section": "tools", "id": "@acme/tools", "action": "set", "value": True},
+        {"section": "allowedTools", "id": "@acme/tools/list_prs", "action": "set", "value": True},
+    ]
 
 
 def test_a_gateway_server_the_user_switched_off_is_not_added(crewmate, proposed, monkeypatch):
