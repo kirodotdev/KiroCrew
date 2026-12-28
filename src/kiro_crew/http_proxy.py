@@ -357,19 +357,16 @@ def _host_matches(url: str, checks: list[Callable[[str], bool]]) -> bool:
 
 
 def proxy_for_url(proxy: str | None, url: str) -> str | None:
-    """Return *proxy* for *url*, or direct when its environment bypass matches."""
+    """Return *proxy* for *url*, or direct when the environment or OS bypass matches."""
     if proxy is None:
         return None
     try:
         parsed = urllib.parse.urlparse(url)
-        port = parsed.port
+        parsed.port
     except ValueError:
         return proxy
-    host = parsed.hostname or ""
-    if not host:
+    if not parsed.hostname:
         return proxy
-    if port is None:
-        port = 443 if parsed.scheme in ("https", "wss") else 80
-    if urllib.request.proxy_bypass_environment(f"{host}:{port}"):  # type: ignore[attr-defined]
+    if is_bypassed(url, proxy_environment()):
         return None
     return usable_proxy({"proxy": proxy}, ("proxy",), schemeless=True)

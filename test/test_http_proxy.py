@@ -111,6 +111,136 @@ def test_proxy_for_url_without_proxy_is_direct(monkeypatch):
     assert http_proxy.proxy_for_url(_HTTPS_PROXY, "https://discord.com/api") == _HTTPS_PROXY
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://git.lan.example/x", None),
+        ("http://localhost:9/", None),
+        ("http://127.0.0.1:9/", None),
+        ("http://intranet/x", None),
+        ("https://api.example.com/x", _HTTPS_PROXY),
+    ],
+)
+def test_proxy_for_url_honours_os_bypass_when_no_env_proxy(monkeypatch, url, expected):
+    _env_proxy(monkeypatch, "")
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": _HTTPS_PROXY})
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass_environment", lambda _host: False)
+    os_bypassed = {"git.lan.example", "localhost", "127.0.0.1", "intranet"}
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        lambda host: host.split(":", 1)[0] in os_bypassed,
+    )
+
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, url) == expected
+    assert http_proxy.resolve_proxy(url) == expected
+
+
+def test_proxy_for_url_combines_lone_no_proxy_with_os_bypass(monkeypatch):
+    _env_proxy(monkeypatch, "git.lan.example")
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        http_proxy.urllib.request.proxy_bypass_environment,
+    )
+    monkeypatch.setattr(
+        http_proxy,
+        "_os_bypass",
+        lambda: lambda host: host.split(":", 1)[0] in {"intranet", "127.0.0.1"},
+    )
+
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "https://git.lan.example/x") is None
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "http://intranet/x") is None
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "http://127.0.0.1:9/") is None
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "https://api.example.com/x") == _HTTPS_PROXY
+
+
+def test_proxy_for_url_ignores_os_bypass_when_env_proxy_is_set(monkeypatch):
+    _env_proxy(monkeypatch, "")
+    monkeypatch.setenv("HTTPS_PROXY", _HTTPS_PROXY)
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        http_proxy.urllib.request.proxy_bypass_environment,
+    )
+    os_bypass = MagicMock(side_effect=AssertionError("OS bypass should not run for env proxy"))
+    monkeypatch.setattr(http_proxy, "_os_bypass", lambda: os_bypass)
+
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "http://intranet/x") == _HTTPS_PROXY
+    os_bypass.assert_not_called()
+
+
+def test_proxy_for_url_os_bypass_runs_before_unusable_proxy_validation(monkeypatch):
+    _env_proxy(monkeypatch, "")
+    monkeypatch.setattr(
+        http_proxy.urllib.request,
+        "proxy_bypass",
+        lambda host: host.split(":", 1)[0] == "intranet",
+    )
+
+    assert http_proxy.proxy_for_url("socks5://proxy.example:1080", "http://intranet/x") is None
+    with pytest.raises(http_proxy.ProxyUnavailable):
+        http_proxy.proxy_for_url("socks5://proxy.example:1080", "https://api.example.com/x")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ProxyOverride registry check")
+def test_proxy_for_url_honours_windows_registry_proxy_override(monkeypatch):
+    import winreg
+
+    _env_proxy(monkeypatch, "")
+    settings = {
+        "ProxyEnable": 1,
+        "ProxyServer": "proxy.example:8080",
+        "ProxyOverride": "<local>;*.lan.example;127.*",
+    }
+
+    class _FakeKey:
+        def Close(self):
+            pass
+
+    orig_open = winreg.OpenKey
+    orig_query = winreg.QueryValueEx
+    orig_close = winreg.CloseKey
+    monkeypatch.setattr(
+        winreg,
+        "OpenKey",
+        lambda hive, sub, *a, **k: (
+            _FakeKey() if sub.endswith("Internet Settings") else orig_open(hive, sub, *a, **k)
+        ),
+    )
+    monkeypatch.setattr(
+        winreg,
+        "QueryValueEx",
+        lambda key, name: (
+            (settings[name], 1) if isinstance(key, _FakeKey) else orig_query(key, name)
+        ),
+    )
+    monkeypatch.setattr(
+        winreg,
+        "CloseKey",
+        lambda key: None if isinstance(key, _FakeKey) else orig_close(key),
+    )
+
+    proxy = http_proxy.env_or_system_proxy()
+    assert proxy == "http://proxy.example:8080"
+    for url, expected in [
+        ("https://git.lan.example/x", None),
+        ("http://localhost:9/", None),
+        ("http://127.0.0.1:9/", None),
+        ("http://intranet/x", None),
+        ("https://api.example.com/x", "http://proxy.example:8080"),
+    ]:
+        assert http_proxy.proxy_for_url(proxy, url) == expected
+        assert http_proxy.resolve_proxy(url) == expected
+
+    monkeypatch.setenv("NO_PROXY", "extra.example")
+    assert http_proxy.proxy_for_url(proxy, "https://extra.example/x") is None
+    assert http_proxy.proxy_for_url(proxy, "http://intranet/x") is None
+    assert (
+        http_proxy.proxy_for_url(proxy, "https://api.example.com/x") == "http://proxy.example:8080"
+    )
+
+
 def test_proxy_settings_are_read_per_call(monkeypatch):
     proxies = MagicMock(side_effect=[{"https": _HTTPS_PROXY}, {"http": _HTTP_PROXY}])
     bypass = MagicMock(side_effect=[False, False, True])
