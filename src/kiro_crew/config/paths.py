@@ -861,16 +861,18 @@ def shared_kiro_agents_writable() -> bool:
 
 
 def _leave_missing_home_uncreated(home: Path) -> bool:
-    """Whether *home* is absent and this process must not create it.
+    """Whether this process must not create or maintain *home*.
 
-    A POSIX root ``stop`` or ``service`` sets that rule while the data home is
-    still missing, so a first run under ``sudo`` cannot leave a root-owned home
-    in the person's ``HOME``. Imported here: this module imports no
+    A POSIX root ``stop`` or ``service`` sets that rule when the data home is
+    missing at the start, so a first run under ``sudo`` cannot leave a
+    root-owned home in the person's ``HOME``. The rule lasts for the whole
+    invocation: a gateway started by ``service install`` may create the home
+    before this process writes again. Imported here: this module imports no
     ``kiro_crew`` package at load.
     """
     from kiro_crew.data_home_owner import data_home_create_skipped
 
-    return data_home_create_skipped() and not home.exists()
+    return data_home_create_skipped()
 
 
 def config_dir() -> Path:

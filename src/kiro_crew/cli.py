@@ -353,6 +353,10 @@ def main() -> None:
             # so its boot load adopts every row first, as any other command's does.
             hold_auto_adoption()
         _setup_cli_logging(args.command, args.verbose)
+    else:
+        # The file log would create or append inside the data home. Console
+        # verbosity still follows ``-v``; config is not loaded for it.
+        _setup_cli_console_logging(args.verbose)
 
     # No subcommand: show banner + help. Later ``args.command.startswith`` calls
     # would raise on None.
@@ -880,6 +884,7 @@ from kiro_crew.cli_desktop import desktop_cmd, register_desktop_parser  # noqa: 
 from kiro_crew.cli_gateway_arguments import add_gateway_arguments  # noqa: E402
 from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
 from kiro_crew.cli_logging import (  # noqa: E402
+    _setup_cli_console_logging,
     _setup_cli_logging,
     print_cloud_held_back_line,
     print_doctor_held_back_line,

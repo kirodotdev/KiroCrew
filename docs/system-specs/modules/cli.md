@@ -2092,10 +2092,12 @@ both halves:
   1. Root working in root's own home is left alone, as are `service` (installs the
   system unit for `SUDO_USER`) and `stop` (the documented remedy for a gateway
   another account started). Those two commands skip project detection when they
-  run as root, and while their data home is still missing they leave it uncreated:
-  `config_dir()`, `ensure_data_home()`, the CLI file log and a SEL write do not
-  establish it, and neither does the SEL trust-root create. A later run as the
-  ordinary user then still owns a home it creates itself.
+  run as root, and when their data home is missing at the start they leave it
+  uncreated for the whole invocation: `config_dir()`, `ensure_data_home()`, the
+  CLI file log and a SEL write do not establish it, and neither does the SEL
+  trust-root create, even if a gateway started by `service install` creates the
+  home before the installer returns. Console verbosity from `-v` still applies.
+  A later run as the ordinary user then still owns a home it creates itself.
 - **Detection.** `check_data_home` reports which of the data home (at its real
   path), `config.json`, `members/` and `memory_stores/` exist but are owned by
   another uid or not usable: a file must be readable (config writes replace it

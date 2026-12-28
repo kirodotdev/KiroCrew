@@ -743,6 +743,27 @@ def print_cloud_held_back_line() -> None:
         )
 
 
+def _setup_cli_console_logging(verbose: int) -> None:
+    """Raise console logging for ``-v`` without loading config or opening a file.
+
+    A root ``stop`` or ``service`` whose data home was missing at start must not
+    open ``gateway.log``. The operator who asked for verbose output still needs
+    the console level that ``-v`` selects.
+    """
+    if verbose >= 2:
+        level = logging.DEBUG
+    elif verbose >= 1:
+        level = logging.INFO
+    else:
+        level = logging.WARNING
+    logging.basicConfig(
+        level=logging.WARNING,
+        format=_CONSOLE_FORMAT,
+        datefmt="%H:%M:%S",
+    )
+    logging.getLogger("kiro_crew").setLevel(level)
+
+
 def _setup_cli_logging(command: str | None, verbose: int) -> None:
     """Configure console echo + persistent ``gateway.log`` logging.
 

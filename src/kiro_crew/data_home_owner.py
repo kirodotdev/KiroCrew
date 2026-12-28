@@ -50,8 +50,10 @@ ROOT_ALLOWED_COMMANDS = frozenset({"service", "stop"})
 #: Set for a POSIX root run of a :data:`ROOT_ALLOWED_COMMANDS` command whose
 #: data home is still missing. ``config_dir()`` then returns the path without
 #: creating it, so ``stop`` and ``service`` cannot leave a root-owned home in
-#: the person's ``HOME``.
+#: the person's ``HOME``. The path recorded here stays write-blocked for the
+#: rest of the invocation, even if the gateway creates the home meanwhile.
 _skip_data_home_create = False
+_skipped_data_home: Path | None = None
 
 #: The section of the shipped docs that explains how a person gives the files
 #: back to their own account by hand.
@@ -238,35 +240,34 @@ def posix_root_allowed_command(command: str | None) -> bool:
 
 def set_data_home_create_skipped(skipped: bool) -> None:
     """Record whether this process must leave a missing data home uncreated."""
-    global _skip_data_home_create
+    global _skip_data_home_create, _skipped_data_home
     _skip_data_home_create = skipped
+    if not skipped:
+        _skipped_data_home = None
+        return
+    from kiro_crew.config.paths import peek_data_home
+
+    _skipped_data_home = peek_data_home()
 
 
 def data_home_create_skipped() -> bool:
-    """Whether :func:`config_dir` must not create a missing data home."""
+    """Whether this process must not write the data home it found missing."""
     return _skip_data_home_create
 
 
 def missing_data_home_blocks_mkdir(path: str | os.PathLike[str]) -> bool:
-    """Whether creating *path* would establish a data home this run must leave absent.
+    """Whether creating *path* would write a data home this run must leave alone.
 
-    True only while :func:`data_home_create_skipped` is set and the peeked home
-    is still missing. Creating the home, a folder under it, or a missing parent
-    of it (``~/.kiro``) all count: each is how a root ``stop`` or ``service``
-    would otherwise leave a root-owned tree in the person's ``HOME``.
+    True for the rest of the invocation once :func:`set_data_home_create_skipped`
+    records a home that was missing at the start. Creating the home, a folder
+    under it such as ``trust``, or a missing parent of it (``~/.kiro``) all
+    count: a root ``service install`` can start the gateway, and that gateway
+    may create the home before the installer writes its audit key.
     """
-    if not _skip_data_home_create:
+    if not _skip_data_home_create or _skipped_data_home is None:
         return False
-    from kiro_crew.config.paths import peek_data_home
-
-    home = peek_data_home()
-    try:
-        if home.exists():
-            return False
-    except OSError:
-        return False
+    home_abs = Path(os.path.abspath(_skipped_data_home))
     target = Path(os.path.abspath(os.fspath(path)))
-    home_abs = Path(os.path.abspath(home))
     if target == home_abs or home_abs in target.parents:
         return True
     return target in home_abs.parents and target != Path.home() and not target.exists()

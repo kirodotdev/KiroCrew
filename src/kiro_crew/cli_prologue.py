@@ -104,8 +104,8 @@ def after_arguments(args: argparse.Namespace) -> None:
 
     # ``stop`` and ``service`` may run as root, but they must not create a
     # missing data home: project detection's saved-path lookup would do that
-    # through ``config_dir()``. A later ``config_dir()`` on the same run is
-    # held to the same rule while the home is still absent.
+    # through ``config_dir()``. The same run stays write-blocked on that home
+    # even if a gateway it starts creates the home before the command returns.
     root_allowed = posix_root_allowed_command(args.command)
     set_data_home_create_skipped(root_allowed and not peek_data_home().exists())
 

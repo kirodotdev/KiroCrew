@@ -205,7 +205,24 @@ def _run_cli(monkeypatch, argv: list[str]) -> int:
     return 0
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="needs a home root does not own")
+def _stub_host_stop(monkeypatch) -> None:
+    """Keep ``kirocrew stop`` off the host service manager and listener table."""
+    from kiro_crew import cli_server_stop
+
+    monkeypatch.setattr(cli_server_stop.service_controller, "stop_service", lambda: False)
+    monkeypatch.setattr(cli_server_stop.service_controller, "service_alias_holder", lambda: None)
+    monkeypatch.setattr(
+        cli_server_stop.platform_compat, "listening_pid_tool_available", lambda: True
+    )
+    monkeypatch.setattr(cli_server_stop.platform_compat, "find_listening_pids", lambda port: [])
+    monkeypatch.setattr(
+        cli_server_stop.platform_compat,
+        "_linux_loopback_listener_inodes",
+        lambda *args, **kwargs: set(),
+    )
+
+
+@pytest.mark.skipif(IS_POSIX and os.geteuid() == 0, reason="needs a home root does not own")
 @pytest.mark.parametrize("argv", [["stop"], ["service", "status"]], ids=["stop", "service-status"])
 def test_root_stop_and_service_leave_a_missing_data_home_absent(
     monkeypatch, tmp_path, capsys, argv
@@ -214,6 +231,12 @@ def test_root_stop_and_service_leave_a_missing_data_home_absent(
     monkeypatch.setenv("KIROCREW_PORT", "59991")
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: 0)
+    if argv[0] == "stop":
+        _stub_host_stop(monkeypatch)
+    else:
+        from kiro_crew.service import controller as service_controller
+
+        monkeypatch.setattr(service_controller, "service_status", lambda: 1)
     # The suite redirects SEL to a session tmp dir. Point it back at the data
     # home so a trust-root create would show up under this throwaway HOME.
     from kiro_crew import sel as sel_mod
@@ -226,7 +249,7 @@ def test_root_stop_and_service_leave_a_missing_data_home_absent(
     assert "running as root" not in capsys.readouterr().err
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="needs a home root does not own")
+@pytest.mark.skipif(IS_POSIX and os.geteuid() == 0, reason="needs a home root does not own")
 def test_root_gateway_still_refuses_before_creating_the_data_home(monkeypatch, tmp_path, capsys):
     home = _fresh_home(monkeypatch, tmp_path)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
@@ -238,11 +261,42 @@ def test_root_gateway_still_refuses_before_creating_the_data_home(monkeypatch, t
     _assert_home_untouched(home)
 
 
+def test_root_service_keeps_writes_blocked_after_the_home_appears(tmp_path, monkeypatch):
+    home = tmp_path / "crew"
+    data_home_owner.set_data_home_create_skipped(False)
+    monkeypatch.setattr(data_home_owner, "_skipped_data_home", None)
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "peek_data_home", lambda: home)
+    data_home_owner.set_data_home_create_skipped(True)
+    try:
+        home.mkdir()
+        assert data_home_owner.missing_data_home_blocks_mkdir(home / "trust")
+    finally:
+        data_home_owner.set_data_home_create_skipped(False)
+
+
+def test_console_logging_honours_verbose_without_a_file_log(monkeypatch):
+    import logging
+
+    from kiro_crew.cli_logging import _setup_cli_console_logging
+
+    logger = logging.getLogger("kiro_crew")
+    previous = logger.level
+    monkeypatch.setattr(logging.root, "handlers", [])
+    try:
+        _setup_cli_console_logging(1)
+        assert logger.level == logging.INFO
+    finally:
+        logger.setLevel(previous)
+
+
 def test_non_root_project_detection_still_runs_for_stop(monkeypatch, tmp_path):
-    if os.geteuid() == 0:
+    if not IS_POSIX or os.geteuid() == 0:
         pytest.skip("this host runs the suite as root")
     _fresh_home(monkeypatch, tmp_path)
     monkeypatch.setenv("KIROCREW_PORT", "59991")
+    _stub_host_stop(monkeypatch)
     seen: list[bool] = []
 
     def detect():
