@@ -327,6 +327,19 @@ def _permissions_with_grant(permissions: Any, refs: tuple[str, ...]) -> dict[str
     return candidate
 
 
+def _relays_allows(permissions: Any) -> bool:
+    """Whether KAS relays *permissions*'s ``allow`` rules: a block it accepts, with no
+    ``policies`` bundle beside them. An added ``allowedTools`` list would drop those
+    it could derive itself. Blocking."""
+    from kiro_crew.acp.kas_permissions import projection_accepts
+
+    return (
+        isinstance(permissions, dict)
+        and not permissions.get("policies")
+        and projection_accepts(permissions)
+    )
+
+
 def with_worker_tools(
     spec: dict[str, Any], agent: str, session_key: str, *, work_dir: Any = None
 ) -> dict[str, Any]:
@@ -392,16 +405,17 @@ def with_worker_tools(
     if isinstance(allowed, list):
         out["allowedTools"] = [*allowed, *(g for g in refs if g not in allowed)]
     elif allowed is None:
-        carried = _permissions_with_grant(spec.get("permissions"), refs)
+        permissions = spec.get("permissions")
+        carried = _permissions_with_grant(permissions, refs)
         if carried is not None:
             out["permissions"] = carried
-        elif not spec.get("toolsSettings"):
+        elif not _relays_allows(permissions) and not spec.get("toolsSettings"):
             out["allowedTools"] = list(refs)
         else:
             logger.warning(
                 "session %s: %s are mounted without a grant: the spec's permissions "
-                "block cannot carry one and an allowedTools list would drop its "
-                "toolsSettings grants",
+                "block cannot carry one and an allowedTools list would drop the "
+                "spec's other grants",
                 session_key,
                 _CAPABILITY,
             )

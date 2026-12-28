@@ -467,6 +467,18 @@ class TestKasProjection:
         assert out["allowedTools"] == ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
+    def test_no_list_is_added_over_a_full_block_that_relays_its_allows(self, on):
+        """A block at the rule cap takes no added rule, and its own allows still travel."""
+        self._patch(on)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        deny = {"capability": "mcp", "match": ["other"], "effect": "deny"}
+        allow = {"capability": "mcp", "match": ["myserver"], "effect": "allow"}
+        permissions = {"rules": [deny] * 199 + [allow]}
+        spec = {"tools": ["*"], "mcpServers": {}, "permissions": permissions}
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
+        assert out["permissions"] == permissions
+        assert "allowedTools" not in out
+
     def test_no_list_is_added_over_tools_settings_grants(self, on):
         """An added list would drop the toolsSettings allows: no grant, the tools ask."""
         self._patch(on)
