@@ -58,18 +58,29 @@ from kiro_crew.snapshot_components import (
 from kiro_crew.snapshot_scratch import scratch_tree
 
 
+def plain_account_name(name: str) -> str:
+    """*name* without a Windows ``DOMAIN\\`` prefix.
+
+    Win32-OpenSSH sets ``USER`` and ``LOGNAME`` to ``domain\\user`` for a domain
+    account, while a desktop run names the same person by ``USERNAME`` alone. No
+    POSIX login name holds a backslash, so the cut is safe on every platform.
+    """
+    return name.rpartition("\\")[2]
+
+
 def _caller_name(default: str = "unknown") -> str:
     """The account running the command, for the audit row and the manifest.
 
     ``USER`` first, so a run with a non-empty ``USER`` records that name; then
     ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
-    when none of them names one.
+    when none of them names one. A ``domain\\user`` form records as ``user``, the
+    name the same person records under on the desktop.
     """
-    name = os.environ.get("USER") or os.environ.get("USERNAME")
+    name = plain_account_name(os.environ.get("USER") or os.environ.get("USERNAME") or "")
     if name:
         return name
     try:
-        return getpass.getuser() or default
+        return plain_account_name(getpass.getuser()) or default
     except (ImportError, KeyError, OSError):
         return default
 

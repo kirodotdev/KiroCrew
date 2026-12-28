@@ -136,6 +136,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _report_app_data_left_out,
     _report_named_workspaces_left_out,
     _staged_trees,
+    plain_account_name,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _AGENT_CONFIG_NAMES,
