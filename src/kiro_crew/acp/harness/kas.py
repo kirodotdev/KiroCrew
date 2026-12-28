@@ -76,6 +76,7 @@ from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
 from kiro_crew.acp.kas_host_auth import (
     answer_get_access_token,
+    api_key_off_for_unread_config_off_loop,
     api_key_sign_in_applies_off_loop,
     api_key_waits_on_sign_out_off_loop,
 )
@@ -333,6 +334,8 @@ class KasHarness(MembershipHarness):
         # on the route, so a sign-in message for this engine names the sign-out.
         if await api_key_waits_on_sign_out_off_loop(ctx.environ):
             route = replace(route, key_waits=True)
+        elif await api_key_off_for_unread_config_off_loop(ctx.environ):
+            route = replace(route, config_unread=True)
         kas_route_mod.note_spawn_route(route)
         self.spawn_route = route
         bundle = await asyncio.to_thread(kas_bundle_mod.installed_bundle)

@@ -854,6 +854,17 @@ def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch
     assert host_auth.kas_sentence_route(text) == plain
     assert host_auth.kas_signed_out_route(text) == "bundle"
 
+    # The key is off because the settings could not be read: that is the cause named,
+    # and the dashboard keeps this row's own text, which holds it.
+    from kiro_crew.dashboard.chat_turn.recovery import _kas_signed_out_notice
+
+    unread = host_auth.signed_out_message("kas", route=kas_route.KasRoute(config_unread=True))
+    assert unread == f"{base} {host_auth.kas_config_unread_note(quoted=True)}"
+    assert "config.json" in unread and "`kirocrew doctor`" in unread
+    assert host_auth.kas_signed_out_route(unread) == "bundle"
+    assert _kas_signed_out_notice(unread) == {}
+    assert _kas_signed_out_notice(base) != {}
+
     # A caller with no runtime reads the last spawn: the model-refused message,
     # where an expired sign-in also lands, in the panel's plain form.
     monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", waiting)

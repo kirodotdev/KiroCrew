@@ -1127,7 +1127,12 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
         route = None
     if route is None:
         return text
-    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    if getattr(route, "key_waits", False):
+        note = kas_key_waits_note(quoted=quoted)
+    elif getattr(route, "config_unread", False):
+        note = kas_config_unread_note(quoted=quoted)
+    else:
+        note = ""
     # After the sentence, so the sentence still reads back as its route
     # (:func:`kas_sentence_route`).
     return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
@@ -1153,6 +1158,21 @@ def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = N
         "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
         "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
         f"run {logout}, then {restart}."
+    )
+
+
+def kas_config_unread_note(*, quoted: bool) -> str:
+    """Why ``KIRO_API_KEY`` does not sign in while the settings cannot be read.
+
+    For a caller that knows it (``KasRoute.config_unread``,
+    ``auth.bridge.api_key_off_for_unread_config``). *quoted* wraps the command in
+    backticks, as in :func:`kas_key_waits_note`.
+    """
+    doctor = "`kirocrew doctor`" if quoted else "kirocrew doctor"
+    return (
+        "KIRO_API_KEY is set, but Kiro Crew does not use it while it cannot read its "
+        "settings (config.json), which may say to keep the key off. Fix that file, or "
+        f"review a held change in Settings > Security; {doctor} says what is wrong."
     )
 
 
