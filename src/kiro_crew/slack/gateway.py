@@ -570,6 +570,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _defer_cron_before_dispatch,
     _posttoken_fallback_state,
     _pre_create_cron_slot,
+    _run_cancelled_reader,
     _vet_at_claim_then,
     claim_vet_bound,
     cron_job_env_without_reserved,
