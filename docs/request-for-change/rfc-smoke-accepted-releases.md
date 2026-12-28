@@ -221,13 +221,15 @@ removes nothing older.
 
 Latest moves on each week, so without more work an accepted release is never re-tested against
 a newer main. A third matrix leg, `accepted`, in `harness-smoke-weekly.yml` runs each accepted
-release that is neither the pin nor latest, capped at 3 per harness. Judging by the
-2026-12-28 run, a leg takes about 4 minutes. A red there removes the entry in the next data PR.
+release that is neither the pin nor latest. To keep that leg bounded and still re-test every
+entry, the file holds at most 3 such releases per harness: when a fourth is accepted, the data
+PR drops the oldest. Judging by the 2026-12-28 run, a leg takes about 4 minutes. A red there
+proposes removing the entry in the next data PR.
 
 Because only the notice reads the file, the worst case of a bad entry is a missing warning. No
-gate is disabled. Detection and delivery differ: the weekly run proposes the removal within a
-week, but an installed Crew keeps the entry until it upgrades to a Crew release that carries
-the removal, the same delivery delay option A has for additions (section 5).
+gate is disabled. Detection and delivery differ: a failed re-test of the exact release proposes
+its removal, but an installed Crew keeps the entry until it upgrades to a Crew release that
+carries the removal, the same delivery delay option A has for additions (section 5).
 
 ## 5. Where the set lives: options
 
@@ -289,7 +291,8 @@ The weekly step itself runs on a maintainer's Kiro Crew, so a maintainer has to 
 **Phase 3: the `accepted` leg.** The third matrix leg and removal on red. Exit criteria:
 - a red at an accepted release removes that entry in the next candidates artifact;
 - a red at a newer release removes nothing older;
-- the leg runs at most 3 releases per harness.
+- the file holds at most 3 releases per harness besides the pin and latest, the oldest
+  dropped first, and the leg runs every one of them.
 
 **Phase 4: codex in the smoke.** Add codex to `SMOKE_BACKENDS`, drive its scenarios through
 `AcpRuntime` as the codex probe does (`test/real_adapters/harness_probe/harness_smoke.py`
