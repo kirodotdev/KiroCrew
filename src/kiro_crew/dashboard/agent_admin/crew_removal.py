@@ -437,6 +437,21 @@ async def _remove_member_leftovers(
         jobs, failed = await _remove_goal_check_ins(crons, name, cfg, actor)
         report.extend(("removed", kind, job) for kind, job in jobs)
         report.extend(("failed", kind, "") for kind in sorted(failed))
+    # Its page summaries' rows, apart from the cron store: a store that cannot be
+    # read must not leave them behind. Unless another live crew still derives its
+    # slug; a failure is logged and the delete goes on.
+    try:
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.members import member_slug
+
+        summary_slug = member_slug(name, cfg)
+        if not await asyncio.to_thread(_member_slug_is_claimed, summary_slug):
+            await asyncio.to_thread(page_summaries.forget, summary_slug)
+            from kiro_crew.dashboard import page_upgrade
+
+            await asyncio.to_thread(page_upgrade.forget, summary_slug)
+    except Exception:
+        logger.warning("crew delete: could not drop the page summaries of %r", name, exc_info=True)
 
     # A Bot's pause is keyed by its slug-derived thread keys, the ones
     # :func:`_destroy_member_thread_sessions` names: kept, a Bot re-made under
@@ -838,6 +853,11 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "agent.delete")
     if denied is not None:
         return denied
+    # Its open chats and their workers are closed with it.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     name = agent_route_name(request)
     if name is None:
         return invalid_agent_name_response()

@@ -110,6 +110,7 @@ import type { ErrorReport } from '../utils/errorReport'
 import type { DragGap } from '../lib/dragGaps'
 import { useFocusMode, useFocusChromeVisible, setFocusModeEnabled, setFocusChromeVisible } from '../hooks/useFocusMode'
 import { useChatCompleteNotify } from '../hooks/chatCompleteNotify'
+import { notificationDndQueryOptions, type NotificationDnd } from '../hooks/useNotificationDnd'
 import { useCrewWarmSet } from '../hooks/useCrewWarmSet'
 import { useWinRootReserve } from '../hooks/useWinRootReserve'
 import { useFrontPaneKeyboard } from '../hooks/useFrontPaneKeyboard'
@@ -180,6 +181,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const crewIcons = useCrewIcons()
   // Relayed in the host model (`HostModel.chatCompleteNotify`).
   const chatCompleteNotify = useChatCompleteNotify()
+  // Relayed too (`HostModel.dnd`): a pane's sounds play on this computer.
+  const { data: dnd } = useQuery<NotificationDnd>(notificationDndQueryOptions)
   // Focus mode is a property of the WINDOW, not of one pane: a remote crew shown
   // inside a focused window must hide its chrome too. Relayed down the host model
   // below, and it also gates the host drag strips (see their render site).
@@ -1525,6 +1528,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         stableOrder,
         crewActions: true,
         chatCompleteNotify,
+        ...(dnd ? { dnd } : null),
         // This host performs image copies for the pane (mc-clipboard-image).
         // Advertised so a pane relays only to a host that will answer.
         clipboardRelay: PANE_CLIPBOARD_VERSION,
@@ -1532,7 +1536,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         crewPopout: CREW_POPOUT_VERSION,
       }
     },
-    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
+    [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify, dnd],
   )
 
   // Post the model into one embedded pane, addressed to its exact origin (never
@@ -1571,7 +1575,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // to a loopback frame.
   useEffect(() => {
     for (const id of Object.keys(warm)) postModelTo(id)
-  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify])
+  }, [warm, activeId, unread, macInset, winInset, linuxInset, winCaptionReserve, instancesQuery.data, postModelTo, pinnedCrews, crewIcons, stableOrder, chatCompleteNotify, dnd])
 
   // Keep warm iframes mounted across Local<->remote switches (hide-not-unmount).
   // Also render when the active tab is a remote instance with no warm iframe

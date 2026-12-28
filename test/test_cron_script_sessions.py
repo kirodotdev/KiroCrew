@@ -68,6 +68,19 @@ def gateway(monkeypatch: pytest.MonkeyPatch):
     return SimpleNamespace(seen=seen, answers=answers)
 
 
+def _still_loading() -> urllib.error.HTTPError:
+    body = json.dumps({"error": "Sessions are still loading.", "code": "session_loading"})
+    return _Refused("http://x", 409, "Conflict", {}, io.BytesIO(body.encode()))  # type: ignore[arg-type]
+
+
+class _Refused(urllib.error.HTTPError):
+    """A refusal whose body every reader finds whole."""
+
+    def read(self, *_size) -> bytes:
+        self.fp.seek(0)
+        return self.fp.read()
+
+
 def _cron_headers(req) -> dict[str, str]:
     return {
         "secret": req.get_header("X-internal-secret"),
@@ -134,6 +147,39 @@ class TestListSessions:
 
         with pytest.raises(RuntimeError, match="list_sessions.*Token required"):
             ctx.list_sessions()
+
+    def test_a_run_right_after_the_gateway_waits_for_the_chats(self, ctx, gateway, monkeypatch):
+        path = ("GET", "/api/chat/slots")
+        pauses: list[float] = []
+
+        def _they_are_back(seconds: float) -> None:
+            pauses.append(seconds)
+            gateway.answers[path] = [{"key": "chat-1", "title": "Ops", "running": True}]
+
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(monotonic=lambda: 0.0, sleep=_they_are_back),
+        )
+        gateway.answers[path] = _still_loading()
+
+        assert [row["slot"] for row in ctx.list_sessions()] == ["chat-1"]
+        assert len(gateway.seen) == 2 and len(pauses) == 1
+
+    def test_chats_that_never_come_back_are_an_error(self, ctx, gateway, monkeypatch):
+        now = [0.0]
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0], sleep=lambda seconds: now.append(now.pop() + seconds)
+            ),
+        )
+        gateway.answers[("GET", "/api/chat/slots")] = _still_loading()
+
+        with pytest.raises(RuntimeError, match="session_loading"):
+            ctx.list_sessions()
+        assert now == [cron_script._CHATS_WAIT_SECS]
 
 
 class TestCreateSessionFolder:

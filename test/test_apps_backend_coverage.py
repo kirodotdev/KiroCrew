@@ -178,7 +178,7 @@ class TestPortProbes:
         monkeypatch.setattr(bmod, "_MAX_PORT", 9103)
         with bmod._lock:
             bmod._allocated_ports.update({"a": 9100, "b": 9101, "c": 9102})
-        with pytest.raises(RuntimeError, match="No free ports"):
+        with pytest.raises(bmod.PortUnavailableError, match="9100 to 9102"):
             bmod._find_free_port()
 
     def test_port_is_listening_true_when_connect_succeeds(

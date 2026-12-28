@@ -281,6 +281,17 @@ class TestOnlyEffectWordsTheLine:
         assert hits == []
 
 
+def test_a_value_set_in_a_document_window_is_to_be_typed_instead():
+    """A toolbar box takes a set value and drops it on return, and it changes the size of
+    the selected text only, so the line says both where the model has just set one."""
+    fact = EffectFact(readback=READBACK_MATCHED, same_handle=True, surface=SURFACE_DOCUMENT)
+    said = effect.line(fact)
+    assert "type it with computer_type_text" in said
+    assert "only text you selected first" in said
+    # Typing adds at the caret, so 32 would become 3232.
+    assert "select the old text first" in said
+
+
 def test_the_skill_explains_every_reason_the_line_can_carry():
     """The model looks the bracketed reason up in the skill's table, so a reason with no
     row there is a line it cannot act on."""

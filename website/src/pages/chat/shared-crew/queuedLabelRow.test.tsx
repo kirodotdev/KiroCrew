@@ -38,7 +38,7 @@ const sent = [
 
 function Rows({ messages, admissionQueued }: { messages: readonly ChatMessage[]; admissionQueued: boolean }) {
   const anchor = useRef<QueuedLabelAnchor | null>(null)
-  const next = queuedLabelRow(messages, 'tab-1', admissionQueued, 'w-1', anchor.current)
+  const next = queuedLabelRow(messages, 'tab-1', admissionQueued, 'w-1', anchor.current, [])
   anchor.current = next.anchor
   return (
     <>
@@ -69,7 +69,7 @@ afterEach(() => {
 
 describe('where the Queued line label is mounted', () => {
   it('stays on its row after the slot leaves admission, until a newer send', () => {
-    const queuedNow = queuedLabelRow(sent, 'tab-1', true, 'w-1', null)
+    const queuedNow = queuedLabelRow(sent, 'tab-1', true, 'w-1', null, [])
     expect(queuedNow.row).toBe(2)
     const after = queuedLabelRow(sent, 'tab-1', false, 'w-1', queuedNow.anchor)
     expect(after.row).toBe(2)

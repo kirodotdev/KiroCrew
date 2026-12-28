@@ -4,7 +4,8 @@ The model's ``[RESOURCES]`` line, the ``resource_status`` tool's guidance and th
 notes (``notifications/resource_pressure``) advise lighter work at one level: the one the
 dashboard's memory pill shows (:func:`~kiro_crew.resource_status_memory_pill.memory_pill`).
 On macOS that is the kernel's own pressure level, because available memory reads low on a
-small Mac that is not short of it. Where no kernel level is read it is the posture.
+small Mac that is not short of it, and at CRITICAL the room swap has left to grow. Where no
+kernel level is read it is the posture.
 
 Advice only: every gate reads :class:`~kiro_crew.resource_status.ResourceStatus` itself.
 """
@@ -40,9 +41,15 @@ CRITICAL_ADVICE = (
 
 
 def advised_level(status: ResourceStatus) -> str | None:
-    """``"tight"``, ``"critical"``, or None when memory is no reason for lighter work."""
+    """``"tight"``, ``"critical"``, or None when memory is no reason for lighter work.
+
+    ``agent.resource_critical_gb = 0`` turns the critical tier off, so the red pill a Mac
+    can still draw then advises as tight.
+    """
     pill = memory_pill(status)
-    return pill["level"] if pill else None
+    if pill is None:
+        return None
+    return pill["level"] if status.critical_gb > 0 else "tight"
 
 
 def kernel_pressure_sentence(status: ResourceStatus) -> str:
@@ -76,6 +83,6 @@ def bell_posture(status: ResourceStatus) -> str:
     if status.memory_pressure_level is None:
         return status.decision_posture
     level = advised_level(status)
-    if level == "critical" and status.critical_gb > 0:
+    if level == "critical":
         return level
     return "tight" if level and status.pressure_gb > 0 else "ample"

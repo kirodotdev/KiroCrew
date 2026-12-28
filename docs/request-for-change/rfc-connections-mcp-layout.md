@@ -279,12 +279,17 @@ and decided this on 2026-12-26
    OAuth app stays.
 10. **Connections cards.** A card that is not connected has one button, Connect.
     When the provider needs something first, Connect opens a dialog with numbered
-    steps: what to create there, what to copy, where to paste it. A connected card
-    has Manage, plus Sign in when that is what it needs. Manage opens the details in
-    a panel beside the cards, and in their place on a narrow screen. Disconnect is in
-    the card's menu and in the details, in every state. The cards form two groups,
-    Your connections and Available. This replaces the inline expand of §2.2, whose
-    form shows every field at once and does not say what to do first
+    steps: what to create there, what to copy, where to paste it. For Slack while
+    Kiro Crew's sign-in is off, the first step is the button
+    [Open Kiro Crew sign-in setting](../decisions/2026-11-24-the-slack-cards-sign-in-button-says-it-opens-the-setting.md),
+    and the second one opens the chat harness setting;
+    a Slack server that signs in by itself gets a line that says so, and no Connect.
+    A connected card has Manage, plus Sign in when that is what it needs. Manage
+    opens the details in a panel beside the cards, and in their place on a narrow
+    screen. Disconnect is in the card's menu and in the details, in every state. The
+    cards form two groups, Your connections and Available. This replaces the inline
+    expand of §2.2, whose form shows every field at once and does not say what to do
+    first
     ([decision](https://github.com/kirodotdev/KiroCrew/issues/59280#issuecomment-8107407148)).
 
 The redirects of §2.6 keep working. Their targets become the two pages of the

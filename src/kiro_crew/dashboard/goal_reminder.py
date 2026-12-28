@@ -740,6 +740,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
     needs_you: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
@@ -755,7 +756,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
-    *needs_you* is :func:`needs_you_for`, the open work items that wait on this
+    *upgrade* is ``page_upgrade.note_for``'s hint: a question for the owner, never a
+    page change. *needs_you* is :func:`needs_you_for`, the open work items that wait on this
     conductor; it goes in the same place for the same reason.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
@@ -766,6 +768,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{upgrade}\n\n" if upgrade else "")
         + (f"{needs_you}\n\n" if needs_you else "")
         + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
@@ -1034,6 +1037,13 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         from kiro_crew.dashboard import page_refresh
 
         await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+        # Summaries of the data already there, when it changed since the last one.
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot
+
+        # The slot the page reads, as a record tick derives it, not the DM binding's key.
+        page_slot = await asyncio.to_thread(_dashboard_slot, member, slug)
+        page_summaries.schedule(state, slug, member, page_slot)
     deadline = began + RESUME_WAIT_SECS if deadline is None else deadline
     fired = target
     target = await _after_resume(state, job, target, deadline, waits=waits)
@@ -1053,6 +1063,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
     retro = False
@@ -1094,6 +1105,18 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        # Only with the page tools the hint's yes needs, and while no Slack thread or
+        # DM mirrors the reply: the question is the owner's, in this chat. Else it
+        # stays owed (nothing is noted) for a later Heartbeat.
+        from kiro_crew.dashboard.mate_thread_wakes import _mirrored
+        from kiro_crew.member_mate_tools import member_has_page_tools
+
+        if not _mirrored(state, slot) and await asyncio.to_thread(
+            lambda: _page_tools_on() and member_has_page_tools(member)
+        ):
+            from kiro_crew.dashboard import page_upgrade
+
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
         prompt = heartbeat_prompt(
@@ -1102,6 +1125,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
             needs_you=needs_you,
         )
     else:
@@ -1145,7 +1169,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         return bot_pause.PAUSED_SKIP
     if cadence == member_goals.CADENCE_HEARTBEAT and _monitor_loop_drives(slot_key):
         return LOOP_SKIP
-    dispatch_hidden_turn(
+    started = dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
@@ -1154,6 +1178,11 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         sound_automation=True,
         goal_checkin=True,
     )
+    if upgrade and started:
+        # Once per page version: a wake that never started says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 

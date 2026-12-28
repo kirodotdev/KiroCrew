@@ -641,6 +641,10 @@ class MonitorObservation:
     summary: str = ""
     head_changed: bool = False
     conditions: tuple[MonitorCondition, ...] = ()
+    #: Work on the subject is still running and may change this verdict, such as
+    #: a pull request's pending checks beside a blocker. Read only by the stall
+    #: fold, which counts such a tick as not concluded; never persisted.
+    in_flight: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.status, MonitorObservationStatus):
@@ -665,6 +669,8 @@ class MonitorObservation:
             raise ValueError("summary must be a string")
         if not isinstance(self.head_changed, bool):
             raise ValueError("head_changed must be a boolean")
+        if not isinstance(self.in_flight, bool):
+            raise ValueError("in_flight must be a boolean")
         if self.status is MonitorObservationStatus.PROVIDER_ERROR:
             if not isinstance(self.provider_error, ProviderErrorKind):
                 raise ValueError("provider_error must be a ProviderErrorKind for a provider error")
@@ -672,6 +678,8 @@ class MonitorObservation:
                 raise ValueError("supplemental_provider_error is not valid for a provider error")
             if self.head_changed:
                 raise ValueError("head_changed is not valid for a provider error observation")
+            if self.in_flight:
+                raise ValueError("in_flight is not valid for a provider error observation")
             if self.conditions:
                 # A failed read is no evidence ABOUT the subject, so it has no
                 # condition to name. Refusing here keeps the error paths from

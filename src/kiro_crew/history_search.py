@@ -24,10 +24,11 @@ import sys as _sys
 import time as _time
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
+from operator import itemgetter
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
-from kiro_crew import _facade_mirror, history_listing_memo
+from kiro_crew import _facade_mirror, history_listing_memo, history_patience
 from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - facade re-exports
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
@@ -40,6 +41,7 @@ from kiro_crew.history_index import (
     SessionSearchIndex,
     fold_texts,
 )
+from kiro_crew.history_patience import FolderNotAnswering, read_each
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
     _FALLBACK_SCAN_CHARS,
@@ -397,7 +399,7 @@ class SessionCatalogProjection:
         when 21 lines held only metadata and the answer lies further down.
         """
         try:
-            with open(path, encoding="utf-8") as f:
+            with history_patience.asked(path), open(path, encoding="utf-8") as f:
                 return SessionCatalogProjection._scan_head_lines(f)
         except OSError:
             return _UNREADABLE, None
@@ -561,8 +563,20 @@ class SessionCatalogProjection:
             for key in keys:
                 p = self._log._path(key)
                 entries.append((os.fspath(p), p.stem, None))
-        for path, key, entry in entries:
-            read = self._listing_row(path, key, entry)
+        # Explicit keys can be read under the transcript lock their caller holds, so here,
+        # on its own thread.
+        if keys is None:
+            try:
+                rows = read_each(
+                    lambda found: self._listing_row(*found), entries, name=itemgetter(0)
+                )
+            except FolderNotAnswering as exc:
+                return [], False, exc
+        else:
+            rows = [(found, self._listing_row(*found)) for found in entries]
+        if len(rows) < len(entries):
+            complete = False
+        for (_path, key, _entry), read in rows:
             # A transcript whose stat or read failed may hold what its row lacks.
             if read.status == "unreadable" or read.volatile:
                 complete = False

@@ -141,6 +141,8 @@ TITLE_MAX_CHARS = 120
 SCREEN_TEXT_ONLY = "on-screen text only"
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
+#: How long the session of the chat that New left stays idle before the sweep ends it.
+LEFT_CHAT_IDLE_SECS = 300
 #: The ask body is ``{"new": bool, "send_id": str}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
@@ -759,6 +761,8 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
             return _error(ERR_BUSY, 409)
         created = True
     agent.slot_name = str(slot.key)
+    if created and current is not None:
+        agent.state.sessions.supersede(_session_key(current), grace_secs=LEFT_CHAT_IDLE_SECS)
     if created:
         _push_slots(agent.state)
     slot._desktop_ask = None
@@ -1058,11 +1062,11 @@ def read_front_app() -> "FrontApp | None":
         if svc.session_refusal() is not None:
             return None
         cfg = enable_state.load_policy_config(state)
-        # One on another Space is not what the person has in front of them.
+        # One the person does not see is not what they have in front of them.
         listed = [
             ref
             for ref in svc.list_apps()
-            if not (ref.other_space or _is_kiro_crew(policy, ref, cfg.bot_name))
+            if not (ref.other_space or ref.off_screen or _is_kiro_crew(policy, ref, cfg.bot_name))
         ]
         chosen = next((ref for ref in listed if svc.frontmost(ref) is True), None)
         if chosen is None and listed:

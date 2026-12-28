@@ -245,6 +245,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
     short_sock_dir,
+    umask_022,
 )
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
@@ -311,6 +312,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _no_live_catalog_network,
     _no_live_kernel_memory_pressure,
     _no_managed_venv_override,
+    _no_mcp_server_check_left_running,
     _no_release_feed_network,
     _no_restart_ready_timeout_override,
     _published_redaction_verdict_on,
@@ -386,8 +388,10 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
+    _forget_app_start,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
+    _forget_hook_reconciler_stop,
     _forget_host_exec_grant_cards,
     _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
@@ -473,6 +477,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
+    _forget_page_summary_runs,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
@@ -545,6 +550,7 @@ from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest an
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
+    _imports_as_python_ships_them,
     _no_background_launcher_check,
     _undecided_opt2_launch,
 )
@@ -562,6 +568,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_backend_sandbox,
     _no_call_meta_provider_kept,
     _no_first_sight_measure,
+    _no_inherited_reply_limit,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
     _reset_handed_mcp_path_dirs,
@@ -573,6 +580,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
+    _reset_saved_answer_sweep,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
@@ -646,6 +654,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unpersisted_scratch_refusals,
+    _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
     _reset_kept_tree_warnings,
@@ -1696,7 +1705,8 @@ def release_engine_installs(_floor_monkeypatch):
     install does, and a test can request this fixture by name to assert on the
     ``(interpreter, trusted_env)`` pairs. A test of the step itself patches
     ``release_apply._install_engine`` again, or holds the real function it imported
-    at collection time.
+    at collection time. The step after it, which imports the whole gateway in a child
+    (``_prepare_first_start``), does nothing here either.
     """
     from kiro_crew.platform import release_apply
 
@@ -1706,6 +1716,7 @@ def release_engine_installs(_floor_monkeypatch):
         calls.append((pathlib.Path(python), bool(ctx.trusted_env)))
 
     _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
+    _floor_monkeypatch.setattr(release_apply, "_prepare_first_start", lambda _python, _ctx: None)
     yield calls
 
 
