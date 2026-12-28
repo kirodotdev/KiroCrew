@@ -31,6 +31,7 @@ SURVEY = [
     "list_owner_grants",
     "list_owner_grant_requests",
     "list_owner_approvals",
+    "list_owner_questions",
     "list_owner_bots",
     "list_bots",
     "list_chats",

@@ -508,6 +508,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_prompt_on_channel",
         "_mirror_reply_only",
         "_goal_checkin",
+        "_job_wake",
         "_slack_voice",
         "_turn_actor",
         "_sound_automation",
@@ -1370,6 +1371,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/slash_commands.py",
     ),
     r"capabilities_of\(": (
+        "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",

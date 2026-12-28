@@ -1217,7 +1217,7 @@ class TestAllChatsYieldsToANewerPick:
         async def _body(request):
             return request.body, None
 
-        async def _noop(_mode):
+        async def _noop(_mode, **_kw):
             return True
 
         monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
@@ -1227,7 +1227,7 @@ class TestAllChatsYieldsToANewerPick:
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
 
         def _req(mode: str) -> SimpleNamespace:
-            return SimpleNamespace(app={"state": state}, body={"mode": mode})
+            return SimpleNamespace(app={"state": state}, body={"mode": mode}, get={}.get)
 
         older = asyncio.ensure_future(mode_scope.api_all_chats_mode(_req("trust")))
         while "trust:start" not in order:

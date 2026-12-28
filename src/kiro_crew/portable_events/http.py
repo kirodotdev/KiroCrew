@@ -282,6 +282,9 @@ class Remote:
     def requeue(self, *, delivery_id: str) -> None:
         self._call("requeue", delivery_id=delivery_id)
 
+    def forget(self, *, address: str) -> None:
+        self._call("forget", address=address)
+
     def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
         page = self._call("backlog", address=address, after=after)
         try:

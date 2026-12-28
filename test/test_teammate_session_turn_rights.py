@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
@@ -59,6 +60,8 @@ _OWNER_ONLY_READERS = {
     "dashboard/session_control_parts/turn_control.py",
     # Crew API responses: a token caller, never a teammate's dashboard session.
     "dashboard/crew_api_responses.py",
+    # A fast desktop run acts on the owner's own Mac, for the panel's own ask alone.
+    "dashboard/desktop_run.py",
 }
 
 
@@ -89,8 +92,8 @@ def test_every_owner_mark_site_carries_the_teammate_mark() -> None:
     The steer maps are lockstep maps, popped together: there the counts must match.
     """
     missing: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
+    for path, _text in source_corpus.iter_candidate_sources(require_any=tuple(_PAIRS)):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         counts = _code_names(path)
         for owner, teammate in _PAIRS.items():
             if not counts.get(owner) or rel in _OWNER_ONLY_READERS:
@@ -113,11 +116,13 @@ def test_every_call_that_passes_the_owner_mark_passes_the_teammate_mark() -> Non
         "owner_origin": "teammate_origin",
     }
     missing: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        rel = path.relative_to(SRC).as_posix()
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(call_pairs), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         if rel in _OWNER_ONLY_READERS:
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             names = {kw.arg for kw in node.keywords if kw.arg}
@@ -897,7 +902,7 @@ async def test_a_teammates_all_chats_press_revoked_while_it_waits_writes_nothing
     monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
     monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
     monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
-    monkeypatch.setattr(yolo_migration, "cancel", lambda **_k: True)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
     monkeypatch.setattr(mode_scope, "_write_default", _write)
     lock = mode_scope._all_chats_lock(state)
     await lock.acquire()

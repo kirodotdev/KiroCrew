@@ -138,7 +138,8 @@ def test_fold_session_incremental_refuses_same_size_rewrite_of_folded_seq(owned_
     assert len(replacement) == len(lines[-2])
     lines[-2] = replacement
     path.write_bytes(b"".join(lines))
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
     assert path.stat().st_size == before.st_size
 
     with pytest.raises(CrewLogError) as incremental:
@@ -189,7 +190,8 @@ def test_fold_session_incremental_refuses_older_segment_seq_regression():
     assert len(replacement) == len(old_lines[-1])
     old_lines[-1] = replacement
     head.write_bytes(b"".join(old_lines))
-    os.utime(head, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(head, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
     with pytest.raises(CrewLogError) as incremental:
         crew_log.fold_session(SESSION, since=bundle)

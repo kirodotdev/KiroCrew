@@ -13,10 +13,12 @@ every name here; that module's comment lists the owners.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -395,10 +397,30 @@ class _ProbeResult:
     # install forms of one logical server can canonicalize to the same name
     # while pointing at different targets. See :func:`_probe_identity`.
     identity: str = ""
+    # The keys the answer was read with (:func:`_probe_keys`), and when their setup
+    # was read (``McpServerInfo.read_seq``).
+    keys: str = ""
+    read_seq: int = 0
 
 
 # Module-level probe cache: server name → result
 _probe_cache: dict[str, _ProbeResult] = {}
+
+# Keys the digests below, so one says nothing about a value outside this process.
+_KEYS_SALT = secrets.token_bytes(16)
+
+
+def _probe_keys(server: McpServerInfo) -> str:
+    """Digest of the values *server* sends: its headers, or its environment.
+
+    Outside :func:`_probe_identity` because a new key leaves the tool list true. It
+    does not leave the STATUS true: "refused the key" is about the old one.
+    """
+    sent = server.headers if server.is_remote else server.env
+    pairs = sent.items() if isinstance(sent, dict) else ()
+    lines = sorted(f"{_hashable_text(k)}\0{_hashable_text(v)}" for k, v in pairs)
+    digest = hashlib.blake2b("\n".join(lines).encode(), key=_KEYS_SALT, digest_size=16)
+    return digest.hexdigest()
 
 
 def _probe_identity(server: McpServerInfo) -> str:
@@ -499,7 +521,7 @@ def _hashable_text(value: object) -> str:
     return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def cached_probe_is_current(server: McpServerInfo) -> bool:
+def cached_probe_is_current(server: McpServerInfo, *, status: bool = False) -> bool:
     """True if the cached probe entry for *server* was probed under its config.
 
     For callers that keep their OWN longer-lived copy of a probe result and
@@ -512,15 +534,20 @@ def cached_probe_is_current(server: McpServerInfo) -> bool:
     No cached entry returns True — there is no claim to contradict, and a
     caller with a result this module never saw (a probe whose own cache write
     was skipped) keeps its previous behaviour rather than losing the row.
+
+    *status* asks it of the entry's STATUS too, which holds only for the keys it was
+    read with (:func:`_probe_keys`).
     """
     cached = _probe_cache.get(server.name)
     if cached is None:
         return True
+    if status and cached.keys != _probe_keys(server):
+        return False
     return cached.identity == _probe_identity(server)
 
 
 def _get_cached(
-    name: str, expected_identity: str | None = None
+    name: str, expected_identity: str | None = None, expected_keys: str | None = None
 ) -> tuple[str, list[str], str, float, str]:
     """Return (status, tools, error, probed_at_wall, probe_mode) from cache.
 
@@ -541,6 +568,9 @@ def _get_cached(
     — they are evidence about a different one, and reporting them would attach
     a real tool list to a server that was never asked. A caller holding only a
     name passes nothing, which skips the identity check.
+
+    *expected_keys* that differ from the entry's make it "outdated": the tools are
+    this server's, the status is what it said to another key.
     """
     cached = _probe_cache.get(name)
     if cached is None:
@@ -548,7 +578,7 @@ def _get_cached(
     if expected_identity is not None and cached.identity != expected_identity:
         return "unknown", [], "", 0.0, "handshake"
     age = time.monotonic() - cached.probed_at
-    if age <= _PROBE_TTL_SECS:
+    if age <= _PROBE_TTL_SECS and expected_keys in (None, cached.keys):
         return cached.status, cached.tools, cached.error, cached.probed_at_wall, cached.probe_mode
     # Expired — mark outdated but preserve tools
     return "outdated", cached.tools, "", cached.probed_at_wall, cached.probe_mode
@@ -594,10 +624,20 @@ def _cache_probe(server: McpServerInfo) -> None:
     entry probed under a DIFFERENT configuration is not a prior shape for this
     server either: its tools describe whatever the old command or url pointed
     at, so it is dropped rather than preserved. See :func:`_probe_identity`.
+
+    A probe of a setup read BEFORE the cached one's is not stored when the two
+    differ: a round that started before an edit ends after it, and what the old key
+    got would replace what the new one just did.
     """
     server.probed_at = time.time()
-    identity = _probe_identity(server)
+    identity, keys = _probe_identity(server), _probe_keys(server)
     prior = _probe_cache.get(server.name)
+    if (
+        prior is not None
+        and prior.read_seq > server.read_seq
+        and (prior.identity, prior.keys) != (identity, keys)
+    ):
+        return
     if prior is not None and prior.identity != identity:
         prior = None
     probe_failed = server.status in ("error", "needs_auth")
@@ -638,4 +678,6 @@ def _cache_probe(server: McpServerInfo) -> None:
         auth_crew_held=server.auth_crew_held,
         temp_refusals=[dict(r) for r in server.temp_refusals],
         identity=identity,
+        keys=keys,
+        read_seq=max(server.read_seq, prior.read_seq if prior is not None else 0),
     )

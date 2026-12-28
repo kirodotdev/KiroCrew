@@ -82,6 +82,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
 )
 from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt, writes
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY, Refusal, refusal_for
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -227,8 +228,8 @@ async def _find(
     running = store.live.get(response_id)
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
 
-    def served() -> _Built | None:
-        found = kept = conversations.kept_turn(store, response_id, caller)
+    def served(kept: dict[str, Any] | None) -> _Built | None:
+        found = kept
         # A running turn is its session's owner's, as its record will be.
         if found is None and running is not None and belongs_to(running, caller.grant):
             found = {**running, "stream": None, "running": True}
@@ -249,9 +250,10 @@ async def _find(
             return None
 
     try:
-        # Off the loop: the disk read, the redaction and the building of an answer of
-        # any size.
-        built = await asyncio.to_thread(served)
+        kept = await stream_ask(request, conversations.kept_turn, store, response_id, caller)
+        # Off the loop, and not under the lock the read takes: the redaction and the
+        # building of an answer of any size.
+        built = await asyncio.to_thread(served, kept)
     except _NotScheduled:
         await _audit(request, operation, response_id, True, "insufficient_scope")
         raise

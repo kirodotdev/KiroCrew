@@ -133,6 +133,8 @@ class _ChatTurn:
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
+    # A job's wake Kiro Crew starts itself (``_run_chat``'s ``_job_wake``).
+    _job_wake: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
@@ -378,6 +380,10 @@ class _ChatTurn:
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
     # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
+    # The desktop panel's ask that this turn's words are of, and the run they started.
+    _desktop_began: "tuple[Any, Any] | None"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -526,6 +532,10 @@ class _ChatTurn:
     label: "str"
     memory_store: "str | None"
     needs_conversation_discard: "bool"
+    #: (slot, session) Stop counts read before an overflow compaction.
+    _overflow_stop_gens: "tuple[int, int]"
+    #: Native session whose images are taken out once its process is down.
+    strip_images_sid: "str"
     needs_session_reset: "bool"
     owner_agent: "str"
     owner_app: "str"
@@ -588,6 +598,7 @@ class _ChatTurn:
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
         _goal_checkin: "bool" = False,
+        _job_wake: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
@@ -649,6 +660,7 @@ class _ChatTurn:
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
+        self._job_wake = _job_wake
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
@@ -688,6 +700,8 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        self._desktop_run_told = ()
+        self._desktop_began = None
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False

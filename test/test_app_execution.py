@@ -574,6 +574,101 @@ class TestLaunchAndLifecycleBoundary:
             assert (await response.json())["pid"] == 1234
         assert calls
 
+    @pytest.mark.parametrize(
+        "policy",
+        ['{"banned": ["execution-test-app"]}', '{"approved": ["another-app"]}', "{"],
+        ids=["ban", "allowlist", "unreadable"],
+    )
+    @pytest.mark.asyncio
+    async def test_an_app_the_hosts_policy_excludes_cannot_open(
+        self, tmp_path, monkeypatch, policy
+    ) -> None:
+        """Enabled and with execution admitted, as in the test above: the admission
+        policy that a restart of its backend asks refuses the open before any spawn."""
+        import kiro_crew.apps.routes as routes
+        from kiro_crew.apps import execution
+
+        home = _install_test_app(
+            tmp_path,
+            monkeypatch,
+            enabled=True,
+            manifest_extra={"openCommand": "echo should-not-run"},
+        )
+        (home / "app_admission.json").write_text(policy, encoding="utf-8")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setattr(routes, "_manifest_shell_platform_refusal", lambda: None)
+        monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: True)
+
+        async def _unexpected_spawn(*args, **kwargs):
+            pytest.fail("openCommand spawned for an app the host's policy excludes")
+
+        monkeypatch.setattr(routes, "create_subprocess_limited", _unexpected_spawn)
+        async with TestClient(TestServer(as_owner(_route_app()))) as client:
+            response = await client.post("/api/apps/execution-test-app/open")
+            assert response.status == 403
+            body = await response.json()
+            assert body["code"] == "app_policy_denied"
+            if policy == "{":
+                # The gate's reason for a file that does not read names an allow list.
+                assert body["error"] == "blocked by the host's policy"
+            else:
+                assert body["error"].startswith("blocked by the host's policy: app ")
+
+    @pytest.mark.parametrize(
+        ("policy", "row_error"),
+        [
+            ("{", "blocked by the host's policy: the admission policy could not be read"),
+            (
+                '{"banned": ["execution-test-app"]}',
+                "blocked by the host's policy: app 'execution-test-app' is banned (kill-switch)",
+            ),
+        ],
+        ids=["unreadable", "ban"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_refused_open_logs_an_unreadable_policy_as_unreadable(
+        self, tmp_path, monkeypatch, policy, row_error
+    ) -> None:
+        """The security-log row of a refused open. A policy file that does not read is
+        logged as that, not in the policy's words for an allow list that leaves the app
+        out; a real exclusion keeps the policy's own reason."""
+        import kiro_crew.apps.routes as routes
+        from kiro_crew.apps import execution
+
+        home = _install_test_app(
+            tmp_path,
+            monkeypatch,
+            enabled=True,
+            manifest_extra={"openCommand": "echo should-not-run"},
+        )
+        (home / "app_admission.json").write_text(policy, encoding="utf-8")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setattr(routes, "_manifest_shell_platform_refusal", lambda: None)
+        monkeypatch.setattr(execution, "third_party_execution_allowed", lambda: True)
+
+        async def _unexpected_spawn(*args, **kwargs):
+            pytest.fail("openCommand spawned for an app the host's policy excludes")
+
+        monkeypatch.setattr(routes, "create_subprocess_limited", _unexpected_spawn)
+        rows: list[dict[str, Any]] = []
+        log = SimpleNamespace(log_api_access=lambda **fields: rows.append(fields))
+        monkeypatch.setattr(routes, "sel", lambda: log)
+        async with TestClient(TestServer(as_owner(_route_app()))) as client:
+            response = await client.post("/api/apps/execution-test-app/open")
+            assert response.status == 403
+        opened = [row for row in rows if row.get("operation") == "app_open"]
+        assert opened == [
+            {
+                "caller": "dashboard",
+                "operation": "app_open",
+                "outcome": "denied",
+                "resources": "execution-test-app",
+                "error": row_error,
+            }
+        ]
+        if policy == "{":
+            assert "allowlist" not in opened[0]["error"]
+
     @pytest.mark.parametrize("name", ["forged-builtin", "workflows"])
     @pytest.mark.asyncio
     async def test_forged_builtin_origin_does_not_exempt_mutable_open_command(
@@ -1001,7 +1096,7 @@ class TestTrustedGrantBounds:
                 )
             ),
         )
-        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda name: None)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda name, **_: None)
 
         denied = execution.app_execution_denied(
             "legacy-app", action="local_install", repository=""
@@ -1032,7 +1127,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {"name": name, "source": "C:/reviewed/local", "sourceUrl": ""},
+            lambda name, **_: {"name": name, "source": "C:/reviewed/local", "sourceUrl": ""},
         )
 
         assert (
@@ -1064,7 +1159,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": "https://example.test/owner/repository",
@@ -1107,7 +1202,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": "",
@@ -1163,7 +1258,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": source_url,
@@ -1210,7 +1305,7 @@ class TestTrustedGrantBounds:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.manager.get_app",
-            lambda name: {
+            lambda name, **_: {
                 "name": name,
                 "source": f"registry:{name}",
                 "sourceUrl": safe_repository,
@@ -1231,7 +1326,7 @@ class TestTrustedGrantBounds:
 
         secret_shaped_name = "secrettoken123"
 
-        def _resolution_failure(name):
+        def _resolution_failure(name, **_):
             raise RuntimeError(f"failed for {name}")
 
         monkeypatch.setattr(manager, "get_app", _resolution_failure)
@@ -1313,7 +1408,7 @@ class TestGrantKeepsGitSuffixSpelling:
     ) -> None:
         from kiro_crew.apps import execution, manager
 
-        monkeypatch.setattr(manager, "get_app", lambda name: {"name": name, "sourceUrl": source_url})
+        monkeypatch.setattr(manager, "get_app", lambda name, **_: {"name": name, "sourceUrl": source_url})
         denied = execution._repository_grant_denied_for_binding(
             "demo", binding="https://example.test/o/r", repository=target
         )
@@ -1331,7 +1426,7 @@ class TestGrantKeepsGitSuffixSpelling:
         )
         from kiro_crew.apps import manager
 
-        monkeypatch.setattr(manager, "get_app", lambda name: SimpleNamespace(name=name))
+        monkeypatch.setattr(manager, "get_app", lambda name, **_: SimpleNamespace(name=name))
         assert (
             execution._repository_grant_denied_for_binding(
                 "demo", binding="https://example.test/o/r"

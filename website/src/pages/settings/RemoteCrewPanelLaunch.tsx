@@ -581,6 +581,8 @@ export function SettingUpRow({
   const waitingOnYou = job.status === 'awaiting_signin' && !hostIsGoing(job)
   // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
   const cancelled = job.status === 'cancelled'
+  // A host being removed: nothing is being set up, and no step or Cancel is left.
+  const going = !cancelled && hostIsGoing(job)
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-testid="setting-up-row">
       <div className="flex items-start gap-3 min-w-0 pl-[1.875rem]">
@@ -592,7 +594,11 @@ export function SettingUpRow({
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
             {/* The status is the disclosure: it opens the launch steps and Cancel.
                 A cancelled launch has neither left to offer. */}
-            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : (
+            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : going ? (
+              <Badge variant="muted" data-testid="setting-up-status">
+                <Loader2 size={12} className="animate-spin" aria-hidden /> {i18nT('pages.settings.remoteCrewPanel.deleting')}
+              </Badge>
+            ) : (
             <button
               type="button"
               aria-expanded={open}
@@ -618,7 +624,7 @@ export function SettingUpRow({
             )}
             <span>{job.region}{job.instance_id ? ` · ${job.instance_id}` : ''}</span>
           </div>
-          {!cancelled && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
+          {!cancelled && !going && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
           {cancelled && <RemovalLine job={job} />}
         </div>
       </div>
@@ -641,7 +647,7 @@ export function SettingUpRow({
           />
         </div>
       )}
-      {open && !cancelled && (
+      {open && !cancelled && !going && (
         <div id={stepsId} className="mt-2 ml-[4.25rem] text-[12px]">
           <div className="text-[13px] text-text-strong font-medium mb-1.5">
             {i18nT('pages.settings.remoteCrewPanel.launching_crew', { name })}

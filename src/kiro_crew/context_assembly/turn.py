@@ -37,59 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
-#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
-APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
-
-#: What the note says on every turn it is on: the instruction and the person's own
-#: exception to it, so a turn whose history has lost the rest still has both.
-APPROVAL_MODE_LINE = (
-    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
-    "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
-)
-
-#: The rest of the note, which does not change from turn to turn: ``build_message``
-#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
-APPROVAL_MODE_RULES = (
-    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
-    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
-    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
-    "normal ask rules."
-)
-
-#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
-#: chat's tool approvals. It tells the model what the person chose; it grants
-#: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
-
-
-def approval_mode_part(
-    *,
-    auto_approves: bool,
-    directive_user_origin: bool,
-    interactive: bool,
-    session_key: str | None,
-) -> str:
-    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
-
-    Only a turn a person sent (*directive_user_origin*) on an interactive session
-    whose tool approvals the chat's own grant answers (*auto_approves*, from the
-    caller that owns the slot). A minimal build does not matter: the owner's turn from
-    a group's tab is one. A cron, a wake, a sub-agent's session and a peer send never
-    get it: none of them is answered by that grant today.
-    """
-    if not (auto_approves and directive_user_origin and interactive):
-        return ""
-    if (session_key or "").startswith("subagent:"):
-        return ""
-    return APPROVAL_MODE_NOTE
-
-
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"

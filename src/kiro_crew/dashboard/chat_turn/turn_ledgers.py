@@ -82,8 +82,17 @@ async def _report_consumed(turn, consumed: bool = True, *, irreversible: bool = 
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     slot = turn.slot
+    marker_dropped = False
     if irreversible and not turn._irreversible_consumption_reported:
         turn._irreversible_consumption_reported = True
+        if turn._first_turn_history_assembled:
+            # The engine answered the prompt that carried the first turn's history.
+            try:
+                marker_dropped = (
+                    turn.state.sessions.note_first_turn_history_held(turn.session_key) is True
+                )
+            except Exception:
+                logger.debug("first-turn history mark not dropped for %s", slot.key, exc_info=True)
         if _on_irreversibly_consumed is not None:
             try:
                 result = _on_irreversibly_consumed()
@@ -102,6 +111,16 @@ async def _report_consumed(turn, consumed: bool = True, *, irreversible: bool = 
                 _on_consumed(consumed)
             except Exception:
                 logger.debug("consumption report failed for slot %s", slot.key, exc_info=True)
+    if marker_dropped:
+        # The drop lands before the answer is shown, as the marker landed before
+        # the prompt was sent (turn_admission.py). A failed write leaves the
+        # marker on disk, the safe state: a restart then replays the history as
+        # it would without the drop, so the answered turn goes on and the map
+        # stays owed the write.
+        try:
+            await turn.state.sessions.aflush()
+        except Exception:
+            logger.warning("first-turn history mark not written for %s", slot.key, exc_info=True)
 
 
 def _prompt_hooks_ran(turn) -> bool:
@@ -257,6 +276,12 @@ def _queue_recovery(
         _replays_this_turn or content == (_current_replay_message or {}).get("content")
     ):
         _recovery_meta[SENDER_META_KEY] = _slack_sender
+        # A channel server's row keeps the host's decision with it
+        # (``sender_label.channel_server_door``), so the retry carries the same block.
+        from kiro_crew.slack.sender_label import channel_server_door
+
+        if channel_server_door(_current_replay_message) is not None:
+            _recovery_meta["slack_sender"] = _current_replay_message["meta"]["slack_sender"]
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or

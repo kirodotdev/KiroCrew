@@ -294,8 +294,17 @@ def read_tab_notices(
     The tab is the open one showing the session (``_displaying_slot``), so a Task
     Runner result chat and a workflow result tab drain their notices too.
     """
+    from kiro_crew.messaging.link import channel_driver
+    from kiro_crew.owner_actions import notes
+
+    # An owner action's line kept for this session, or for the channel driving it.
+    keys = [key for key in (session_key, channel_driver(session_key)) if key]
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
+    if not isinstance(pending, list):
+        return notes.take_held(state, keys)
+    for key in keys:
+        notes.adopt(state, slot, key)
     if not pending:
         return None
     notices = pending[:]
@@ -879,6 +888,9 @@ async def _start_next_queued_turn(
     _drop_stale_resource_wakes(state, slot)
     webhook_queue.drop_ended(state, slot, connections)
     _drop_stale_health_notices(state, slot)
+    accepted = _RESTORED_DRAIN_IDS.get().get(slot.key, frozenset())
+    if not webhook_queue.hold_unread(state, slot, connections, required_queue_id, accepted):
+        return False
     if not slot._queue:
         return False
 
@@ -931,7 +943,8 @@ async def _start_next_queued_turn(
                 (
                     item["id"]
                     for item in slot._queue
-                    if not item.get(RESTORED_QUEUE_KEY) or item["id"] in restored_ids
+                    if (not item.get(RESTORED_QUEUE_KEY) or item["id"] in restored_ids)
+                    and not webhook_queue.is_held(item)
                 ),
                 None,
             )
@@ -987,7 +1000,8 @@ async def _start_next_queued_turn(
                 (
                     i
                     for i, item in enumerate(slot._queue)
-                    if not item.get(RESTORED_QUEUE_KEY) or item.get(RESTORED_SEND_CHOSEN_KEY)
+                    if (not item.get(RESTORED_QUEUE_KEY) or item.get(RESTORED_SEND_CHOSEN_KEY))
+                    and not webhook_queue.is_held(item)
                 ),
                 None,
             )
@@ -1564,7 +1578,7 @@ async def _start_next_queued_turn(
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
     _drained_meta.pop(webhook_queue.CONNECTION_META_KEY, None)
-    _drained_meta.pop(webhook_queue.ADMITTED_META_KEY, None)
+    _drained_meta.pop(webhook_queue.CUT_META_KEY, None)
     if "quote" in _drained_meta:
         # The row's quote record follows the row's text: as typed only when
         # every consumed entry is the human's own (`deliver_as_typed`), else

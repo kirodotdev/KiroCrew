@@ -283,13 +283,14 @@ def _reap_own(pid: int) -> None:
 
 def _environ_carries(pid: int, run_id: str) -> bool | None:
     """Whether *pid*'s exec-time environment holds this run id; ``None`` when it cannot
-    be read, whole or within the read bound."""
+    be read, whole or within the read bound. The kernel shows an empty one while a process
+    is in its exec, as the boot is when it becomes the gateway, and once it is ending."""
     try:
         with open(f"/proc/{pid}/environ", "rb") as fh:
             raw = bounded_read(fh, _ENVIRON_MAX_BYTES + 1)
     except OSError:
         return None
-    if len(raw) > _ENVIRON_MAX_BYTES:
+    if not raw or len(raw) > _ENVIRON_MAX_BYTES:
         return None
     return f"{RUN_ID_ENV}={run_id}".encode() in raw.split(b"\0")
 
@@ -345,10 +346,11 @@ def _leader(record: RunRecord) -> bool:
     """Whether the recorded process is alive and is this run's.
 
     A process that is exiting stops having a readable environment a moment before it
-    is a zombie, so one whose state or environment cannot be read is watched for up to
-    :data:`_SWEEP_GRACE_SECS`. One that is neither shown gone nor read by then raises
-    :class:`runtime.PodError` (:data:`IDENTITY_UNREADABLE`): no proof it is gone, so
-    no caller drops the record or starts another run on it.
+    is a zombie, and one in its exec does not have it yet, so one whose state or
+    environment cannot be read is watched for up to :data:`_SWEEP_GRACE_SECS`. One that is
+    neither shown gone nor read by then raises :class:`runtime.PodError`
+    (:data:`IDENTITY_UNREADABLE`): no proof it is gone, so no caller drops the record or
+    starts another run on it.
     """
     deadline = time.monotonic() + _SWEEP_GRACE_SECS
     while True:
@@ -600,16 +602,7 @@ def boot_refusal(name: str, checkout: str) -> str:
     (``provision.venv_bin``), which the detached boot execs. ``pod restart`` asks this
     before its halt, so a checkout that cannot boot never leaves a healthy pod stopped.
     """
-    refusal = old_checkout_refusal(name, checkout)
-    if refusal or not checkout:
-        return refusal
-    entry = prov.venv_bin(Path(checkout).expanduser())
-    if entry.is_file() and os.access(entry, os.X_OK):
-        return ""
-    return (
-        f"the checkout {checkout} of pod {name!r} has no runnable {entry}, so its boot "
-        f"cannot start. Build it (`kirocrew pod provision {name} --venv-only`), then retry."
-    )
+    return old_checkout_refusal(name, checkout) or prov.entry_refusal(name, checkout)
 
 
 def start(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
@@ -715,6 +708,10 @@ def _stop_run(record: RunRecord, home: Path | None = None) -> list[tuple[int, st
     left = _carriers(record.run_id)
     if left:
         platform_compat.terminate_pids_pinned(left, grace_secs=_SWEEP_GRACE_SECS)
+        # A killed process is read as running until the kernel has ended it.
+        deadline = time.monotonic() + _SWEEP_GRACE_SECS
+        while _carriers(record.run_id) and time.monotonic() < deadline:
+            time.sleep(_POLL_SECS)
     _reap_own(record.pid)
     leader = [(record.pid, record.start_id)] if _leader(record) else []
     return _carriers(record.run_id) + leader + _carriers(record.run_id, home, unreadable=True)

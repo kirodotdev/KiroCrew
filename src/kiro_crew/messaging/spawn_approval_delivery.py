@@ -209,13 +209,17 @@ async def deliver_spawn_approval(
         return None
 
 
+#: The head of an owner question's request id: a channel's press handler reads it to leave a
+#: press by anyone but the owner unanswered, so another member's Deny is not the owner's No.
+OWNER_QUESTION_PREFIX = "owner:"
 #: What a channel's owner question answers when its wait elapsed with no press: nobody
 #: said no, so it is not a deny.
 OWNER_NO_PRESS = "no_press"
-#: A channel's owner question: ``async def(request_id, text, session_key)``, ``True`` when
-#: the channel's owner approved, ``False`` for a deny, :data:`OWNER_NO_PRESS` for a wait
-#: that elapsed unpressed, ``None`` when it could not be shown there.
-OwnerQuestionHook = Callable[[str, str, str], Awaitable["bool | str | None"]]
+#: A channel's owner question: ``async def(request_id, text, session_key, on_posted=None)``,
+#: ``True`` when the channel's owner approved, ``False`` for a deny, :data:`OWNER_NO_PRESS`
+#: for a wait that elapsed unpressed, ``None`` when it could not be shown there.
+#: ``on_posted()`` is called once, when the prompt is in the conversation.
+OwnerQuestionHook = Callable[..., Awaitable["bool | str | None"]]
 
 
 def owner_answer_of(answer: Any) -> "bool | str | None":
@@ -250,13 +254,17 @@ def owner_question_surface(session_key: str) -> "OwnerQuestionHook | None":
 
 
 async def deliver_owner_question(
-    request_id: str, text: str, session_key: str
+    request_id: str,
+    text: str,
+    session_key: str,
+    on_posted: "Callable[[], None] | None" = None,
 ) -> "bool | str | None":
     """Ask the channel's owner *text* in the conversation of *session_key*.
 
     ``True`` for the owner's approve, ``False`` for a deny, :data:`OWNER_NO_PRESS` for a
     wait that elapsed with no press, ``None`` when there is no prompt for that channel, the
     ``channels`` ceiling denies it (a press could not come back), or the prompt failed.
+    *on_posted* is called when the prompt is posted: until then nobody has been asked.
     """
     ask = owner_question_surface(session_key)
     if ask is None:
@@ -265,7 +273,7 @@ async def deliver_owner_question(
     if not await channel_inbound_permitted(channel):
         return None
     try:
-        answer = await ask(request_id, text, session_key)
+        answer = await ask(request_id, text, session_key, on_posted=on_posted)
     except Exception:
         logger.warning(
             "Owner question on %s for %s failed", channel or "unknown", request_id, exc_info=True

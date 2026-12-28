@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from regex_structure_helpers import run_cost_unproven
 
 from kiro_crew import vector_memory_constants
 from kiro_crew.artifact_store.rules import _DEFAULT_IGNORABLE
@@ -72,6 +73,37 @@ def test_the_invisible_set_is_the_unicode_default_ignorable_property() -> None:
         cp for cp in range(0x110000) if vector_memory_constants._DEFAULT_IGNORABLE_RE.match(chr(cp))
     }
     assert matched == set(_DEFAULT_IGNORABLE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<instructions>",
+        "</instruction>",
+        "<  /  instructions  >",
+        "<\n/\ninstructions\n>",
+        "<\u200b/\u200binstruc\u200btions\u200b>",
+    ],
+)
+def test_every_spelling_of_the_instructions_tag_is_flagged(text: str) -> None:
+    assert contains_injection(f"a {text} b")
+
+
+@pytest.mark.parametrize("text", ["< / / instructions>", "<instructions"])
+@pytest.mark.parametrize("tail", ["", "\u200b"], ids=["plain", "invisible"])
+def test_a_near_miss_of_the_instructions_tag_is_not_flagged(text: str, tail: str) -> None:
+    assert not contains_injection(text + tail)
+
+
+def test_no_tag_pattern_can_split_a_run_of_blanks_between_two_repeats() -> None:
+    screens = [
+        (vector_memory_constants._INJECTION_PATTERNS, " "),
+        (vector_memory_constants._INJECTION_PATTERNS_INVISIBLE, " \u2060"),
+    ]
+    for patterns, blanks in screens:
+        tags = [p for p in patterns if p.pattern.startswith("<")]
+        assert tags
+        assert [why for p in tags if (why := run_cost_unproven(p, blanks))] == []
 
 
 def test_a_split_directive_in_a_slack_thread_parent_is_hidden() -> None:

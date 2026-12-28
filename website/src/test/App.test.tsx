@@ -13,7 +13,7 @@ import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { readIndexCss } from './indexCssSource'
 import App, { NavBadge } from '../App'
 import { api } from '../api/client'
-import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
+import { sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
 import { openActivityPanel, sseSubagentQueued } from '../store/chatSlice'
 import { SHORTCUTS_ENABLED_KEY } from '../hooks/useKeyboardShortcuts'
 import SegmentedControl from '../components/SegmentedControl'
@@ -869,17 +869,12 @@ describe('App routing', () => {
     ;(api.listApps as ReturnType<typeof vi.fn>)
       .mockResolvedValueOnce([])        // mount: gateway not ready, empty list
       .mockResolvedValueOnce([lateApp]) // after reconnect: app is now listed
-    const store = createTestStore()
-    renderWithProviders(<App />, { route: '/chat', store })
+    renderWithProviders(<App />, { route: '/chat' })
     // Let the (empty) mount fetch settle; the app is absent.
     await waitFor(() => expect(screen.getByText('Sessions')).toBeInTheDocument())
     expect(screen.queryByText('Late App')).not.toBeInTheDocument()
-    // Simulate a `kirocrew update` restart: the WS connects, drops, reconnects.
-    // Only the reconnect (after a drop) refetches the Apps nav — the rail
-    // self-heals without a manual reload.
-    act(() => { store.dispatch(sseConnected()) })
-    act(() => { store.dispatch(sseDisconnected()) })
-    act(() => { store.dispatch(sseConnected()) })
+    // What the socket's reconnect catch-up sends (useWebSocket.appEvents.test.tsx).
+    act(() => { window.dispatchEvent(new Event('mc:apps-changed')) })
     expect(await screen.findByText('Late App')).toBeInTheDocument()
   })
 
@@ -1049,10 +1044,6 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    // Seed AFTER the mount fetch settles. `fetchSlots.fulfilled` is an
-    // authoritative slot-list writer, so queued-subagent state for a slot the
-    // fetched list does not name is residue and is evicted — seeding before the
-    // fetch would have this test depend on that eviction not happening.
     expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 
@@ -1082,9 +1073,6 @@ describe('App routing', () => {
     // The chord's presence is the precondition: with shortcuts off there is
     // nothing for the badge to cover and the rest of this would pass vacuously.
     const chord = await screen.findByTestId('nav-shortcut-chat')
-    // Seed the unread AFTER the mount slot fetch settles — `fetchSlots.fulfilled`
-    // drains unread keys naming no live slot, so seeding earlier would race it.
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
 
     const badge = await screen.findByLabelText('1 unread conversation')
@@ -1128,7 +1116,7 @@ describe('App routing', () => {
 
     renderWithProviders(<App />, { route: '/chat', store })
 
-    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    expect(await screen.findByLabelText('Sessions')).toBeInTheDocument()
     act(() => { store.dispatch(markSlotUnread({ slot: 'background', ts: '2026-01-01T00:00:05Z' })) })
     act(() => { store.dispatch(sseSubagentQueued({ slot: 'background', queued: 2 })) })
 

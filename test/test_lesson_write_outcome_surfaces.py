@@ -83,7 +83,7 @@ class TestCliLearnAddReportsTheOutcome:
         )
         jsonl.save_or_enrich.assert_not_called()
         assert exited is None
-        assert "already covers this" in capsys.readouterr().out
+        assert "already covers this. `kirocrew learn list` shows it." in capsys.readouterr().out
 
     def test_a_higher_authority_overlap_is_not_reported_as_covering_it(self, tmp_path, capsys):
         """The keyword match kept the person's opposite rule; it does not cover this one."""
@@ -95,8 +95,8 @@ class TestCliLearnAddReportsTheOutcome:
         jsonl, exited = self._run(tmp_path, rule="Use light mode in the dashboard.", result=kept)
         assert exited is None
         out = capsys.readouterr().out
-        assert "Not saved" in out and "was kept" in out
-        assert "higher_authority_overlap" in out
+        assert "Not saved" in out and "was kept. `kirocrew learn list` shows it." in out
+        assert "higher_authority_overlap" not in out
         assert "already covers" not in out
 
     def test_a_real_write_still_reports_saved(self, tmp_path, capsys):

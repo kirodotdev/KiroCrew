@@ -49,7 +49,9 @@ def _governance_denial(
     ``gate_decision``'s too: a shell call's recovered command, or ``""``. A shell
     call ``gate_decision`` permits is then asked ``command_chain_refusal`` on the
     same ceiling and profile, so ``command_chains: each`` judges each command of
-    its chain whatever its title carries.
+    its chain whatever its title carries. A permitted MCP call is asked the
+    ``mcp_servers`` scope about the server behind *mcp_ref*
+    (``mcp_server_policy.tool_call_refusal``).
 
     *spawn_target* is the agent a backend-stated sub-agent spawn will start (set
     only from KAS's own ``_meta.kiro.consent``; see ``AcpEvent.spawn_target``).
@@ -120,6 +122,13 @@ def _governance_denial(
         )
         if decision.permitted and shell_command:
             decision = command_chain_refusal(ceiling, profile, shell_command) or decision
+        if decision.permitted and mcp_ref:
+            from kiro_crew.mcp_server_policy import tool_call_refusal
+
+            decision = (
+                tool_call_refusal(ceiling, profile, mcp_ref, agent, session_key=session_key)
+                or decision
+            )
         if not decision.permitted:
             # The denied identity when the decision names one -- with the title,
             # the trusted tool name and the MCP reference all in one query, the
@@ -244,13 +253,18 @@ def _audit_governance(session_key: str, agent: str, tool_name: str, decision: ob
         logger.debug("governance audit emit failed", exc_info=True)
 
 
-def _script_hooks_capability_denied(session_key: str = "") -> str | None:
+def _script_hooks_capability_denied(
+    session_key: str = "", agent: str = "", spec_origin: str = ""
+) -> str | None:
     """Return a denial reason if governance disables ``capabilities.script_hooks``.
 
     Script hooks run an operator/agent-authored shell command in a subprocess
     (``run_script_hook`` → ``/bin/sh -c``), an arbitrary code-execution surface.
     The ``capabilities.script_hooks`` gate (default OFF in the catalog) lets a
-    policy/profile forbid firing them.  Best-effort beyond the always-on
+    policy/profile forbid firing them. *agent* is the agent the hook belongs to
+    (``hook_event_governance.hook_agent``) and *spec_origin* its spec's origin;
+    the gate is asked with each agent ``deciding_agents`` names, and any refusal
+    refuses.  Best-effort beyond the always-on
     sandbox/redaction guards: a ``PlatformCompositionError`` propagates
     (fail-closed CPP); any other error degrades to "no opinion" (None) so a
     transient governance glitch cannot wedge every hook.
@@ -258,21 +272,26 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
-
-        # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
-        decision = governance_permits("capabilities.script_hooks", "", session_key=session_key)
-        if not getattr(decision, "permitted", True):
-            from kiro_crew.hook_event_governance import PolicyRefusal
-
-            reason = getattr(decision, "reason", "script_hooks capability disabled")
-            return PolicyRefusal(reason, decision)
         from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy
+        from kiro_crew.hook_event_governance import PolicyRefusal, deciding_agents
+        from kiro_crew.platform.governance_profiles import (
+            governance_permits,
+            pinned_profile_snapshot,
+        )
 
-        # LTS: every hook, by any name, follows this key and is off by default
-        # (RFC LTS edition, Red "Hooks by name").
-        if not follows_policy(decision):
-            return f"script_hooks {UNNAMED_REASON}"
+        with pinned_profile_snapshot():
+            for asked in deciding_agents(agent, spec_origin):
+                # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
+                decision = governance_permits(
+                    "capabilities.script_hooks", "", session_key=session_key, agent=asked
+                )
+                if not getattr(decision, "permitted", True):
+                    reason = getattr(decision, "reason", "script_hooks capability disabled")
+                    return PolicyRefusal(reason, decision)
+                # LTS: every hook, by any name, follows this key and is off by default
+                # (RFC LTS edition, Red "Hooks by name").
+                if not follows_policy(decision):
+                    return f"script_hooks {UNNAMED_REASON}"
         return None
     except PlatformCompositionError:
         raise
@@ -296,7 +315,7 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
 
 
 def _audit_governance_hook_decision(
-    session_key: str, hook_label: str, outcome: str, reason: str
+    session_key: str, hook_label: str, outcome: str, reason: str, agent: str = ""
 ) -> None:
     """Best-effort SEL audit for a script/skills-only hook governance decision.
 
@@ -306,6 +325,7 @@ def _audit_governance_hook_decision(
     try:
         sel().log_governance_decision(
             session_key=session_key,
+            agent=agent or "kirocrew",
             tool_name=hook_label,
             scope="capabilities.script_hooks",
             outcome=outcome,

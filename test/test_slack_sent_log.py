@@ -37,7 +37,7 @@ from kiro_crew.dashboard.handlers import api_send_message
 from kiro_crew.slack import sent_log
 from kiro_crew.slack.agent_sessions import fence
 from kiro_crew.slack.client import RealSlackClient
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 _SECRET_TEXT = "the quarterly numbers are 42"
 
@@ -118,6 +118,16 @@ def _client(web_api: _FakeSlack) -> RealSlackClient:
 def _drain_writes() -> None:
     """Wait until no row is pending, the first post's off-loop build included."""
     assert sent_log.drain_for_shutdown(timeout=FALLBACK_TIMEOUT_SECS), sent_log._pending
+
+
+def _wait_for_the_writer() -> None:
+    """Wait until the writer thread has finished every job queued so far.
+
+    The drain returns once the pending count is zero, which the writer sets before
+    it logs the drained backlog's summary; one job queued behind them runs only
+    after that log call.
+    """
+    sent_log._write_pool().submit(lambda: None).result(timeout=FALLBACK_TIMEOUT_SECS)
 
 
 def _rows() -> list[dict[str, Any]]:
@@ -356,7 +366,7 @@ def test_shaped_rows_come_back_as_known_short_strings() -> None:
     )
     rows = sent_log.read_rows(1)
     assert [r["ts"] for r in rows] == ["1.1", "2.2", "3.3"]
-    assert rows[0] == {"ts": "1.1", "sender": "y" * 200}
+    assert rows[0] == {"ts": "1.1", "sender": "y" * sent_log._MAX_SENDER_CHARS}
     assert rows[1]["sender"] == "a\u2028b"
     assert rows[2]["channel"] == "C\ufffd"
 
@@ -736,6 +746,81 @@ async def test_stalled_writes_are_capped_and_leave_the_shared_executor_free(
     assert pool._join_at_exit is False
 
 
+def test_the_rows_a_stall_dropped_are_counted_once_it_clears(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(sent_log, "record", lambda *_a, **_k: release.wait(FALLBACK_TIMEOUT_SECS))
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 3)
+    # Seven posts at a cap of three drop four, a count no other test's stall
+    # produces, so a summary another test's writer logs late is never counted here.
+    summary = "4 posts were not recorded while"
+    with caplog.at_level("WARNING", logger=sent_log.logger.name):
+        try:
+            for _ in range(7):
+                sent_log.record_off_loop("message", "C1", "1.0")
+            assert summary not in caplog.text
+        finally:
+            release.set()
+            _drain_writes()
+        _wait_for_the_writer()
+        assert caplog.text.count(summary) == 1
+        # The count starts over: a later post that is written reports nothing more.
+        sent_log.record_off_loop("message", "C1", "1.0")
+        _drain_writes()
+        _wait_for_the_writer()
+    assert caplog.text.count(summary) == 1
+
+
+def test_a_backlog_that_only_shrinks_logs_nothing_until_it_drains(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    writes = threading.Semaphore(0)
+    monkeypatch.setattr(
+        sent_log, "record", lambda *_a, **_k: writes.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+    )
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 3)
+    # Eight posts at a cap of three drop five; after one write finishes, two more
+    # posts take the freed slot and drop a sixth. Counts no other test produces.
+    with caplog.at_level("WARNING", logger=sent_log.logger.name):
+        try:
+            for _ in range(8):
+                sent_log.record_off_loop("message", "C1", "1.0")
+            writes.release()
+            wait_until(lambda: sent_log._pending == 2, describe=lambda: sent_log._pending)
+            for _ in range(2):
+                sent_log.record_off_loop("message", "C1", "1.0")
+        finally:
+            writes.release(16)
+            _drain_writes()
+        _wait_for_the_writer()
+    assert "5 posts were not recorded while" not in caplog.text
+    assert caplog.text.count("6 posts were not recorded while") == 1
+
+
+def test_a_row_that_cannot_be_built_takes_no_slot_and_does_not_fail_the_post(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sent_log, "MAX_PENDING_WRITES", 1)
+    raised: Exception | None = None
+    try:
+        with caplog.at_level("WARNING", logger=sent_log.logger.name):
+            sent_log.record_off_loop("message", 123, "1.0")  # type: ignore[arg-type]
+    except Exception as exc:
+        raised = exc
+    finally:
+        # A slot the post kept is handed back here, so it cannot hold every later
+        # test's drain until its bound.
+        leaked = sent_log._pending
+        sent_log._pending = 0
+    assert raised is None
+    assert leaked == 0
+    assert "could not build a message post's row" in caplog.text
+    # The one slot is still free for the next post.
+    sent_log.record_off_loop("message", "C1", "1712793600.000001")
+    assert [r["ts"] for r in _rows()] == ["1712793600.000001"]
+
+
 @pytest.mark.asyncio
 async def test_a_post_to_a_user_id_records_the_dm_slack_answered_with() -> None:
     client = _client(_FakeSlack())
@@ -1085,3 +1170,98 @@ async def test_a_send_slack_refuses_records_nothing(quiet_sel) -> None:
         await http.post("/api/send-message", json={"text": "hi", "caller_session": "cron:abc123"})
     assert _rows() == []
     assert not Path(sent_log.log_path()).exists() or _log_bytes() == b""
+
+
+def test_a_post_is_dated_by_its_slack_ts_not_by_when_its_answer_arrived(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posted = datetime(2026, 12, 24, 23, 59, 59, tzinfo=timezone.utc)
+    answered = posted + timedelta(seconds=2)
+    ts = f"{posted.timestamp():.6f}"
+    monkeypatch.setattr(sent_log, "_now", lambda: answered)
+    sent_log.record_off_loop("message", "C1", ts)
+    sent_log.record_off_loop("file", "C1", "", file_id="F1")
+    # A ts far from the local clock does not date its row.
+    sent_log.record_off_loop("message", "C1", "1.1")
+    _drain_writes()
+    assert [r["ts"] for r in sent_log.read_rows(1, today=posted.date())] == [ts]
+    later = sent_log.read_rows(1, today=answered.date())
+    assert [(r["ts"], r.get("file")) for r in later] == [("1.1", None), ("", "F1")]
+
+
+def test_posts_whose_answers_arrived_out_of_order_list_in_ts_order() -> None:
+    first, second = "1798113600.000100", "1798113600.000200"
+    _plant(
+        b"".join(
+            b'{"time": "2026-12-24T12:00:00+00:00", "ts": "%s", "channel": "C1"}\n' % ts.encode()
+            for ts in (second, first)
+        )
+    )
+    assert [r["ts"] for r in sent_log.read_rows(1)] == [first, second]
+
+
+def test_one_file_the_sweep_cannot_delete_does_not_stop_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sent_log, "_swept_on", None)
+    today = date(2026, 12, 24)
+    sent_log.log_dir().mkdir(parents=True, exist_ok=True)
+    expired = [
+        sent_log.log_path(today - timedelta(days=sent_log.RETENTION_DAYS + n)) for n in (1, 2)
+    ]
+    for path in expired:
+        path.write_text("{}\n")
+    refused: list[str] = []
+
+    def held_open_once(path: Any, *args: Any, **kwargs: Any) -> None:
+        # The first file is held open without delete sharing, as on Windows.
+        if not refused:
+            refused.append(os.fsdecode(path))
+            raise PermissionError(13, "in use by another process")
+        os.unlink(path, *args, **kwargs)
+
+    # Only the sweep sees the stub: every other caller keeps the real os.unlink.
+    monkeypatch.setattr(sent_log, "os", SimpleNamespace(**{**vars(os), "unlink": held_open_once}))
+    assert sent_log.sweep_expired(today) == 1
+    assert sorted(p.name for p in expired if p.exists()) == [Path(refused[0]).name]
+
+
+def test_a_folder_under_a_day_files_name_is_skipped(capsys: pytest.CaptureFixture[str]) -> None:
+    yesterday = sent_log._now().date() - timedelta(days=1)
+    sent_log.log_dir().mkdir(parents=True, exist_ok=True)
+    sent_log.log_path(yesterday).write_text('{"ts": "1.1", "channel": "C1"}\n')
+    sent_log.log_path().mkdir()
+    sent_log.run_command(days=2, as_json=True)
+    assert [r["ts"] for r in json.loads(capsys.readouterr().out)] == ["1.1"]
+
+
+def test_the_full_day_file_warning_names_only_the_row_it_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert sent_log.record("message", "C1", "1.1")
+    monkeypatch.setattr(sent_log, "MAX_FILE_BYTES", sent_log.log_path().stat().st_size + 10)
+    with caplog.at_level("WARNING", logger=sent_log.logger.name):
+        assert not sent_log.record("message", "C1", "1.2")
+    assert "not recorded because its row would take" in caplog.text
+    assert "later posts" not in caplog.text
+
+
+def test_a_filter_that_matches_nothing_says_so(capsys: pytest.CaptureFixture[str]) -> None:
+    _plant(b'{"ts": "1.1", "channel": "C1", "sender": "cron:a"}\n')
+    sent_log.run_command(days=1, channel="C2")
+    assert capsys.readouterr().out.strip() == "No matching Slack posts in the last 1 day."
+    sent_log.run_command(days=1, sender="cron:b")
+    assert capsys.readouterr().out.strip() == "No matching Slack posts in the last 1 day."
+
+
+def test_two_dashboard_sessions_never_share_a_sender() -> None:
+    from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
+
+    longest = len("dashboard:") + MAX_SLOT_KEY_CHARS
+    assert sent_log._MAX_SENDER_CHARS == longest
+    stem = "dashboard:chat-1-" + "7" * (longest - len("dashboard:chat-1-") - 1)
+    keys = [stem + "a", stem + "b"]
+    for n, key in enumerate(keys):
+        with sent_log.posted_by(key):
+            assert sent_log.record("message", "C1", f"1.{n}")
+    assert [r["sender"] for r in sent_log.read_rows(1)] == keys
