@@ -853,12 +853,17 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
     @functools.wraps(judge)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
         hashes = _submodule("hash_readings")
+        texts = hashes.extra_readings(tool_name)
+        # The depth cap holds for every text, before a floor walks the command.
+        if any(map(_nested_past_cap, texts)):
+            _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
+            rules = _submodule("denied_rules")
+            return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
         muted = _AUDIT_MUTED.set(True)
         try:
-            added = any(
-                _refused_for_good(judge, text, args, kwargs)
-                for text in hashes.extra_readings(tool_name)
-            ) and (judge(tool_name, *args, **kwargs) is None)
+            added = any(_refused_for_good(judge, text, args, kwargs) for text in texts) and (
+                judge(tool_name, *args, **kwargs) is None
+            )
         finally:
             _AUDIT_MUTED.reset(muted)
         if not added:

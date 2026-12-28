@@ -130,6 +130,13 @@ def test_a_command_already_refused_keeps_its_own_refusal():
     assert deny_gate._reading_hashes_as_text(judge)(COMMAND) == "first"
 
 
+def test_an_extra_reading_nested_too_deep_is_refused_before_any_judging():
+    gate, calls = _gate(lambda waived: None)
+    deep = "echo $(" * 40 + "echo x" + ")" * 40
+    assert deny_gate._DEPTH_REFUSAL in gate("echo a\\ \\\n#; " + deep)
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     "answer, most",
     [
