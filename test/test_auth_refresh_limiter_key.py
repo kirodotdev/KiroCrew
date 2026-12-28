@@ -111,7 +111,10 @@ async def test_identity_checks_in_flight_are_bounded(monkeypatch: pytest.MonkeyP
 
     async def _slow_peer(_request: web.Request, claimed: str = "") -> str:
         started.append(claimed)
-        await gate.wait()
+        # Only the calls that fill the cap are held, so a cap that admits one
+        # more fails the status assertion below instead of hanging.
+        if len(started) <= h._REFRESH_WORKER_SLOTS_MAX:
+            await gate.wait()
         return ""
 
     monkeypatch.setattr(h, "_verified_peer_key", _slow_peer)
@@ -125,10 +128,7 @@ async def test_identity_checks_in_flight_are_bounded(monkeypatch: pytest.MonkeyP
     try:
         await asyncio.sleep(0)
         assert len(started) == h._REFRESH_WORKER_SLOTS_MAX
-        # Bounded, so a cap that admits the extra call fails here instead of hanging.
-        extra = await asyncio.wait_for(
-            h.api_auth_refresh(_mk(token=token, remote="203.0.113.1")), timeout=5
-        )
+        extra = await h.api_auth_refresh(_mk(token=token, remote="203.0.113.1"))
         assert extra.status == 429
         assert len(started) == h._REFRESH_WORKER_SLOTS_MAX
     finally:
