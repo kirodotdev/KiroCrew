@@ -23,8 +23,8 @@ from kiro_crew import artifact_source
 from kiro_crew.artifact_source import (
     COPY,
     LINK,
-    classify_source,
     canonical_path,
+    classify_source,
     disposable_roots,
     is_verifiable_root,
     project_root_marker,
