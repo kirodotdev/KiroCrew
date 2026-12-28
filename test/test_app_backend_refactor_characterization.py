@@ -306,33 +306,16 @@ class TestProvisioningFailureAudit:
         assert [row["outcome"] for row in sel.rows] == ["deps_provision_failed"]
 
 
-# The boot wave: order across the reap, the listing, the preclaim and the spawns
+# The boot passes: the reap before the listing, and what a spawn registers
 
 
 class TestBootOrdering:
     def test_boot_reaps_before_it_lists_any_app(self, monkeypatch: pytest.MonkeyPatch) -> None:
         order: list[str] = []
         monkeypatch.setattr(bmod, "_reap_stale_app_backends", lambda: order.append("reap") or 0)
-        monkeypatch.setattr(bmod, "list_apps", lambda: order.append("list") or [])
-        assert bmod.start_enabled_app_backends() == []
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: order.append("list") or [])
+        assert bmod.start_enabled_app_backends(bmod.vet_enabled_apps()) == []
         assert order == ["reap", "list"]
-
-    def test_fixed_ports_are_preclaimed_once_before_any_spawn(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        order: list[str] = []
-        monkeypatch.setattr(
-            bmod, "_preclaim_fixed_ports", lambda names: order.append(f"preclaim:{names}")
-        )
-
-        def start(name: str) -> AppProcess:
-            order.append(f"start:{name}")
-            return AppProcess(app_name=name, port=9170)
-
-        monkeypatch.setattr(bmod, "start_app_backend", start)
-        assert sorted(bmod._start_backends_concurrently(["b1", "b2"])) == ["b1", "b2"]
-        assert order[0] == "preclaim:['b1', 'b2']"
-        assert sorted(order[1:]) == ["start:b1", "start:b2"]
 
     def test_an_adopted_healthy_instance_is_registered_once_at_boot(
         self, monkeypatch: pytest.MonkeyPatch
@@ -344,14 +327,13 @@ class TestBootOrdering:
         fresh = AppProcess(app_name="fresh-app", port=9172)
         records = {"adopted-app": adopted, "fresh-app": fresh}
         registered: list[tuple[AppProcess, bool]] = []
-        monkeypatch.setattr(bmod, "_preclaim_fixed_ports", lambda names: None)
         monkeypatch.setattr(bmod, "start_app_backend", lambda name: records[name])
         monkeypatch.setattr(
             bmod,
             "_set_backend_health",
             lambda ap, *, healthy: registered.append((ap, healthy)) or True,
         )
-        started = bmod._start_backends_concurrently(["adopted-app", "fresh-app"])
+        started = bmod._start_backends(["adopted-app", "fresh-app"], stopping=lambda _n: False)
         assert sorted(started) == ["adopted-app", "fresh-app"]
         assert registered == [(adopted, True)]
 

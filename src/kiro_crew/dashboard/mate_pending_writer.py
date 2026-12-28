@@ -132,7 +132,12 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
 
     pending = wakes._pending(state)
     delivering = wakes._delivering(state)
+    handed_over = wakes._handed_over(state)
     for key, workers in loaded.items():
+        if key in handed_over:
+            # Written before another Bot took the thread: the record is read once, before
+            # this writer's first write, so every entry here is the deleted Bot's.
+            continue
         held = pending.setdefault(key, {})
         in_delivery = delivering.get(key, {})
         for worker, entry in workers.items():
@@ -158,18 +163,46 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
         wakes.schedule_flush(state, key)
 
 
-def _load_or_set_aside() -> Pending:
+def _load_or_set_aside() -> tuple[Pending, bool]:
+    """The kept reports no removed Bot left, and whether a removed Bot's were left out."""
     import time
 
     from kiro_crew.dashboard.crew_api_approval_records import set_aside
 
     path = store.record_path()
     try:
-        return store.load(path)
+        loaded = store.load(path)
     except (ValueError, RecursionError):
         moved = set_aside(path, time.time())
         logger.warning("pending worker report record was not valid; moved to %s", moved)
-        return {}
+        return {}, False
+    kept = _claimed_threads(loaded)
+    return kept, len(kept) < len(loaded)
+
+
+def _claimed_threads(loaded: Pending) -> Pending:
+    """*loaded* without the threads of Bots no crew on disk derives the slug of: a Bot
+    deleted while no gateway held its reports. Everything is kept when the roster
+    cannot be read whole (``member_roster.roster_slugs``). Blocking IO."""
+    from kiro_crew import members as members_mod
+    from kiro_crew.member_roster import roster_slugs
+
+    if not loaded:
+        return loaded
+    roster = roster_slugs()
+    if roster is None or not roster[1]:
+        return loaded
+    claimed = roster[0]
+    kept: Pending = {}
+    for key, workers in loaded.items():
+        slug = members_mod.slug_from_dm_slot_key(key)
+        if slug is None or slug in claimed:
+            kept[key] = workers
+    if len(kept) < len(loaded):
+        logger.info(
+            "dropped the kept worker reports of %d removed Bot thread(s)", len(loaded) - len(kept)
+        )
+    return kept
 
 
 def _save(snapshot: Pending) -> None:
@@ -201,11 +234,15 @@ async def _run(state: Any) -> None:
         task = asyncio.current_task()
         if not loaded:
             try:
-                restored = await asyncio.to_thread(_load_or_set_aside)
+                restored, dropped = await asyncio.to_thread(_load_or_set_aside)
                 _merge_loaded(state, restored)
                 state._mate_wakes_taken_back = True
                 state._mate_pending_restore_gate = False
                 loaded = True
+                if dropped:
+                    # Off the disk too, before a Bot made again under the slug could
+                    # claim them at a later start.
+                    changed(state)
             except Exception:
                 logger.warning("pending worker reports could not be restored", exc_info=True)
                 arm_retry()
@@ -289,7 +326,11 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
         wakes._delivering(state).pop(key)
     held = wakes._pending(state).setdefault(key, {})
     merged: list[tuple[str, dict[str, Any]]] = []
+    fenced = wakes._fenced_workers(state)
     for worker, entry in reports.items():
+        if entry.get("key") in fenced:
+            # Its thread was handed to another Bot while it was out for delivery.
+            continue
         current = held.get(worker)
         if current is None:
             held[worker] = entry

@@ -147,19 +147,19 @@ async def test_handle_publish_providers_collects_off_the_loop_thread(
 
 
 @pytest.mark.asyncio
-async def test_gateway_startup_lists_apps_off_the_loop_thread(
+async def test_an_app_s_start_reads_the_app_off_the_loop_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     loop_thread = threading.current_thread()
     walk_threads: list[threading.Thread] = []
     # Truthy dispatcher so the function proceeds past its early return; the
-    # empty app list means it never actually dispatches into it.
+    # missing app means it never actually dispatches into it.
     monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", SimpleNamespace())
-    monkeypatch.setattr(hooks_mod, "list_apps", _recorder(walk_threads, result=[]))
+    monkeypatch.setattr(hooks_mod, "get_app", _recorder(walk_threads, result=None))
 
-    await hooks_mod.on_gateway_startup()
+    await hooks_mod.on_gateway_startup("gone")
 
-    assert walk_threads, "list_apps was never invoked"
+    assert walk_threads, "get_app was never invoked"
     assert all(t is not loop_thread for t in walk_threads)
 
 

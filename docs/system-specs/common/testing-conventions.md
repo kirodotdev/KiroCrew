@@ -1166,6 +1166,32 @@ while Linux and `main`'s own push runs stayed green. Give such a test paths
 under `tmp_path`, and point every module constant the check reads
 (`_AWS_PKG_PLUGIN_PREFIX`) at `tmp_path` too.
 
+### An exact list built per platform runs every branch
+
+Some lists differ by platform in the product: the tools a chat is given, the
+steps of a plan, the arguments of a command. A test that asserts the exact list
+and reads the platform from the host checks one branch per host. Linux CI checks
+the Linux branch only.
+
+MEASURED: `mcp_tools.given_domains()` gives two screen tools on a Mac only.
+Three tests in `test/test_mcp_tools_desktop_sessions.py` still expected the
+three session tools. Linux CI was green, and the three tests failed on every
+macOS run (fixed in #59951).
+
+Set the platform value in the test, once for each branch that gives a different
+list, so every host checks every branch:
+
+```python
+@pytest.fixture(params=[True, False], ids=["macos", "not-macos"])
+def given_here(request, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", request.param)
+    return [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+```
+
+- Patch the value where the product reads it (see "Patch the defining module,
+  not a re-export"). A module that copied the flag at import keeps its own value.
+- When Windows or Linux also changes the list, set those values too.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -1851,8 +1877,8 @@ one scope down:
   is what makes it order-independent: the six `test_sandbox_*.py` files legitimately
   reset that cache in their own teardown.
 * `pytest_runtest_setup` also lifts a truststore injection, first
-  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
-  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
+  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.gateway_entry`,
+  `kiro_crew.__main__` or `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
   `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
   truststore's subclass for the rest of the process. Production runs the prelude at each
   entry point before it imports anything that binds the class; a worker runs it when
@@ -3200,6 +3226,18 @@ found these further classes. Each one passed on the host that wrote it.
   directory to `0o555` and never restored it; pytest's `rm_rf` cannot unlink inside it,
   renames the tree to `/tmp/pytest-of-<user>/garbage-<uuid>/` and leaves it there forever,
   one per run. Restore the mode in a finalizer (`request.addfinalizer`).
+- **A test's own `os` stand-in still holds while pytest deletes `tmp_path`.** The shared
+  `monkeypatch` is undone after `tmp_path` goes (`_a_shared_monkeypatch_first`), so a fake
+  `os.fstat` that raises broke two teardowns on Python 3.12.3 (Ubuntu 24.04), and fakes of
+  `open`, `unlink`, `scandir`, `lstat` and `rmdir` left the directories of 50 more tests
+  behind in silence, because pytest passes `ignore_errors`. The rootdir conftest's
+  `_delete_tmp_path_with_the_real_calls` sets such fakes aside for that one deletion. A
+  fixture that deletes a tree of its own undoes its fakes first
+  (`pytest.MonkeyPatch.context()`).
+- **A tree deeper than the stack cannot be deleted by pytest everywhere.**
+  `shutil.rmtree` recurses once per level on Python 3.12.3, so a test that builds one
+  takes it down itself, bottom up, in a finalizer
+  (`test_a_folder_deeper_than_the_stack_is_refused_not_crashed`).
 - **A process-wide descriptor census is not a leak check.** Three tests compared
   `len(os.listdir("/proc/self/fd"))` before and after, or re-probed a closed fd with
   `os.fstat`; the xdist worker has ten-plus live threads (executors, the SEL writer) that
@@ -3336,6 +3374,18 @@ tests; the classes below are what the rest was made of.
   worker reads the home off each wake and folds each home's share through it, and the
   crew-log cold-cell prime (`crew_log.slot_prime`) resolves it in `schedule` on the
   caller's thread and submits `_run` through it (#41332).
+  The Crew API streams' pool does the same for every piece of work it takes
+  (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
+  only the caller's wait, and the startup stream sweep of one
+  test's app, run late on that pool, read the next test's grant record, so a credential
+  that test never stored read as revoked.
+  Pinning the home was not enough there: the late sweep, on the earlier test's home,
+  rebound the process-wide `gateway_instance_log()` away from the next test's, so that
+  test's route built a fresh log beside the one it held (#60843). So the teardown floor
+  (`_join_shared_pool_work`, right after the loop join) waits up to `_POOL_JOIN_SECS` on
+  the future of each call the test handed a shared pool (`_track_pool_calls` records them
+  from the test's setup on) while its pins still hold; a call still running then is
+  reported as before.
   The `mc-maint` pool is the gateway's own, so `_join_test_loop_executor` (which joins
   the TEST LOOP's default executor at teardown) cannot reach it; the caller-resolves rule
   is the fix there. The loop's executor is covered: a cache write-through in
@@ -3641,6 +3691,42 @@ about the code. Each is a hermeticity gap, and each has one fix:
   the operator's home can be a symlink out of it (`~/.claude` on a dev box mounting a
   shared one), and a target that resolves outside the root is correctly not emitted, so
   a test that asserts every store under `HOME` gives the test a fresh `HOME`.
+- **The umask is the host's.** Ubuntu gives a normal user `002`, so a file a test writes is
+  `0664` there and a folder `0775`; a hardened host's `077` narrows even
+  `mkdir(mode=0o755)` to `0700`. An assertion of `0o644`, a "restored" `chmod 0o755`, and a
+  fixture folder handed to a check that refuses a group-writable one all fail there while
+  the product is right. A test that depends on those modes requests `umask_022`.
+- **Whose group owns `tmp_path` is the host's.** `validate_provider_directory` accepts a
+  group-writable folder when its group holds the gateway user alone, so under `002` it
+  accepts a fixture folder on a host with user-private groups and refuses it on one whose
+  users share a primary group. It asks `os.geteuid()` who that user is: a test that fakes
+  the uid makes the account's own private group somebody else's. Fake it only for a suite
+  run as root (`_ask_only_the_directory_rules` in `test/test_deploy_web_engine.py`), and
+  request `umask_022` where the group is not the subject.
+- **Node need not be on `PATH`.** A test whose verdict comes from running a script in Node
+  takes the binary from `node_vm_child.require_node()`: it skips by name on a machine
+  without Node and fails on CI, where a skip would drop the assertions. One that needs more
+  than the binary (a version floor, a POSIX shell, `website/node_modules`) keeps a check of
+  its own. A test that only names `node` or `npx` (an argv it never launches, an MCP entry's
+  command) pins the lookup instead.
+- **Whether the OS sandbox can be built is the host's.** A container whose seccomp profile
+  refuses user namespaces, as Docker's default one does, has no backend, so `wrap_argv`
+  refuses the spawn and code with a fallback takes it. The grep endpoint then answers with
+  its python engine: five tests read `'python' == 'rg'` there, and eleven more rg arms
+  passed while they covered python. A test whose subject is what a real child answers
+  gives the operator's consent,
+  `monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: True)`, under which a
+  host with a backend still confines the child, and asserts which side answered
+  (`_use_engine` and `_grep(..., engine=engine)` in `test/test_file_grep.py`). CI's
+  Linux and Windows shards have no `rg` and skip those arms; `backend-test-sandbox`
+  installs one and runs them.
+- **What a git setting or flag does is the version's.** Ubuntu 24.04 ships git 2.43, which
+  reads neither `diff.srcPrefix` nor `diff.dstPrefix` (2.45 does) and runs no textconv for
+  `git diff --quiet` (2.46 does), so a positive control measured on a newer git is red
+  there while the product is right. Gate that control alone on
+  `git_version_helpers.git_version()`, and keep a control every git passes beside it where
+  there is one: `test_up_to_date_diff_runs_no_textconv_planted_during_the_fetch` proves its
+  driver live with a content `git diff` on any git.
 - **Probe a tool on the `PATH` the child gets.** The LFS test checked
   `shutil.which("git-lfs")` on pytest's own `PATH` and then ran git with `CLIENT_PATH`,
   where a git-lfs found only through a launcher directory does not exist; look it up with
@@ -3648,7 +3734,10 @@ about the code. Each is a hermeticity gap, and each has one fix:
 - **"A port nothing listens on" is a property of the host.** Endpoint agents on managed
   machines intercept loopback connects and answer every port with HTTP 200 (a SOAP envelope
   from `127.0.0.1:1`), so a test that provoked `transfer_unreachable` by POSTing to port 1
-  got a delivered bundle instead. Model the connect failure at the client seam.
+  got a delivered bundle instead. The OS differs too: Linux refuses a connect to a port
+  that is bound but not listening, and macOS does not, so `test_browser_lost_reply` read
+  a lost answer there. A port freed first can go to another worker's server. Model the
+  connect failure at the client seam.
 - **Real symlinks and long paths are capabilities, not platforms.** An unelevated Windows
   shell cannot create a symlink (WinError 1314); a stock one refuses a path past 260
   characters. Tests whose contract IS the link go in `test/requires-real-symlinks.txt`
@@ -5938,6 +6027,8 @@ pid-scoped `kill()` runs only when the tree kill was skipped or failed.
   the second reaper. A retry or a wider `assert rc in (...)` hides a lost exit status
   in product code.
 
+AutoSDE rule: `one-reaper-for-an-asyncio-child` in `AUTOSDE.yaml`.
+
 ### Proving a determinism fix
 
 A test is proven by running it many ways, and a FIX by making the failure condition
@@ -6023,7 +6114,8 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   reached the Done column. The page's own `GET /api/chat/slots` was serialized before the
   drop and applied after the drop's push, so the old row came back and nothing pushed
   again. Wait for the page's read to finish before the write
-  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)):
+  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)). The first list a page
+  reads is now `GET /api/chat/short-list`, so that is the read to wait for:
 
   ```ts
   // WRONG: the column renders before the page's slot read has returned
@@ -6033,7 +6125,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: arm the wait BEFORE goto, so a fast reply is not missed
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${col.id}"]`)
   await (await slotListRead).finished()
@@ -6067,7 +6159,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: the same barrier as test 8, armed before goto
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${colTodo.id}"] [data-slot-key="${slotKey}"]`)
   await (await slotListRead).finished()
@@ -6119,6 +6211,11 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
+
+- **The error names `route.fetch` and no value.** `Target page, context or browser has been
+  closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.
+  Here the spec is at fault. Drop its handlers in `afterEach` with
+  `page.unrouteAll({ behavior: 'ignoreErrors' })`.
 
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
@@ -6668,6 +6765,13 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
      first caller of any cache), give it an explicit `pytest.mark.timeout` of at
      least eight times its cost. Five times its cost timed out on a loaded host.
 
+  A scan passes 30 s on a loaded runner while taking well under 30 s alone, so
+  judge by the call time in CI's `linux-pytest-progress` artifacts: a source scan
+  over 30 s there takes step 1 or step 2. Pausing the tracer is no substitute:
+  `source_corpus.untraced()` saves time only under the C tracer (a push or a
+  merge-queue run). Pull-request shards measure with `sysmon`, which
+  `sys.settrace(None)` does not stop, so there the group's budget is the margin.
+
   `test/test_tree_scan_budget.py` pins the hook. The hook reads the closest
   `xdist_group`, so a `tree_scan` group on one test gives that test alone the
   default. Nothing finds scans or measures cost, so the eight-times rule in step 3 is
@@ -6678,6 +6782,42 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
 Neither of these shows up as a *failure*, which is why they survive: the suite is
 green, just three times slower than it needs to be, and every timing-sensitive test
 in the same shard inherits the load.
+
+### Filter the source tree before parsing it
+
+A test that asks "who calls `X`" or "who passes `Y=`" reads names, so only a file
+whose text spells `X` or `Y` can answer. Parsing the rest of `src/kiro_crew` costs
+tens of seconds per test under coverage and finds nothing.
+
+```python
+# Wrong: parses every module to find one name
+for path in sorted(SRC.rglob("*.py")):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        ...
+
+# Right: parses only the modules that spell the name
+for path, _text, tree in source_corpus.parsed_candidates(
+    require_any=("is_shared_user",), skip_syntax_errors=False
+):
+    for node in ast.walk(tree):
+        ...
+```
+
+Pass `skip_syntax_errors=False` so a module that spells the name and does not
+parse still fails the test. A module that spells none of the names is never
+parsed. Name in `require_any` every identifier the
+assertions can match: a missed one hides an offender. Where a scan has no literal
+to filter on, wrap a pure read in `@source_corpus.untraced()`, so the coverage
+tracer does not run on it.
+
+Measured on an eight-vCPU Linux host with `-n0` and `--cov` (C tracer), two runs
+each: fourteen source-scan tests took 386 s and 369 s parsing the whole package,
+and about 43 s once thirteen of them filtered. Those thirteen went from 14-48 s
+each to under 3 s. The other cannot filter: reading statements only took it from
+29-30 s to 16 s, and `untraced()` from 16 s to 14 s.
+
+After filtering, plant one violation per assertion in a scratch module under
+`src/kiro_crew/`, see every test go red, and delete the module.
 
 ### Verify an optimization did not weaken the test
 
@@ -6763,6 +6903,21 @@ scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
 every measured file by the rule a targets list gets (below), with the Linux
 weights standing in until that lane measures its own. Release keeps pure hash
 ownership.
+
+**The pins balance the fleet; the job cap covers the slower runners.** The
+refresh plans only from fleet runs, and a file's cost on another runner type is
+not a fixed multiple of its fleet cost: on a fork pull request's
+`kirocrew-windows-4-core` runner (four workers) `test/test_lesson_turn_injection.py`
+took about 417 worker-seconds where its fleet time predicts about 73 (#60202).
+So one pin file cannot fit both: pins planned from the fork runner's times leave
+the heaviest fleet shard at 1.27 times the mean, and a refresh planned from the
+fleet moved the fork runner's slowest shard from 3 to 4 and 5 instead of
+shortening it. A job's `timeout-minutes` is therefore picked per runner, with
+the `startsWith(needs.changes.outputs.<runner>, 'codebuild-') && <fleet> ||
+<hosted>` form both backend jobs use. The Windows shards take 25-32 minutes on
+CodeBuild and 45-60 on the fork runner, slowest on an AMD EPYC 7763 host, so
+they get 60 there and 70 off the fleet. Size the hosted value from the fork runs'
+own shard times, never from the fleet's.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole

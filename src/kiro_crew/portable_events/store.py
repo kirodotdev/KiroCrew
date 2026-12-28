@@ -148,11 +148,27 @@ class SqliteStore:
         return sqlite3.connect(f"{self.path.as_uri()}?{mode}", uri=True, timeout=3)
 
     def _probe(self) -> None:
+        # Under SQLite's lock, not ``immutable``: that reads without it, so a second first
+        # start read the file while the first was still writing it, and took it for another
+        # program's. A crashed writer's journal is the one case a read-only connection
+        # cannot get past: the file is then judged as it stands, and the read-write open
+        # after the probe rolls the journal back.
         try:
-            with closing(self._connect("mode=ro&immutable=1")) as db:
-                _check_version(db)
+            self._check("mode=ro")
         except sqlite3.DatabaseError as exc:
-            raise Fault("incompatible_database") from exc
+            code = getattr(exc, "sqlite_errorcode", None) or 0
+            if code & 0xFF == sqlite3.SQLITE_BUSY:
+                raise
+            if code != sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise Fault("incompatible_database") from exc
+            try:
+                self._check("mode=ro&immutable=1")
+            except sqlite3.DatabaseError as again:
+                raise Fault("incompatible_database") from again
+
+    def _check(self, mode: str) -> None:
+        with closing(self._connect(mode)) as db:
+            _check_version(db)
 
     @contextmanager
     def transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:

@@ -155,10 +155,13 @@ async def test_a_channel_host_message_is_saved_with_no_part_of_a_credential(
 
 
 def _saved_user_rows(base: Path) -> list[str]:
-    """Every user row any transcript under *base* holds."""
+    """Every user row any transcript under *base* holds. A last line with no end is still
+    being written, on another thread."""
     rows = []
     for path in sorted(base.rglob("*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+            if not line.endswith("\n"):
+                continue
             row = json.loads(line)
             if row.get("role") == "user":
                 rows.append(row["content"])

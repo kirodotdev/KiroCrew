@@ -97,6 +97,8 @@ POST /api/agent-panel/dashboard/rollback api_dashboard_rollback
 HEAD /api/agent-panel/dashboard/snapshot api_dashboard_snapshot
 GET /api/agent-panel/dashboard/snapshot api_dashboard_snapshot
 POST /api/agent-panel/dashboard/record api_dashboard_record
+HEAD /api/agent-panel/dashboard/read api_dashboard_read
+GET /api/agent-panel/dashboard/read api_dashboard_read
 HEAD /api/members/{slug}/panel api_member_panel
 GET /api/members/{slug}/panel api_member_panel
 POST /api/member-records/{slug} api_member_record
@@ -120,6 +122,7 @@ POST /api/members/{slug}/dashboard/preview/apply api_member_dashboard_preview_ap
 HEAD /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
 GET /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
 POST /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh
+POST /api/members/{slug}/dashboard/summaries/on api_member_dashboard_summary_on
 POST /api/members/{slug}/dashboard/preview/discard api_member_dashboard_preview_discard
 GET /api/guide/agent/actions api_guide_agent_actions
 POST /api/guide/agent/start api_guide_agent_start

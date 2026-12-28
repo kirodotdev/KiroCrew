@@ -182,7 +182,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // The run's own failure decides how it ended. A capture's (the voice's error,
   // the listening that stopped) shows with it, and leaves a run that answered
   // done.
-  const failure = panel.error || stateFailed || panel.chatFailure || unconfirmed || ''
+  const helpersLost = panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed') : ''
+  const failure = panel.error || helpersLost || stateFailed || panel.chatFailure || unconfirmed || ''
   const alert = failure || panel.voiceError || panel.listeningEnded || ''
   // A finished run reads the way its face reads it: the status line and the
   // opened island's row say how it ended, and the ghost takes that pose.
@@ -411,7 +412,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           (`panel.text`), and the hand-off would load the chat page over this
           window and its Stop. */}
       <div className={`${notesWidth} flex shrink-0 flex-col gap-1 pr-3.5 pb-2.25 pl-11 text-[12px] leading-4 empty:hidden`} data-testid="desktop-agent-notes">
-        <ErrorNotice variant="inline" message={panel.error} testId="desktop-agent-error" />
+        {/* These faces show the field, or are open: only the run's one row asks to open it. */}
+        <ErrorNotice variant="inline" message={panel.error || (panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed_open') : '')} testId="desktop-agent-error" />
         <ErrorNotice variant="inline" message={stateFailed || null} testId="desktop-agent-state-error" />
         <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
         <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
@@ -474,7 +476,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <IslandHead panel={panel} view={view} slot={slotHolds} status={ran ? i18nT(markWordKey(mood, false, ran)) : status} said={!listening} stopping={stopping} control={pauseControl} orbRef={orbRef} />
         {/* Until the new request's own rows come, the feed is the run's before. */}
         {!view.stale && feed.steps.length > 0 && <StepList feed={feed} live={live} run={panel.run} still={still} />}
-        {!view.stale && feed.reply && <Reply feed={feed} slot={slot} />}
+        {/* A reply that says its helpers are at it is no longer so once nobody can tell. */}
+        {!view.stale && feed.reply && !panel.helpersLost && <Reply feed={feed} slot={slot} />}
         {extras}
         <div className="border-t border-border"><FieldRow panel={panel} foot fieldRef={carryField} /></div>
       </div>

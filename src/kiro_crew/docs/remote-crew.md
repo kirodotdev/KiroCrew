@@ -519,9 +519,9 @@ turned off is noticed at the next renewal.
 ### What stays local
 
 The gateway routes behind this (`GET /api/relay-viewer/crews`,
-`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/token` and
-`POST /api/relay-viewer/browser-open`) answer 404 in an LTS build, and the relay
-refuses them, so nobody can reach them through it. Only the owner's dashboard reads
+`POST /api/relay-viewer/crews/seen`, `POST /api/relay-viewer/redact`,
+`POST /api/relay-viewer/token` and `POST /api/relay-viewer/browser-open`) answer 404 in
+an LTS build, and the relay refuses them, so nobody can reach them through it. Only the owner's dashboard reads
 the list. Only the desktop app's own main process can get a token, from this
 machine. No token, sign-in or credential is logged.
 

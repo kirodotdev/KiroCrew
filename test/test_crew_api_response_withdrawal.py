@@ -372,7 +372,8 @@ async def test_a_withdrawn_turn_is_kept_with_what_it_used(real, store, monkeypat
     async with _background(real, store, monkeypatch) as turn:
         slot = real.turn.entered[0]["slot"]
         _note_turn_billed(
-            SimpleNamespace(slot=slot, _turn_usage_noted=False), TurnUsage(credits=1.5)
+            SimpleNamespace(slot=slot, _turn_usage_noted=False, turn_exit=SimpleNamespace()),
+            TurnUsage(credits=1.5),
         )
         await _withdraw("bots_chat", monkeypatch, store, turn.grant_id)
         assert await stop_ended_grant_turns(real.state) == 1

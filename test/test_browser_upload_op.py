@@ -257,7 +257,8 @@ def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(upload, "UPLOAD_KEEP", 3)
     upload_dir = tmp_path / "uploads"
     source = _file(tmp_path)
-    now = 1_000_000.0
+    # A moment in 2001: a volume such as FAT stores no date before 1980.
+    now = 1_000_000_000.0
     old = upload_dir / "old"
     old.mkdir(parents=True)
     os.utime(old, (now - upload.UPLOAD_KEEP_S - 1, now - upload.UPLOAD_KEEP_S - 1))
@@ -265,7 +266,8 @@ def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.Mo
     for i in range(4):
         made_one = upload.stage(upload.expand([str(source)])[0], upload_dir, now=now + i)
         ((_source, staged, _size),) = made_one.files
-        os.utime(staged.parent.parent, (now + i, now + i))
+        # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+        os.utime(staged.parent.parent, (now + 2 * i, now + 2 * i))
         made.append(staged.parent.parent)
     left = sorted(p.name for p in upload_dir.iterdir())
     assert "old" not in left

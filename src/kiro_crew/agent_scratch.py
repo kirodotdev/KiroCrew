@@ -30,13 +30,17 @@ Reclamation is keyed on PROCESS liveness, never on file age:
   on Linux, no live process outside those groups still uses it
   (:mod:`kiro_crew.agent_scratch_users`); a directory with a live owner is
   never touched (agent processes can outlive a gateway restart), an ownerless
-  directory is never deleted in place, and a garbled owner file is left for a
-  human. A reclaimed directory that holds a git repository, and an ownerless
-  one with an allocator's name under the default root that nothing has
-  written to for :data:`_UNOWNED_IDLE_SECONDS`, is moved into the quarantine
-  (:data:`QUARANTINE_DIRNAME`) rather than deleted, stripped there of what
-  tools rebuild (package installs, virtual environments, caches, pytest
-  basetemps), and deleted from there only after :data:`QUARANTINE_TTL_SECONDS`.
+  directory is deleted in place only once its repositories' work is saved, and a
+  garbled owner file is left for a human. A reclaimed directory that holds a git repository keeps only its work:
+  the unpushed commits and uncommitted changes of each repository are saved in
+  ``<data home>/rescue`` (:mod:`kiro_crew.agent_scratch_rescue`) and the tree is
+  deleted. A tree whose work cannot be saved that way, and an ownerless one
+  with an allocator's name under the default root that nothing has written to
+  for :data:`_UNOWNED_IDLE_SECONDS` and that holds no repository, is moved into
+  the quarantine (:data:`QUARANTINE_DIRNAME`) rather than deleted, stripped
+  there of what tools rebuild (package installs, virtual environments, caches,
+  pytest basetemps), and deleted from there only after
+  :data:`QUARANTINE_TTL_SECONDS`.
 
 The WORK directory follows the session tree, not the process. The scratch
 root is masked for every sandboxed process and each spawn is handed back only
@@ -98,7 +102,7 @@ import threading
 import time
 from collections.abc import Iterable, MutableMapping
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from kiro_crew import agent_scratch_users, platform_compat
 from kiro_crew.agent_scratch_tool_caches import rebuilt_output
@@ -113,6 +117,9 @@ from kiro_crew.config.loader import (
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.work_root import _activity_time
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_scratch_rescue import Plan as _RescuePlan
 
 logger = logging.getLogger(__name__)
 
@@ -140,15 +147,19 @@ _UNOWNED_GRACE_SECONDS = 3600.0
 _UNOWNED_IDLE_SECONDS = 7 * 24 * 3600.0
 
 #: The sweep's holding area, a directory of the managed root. A dead, idle tree
-#: that holds a git repository is moved here instead of being deleted: a dead
-#: owner says the PROCESS ended, not that the work in a clone is saved, and no
-#: check of a repository the agent wrote can prove that it is. An ownerless tree
+#: that holds a git repository whose work :mod:`agent_scratch_rescue` could not
+#: save is moved here instead of being deleted: a dead owner says the PROCESS
+#: ended, not that the work in a clone is saved. An ownerless tree
 #: with an allocator's name (:data:`_ALLOCATED_NAME`) comes here too, after
 #: :data:`_UNOWNED_IDLE_SECONDS` with no write. Inside the
 #: root, the move is a rename on one filesystem (no copy that can fail halfway),
 #: and the quarantined tree stays as masked from sandboxed processes as the root
 #: is. No allocated name can collide with it: those are eight hex characters.
 QUARANTINE_DIRNAME = ".quarantine"
+#: Where a save keeps git's temporary files: inside the scratch root, so as masked
+#: from every sandboxed process as the root is. Its name is no allocator's, so the
+#: sweep leaves it alone.
+RESCUE_TMP_DIRNAME = ".rescue-tmp"
 #: How long a quarantined tree is kept, counted from its move. Long enough for a
 #: user to notice the log line and recover the work; bounded so that kept trees
 #: do not fill the disk.
@@ -185,6 +196,37 @@ _ALLOCATED_NAME = re.compile(r"[0-9a-f]{8}|[A-Za-z0-9._-]{1,40}-(?=[0-9]*[a-f])[
 #: worktree's directory carries. Any two of them in one directory make it a
 #: repository for the sweep (:func:`holds_git_repository`).
 _GIT_DIR_ENTRIES = ("HEAD", "objects", "refs", "commondir")
+#: Names tools write at the top of a scratch tree, which is the session's TMPDIR:
+#: telemetry spools and the AWS credential handout. Not work, so not a reason to keep
+#: the tree whole; they are deleted with it.
+_TOOL_TEMP = re.compile(r"mcs-telemetry-.*\.log|toolbox-telemetry-.*|aws-handout")
+#: What git itself keeps at the top of a bare repository; anything else there is
+#: not saved by the rescue, so it keeps the tree whole.
+_BARE_NAMES = frozenset(
+    {
+        "HEAD",
+        "config",
+        "description",
+        "hooks",
+        "info",
+        "objects",
+        "refs",
+        "packed-refs",
+        "logs",
+        "worktrees",
+        "modules",
+        "branches",
+        "shallow",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+        "commondir",
+        "index",
+        "COMMIT_EDITMSG",
+        "gc.log",
+        "config.worktree",
+        "lfs",
+    }
+)
 #: Directories a tool rebuilds from the work itself: package installs, bytecode
 #: and tool caches. The sweep neither looks for repositories inside them nor
 #: keeps them in the quarantine (:func:`_regenerable`).
@@ -742,7 +784,8 @@ def adopt_owner(path: Path, pid: int) -> OwnerOutcome:
 #: validate-and-touch (:func:`shared_scratch_window`), so neither can interleave
 #: the other's two steps: the sweep never removes a tree a spawn has just marked
 #: active, and a spawn never marks a tree the sweep is already removing. Held
-#: only across lstat/utime and the rmtree; never across marker I/O.
+#: across lstat/utime, the rescue's publish and worktree removal, and the rmtree;
+#: never across marker I/O or the git that saves the work.
 _SWEEP_LOCK = threading.Lock()
 
 
@@ -1187,8 +1230,136 @@ def _restore_owner_after_partial_delete(child: Path, pids: tuple[int, ...]) -> N
 
 
 def quarantine_dir() -> Path:
-    """Where the sweep moves a dead, idle tree that holds a git repository."""
+    """Where the sweep moves a dead, idle tree whose work it could not save on its own."""
     return scratch_root() / QUARANTINE_DIRNAME
+
+
+def _rescue():  # noqa: ANN202 -- the module
+    """:mod:`agent_scratch_rescue`, loaded on first use: a process that never sweeps
+    (an MCP helper that imports this module) does not load it."""
+    from kiro_crew import agent_scratch_rescue
+
+    return agent_scratch_rescue
+
+
+def rescue_dir() -> Path:
+    """Where the sweep saves the work of a dead tree (:mod:`agent_scratch_rescue`).
+
+    In the data home, never under the scratch root, so no sandbox tier masks it.
+    """
+    return config_dir() / _rescue().RESCUE_DIRNAME
+
+
+#: Quarantined trees whose work could not be saved in this process: kept whole and not
+#: tried again on every sweep (a gateway restart tries once more).
+_UNSAVEABLE: set[str] = set()
+
+
+def _rescue_cap() -> int:
+    """The rescue directory's size cap in bytes, read live (``agent.scratch_rescue_cap_gb``)."""
+    try:
+        from kiro_crew.config import KiroCrewConfig
+
+        value: object = KiroCrewConfig.load().agent.scratch_rescue_cap_gb
+    except Exception:
+        logger.debug("agent-scratch: cannot read scratch_rescue_cap_gb", exc_info=True)
+        value = _rescue().DEFAULT_RESCUE_CAP_GB
+    return _rescue().cap_bytes(value)
+
+
+def _cap_left(cap: int, now: float) -> int:
+    """What the entries this sweep already saved leave of *cap* for the next one."""
+    return max(0, cap - _rescue().saved_this_sweep(rescue_dir(), now))
+
+
+def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Path, bool]]:
+    """Every repository :func:`holds_git_repository` counts in *tree*, as ``(path, bare)``.
+
+    The same walk: ``path`` holds a ``.git`` entry, or is itself a git directory (bare).
+    Into *loose* go the files the walk sees outside every checkout (not the owner
+    marker or kiro-cli's log folder): git saves none of them.
+    Raises ``OSError`` or ``ValueError`` when the tree cannot be listed.
+    """
+    found: list[tuple[Path, bool]] = []
+    files: list[Path] = []
+    unsaved: list[Path] = []  # inside a bare repository: loose wherever it sits
+    stack = [tree]
+    while stack:
+        current = stack.pop()
+        if _is_git_directory(current):
+            found.append((current, True))
+            # Its bundle holds only its own refs: a name git does not keep here, or a
+            # repository anywhere below (a checkout in `hooks/`), would go unsaved.
+            for name in os.listdir(current):
+                inner = current / name  # name-composed: cannot escape the tree
+                if name not in _BARE_NAMES or (
+                    name != "objects"
+                    and _is_plain_dir(inner)
+                    and _search(inner, basetemp_at_top=False)
+                ):
+                    unsaved.append(inner)
+            continue
+        for entry in os.scandir(current):
+            path = current / entry.name  # name-composed: cannot escape the tree
+            is_dir = _is_plain_dir(path)
+            if entry.name == ".git":
+                if not is_dir or any(name != "objects" for name in os.listdir(path)):
+                    found.append((current, False))
+                continue
+            top_level = current == tree
+            if not is_dir:
+                if not (top_level and entry.name == OWNER_FILENAME):
+                    files.append(path)
+                continue
+            if _searched_venv(path, top_level=top_level) or not _regenerable(
+                path, top_level=top_level
+            ):
+                stack.append(path)
+    if loose is not None:
+        checkouts = [path for path, bare in found if not bare]
+        # Tool spools at the top and kiro-cli's logs are not work. A repository under
+        # such a name was still found above, so its work is saved.
+        spools = [tree / KIRO_CLI_LOG_SUBDIR]
+        spools += [tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n)]
+        loose.extend(unsaved)
+        loose.extend(
+            f
+            for f in files
+            if f not in spools
+            and not any(s in f.parents for s in spools)
+            and not any(c in f.parents for c in checkouts)
+        )
+    return found
+
+
+def _plan_rescue(tree: Path, cap: int, moved_from: Path | None = None) -> _RescuePlan | None:
+    """Save the work of the repositories in *tree*; None (logged) when it cannot be."""
+    try:
+        loose: list[Path] = []
+        try:
+            repositories = _repositories(tree, loose)
+        except (OSError, ValueError) as exc:
+            raise _rescue().RescueFailed(f"could not list it: {exc}") from exc
+        if loose:
+            raise _rescue().RescueFailed(
+                f"{len(loose)} file(s) outside every repository, such as {loose[0]}"
+            )
+        try:
+            return _rescue().save_work(
+                tree,
+                repositories,
+                rescue_root=rescue_dir(),
+                cap=cap,
+                tmp_root=scratch_root() / RESCUE_TMP_DIRNAME,
+                moved_from=moved_from,
+            )
+        except (OSError, ValueError) as exc:  # a full disk; a NUL in a name
+            raise _rescue().RescueFailed(str(exc)) from exc
+    except _rescue().RescueFailed as exc:
+        logger.warning(
+            "agent-scratch: could not save only the work of %s (%s); keeping it whole", tree, exc
+        )
+        return None
 
 
 def holds_git_repository(tree: Path) -> bool:
@@ -1402,8 +1573,8 @@ def _strip_unless_unchanged(tree: Path, now: float) -> None:
         _STRIPPED_TREES[key] = (mark, now)
 
 
-def _quarantine(child: Path, now: float, why: str) -> bool:
-    """Move *child* into the quarantine instead of deleting it; False keeps it in place.
+def _quarantine(child: Path, now: float, why: str) -> Path | None:
+    """Move *child* into the quarantine instead of deleting it; return where, or None to keep it.
 
     Called under :data:`_SWEEP_LOCK`, after the sweep's final look. The move is
     one ``rename`` inside the managed root and never a copy: the tree is either
@@ -1433,12 +1604,12 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
             holding,
             exc_info=True,
         )
-        return False
+        return None
     if not _is_plain_dir(holding) or os.path.lexists(target):
         logger.warning(
             "agent-scratch: keeping %s in place: %s and %s cannot receive it", child, why, target
         )
-        return False
+        return None
     try:
         os.rename(child, target)
     except OSError:
@@ -1449,7 +1620,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
             target,
             exc_info=True,
         )
-        return False
+        return None
     expires = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now + QUARANTINE_TTL_SECONDS))
     logger.warning(
         "agent-scratch: moved %s to %s instead of deleting it, because %s; it is "
@@ -1461,7 +1632,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
         why,
         expires,
     )
-    return True
+    return target
 
 
 def _quarantined_at(name: str) -> float | None:
@@ -1475,10 +1646,16 @@ def _quarantined_at(name: str) -> float | None:
         return None
 
 
-def _expire_quarantine(now: float) -> int:
-    """Delete quarantined trees older than :data:`QUARANTINE_TTL_SECONDS`.
+def _expire_quarantine(now: float, cap: int | None = None) -> int:
+    """Convert, strip or delete each quarantined tree; remove the quarantine once empty.
 
-    A younger one is stripped of its regenerable subtrees instead
+    A tree older than :data:`QUARANTINE_TTL_SECONDS` is deleted. A younger one that
+    holds a git repository and has had no write for the grace window is converted:
+    its work is saved in :func:`rescue_dir` and the tree is deleted, as the sweep does
+    for a tree still in the root (:func:`_plan_rescue`); the git paths a moved tree
+    recorded are read against its old place. A tree whose work cannot be saved that way
+    stays, as before, and is not tried again in this process (:data:`_UNSAVEABLE`). A
+    tree that stays is stripped of its regenerable subtrees
     (:func:`_strip_regenerable`): a tree the sweep has just moved here, and on
     a later sweep one whose strip was cut short, that was quarantined before
     the strip existed, or that changed (:func:`_strip_unless_unchanged` says
@@ -1495,8 +1672,11 @@ def _expire_quarantine(now: float) -> int:
 
     Returns the number of trees deleted.
     """
+    if cap is None:
+        cap = _rescue_cap()  # `agent.scratch_rescue_cap_gb`, read live
     holding = quarantine_dir()
     if not _is_plain_dir(holding):
+        _UNSAVEABLE.clear()
         return 0
     try:
         entries = list(os.scandir(holding))
@@ -1504,6 +1684,7 @@ def _expire_quarantine(now: float) -> int:
         logger.debug("agent-scratch: could not list %s", holding, exc_info=True)
         return 0
     expired = 0
+    _UNSAVEABLE.intersection_update(entry.name for entry in entries)  # gone: forgotten
     young: set[str] = set()
     for entry in entries:
         path = holding / entry.name  # name-composed: cannot escape the quarantine
@@ -1511,6 +1692,9 @@ def _expire_quarantine(now: float) -> int:
         if moved_at is None or not _is_plain_dir(path):
             continue
         if now - moved_at < QUARANTINE_TTL_SECONDS:
+            if _convert_quarantined(path, entry.name, now, cap):
+                expired += 1
+                continue
             young.add(str(path))
             _strip_unless_unchanged(path, now)
             continue
@@ -1528,7 +1712,37 @@ def _expire_quarantine(now: float) -> int:
         expired += 1
     for key in _STRIPPED_TREES.keys() - young:
         _STRIPPED_TREES.pop(key, None)
+    try:
+        os.rmdir(holding)  # only when empty: nothing is left that needs it
+    except OSError:
+        pass
     return expired
+
+
+def _convert_quarantined(path: Path, name: str, now: float, cap: int) -> bool:
+    """Save the work of the quarantined tree *path* and delete it; False keeps it."""
+    match = _QUARANTINED_NAME.fullmatch(name)
+    if match is None or name in _UNSAVEABLE:
+        return False
+    newest = _tree_newest_mtime(path, fallback=now)
+    if now - newest < _UNOWNED_GRACE_SECONDS:
+        return False  # someone is working in it
+    if not holds_git_repository(path):
+        return False  # an ownerless tree with no repository: kept whole, as before
+    original = match.group(2)
+    plan = _plan_rescue(path, _cap_left(cap, now), moved_from=scratch_root() / original)
+    if plan is not None and (
+        _tree_newest_mtime(path, fallback=now) > newest or not _rescue().still_fresh(plan)
+    ):
+        _rescue().discard(plan)  # written while git read it: next sweep
+        return False
+    if (
+        plan is None
+        or _rescue().finish(path, plan, original, now, rescue_dir(), repair=True) != "deleted"
+    ):
+        _UNSAVEABLE.add(name)
+        return False
+    return True
 
 
 def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
@@ -1588,7 +1802,8 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       ``TMPDIR``. Each such tree logs a WARNING naming it and the pid on the
       first sweep that keeps it for that pid, then about once a day while it
       stays kept, and DEBUG on the sweeps between (:func:`_log_kept`).
-    * A dir with NO owner record is never deleted in place. Allocation writes
+    * A dir with NO owner record is never deleted in place unless its git work
+      was saved first (the repository case below). Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
       ownerless dir is one a failed owner update left (:func:`adopt_owner`),
       or a state this code did not produce -- deleting on absence of evidence
@@ -1600,14 +1815,16 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       ``KIROCREW_SCRATCH_ROOT`` override, can be the operator's own folder or
       clone, so an ownerless one there is never touched.
     * A garbled owner file is left for a human.
-    * A dead, idle dir that holds a git repository is never deleted here: it
-      is moved into the quarantine (:func:`_quarantine`) and deleted from
-      there once :data:`QUARANTINE_TTL_SECONDS` have passed
-      (:func:`_expire_quarantine`). A dead owner says the PROCESS ended, not
-      that the work is saved: a session outlives its processes, a clone is
-      where an agent is told to work, and nothing the agent wrote can prove
-      its work is saved, so the sweep does not try to tell. What the
-      quarantine keeps is the work: the moved tree loses its package
+    * A dead, idle dir that holds a git repository keeps its work: before the
+      final look, :func:`_plan_rescue` saves each repository's commits no
+      remote-tracking ref has and its uncommitted changes, and under the lock
+      :func:`agent_scratch_rescue.finish` publishes them in :func:`rescue_dir`, removes the
+      linked worktrees through their repositories and deletes the tree. A dead
+      owner says the PROCESS ended, not that the work is saved. When the work
+      cannot be saved that way the tree is moved into the quarantine
+      (:func:`_quarantine`) and deleted from there once
+      :data:`QUARANTINE_TTL_SECONDS` have passed (:func:`_expire_quarantine`).
+      What the quarantine keeps is the work: the moved tree loses its package
       installs, virtual environments, caches and pytest basetemps
       (:func:`_strip_regenerable`), and repositories found only inside those
       do not count (:func:`holds_git_repository`).
@@ -1625,12 +1842,17 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     try:
         entries = [e for e in os.scandir(root) if only is None or e.name == only]
     except FileNotFoundError:
+        if only is None:  # saved work still expires with no scratch root
+            _rescue().enforce_limits(
+                rescue_dir(), time.time() if now is None else now, _rescue_cap()
+            )
         return 0
     except OSError:
         logger.debug("agent-scratch: could not list %s; skipping sweep", root, exc_info=True)
         return 0
     reference = time.time() if now is None else now
     relocated = root != config_dir() / _SUBDIR
+    cap: int | None = None  # read once, when the first tree with a repository needs it
     removed = 0
     users: dict[str, int] | None = None
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
@@ -1640,13 +1862,22 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         child = root / entry.name  # name-composed: cannot escape the root
         if not _is_plain_dir(child):
             continue  # symlinks and stray files are never swept
+        marker = child / OWNER_FILENAME
+        try:
+            # A live owner keeps the tree whatever its files say, and the walk below
+            # reads every one of them. The owner is asked again after the walk.
+            if not platform_compat.is_link_or_junction(marker) and any(
+                _pgroup_alive(pid) for pid in _read_owner_pids(marker)
+            ):
+                continue
+        except (OSError, ValueError, ScratchBoundaryError):
+            pass  # no owner to ask here: the tree is judged after the walk
         try:
             idle = reference - _tree_newest_mtime(child, fallback=reference)
         except OSError:
             continue
         if idle < grace:
             continue  # recently active anywhere in the tree, whoever owns it
-        marker = child / OWNER_FILENAME
         if platform_compat.is_link_or_junction(marker):
             # A LINK where the marker belongs: ``read_text`` follows it, so the
             # process being judged could name a dead pid and have its own live
@@ -1685,23 +1916,55 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             _log_kept(entry.name, user, bool(pids), reference)
             continue
         _KEPT_WARNED.pop(entry.name, None)  # no live user now: a later one is named afresh
-        # Walked before the lock (a large checkout lists slowly); a spawn that
-        # marks the tree active meanwhile still wins at the final look under it.
-        holds_git = bool(pids) and holds_git_repository(child)
+        # Walked, and its work saved, before the lock (a large checkout lists
+        # slowly, and git takes longer); a spawn that marks the tree active
+        # meanwhile still wins at the final look under it.
+        holds_git = holds_git_repository(child)
+        plan = None
+        if holds_git:
+            if cap is None:
+                cap = _rescue_cap()
+            plan = _plan_rescue(child, _cap_left(cap, reference))
+            # A write anywhere in the tree while git read it: what was saved may be
+            # stale, so nothing is deleted this sweep.
+            if plan is not None and (
+                _tree_newest_mtime(child, fallback=reference) > reference - idle
+                or not _rescue().still_fresh(plan)
+            ):
+                _rescue().discard(plan)
+                continue
         with _SWEEP_LOCK:
             # Final look under the lock a spawn's validate-and-touch also
             # takes: a spawn that marked this tree active since the idle
             # reading above wins, and the tree is left for the next sweep.
             try:
                 if reference - _activity_time(os.lstat(child), reference, child) < quiet_for:
+                    if plan is not None:
+                        _rescue().discard(plan)
                     continue
             except OSError:
+                if plan is not None:
+                    _rescue().discard(plan)
                 continue
-            if not pids:
-                _quarantine(child, reference, "it has no owner record")
+            why = "it has no owner record" if not pids else "it holds a git repository"
+            if plan is not None:
+                outcome = _rescue().finish(
+                    child, plan, entry.name, reference, rescue_dir(), repair=False
+                )
+                if outcome == "deleted":
+                    removed += 1
+                elif outcome == "partial":
+                    if pids:
+                        _restore_owner_after_partial_delete(child, pids)
+                else:
+                    moved = _quarantine(child, reference, why)
+                    if moved is not None:
+                        _UNSAVEABLE.add(moved.name)
                 continue
-            if holds_git:
-                _quarantine(child, reference, "it holds a git repository")
+            if holds_git or not pids:
+                moved = _quarantine(child, reference, why)
+                if moved is not None and holds_git:
+                    _UNSAVEABLE.add(moved.name)
                 continue
             if not platform_compat.rmtree_force(child):
                 _restore_owner_after_partial_delete(child, pids)
@@ -1713,4 +1976,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     _forget_kept({entry.name for entry in entries})
     if removed:
         logger.info("agent-scratch: sweep removed %d dead idle scratch dir(s)", removed)
-    return removed + _expire_quarantine(reference)
+    cap = _rescue_cap() if cap is None else cap
+    removed += _expire_quarantine(reference, cap)
+    _rescue().enforce_limits(rescue_dir(), reference, cap)
+    return removed

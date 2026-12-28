@@ -701,7 +701,11 @@ def resuming_root(root: str) -> Iterator[None]:
 
 
 def holds_slot(slot: Any) -> bool:
-    """:func:`holds_turn` for a live slot, which knows whether it is still a root."""
+    """:func:`holds_turn` for a live slot, which knows whether it is still a root. A slot whose
+    desktop request is being stopped is held too: a message waits in its queue, and no other
+    turn starts until what the request started has ended (``desktop_run_end.RunStop``)."""
+    if getattr(slot, "_desktop_stopping", False) is True:
+        return True
     return holds_turn(slot.key, lambda: slot_is_pause_root(slot))
 
 

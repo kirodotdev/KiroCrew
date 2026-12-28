@@ -24,10 +24,12 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.computer_use.desktop_agent import ask, hold, identity, loop
+from kiro_crew.computer_use.desktop_agent import hold, identity, loop
 from kiro_crew.computer_use.desktop_agent.moves import AppName
 from kiro_crew.dashboard import desktop_run
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import SlotOrigin, _ChatSlot
 from kiro_crew.decisions import gate
 from kiro_crew.decisions.provider import Capabilities
@@ -38,7 +40,9 @@ END = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 WORDS = "in Calculator, 12 plus 30"
 PERSON = {"_directive_owner_origin": True, "_directive_user_origin": True, "_from_composer": True}
 FRONT = AppName("Mail", "com.apple.mail", running=True)
-SEND = "send-1"
+IN_FRONT = panel.FrontApp("Mail", "com.apple.mail")
+NOT_BEGUN = "I did not start this. "
+SEND = "desktop-1"
 #: The seat the panel's ask makes, by its pending-context source.
 REQUEST = "desktop agent"
 
@@ -79,6 +83,7 @@ def held(monkeypatch: pytest.MonkeyPatch, idle: "dict[str, float]") -> Iterator[
     )
     monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold, "_HOLD", fresh)
+    monkeypatch.setattr(panel, "preview_on", lambda: True)
     yield fresh
     fresh.reset()
     identity.clear_lookups()
@@ -126,15 +131,17 @@ def _builds_prompts(ctx: TurnContext) -> None:
     ctx.state.context_builder = ContextBuilder()
 
 
-def _asked(*, origin: str = SlotOrigin.DESKTOP_AGENT, leave: bool = True, also: Any = None) -> Any:
+def _asked(*, leave: bool = True, also: Any = None, **ask: Any) -> Any:
     """A setup that makes the slot the desktop chat with the panel's ask before it."""
 
     def setup(ctx: TurnContext) -> None:
-        ctx.slot._origin = origin
-        key = effective_session_key(ctx.slot)
-        run = hold.get_hold().start_run(key)
+        ctx.slot._origin = SlotOrigin.DESKTOP_AGENT
+        agent = panel.DesktopAgent(ctx.state)
+        agent.read_facts = lambda: panel.Facts(computer_use_on=True)
         if leave:
-            ask.leave(ask.Ask(run, asyncio.get_running_loop().time(), SEND, FRONT))
+            at = asyncio.get_running_loop().time()
+            made = {"send_id": SEND, "seen": (hold.get_hold().snapshot().stops, 0), "at": at}
+            ctx.slot._desktop_ask = desktop_run.Ask(agent, **{**made, "front": IN_FRONT, **ask})
         if also is not None:
             also(ctx)
 
@@ -215,23 +222,17 @@ async def test_a_message_with_no_ask_from_the_panel_starts_none(held, armed, run
 
 
 @pytest.mark.asyncio
-async def test_a_chat_that_is_not_the_desktop_chat_starts_none(held, armed, runs) -> None:
-    await _turn(setup=_asked(origin=""))
-    assert runs.given == []
+async def test_a_run_starts_with_the_turn_of_its_words(held, armed, runs) -> None:
+    before: "list[hold.RunState]" = []
+    during: "list[hold.RunState]" = []
 
+    async def look(_env: Any) -> None:
+        during.append(held.snapshot())
 
-@pytest.mark.asyncio
-async def test_a_run_belongs_to_the_hold_as_the_ask_left_it(held, armed, runs) -> None:
-    """The person pauses and resumes before the turn begins: the run is told of the first."""
-    accepted: "list[int]" = []
-
-    def interrupted(_ctx: TurnContext) -> None:
-        accepted.append(held.snapshot().generation)
-        held.pause()
-        held.resume()
-
-    await _turn(setup=_asked(also=interrupted))
-    assert [runs.began.generation] == accepted != [held.snapshot().generation]
+    runs.act = look
+    await _turn(setup=_asked(also=lambda _ctx: before.append(held.snapshot())))
+    assert [run.state for run in before] == [hold.RUN_IDLE]
+    assert during == [runs.began] and runs.began.state == hold.RUN_RUNNING
 
 
 @pytest.mark.asyncio
@@ -254,41 +255,120 @@ async def test_each_run_is_a_computer_use_turn_of_its_own_and_uses_it_up(held, a
 
 @pytest.mark.asyncio
 async def test_a_long_message_starts_none(held, armed, runs) -> None:
-    """The first check of all: the ask is not even looked at."""
-    await _turn(message="in Calculator " * 40)
-    assert runs.given == []
-    assert ask._newest is not None
-
-
-def _ask_of(send_id: str) -> ask.Ask:
-    return ask.Ask(hold.RunState(session_key="desk"), 0.0, send_id)
-
-
-def test_an_ask_is_taken_once_and_only_by_its_own_message() -> None:
-    ask.leave(_ask_of(SEND))
-    assert ask.take("") is None
-    assert ask.take("send-2") is None
-    assert ask.take(SEND) is not None
-    assert ask.take(SEND) is None
-
-
-def test_an_ask_a_test_left_does_not_reach_the_next() -> None:
-    from conftest_resets_computer_use import _fresh_computer_use_process_state
-
-    guard = _fresh_computer_use_process_state()
-    next(guard)
-    ask.leave(_ask_of(SEND))
-    next(guard, None)
-    assert ask._newest is None
+    """No fast one: the agent does it, in the run that the words started."""
+    record = await _turn(message="in Calculator " * 40)
+    assert runs.given == [] and _replies(record) == ["from the agent"]
+    assert held.snapshot().reason == hold.REASON_DONE
 
 
 @pytest.mark.asyncio
-async def test_another_message_of_the_chat_neither_starts_nor_uses_up_the_ask(
-    held, armed, runs
+@pytest.mark.parametrize(
+    "words",
+    [
+        {"send_id": "send-2"},
+        {"send_id": ""},
+        {"_directive_owner_origin": False},
+        {"_directive_owner_origin": False, "_directive_teammate_origin": True},
+        {"_directive_user_origin": False},
+    ],
+    ids=["another message", "no id", "not the owner", "a teammate", "not a person"],
+)
+async def test_an_ask_is_only_for_the_owners_own_words(held, armed, runs, words: Any) -> None:
+    slots: "list[Any]" = []
+    record = await _turn(setup=_asked(also=lambda ctx: slots.append(ctx.slot)), **words)
+    # No run and no request entry, and the ask waits on. Words under its id are no ordinary
+    # turn of the chat either.
+    assert runs.given == [] and held.snapshot().run_id == 0
+    [reply] = _replies(record)
+    assert reply.startswith("from the agent" if "send_id" in words else NOT_BEGUN)
+    assert slots[0]._desktop_ask.send_id == SEND
+
+
+def test_an_ask_is_found_in_its_own_chat_only_and_once() -> None:
+    mine, other = _ChatSlot("desk-1"), _ChatSlot("desk-2")
+    mine._desktop_ask = desktop_run.Ask(None, SEND, (0, 0), 0.0)
+    row = {"meta": {"sendId": SEND}}
+
+    def words(slot: Any) -> Any:
+        return SimpleNamespace(slot=slot, _current_replay_message=row, **PERSON)
+
+    assert desktop_run._asked(words(other)) is None
+    assert desktop_run._asked(words(mine)) is not None
+    assert desktop_run._asked(words(mine)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["stopped", "paused", "turned off", "unreadable"])
+async def test_words_whose_run_does_not_start_are_answered_and_reach_no_agent(
+    held, armed, runs, why: str
 ) -> None:
-    await _turn(send_id="send-2")
-    assert runs.given == []
-    assert ask._newest is not None and ask._newest.send_id == SEND
+    """A Stop between the ask and its words: they are no ordinary message of the chat."""
+
+    def meanwhile(ctx: TurnContext) -> None:
+        agent = ctx.slot._desktop_ask.agent
+        if why == "stopped":
+            held.stop()
+        elif why == "paused":
+            held.pause()
+        elif why == "turned off":
+            agent.read_facts = panel.Facts
+        else:
+            agent.read_facts = lambda: 1 / 0
+
+    record = await _turn(setup=_asked(also=meanwhile))
+    [line] = _replies(record)
+    assert line.startswith(NOT_BEGUN) and "Ask me again" in line
+    [row] = [row for row in record.window if row.get("content") == line]
+    assert row["meta"]["ending"] == "not-done"
+    assert runs.given == [] and record.provider_calls == ()
+    assert not held.snapshot().turn_open
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "how", ["sent", "queued", "a Regenerate", "a saved prompt's own turn", "after a sign-in"]
+)
+async def test_words_of_the_panel_with_no_ask_left_are_no_ordinary_message(
+    held, armed, runs, how: str
+) -> None:
+    """A second client's ask took its place, or the gateway restarted."""
+    row = {"content": WORDS, "role": "user", "meta": {"sendId": "desktop-0"}}
+    given: Any = {
+        "sent": {},
+        "queued": {"_from_composer": False},
+        "a Regenerate": {"regenerate_hint": "x"},
+        "a saved prompt's own turn": {"_prompt_depth": 1},
+        "after a sign-in": {"_queued_entries": ({PUT_BACK_KEY: "group"},)},
+    }
+    record = await _turn(_current_message=row, **given[how])
+    [reply] = _replies(record)
+    assert reply.startswith(NOT_BEGUN if how in ("sent", "queued") else "from the agent")
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_request_is_not_run_as_a_command_either(
+    held, armed, runs, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_runner
+
+    commands: "list[str]" = []
+
+    async def gate(turn: Any) -> Any:
+        commands.append(turn.message)
+        return None
+
+    monkeypatch.setattr(chat_runner, "_turn_slash_gate", gate)
+    record = await _turn(message="/clear", setup=_asked(also=lambda _ctx: held.stop()))
+    assert commands == [] and _replies(record)[0].startswith(NOT_BEGUN)
+
+
+@pytest.mark.asyncio
+async def test_a_clicked_answer_starts_its_run_for_the_agent(held, armed, runs) -> None:
+    began: "list[hold.RunState]" = []
+    held.set_listener(began.append)
+    record = await _turn(setup=_asked(fast=False))
+    assert runs.given == [] and _replies(record) == ["from the agent"]
+    assert [run.state for run in began] == [hold.RUN_RUNNING, hold.RUN_IDLE]
 
 
 @pytest.mark.asyncio
@@ -482,7 +562,7 @@ async def test_a_summary_stays_until_the_agent_kept_a_prompt_that_carried_it(
         ctx.slot._desktop_run = (_entry("desktop run", "told"),)
 
     monkeypatch.setattr(chat_runner, "_merge_cards_reached_the_model", lambda _turn: lands)
-    record = await _turn(setup=_asked(also=before, leave=False))
+    record = await _turn(setup=_asked(also=before, leave=False), send_id="send-1")
     assert "told" in str(record.provider_calls)
     assert (slots[0]._desktop_run == ()) is lands
 
@@ -529,11 +609,10 @@ async def test_a_request_the_agent_goes_on_with_keeps_its_entry(
 ) -> None:
     def before(ctx: TurnContext) -> None:
         _builds_prompts(ctx)
-        ctx.slot.append_pending_context(_entry(REQUEST, "the front"))
 
     runs.outcome = outcome
     record = await _turn(setup=_asked(also=before))
-    assert "the front" in str(record.provider_calls)
+    assert "Front app: Mail" in str(record.provider_calls)
 
 
 @pytest.mark.asyncio

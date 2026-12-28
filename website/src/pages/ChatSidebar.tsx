@@ -6,14 +6,14 @@ import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
-import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading } from '../store/dashboardSlice'
+import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
 import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
-import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
+import { fetchHistory, deleteHistorySession, selectOpeningSession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { CHANNEL_LINK_RELEASE_UNSAVED_CODE } from '../utils/historyDeleteRefusal'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
 import { isUnknownPrincipal } from '../api/sharedCrewUi'
@@ -22,7 +22,7 @@ import { PEOPLE_POLL_ID, PEOPLE_REFRESH_MS, sharedCrewKeys } from '../hooks/shar
 import { requestRefresh } from '../lib/pollRule'
 import { SharedCrewBylineContext } from './chat-sidebar/SessionCreatorByline'
 import { SessionRefStageContext } from '../components/sessionRefStage'
-import { RowStatusContext, selectActiveSlot, selectNoSlot, useActiveRowAmong, useRowStatusSelect, useRowStatusStore, useStableKeySet, type RowStatus } from './chat-sidebar/rowStatus'
+import { RowStatusContext, selectActiveSlot, selectNoSlot, selectOpeningSlot, useActiveRowAmong, useRowStatusSelect, useRowStatusStore, useStableKeySet, type RowStatus } from './chat-sidebar/rowStatus'
 import { codeChannelCrews } from './chat-sidebar/codeChannelCrew'
 import { ChatDropTargetContext } from './chat-sidebar/dnd/targets'
 import { api, SEARCH_MIN_CHARS } from '../api/client'
@@ -109,6 +109,7 @@ import { createListLanes } from './chat-sidebar/listLanes'
 import { createBoardLane } from './chat-sidebar/boardLane'
 import ErrorNotice from '../components/ErrorNotice'
 import { isChatPageSurface, isLegacySlackSlotKey } from '../utils/channelOrigin'
+import { linkSlotKey } from '../utils/sessionKeys'
 import { renderSidebarHeader } from './chat-sidebar/SidebarHeader'
 import { renderSearchDock } from './chat-sidebar/SearchDock'
 export { FILTER_LABEL_KEY, FILTER_DESCRIPTION_KEY, SORT_LABEL_KEY, FOLDER_SORT_LABEL_KEY } from './chat-sidebar/SearchDock'
@@ -425,9 +426,10 @@ function ChatSidebarBody({
     return dashboardSlots.find(s => !s.peer_id && isChatPageSurface(s.surface ?? s.mode) && [s.history_key, s.linked_session_key]
       .some(key => !!key && stems(key).some(stem => hitKeys.includes(stem))))?.key ?? null
   }, [dashboardSlots])
+  const openingSlot = useRowStatusSelect(selectOpeningSlot)
   const bulkSlots = useMemo(() => dashboardSlots.filter(s => !s.peer_id), [dashboardSlots])
   const bulkModel = useBulkModelSwitch({ localSlots, slots: bulkSlots })
-  const resumeAll = useResumeAll({ localSlots, connected })
+  const resumeAll = useResumeAll({ localSlots, connected, restoring: useAppSelector(selectSlotListRestoring) })
 
   const pendingPinnedSortSave = useRef<Promise<boolean> | null>(null)
   const {
@@ -1208,7 +1210,7 @@ function ChatSidebarBody({
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatNotice, newChatMenuOpen, nextLane, prStatusRefreshError,
     onDropSessionRef, onShowSessionInPane, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
-    openHistoryPane, openHitSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
+    openHistoryPane, openHitSlot, openingSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, refetchTags,
     remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId, remoteSessionsError, renameCommit,
     renameError, reorderColumnsMutation, reportDndActive, restorePreBoardWidth, resumeAll, revealedContainers,
@@ -1432,7 +1434,9 @@ function ChatSidebar({ activeSlot, unreadSlots, canStageSessionRef, chatDropTarg
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const crewMode = useCrewMode()
   const crewWindow = useCrewWindow()
-  const openFailed = useAppSelector(s => s.chat.slotOpenFailed != null && s.chat.slotOpenFailed === activeSlot)
+  const opening = useAppSelector(selectOpeningSession)
+  const openingSlot = opening && linkSlotKey(opening.key)
+  const notShown = useAppSelector(s => s.chat.slotOpenFailed != null && s.chat.slotOpenFailed === activeSlot) || !!opening
   // The caller recomputes the unread keys on every chat switch; the set keeps its
   // identity while they hold.
   const unread = useStableKeySet(unreadSlots)
@@ -1444,7 +1448,7 @@ function ChatSidebar({ activeSlot, unreadSlots, canStageSessionRef, chatDropTarg
   // Settings -> Chat -> Side panel can turn the open row's side-panel click off.
   // Only a stored false does: the loader coerces anything else to on.
   const reclickOff = useChatSetting('sidePanelReclick') === false
-  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, openFailed, reclickOff, unread, forking })
+  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, notShown, openingSlot, reclickOff, unread, forking })
   return (
     <SessionRefStageContext.Provider value={!!canStageSessionRef}>
       <ChatDropTargetContext.Provider value={chatDropTarget ?? null}>

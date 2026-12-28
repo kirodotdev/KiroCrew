@@ -495,15 +495,23 @@ async def _init_mcp_gateway(
         # process env. Run both through one bounded maintenance-pool job so
         # neither blocks the event loop when triggered post-startup.
         def _rewrite_and_filter():
+            from kiro_crew.agent_discovery import agents_dir_revision_scope
+            from kiro_crew.agent_sdk.drivers.acp import default_crew_servers_pass
             from kiro_crew.mcp_gateway.folder_use import mate_vault_stems
 
             # A session can write a crewmate file and only the gateway resolves a
             # ``secret://`` reference: such a launch is not admitted by itself.
             approvals.auto_withheld = mate_vault_stems()
-            rewrite_result, target_env = rewrite_agents(
-                **rewrite_inputs,
-                approvals=approvals,
-            )
+            # Every agent asks what the installed apps declare and what the agents
+            # folder holds: read once for this pass, not once per agent. Nothing it
+            # read outlives the block. An app switched on or off during it is seen by
+            # the refresh or the declaration watch that runs after this pass
+            # (``_mcp_overlay_refresh_lock``), and a session reads the apps itself.
+            with default_crew_servers_pass(), agents_dir_revision_scope():
+                rewrite_result, target_env = rewrite_agents(
+                    **rewrite_inputs,
+                    approvals=approvals,
+                )
             target_env, dropped_targets = filter_target_env(target_env, approvals)
             # The fixed-at-start inputs of this pass: a later app refresh must
             # match them, or it would apply a restart-only setting early.
@@ -660,14 +668,17 @@ async def _init_mcp_gateway(
         self._mcp_resolve_prefetch_loop(dict(target_env))
     )
     sharing = bool(cfg_gw.enabled)
-    if await manager.start():
+    # In its own handle until it is up, so ``_mcp_gateway_manager`` still means "a broker
+    # is up" and a stop that lands inside the start finds the daemon it spawned. Shielded
+    # for that stop too, as in ``_retry_mcp_gateway_start``.
+    self._mcp_gateway_pending = manager
+    if await asyncio.shield(manager.start()):
+        self._mcp_gateway_pending = None
         self._mark_mcp_broker_ready(manager, approvals, socket_path, stubs, sharing)
         return
     # The manager arms its watchdog only on a start that spawned or adopted a
     # daemon, so after a False start nothing inside it ever starts again. The
-    # retry lives here instead, and keeps this manager in its own handle so
-    # ``_mcp_gateway_manager`` still means "a broker is up".
-    self._mcp_gateway_pending = manager
+    # retry lives here instead.
     self._mcp_gateway_start_retry = asyncio.create_task(
         self._retry_mcp_gateway_start(manager, approvals, socket_path, stubs, sharing),
         name="mcp-gateway-start-retry",
@@ -764,6 +775,20 @@ def _mark_mcp_broker_ready(
                     f"resource subscription restore for {session_key}",
                 )
 
+            async def _remote_entry(session_key: str, server: str) -> Any:
+                from kiro_crew.mcp_gateway.resource_holder_http import (
+                    SessionNotLive,
+                    entry_for_provider,
+                )
+
+                state = self.dashboard_state
+                sessions = getattr(state, "sessions", None)
+                provider = sessions.get_provider(session_key) if sessions is not None else None
+                if provider is None:
+                    # Open but not running (idle, evicted), or gone: not "no entry".
+                    raise SessionNotLive(session_key)
+                return await asyncio.to_thread(entry_for_provider, provider, server, session_key)
+
             try:
                 await start_active_service(
                     lambda: manager.socket_path,
@@ -772,6 +797,7 @@ def _mark_mcp_broker_ready(
                     session_is_closed=_session_is_closed,
                     backends_shared=lambda: (live.snapshot() or self._cfg).mcp_gateway.enabled,
                     backend_spawn_wait_secs=cfg_gw.spawn_queue_wait_secs,
+                    remote_entry=_remote_entry,
                 )
                 # Held until the broker stops this task.
                 await asyncio.Event().wait()
@@ -979,9 +1005,9 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     """Stop the MCP gateway broker if running and clear the handle.
 
     A start still being retried is cancelled first, so it cannot publish a
-    broker after this returns, and its manager is shut down too: a daemon an
-    attempt spawned before the cancel is held there and would otherwise outlive
-    the gateway.
+    broker after this returns. The manager of a start that has not come up is shut
+    down too: a daemon it spawned is held there and would otherwise outlive the
+    gateway.
     """
     retry = self._mcp_gateway_start_retry
     self._mcp_gateway_start_retry = None

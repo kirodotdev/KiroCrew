@@ -1319,7 +1319,7 @@ async def _run_inner_impl(
             usage,
             _persist_usage_row,
             lambda request: tool_permission.bail(
-                tool_permission.Ask(request, _wire, session_key), _policy, cause
+                tool_permission.Ask(request, _wire, session_key, agent), _policy, cause
             ),
             result_text,
             cause,
@@ -1444,7 +1444,7 @@ async def _run_inner_impl(
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
             keep_post_tool_input(_pending_tool_inputs, event, permission_request=True)
-            _ask = tool_permission.Ask(event, _wire, session_key)
+            _ask = tool_permission.Ask(event, _wire, session_key, agent)
             # A run that is being stopped bails every request as ``stopped``
             # before any grant or person is consulted: audited, and rejected
             # bare on the wire. The stop cancels this task only after its

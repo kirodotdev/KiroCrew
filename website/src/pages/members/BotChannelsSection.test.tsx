@@ -1,7 +1,7 @@
 // A Bot's Channels group on its Profile card (BotChannelsSection): one row that
 // leads to Feature Preview until the Channel servers preview is on, says a restart
 // is needed and offers it, and sends tokens only on save, never reading one back.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import BotChannelsSection from './BotChannelsSection'
@@ -10,7 +10,8 @@ import { ApiError } from '../../api/apiError'
 import type { BotChannelsRead } from '../../api/client/agents'
 import { i18nT } from '../../i18n/t'
 import { setUpdateProgress } from '../../store/dashboardSlice'
-import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, setPreviewFlag } from '../../utils/previewFlags'
+import { timeAgo } from '../../utils/timeAgo'
 
 vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
@@ -19,6 +20,9 @@ vi.mock('../../api/client', async importOriginal => {
     api: { ...mod.api, botChannels: vi.fn(), saveBotChannel: vi.fn(), removeBotChannel: vi.fn(), restartBotChannel: vi.fn(), restartGateway: vi.fn() },
   }
 })
+
+/** A fixed moment, in epoch seconds, for the refused senders' times. */
+const PINNED_NOW = Date.UTC(2026, 11, 25, 12, 0, 0) / 1000
 
 const EMPTY: BotChannelsRead = { preview: true, channel_types: ['slack'], connections: [] }
 const SAVED: BotChannelsRead = {
@@ -40,17 +44,176 @@ beforeEach(() => {
   // Slack v2 needs MCP events on; the off case below turns Slack v2 itself off.
   setPreviewFlag(PREVIEW_MCP_EVENTS, true)
 })
-afterEach(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+afterEach(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
 
 describe('BotChannelsSection', () => {
+
+  describe('WeCom (wecom_v2)', () => {
+    const WECOM = {
+      entry: 'wecom-momo', server: 'wecom-momo', channel_type: 'wecom', managed: true, valid: true,
+      allow_senders: ['zhangsan'], restart_needed: false, has_bot_id: true, has_secret: true,
+    }
+
+    it('shows under WeCom v2 alone and asks for the Bot ID and Secret', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], connections: [] })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-connect-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      expect(within(dialog).getByTestId('bot-channel-bot_id')).toBeTruthy()
+      expect(within(dialog).getByTestId('bot-channel-secret')).toBeTruthy()
+      // One-to-one chats only: no conversation list, and none of Slack's Trust hints.
+      expect(within(dialog).queryByTestId('bot-channel-allow_conversations')).toBeNull()
+      expect(dialog.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') }))
+      // The built-in Slack's owner id is no WeCom id: not offered here.
+      expect(within(dialog).queryByTestId('bot-channel-owner-use-saved')).toBeNull()
+    })
+
+    it.each([
+      [{ held: 'builtin_same_bot' as const }, 'pages.membersPage.bot_channels_status_builtin_same_bot', false],
+      [{ held: 'same_bot_twice' as const, held_by: 'Kiki' }, 'pages.membersPage.bot_channels_status_same_bot_twice', false],
+      [{ taken_over: true }, 'pages.membersPage.bot_channels_status_taken_over', true],
+      [{ credentials_rejected: true }, 'pages.membersPage.bot_channels_status_credentials_rejected', true],
+      [{ unreachable: true }, 'pages.membersPage.bot_channels_status_unreachable', true],
+      [{ connecting: true }, 'pages.membersPage.bot_channels_status_connecting', true],
+      [{ inbox_unreadable: true }, 'pages.membersPage.bot_channels_status_inbox_unreadable', true],
+    ])('says why a connection is not running: %o', async (over, key, restartable) => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: true, connections: [{ ...WECOM, ...over }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const row = await screen.findByTestId('bot-channel-wecom')
+      // The other Bot is named, by the name the gateway gave.
+      expect(row.textContent).toContain(i18nT(key, { name: 'Kiki' }))
+      // A takeover ends at a restart of this connection; the built-in's bot does not.
+      expect(!!screen.queryByTestId('bot-channel-restart-wecom')).toBe(restartable)
+    })
+
+    it('saves with nobody listed, and says on the row that it hears nobody', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const hearsNobody = { ...WECOM, allow_senders: [] }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], connections: [] })
+      vi.mocked(api.saveBotChannel).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [hearsNobody] })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-connect-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      expect(dialog.textContent).toContain(i18nT('pages.membersPage.bot_channels_wecom_senders_hint'))
+      fireEvent.change(within(dialog).getByTestId('bot-channel-bot_id'), { target: { value: 'aib-1' } })
+      fireEvent.change(within(dialog).getByTestId('bot-channel-secret'), { target: { value: 's3cret' } })
+      fireEvent.click(within(dialog).getByTestId('bot-channel-save'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+      expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual([])
+      const row = await screen.findByTestId('bot-channel-wecom')
+      expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_wecom_hears_nobody'))
+    })
+
+    it('names the ids its server refused and adds one to the list with one press', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      // The clock is pinned, so "5 minutes ago" reads the same on every run.
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(PINNED_NOW * 1000))
+      onTestFinished(() => { vi.useRealTimers() })
+      const now = PINNED_NOW
+      const refused = { ...WECOM, refused_senders: [{ id: 'lisi', at: now - 300 }, { id: 'wangwu', at: now - 7200 }] }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [refused] })
+      vi.mocked(api.saveBotChannel).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: true,
+        connections: [{ ...WECOM, allow_senders: ['zhangsan', 'lisi'], refused_senders: [{ id: 'wangwu', at: now - 7200 }] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const lines = await screen.findAllByTestId('bot-channel-wecom-refused')
+      // Each with when it last wrote, so the owner can tell their own.
+      expect(lines.map((l) => l.textContent)).toEqual(
+        [['lisi', now - 300], ['wangwu', now - 7200]].map(([id, at]) =>
+          i18nT('pages.membersPage.bot_channels_wecom_refused', { id, ago: timeAgo(Number(at) * 1000) }) + i18nT('pages.membersPage.bot_channels_wecom_add')),
+      )
+      fireEvent.click(screen.getByTestId('bot-channel-wecom-add-lisi'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalledWith('momo', 'wecom', {
+        member: 'momo', create: false, entry: 'wecom-momo', tokens: {}, add_senders: ['lisi'],
+      }))
+      await waitFor(() => expect(screen.getAllByTestId('bot-channel-wecom-refused')).toHaveLength(1))
+    })
+
+    it('shows the restart words when Add was saved but not applied', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const refused = { ...WECOM, refused_senders: [{ id: 'lisi', at: PINNED_NOW }] }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [refused] })
+      vi.mocked(api.saveBotChannel).mockRejectedValue(new ApiError(409, 'saved, not applied', JSON.stringify({ error: 'saved, not applied', code: 'not_applied' })))
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom-add-lisi'))
+      const error = await screen.findByTestId('bot-channel-wecom-add-error')
+      expect(error.textContent).toContain(i18nT('pages.membersPage.bot_channels_restart_caption'))
+    })
+
+    it('offers the restart Kiro Crew button on a taken-over row while no host applies saves', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: false, connections: [{ ...WECOM, taken_over: true }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      await screen.findByTestId('bot-channel-wecom')
+      expect(screen.queryByTestId('bot-channels-restart')).toBeTruthy()
+    })
+
+    it('leads a row held for its preview to Feature Previews', async () => {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['slack', 'wecom'], live: true, connections: [{ ...WECOM, held: 'preview_off' }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const link = await screen.findByTestId('bot-channel-wecom-preview-link')
+      expect(link.textContent).toBe(i18nT('pages.settings.developerPanel.feature_previews'))
+      // The line names the page with the link's own words.
+      expect(screen.getByTestId('bot-channel-wecom').textContent).toContain(
+        i18nT('pages.membersPage.bot_channels_status_preview_off', { place: i18nT('pages.settings.developerPanel.feature_previews') }))
+    })
+
+    it('asks for a restart for any other chat app once Slack v2 is on, as the host reads it', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      const other = { ...WECOM, entry: 'discord-momo', server: 'discord-momo', channel_type: 'discord', managed: false, held: 'preview_off' }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [other] })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      expect((await screen.findByTestId('bot-channel-discord-momo')).textContent).toContain(
+        i18nT('pages.membersPage.bot_channels_status_restart'))
+      expect(screen.queryByTestId('bot-channels-restart')).toBeTruthy()
+    })
+
+    it('says a Bot ID changed outside the page needs it entered again', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: true, connections: [{ ...WECOM, bot_id_changed: true, refused_senders: [{ id: 'lisi', at: PINNED_NOW }] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      expect((await screen.findByTestId('bot-channel-wecom')).textContent).toContain(
+        i18nT('pages.membersPage.bot_channels_status_bot_id_changed'))
+      // They wrote to the Bot ID it had before: nothing to add here.
+      expect(screen.queryByTestId('bot-channel-wecom-refused')).toBeNull()
+      // It never starts, so no restart is offered.
+      expect(screen.queryByTestId('bot-channel-restart-wecom')).toBeNull()
+    })
+
+    it('asks for a restart, not the preview, once the preview a row was held for is on', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['wecom'], live: true, connections: [{ ...WECOM, held: 'preview_off' }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const row = await screen.findByTestId('bot-channel-wecom')
+      expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_restart'))
+      expect(screen.queryByTestId('bot-channel-wecom-preview-link')).toBeNull()
+      expect(screen.queryByTestId('bot-channels-restart')).toBeTruthy()
+    })
+  })
   it('shows only the Feature Preview row and reads nothing while MCP events is off', () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     setPreviewFlag(PREVIEW_MCP_EVENTS, false)
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     const row = screen.getByTestId('bot-channels-preview-off')
-    expect(row.textContent).toContain(
-      `${i18nT('pages.developer.featurePreviewsTab.mcp_events')} → ${i18nT('pages.developer.featurePreviewsTab.slack_v2')}`,
-    )
+    // Each chat app's own preview is named, so a WeCom owner is not sent to Slack's.
+    expect(row.textContent).toContain(i18nT('pages.developer.featurePreviewsTab.slack_v2'))
+    expect(row.textContent).toContain(i18nT('pages.developer.featurePreviewsTab.wecom_v2'))
     expect(screen.queryByTestId('bot-channel-connect-slack')).toBeNull()
     expect(api.botChannels).not.toHaveBeenCalled()
   })
@@ -60,9 +223,8 @@ describe('BotChannelsSection', () => {
     renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
     const row = within(screen.getByTestId('bot-channels-preview-off'))
     const label = i18nT('pages.membersPage.bot_channels_preview_off', { place: i18nT('pages.settings.developerPanel.feature_previews') })
-    const names = `${i18nT('pages.developer.featurePreviewsTab.mcp_events')} → ${i18nT('pages.developer.featurePreviewsTab.slack_v2')}`
     expect(row.getByText(label)).toHaveClass('break-words')
-    expect(row.getByText(names)).toHaveClass('break-words')
+    expect(row.getByText((text) => text.startsWith(i18nT('pages.developer.featurePreviewsTab.mcp_events')))).toHaveClass('break-words')
     expect(api.botChannels).not.toHaveBeenCalled()
   })
 
@@ -407,7 +569,23 @@ describe('BotChannelsSection', () => {
     })
     fireEvent.click(screen.getByTestId('bot-channel-save'))
     await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
-    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', 'U0ADA0001'])
+    // An edit names what changed, never the whole list.
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ add_senders: ['U0ADA0001'], remove_senders: [] })
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('allow_senders')
+  })
+
+  it('sends a removed sender as removed, so an old dialog cannot put back one removed elsewhere', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const two = { ...SAVED, connections: [{ ...SAVED.connections[0], allow_senders: ['W0177LYHHB9', 'U0ADA0001'] }] }
+    vi.mocked(api.botChannels).mockResolvedValue(two)
+    vi.mocked(api.saveBotChannel).mockResolvedValue(SAVED)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ add_senders: [], remove_senders: ['U0ADA0001'] })
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('allow_senders')
   })
 
   it('says who follows the Trust, and why a * with no channel is refused', async () => {
@@ -431,7 +609,7 @@ describe('BotChannelsSection', () => {
     fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0177LYHHB9, *' } })
     fireEvent.click(screen.getByTestId('bot-channel-save'))
     await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
-    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2].allow_senders).toEqual(['W0177LYHHB9', '*'])
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ add_senders: ['*'], remove_senders: [] })
     expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_err_everyone'))).toBeTruthy()
   })
 
@@ -536,7 +714,7 @@ describe('BotChannelsSection', () => {
     fireEvent.click(screen.getByTestId('bot-channel-remove'))
     expect(api.removeBotChannel).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('bot-channel-remove-confirm'))
-    await waitFor(() => expect(api.removeBotChannel).toHaveBeenCalledWith('momo', 'slack', 'momo'))
+    await waitFor(() => expect(api.removeBotChannel).toHaveBeenCalledWith('momo', 'slack', 'momo', 'slack-momo'))
     expect(await screen.findByTestId('bot-channel-connect-slack')).toBeTruthy()
   })
 
@@ -565,7 +743,8 @@ describe('BotChannelsSection', () => {
     expect((screen.getByTestId('bot-channel-bot_token') as HTMLInputElement).value).toBe('')
     fireEvent.click(screen.getByTestId('bot-channel-save'))
     await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
-    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ create: false, tokens: {} })
+    // The connection it was read from: a save after another tab replaced it is refused.
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ create: false, entry: 'slack-momo', tokens: {} })
     // The channels field was not touched, so no list is sent and the stored one is kept.
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('allow_conversations')
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('owner_id')
