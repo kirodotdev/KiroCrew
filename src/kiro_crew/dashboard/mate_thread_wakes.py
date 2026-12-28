@@ -48,7 +48,7 @@ from typing import Any
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
 from kiro_crew import memory_startup
-from kiro_crew.dashboard import mate_pending_writer, owed_tabs
+from kiro_crew.dashboard import mate_pending_reports, mate_pending_writer, owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -833,7 +833,9 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
     key go, the kept ones too once the writer reads the record (``_merge_loaded``),
     and the open sessions it created, including those a restore holds until the
     session tree confirms the thread as their creator, and those that sent the reports
-    held or out for delivery, are fenced: what they report later is never held. Called
+    held or out for delivery, are fenced: what they report later is never held. The fence
+    is kept in the record, so it outlives a restart, and lifts for a worker the thread
+    sends to again (:func:`lift_fence`), which now works for the adopting Bot. Called
     once the thread is closed, so it starts no worker after the fence is built. A
     scheduled run's session is not fenced: the schedule outlives the delete under the
     same member id, so its later runs are the adopting Bot's. Returns whether the
@@ -859,8 +861,10 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
             for worker, entry in (batch or {}).items()
             if isinstance(entry.get("key"), str) and not worker.startswith("cron:")
         ]
-    _fenced_workers(state).update(fenced)
+    _add_fenced_workers(state, fenced)
     _handed_over(state).add(thread_key)
+    counts = _hand_over_counts(state)
+    counts[thread_key] = counts.get(thread_key, 0) + 1
     if _pending(state).pop(thread_key, None):
         logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
     generation = mate_pending_writer.changed(state)
@@ -881,13 +885,111 @@ def _handed_over(state: Any) -> set[str]:
     return keys
 
 
+def _hand_over_counts(state: Any) -> dict[str, int]:
+    """How many times each thread key was handed over in this process."""
+    counts = getattr(state, "_mate_hand_over_counts", None)
+    if not isinstance(counts, dict):
+        counts = {}
+        state._mate_hand_over_counts = counts
+    return counts
+
+
+def hand_over_count(state: Any, thread_key: str) -> int:
+    """How many times *thread_key* was handed over, so a send can tell one came since."""
+    return _hand_over_counts(state).get(thread_key, 0) if thread_key else 0
+
+
 def _fenced_workers(state: Any) -> set[str]:
-    """The sessions :func:`hand_over_thread` fenced. Held in memory: a restart ends them."""
+    """Every session fenced for this process, including memory-only keys."""
     fenced = getattr(state, "_mate_fenced_workers", None)
     if not isinstance(fenced, set):
         fenced = set()
         state._mate_fenced_workers = fenced
     return fenced
+
+
+def _durable_fenced_workers(state: Any) -> set[str]:
+    """The bounded subset of fenced sessions kept across a restart."""
+    fenced = getattr(state, "_mate_durable_fenced_workers", None)
+    if not isinstance(fenced, set):
+        fenced = set()
+        state._mate_durable_fenced_workers = fenced
+    return fenced
+
+
+def _add_fenced_workers(state: Any, keys: list[str]) -> None:
+    """Fence *keys* in memory and admit each to the independent durable bound."""
+    memory = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    for key in keys:
+        if key in memory:
+            continue
+        memory.add(key)
+        if len(key) > mate_pending_reports.MAX_FENCE_KEY_CHARS:
+            logger.warning(
+                "hand-over fence key is too long for the kept record: %s stays in memory only",
+                key,
+            )
+            continue
+        if len(durable) >= mate_pending_reports.MAX_FENCED_KEYS:
+            # shortcut: the cap fixes the fence's disk size. Upgrade to a compact
+            # indexed record if real hand-overs can leave more live workers than this.
+            logger.warning(
+                "hand-over fence reached its kept-key limit: %s stays in memory only",
+                key,
+            )
+            continue
+        durable.add(key)
+
+
+def _lifted_before_read_back(state: Any) -> set[str]:
+    """The workers a send lifted before the record, and the fence in it, was read back."""
+    lifted = getattr(state, "_mate_fence_lifted_before_read_back", None)
+    if not isinstance(lifted, set):
+        lifted = set()
+        state._mate_fence_lifted_before_read_back = lifted
+    return lifted
+
+
+def lift_fence(state: Any, key: str) -> int | None:
+    """Hold worker *key*'s reports again and return the requested write generation.
+
+    Before read-back, the generation covers both reading the stored fence and writing
+    its subtraction. ``None`` means no durable fence held the key.
+    """
+    in_flight = _lift_generations(state)
+    if not getattr(state, "_mate_wakes_taken_back", False):
+        lifted = _lifted_before_read_back(state)
+        if key in lifted:
+            return in_flight.get(key)
+        lifted.add(key)
+        _fenced_workers(state).discard(key)
+        _durable_fenced_workers(state).discard(key)
+        in_flight[key] = mate_pending_writer.changed(state)
+        return in_flight[key]
+    fenced = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    was_durable = key in durable
+    fenced.discard(key)
+    durable.discard(key)
+    if was_durable:
+        in_flight[key] = mate_pending_writer.changed(state)
+        logger.info("lifted the hand-over fence of %s: its creator thread sent to it", key)
+    # A repeat send waits on the same write as the send that lifted the key.
+    return in_flight.get(key)
+
+
+def _lift_generations(state: Any) -> dict[str, int]:
+    """The write generation that removes each lifted key from the record.
+
+    shortcut: entries stay for the process life, one per lifted worker; bounded by
+    the fence, so no pruning while adopts stay rare.
+    """
+    generations = getattr(state, "_mate_fence_lift_generations", None)
+    if not isinstance(generations, dict):
+        generations = {}
+        state._mate_fence_lift_generations = generations
+    return generations
 
 
 def has_pending_report(state: Any, key: str) -> bool:

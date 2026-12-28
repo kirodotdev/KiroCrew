@@ -6947,7 +6947,15 @@ key. Once those checks pass, the hand-over reserves the key against a resume unt
 record write finishes, releasing the reservation on every outcome. The fence takes
 every worker the thread started before its close ended, including one held outside the
 live slot table by a close in flight, and every restored worker whose creator the
-session tree has yet to confirm as that thread.
+session tree has yet to confirm as that thread. The fenced sessions are kept in the
+record file beside the reports under its own key-count and key-length bound, so a fenced worker a restart restores, still naming the
+thread as its creator, stays fenced without consuming the report cap. A send from the thread to a fenced worker
+(`session_send`, the creator's live witness) lifts its fence only once delivery accepts the
+message, and the lift is written before the send is acknowledged: the adopting Bot now
+drives that worker, so its later reports are held for it (`mate_thread_wakes.lift_fence`).
+A send whose lift is not kept on disk still succeeds and says so (`fence_lift_unconfirmed`),
+so the sender does not deliver the message twice. A send already in flight when its thread
+is handed over lifts no fence, since that fence belongs to the adopting Bot.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 `start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass

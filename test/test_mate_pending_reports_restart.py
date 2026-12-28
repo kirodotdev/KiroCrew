@@ -413,7 +413,7 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     real_save = writer._save
     attempted = asyncio.Event()
 
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         attempted_loop.call_soon_threadsafe(attempted.set)
         raise OSError(28, "No space left on device")
 
@@ -516,7 +516,7 @@ async def test_a_failed_first_write_of_a_new_report_is_tried_again(woken, monkey
 
 @pytest.mark.asyncio
 async def test_failed_writes_of_several_reports_arm_one_retry(woken, monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -548,12 +548,12 @@ async def test_an_unreadable_record_is_never_replaced_before_it_is_read(woken, m
     _report(before, "chat-w1", "kept from before")
     await _settle()
 
-    real_load = store.load
-    monkeypatch.setattr(store, "load", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
+    real_load = store.load_record
+    monkeypatch.setattr(store, "load_record", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
     fresh = _State(running=True)
     _report(fresh, "chat-w2", "arrived while unreadable")
     await _settle()
-    monkeypatch.setattr(store, "load", real_load)
+    monkeypatch.setattr(store, "load_record", real_load)
 
     assert list(_kept()[THREAD]) == ["chat-w1"]
 
@@ -793,11 +793,11 @@ async def test_cancelling_a_cron_write_still_delivers_once_when_idle(woken, monk
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if "cron:hourly" in pending.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     def hold_flush_read(slug):
         wait_until(entered.is_set)
@@ -841,11 +841,11 @@ async def test_shutdown_drain_waits_for_the_in_flight_writer(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)
@@ -911,11 +911,11 @@ async def test_timed_out_drain_keeps_the_last_good_file(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = writer._save
 
-    def hold_newer_write(snapshot):
+    def hold_newer_write(snapshot, *fenced):
         if "chat-w2" in snapshot.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(snapshot)
+        return real_save(snapshot, *fenced)
 
     monkeypatch.setattr(writer, "_save", hold_newer_write)
     _report(state, "chat-w2", "newer report")
@@ -989,7 +989,7 @@ async def test_two_threads_flushing_together_never_write_a_delivered_report_back
 
 @pytest.mark.asyncio
 async def test_a_cron_report_with_a_failed_write_stays_claimed_for_one_retry(monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -1060,11 +1060,11 @@ async def test_shutdown_saves_a_report_queued_behind_an_in_flight_write(monkeypa
     release_writer = Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)
