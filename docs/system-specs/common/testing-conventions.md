@@ -1204,8 +1204,14 @@ it never edits, on one platform only. So in the same pull request:
 - Find the tests that reach the branch (`git grep` the function and its callers).
 - Set the platform value in each, once for each branch with a different result.
 - Give the fake every field the new condition reads.
-- If the macOS or Windows branch still depends on the host, add the `ci:macos` or
-  `ci:windows` label, so the suite runs there before the merge.
+- If the macOS or Windows branch still depends on the host, get a result on that
+  platform for your head before the merge:
+  - Windows: `ci.yml` does not listen for `labeled`. On a fork pull request, add
+    `ci:windows` and then push.
+  - macOS: `ci:macos` works only on a pull request that targets `main`. For any
+    other base, run `platform-tests.yml` against the head.
+  - `PR Readiness` does not wait for the macOS run. Leave auto-merge off until
+    that run passes.
 
 MEASURED: #60835 made macOS match a process group only to a job whose call KAS
 had named (`background_job_relief.job_start` needs `tool_call_id`). An existing
