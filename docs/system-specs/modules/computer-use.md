@@ -9496,6 +9496,17 @@ session nobody used). On kiro-cli with Tool Search on a saved session is not res
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
 
+**The chat that New leaves is given up soon.** A new chat has an engine and servers of its
+own, and the old ones would wait for `session.timeout_secs`. So the ask that opens it marks
+the old chat's live session (`SessionManager.supersede`): its idle timeout is then the
+shorter of the one it has and five minutes, counted from its last use. The next ordinary
+idle sweep after that, one tick (at most 300 s) later, ends it. A shorter
+`session.timeout_secs` stays the limit, and with 0 no idle session ends, this one
+included. Everything that keeps an idle session keeps this
+one (its running work, a waiting question, an exempt key). The chat stays in the list, a
+message to it before then puts it back on the ordinary timeout, and one after resumes it.
+A chat whose session is still starting as New is used keeps the ordinary timeout.
+
 **Its tools are loaded from the first turn.** On KAS a desktop chat's process keeps the
 `computer_*` tools and the five tools only this chat is given out of Tool Search's deferral
 (`DESKTOP_CHAT_TOOLS`, [mcp](../../architecture/mcp.md)), so no model turn goes to loading

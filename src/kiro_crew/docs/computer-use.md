@@ -909,7 +909,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Reading a window or the list of apps never asks you. In the Normal approval mode a
   click or a keystroke does.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. If
+  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  chat you leave frees its memory sooner: its idle timeout is the shorter of
+  `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
+  It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
