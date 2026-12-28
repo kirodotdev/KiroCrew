@@ -17,9 +17,8 @@ it streams, as a scheduled turn does. In the job's dashboard tab that turn notes
 too (``dashboard.chat_turn.queue_report.turn_report_note``), unless its prompt
 carries another sender's words, and until other words reach it there (a steer, an
 answer: :func:`end_report_note`). A spawn under a ``cron:``
-key with no noted turn streaming is judged by the surface profile alone: the
-``dashboard`` one for a turn the owner typed into the job's tab
-(``dashboard.cron_tab_owner_turn``), else the ``cron`` one.
+key with no noted turn streaming (a person's turn on the job's tab) is judged by
+the surface profile alone.
 shortcut: a re-check after the turn has ended (a queued child as the queue
 drains, a child that inherits its agent as it starts in ``run_turn``) reads the
 note of whatever turn then streams on the key, usually none, and a drained child

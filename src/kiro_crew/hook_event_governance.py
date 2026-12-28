@@ -318,6 +318,25 @@ def hook_agent(hook: object) -> str:
     return parts[0] if parts is not None else ""
 
 
+def refusal_source(session_key: str, agent: str, refusal: object) -> "tuple[str, str]":
+    """``(layer, bind)`` of a hook *refusal*: the evaluator layer that refused, and for
+    a profile-layer refusal the bind type (``surface``, ``app``, ``task``) of the
+    profile active for *agent*'s hook on *session_key*. ``""`` for what it cannot tell;
+    a refusal with no layer (plain text) answers ``("", "")``. Blocking: call off the
+    event loop, under the hook decision's pin."""
+    layer = str(getattr(refusal, "layer", "") or "")
+    if layer != "profile":
+        return layer, ""
+    try:
+        from kiro_crew.platform.governance_profiles import resolve_active_scope
+
+        profile = resolve_active_scope(session_key, agent=agent)
+    except Exception:  # noqa: BLE001 - an unknown bind offers nothing
+        logger.debug("could not tell which profile refused the hook", exc_info=True)
+        return layer, ""
+    return layer, str(getattr(getattr(profile, "bind", None), "type", "") or "")
+
+
 def hook_policy_name(hook: object) -> str:
     """The name the ``hooks`` ruleset knows *hook* by.
 

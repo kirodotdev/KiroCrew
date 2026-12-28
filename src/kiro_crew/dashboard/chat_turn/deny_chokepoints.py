@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import STEER_NOTICE_BOUND_SECS
+from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_HOOK_ERROR,
     DENY_CAUSE_INVALID_NAME,
@@ -298,6 +299,7 @@ async def _reject_hook_blocked(
     refusal_notices: list[str] | None,
     metadata: dict | None = None,
     refusal_causes: dict[tuple[str, str], str] | None = None,
+    turn: Any = None,
 ) -> None:
     """Deny a tool a PreToolUse hook blocked, and record WHY for the model.
 
@@ -313,6 +315,10 @@ async def _reject_hook_blocked(
     ``refusal_notices`` is the turn's pending in-band notice list; omitted (None)
     means the caller wants the fallback-only behaviour, which is what the direct
     unit tests of this helper exercise.
+
+    *turn*, the chat turn the call belongs to, lets the blocked row carry a cron
+    tab's Fork offer (``cron_fork_offer._cron_hook_fork_offer_meta``); omitted, the
+    row carries none.
     """
     # event.title prefers the model's own `description` field (_select_tool_title),
     # so it is LLM-controlled display text. Redact once up front and use that
@@ -356,7 +362,11 @@ async def _reject_hook_blocked(
         "tool",
         tool_row("refused", f"{title} (hook blocked)"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=(
+            _tool_meta(event)
+            if turn is None
+            else _cron_hook_fork_offer_meta(turn, pre_hook_results, _tool_meta(event))
+        ),
     )
     refusal_reasons.append((title, reason))
     # The recovery continuation, the only channel on a harness without a refusal

@@ -213,6 +213,12 @@ class ScriptHookResult:
     from_spec: bool = False
     #: The command string this run spawned, set when it ran to an exit; empty otherwise.
     command: str = ""
+    #: For a governance refusal (``refused``): the evaluator layer that refused
+    #: (``policy``, ``profile``, ``both``) and the bind type of the profile active for
+    #: the hook (``surface``, ``app``, ``task``), as ``ToolHookResult`` carries them for
+    #: a refused tool call. ``""`` when the refusal did not say, and for every other result.
+    governance_layer: str = ""
+    governance_bind: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -351,6 +357,11 @@ async def run_script_hook(
                 f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
                 f"{hook_policy_name(each)!r}, so it was not run{tools} ({gov_denied})"
             )
+        from kiro_crew.hook_event_governance import refusal_source
+
+        layer, bind = await timing.hop(
+            "gov_source", decision.ask, refusal_source, sk, agent, gov_denied
+        )
         return ScriptHookResult(
             hook_id=hook.id,
             hook_name=hook.name,
@@ -359,6 +370,8 @@ async def run_script_hook(
             exit_code=2,  # PreToolUse "block tool" convention
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),
+            governance_layer=layer,
+            governance_bind=bind,
         )
     # Shell deny-list: the command runs via ``/bin/sh -c`` (``cmd /c`` on Windows)
     # below, OUTSIDE the ACP tool-permission/hook flow -- the same out-of-band

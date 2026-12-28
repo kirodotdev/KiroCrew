@@ -45,6 +45,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
 )
 from kiro_crew.constants import HOOK_DENY_REASON_MAX_CHARS
 from kiro_crew.dashboard.agent_welcome import AGENT_WELCOME_KIND
+from kiro_crew.dashboard.chat_turn.cron_fork_offer import HookRefusalMarker
 from kiro_crew.dashboard.chat_utils import (
     SPEC_HOOKS_NOTICE_KIND,
     RecoveryPayload,
@@ -1306,7 +1307,14 @@ async def _fire(
                 # the policy is the cause, so the notice names the rule and keeps its
                 # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
                 who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
-                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
+                # Who refused rides on the marker, for the cron tab's Fork offer.
+                injected.append(
+                    HookRefusalMarker(
+                        f"BLOCKED:{who}:{r.failure_detail}",
+                        getattr(r, "governance_layer", ""),
+                        getattr(r, "governance_bind", ""),
+                    )
+                )
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,

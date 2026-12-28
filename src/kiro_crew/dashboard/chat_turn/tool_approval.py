@@ -1145,6 +1145,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         refusal_reasons=_refusal_reasons,
                         refusal_notices=_refusal_notices,
                         refusal_causes=turn._refusal_causes,
+                        turn=turn,
                     )
                     return _Flow.CONTINUE
                 await _lesson_triggers_advise(turn, event)
@@ -1239,6 +1240,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
