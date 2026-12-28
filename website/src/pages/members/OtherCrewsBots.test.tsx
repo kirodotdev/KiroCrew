@@ -27,6 +27,8 @@ const instancesBots = vi.mocked(api.instancesBots)
 // section finds a crew tab, and only then does the instancesBots read start and
 // answer. On a loaded worker that is more than Testing Library's default second,
 // so each wait on it carries this ceiling.
+const OPEN_KEY = 'mc-members-other-crews-open'
+
 const BOTS_CHAIN = () => namedCeiling('OTHER_CREWS_BOTS_READY', 5000)
 
 function crew(id: string, name: string, state: InstanceView['status']['state']): InstanceView {
@@ -37,7 +39,8 @@ function crew(id: string, name: string, state: InstanceView['status']['state']):
   }
 }
 
-function setup(search = '', botsFail = false, omitted = 0) {
+function setup(search = '', botsFail = false, omitted = 0, opened = true) {
+  if (opened) localStorage.setItem(OPEN_KEY, '1')
   listInstances.mockResolvedValue({
     active: true,
     instances: [
@@ -64,7 +67,7 @@ function setup(search = '', botsFail = false, omitted = 0) {
 }
 
 describe('OtherCrewsBots', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => { vi.clearAllMocks(); localStorage.removeItem(OPEN_KEY) })
 
   it('lists each crew under its name, says which could not be read, and opens the bot in its crew on a click', async () => {
     const { store } = setup()
@@ -94,6 +97,45 @@ describe('OtherCrewsBots', () => {
     expect(store.getState().instances.activeId).toBe('a')
     // By its roster name, not its label; the warm, connected pane reloads for nothing.
     expect(store.getState().instances.pendingPaneSlot).toEqual({ id: 'a', member: 'scout', staleToken: undefined })
+  })
+
+  it('starts folded, shows the bot count, and opens and closes on a click', async () => {
+    setup('', false, 0, false)
+
+    const toggle = await screen.findByRole('button', { name: new RegExp(i18nT('pages.membersPage.other_crews_heading')) }, BOTS_CHAIN())
+    await screen.findByTestId('other-crews-count', undefined, BOTS_CHAIN())
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).not.toBeNull()
+    expect(screen.getByTestId('other-crews-count')).toHaveTextContent('2')
+    expect(screen.queryByText('Scout')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('other-crew-group')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('other-crew-error')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Scout')).toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Scout')).not.toBeInTheDocument()
+  })
+
+  it('remembers the open choice across a remount', async () => {
+    const first = setup('', false, 0, false)
+    fireEvent.click(await screen.findByRole('button', { name: /./ }, BOTS_CHAIN()))
+    await screen.findByText('Scout')
+    expect(localStorage.getItem(OPEN_KEY)).toBe('1')
+    first.unmount()
+
+    setup('', false, 0, false)
+    expect(await screen.findByText('Scout', undefined, BOTS_CHAIN())).toBeInTheDocument()
+  })
+
+  it('opens by itself for a search that matches here, without remembering it', async () => {
+    setup('scou', false, 0, false)
+
+    expect(await screen.findByText('Scout', undefined, BOTS_CHAIN())).toBeInTheDocument()
+    expect(localStorage.getItem(OPEN_KEY)).toBe('0')
   })
 
   it('narrows the rows by the page search', async () => {
