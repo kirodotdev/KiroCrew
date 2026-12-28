@@ -4,6 +4,7 @@ import type { ConfirmOptions } from '../components/ConfirmDialog'
 import { fmtList, joinSentences } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
+import { askedOnce } from '../api/sessionLoading'
 import { queryClient } from '../api/queryClient'
 import { cronJobsQuery } from '../api/cronJobsQuery'
 import type { CronJob } from '../types'
@@ -100,7 +101,8 @@ export interface CloseConfirmOptions { settingOn: boolean; checkBusy?: boolean; 
  */
 export async function closeWorkerCount(slotKey: string): Promise<number | null> {
   try {
-    const { workers } = await api.chatSlotClosePreview(slotKey)
+    // Asked once: the prompt can do without the count, and the press waits for it.
+    const { workers } = await askedOnce(() => api.chatSlotClosePreview(slotKey))
     return typeof workers === 'number' && workers >= 0 ? workers : null
   } catch {
     return null

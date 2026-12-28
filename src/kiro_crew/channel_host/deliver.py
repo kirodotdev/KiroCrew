@@ -111,6 +111,19 @@ def _shown_name(folded: str) -> str:
     return " ".join(_NAME_MARKS.sub("", kept).split())
 
 
+def heard_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
+    """Whether *event* is a plain message from an id *listed* names: what the Bot's
+    server received from someone it listens to, live or read back after a restart.
+
+    Decided by the sender id the server read from the chat app, never by a name or
+    the text. A button press, a reaction, or an event that does not say what it is,
+    is not one.
+    """
+    d = event["data"]
+    sender = d.get("user_id")
+    return d.get("kind") == "message" and isinstance(sender, str) and listed(sender)
+
+
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
     """Whether *event* is a plain message, proven live, from an id *listed* names.
 
@@ -125,16 +138,12 @@ def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool
     says whether the server start that vouched for that answer still runs. The
     proof is of where the message came from, read once when the message is taken.
     """
-    d = event["data"]
-    sender = d.get("user_id")
     vouched = event.get("vouched")
     return (
-        d.get("kind") == "message"
-        and d.get("live") == "true"
+        event["data"].get("live") == "true"
         and callable(vouched)
         and vouched() is True
-        and isinstance(sender, str)
-        and listed(sender)
+        and heard_message(event, listed)
     )
 
 
@@ -512,8 +521,10 @@ async def deliver_to_session(
     delivery_id: str = "",
     crew: bool = False,
     tab: str = "",
+    replies_to: frozenset[tuple[str, str, str]] = frozenset(),
     turn_ids: tuple[str, ...] = (),
     row_meta: dict[str, Any] | None = None,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -557,6 +568,11 @@ async def deliver_to_session(
     the ids of every message one turn takes: the row carries them all.
     *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
+    *on_turn* is called with the resolved chat slot when *text* starts a turn of its
+    own, before the save is awaited (``slot.task`` is that turn). A message that only
+    joins the chat's queue does not call it.
+    *replies_to* is the ``(server, bot, conversation)`` the message came from: the
+    turn it starts may reply there in text without asking (``reply_grant``).
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -666,6 +682,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                replies_to=replies_to,
             ),
             queue_meta={
                 **(row_meta or {}),
@@ -681,6 +698,8 @@ async def deliver_to_session(
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
+        on_turn(slot)
     return await _saved(state, slot, session_key)
 
 

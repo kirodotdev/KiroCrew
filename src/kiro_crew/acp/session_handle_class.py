@@ -67,6 +67,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.mcp_server_policy import StartedServers
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -496,6 +497,9 @@ class AcpSessionHandle:
         # scan looks at its sockets. Empty means no server can be found, which
         # keeps the whole-tree sample and the full window.
         self._mcp_launches: dict[str, tuple[tuple[str, ...], ...]] = {}
+        # The final ``mcpServers`` array this session sent, beside the roster: a
+        # channel reply is matched against the facade it holds (``reply_grant``).
+        self._mcp_wire_servers: list[dict[str, Any]] = []
         # The servers the session declared with a ``url``, recorded beside the
         # roster: an MCP call on one of them gets the network silence bound
         # (``acp.tool_silence``), any other MCP call the stdio one.
@@ -948,6 +952,10 @@ class AcpSessionHandle:
         # consumed spec matched no saved intent.
         self.confirmed_projection_template: str = ""
         self.capability_projection_gaps: tuple[str, ...] = ()
+        # What the ``mcp_servers`` scope judges this session's tool calls on, set once the
+        # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
+        # reference. None on a host that follows its agent file.
+        self.started_servers: StartedServers | None = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None

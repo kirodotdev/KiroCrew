@@ -359,6 +359,23 @@ class TestItCannotLoseOrInventContent:
         assert result["text"] == "Deploy the service, then run the smoke tests."
 
     @pytest.mark.asyncio
+    async def test_a_turkish_i_changes_its_case_and_nothing_else(self, polish):
+        """``İ`` is the capital of ``i`` and ``I`` that of ``ı``; ``İ`` is never ``I``."""
+        cfg, sent, set_reply = polish
+        for original, reply, changed in (
+            ("yarın İSKİ'ye gidiyorum", "Yarın İSKİ'ye gidiyorum.", True),
+            ("TAKSİ GELDİ", "Taksi geldi.", True),
+            ("istanbul çok güzel", "İstanbul çok güzel.", True),
+            ("ışık açık", "Işık açık.", True),
+            ("TAKSİ GELDİ", "TAKSI GELDI.", False),
+            ("kız geldi", "Kiz geldi.", False),
+        ):
+            set_reply(reply)
+            result = await _call(_request(original))
+            assert result["changed"] is changed, original
+            assert result["text"] == (reply if changed else original)
+
+    @pytest.mark.asyncio
     async def test_marks_around_a_repeated_word_still_pass(self, polish):
         """A repeated word must not be matched with the wrong copy of itself.
 

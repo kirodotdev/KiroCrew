@@ -201,30 +201,28 @@ def test_a_start_drains_the_exited_record_it_replaces_before_spawning(monkeypatc
 def test_a_published_record_already_carries_the_pinned_root_identity(
     app_env, tmp_path, monkeypatch
 ):
-    """A stop that pops the record before its pidfile row lands must drain the pinned tree.
+    """A stop that pops the record the moment it appears must drain the pinned tree.
 
-    The second identity probe failing must not erase the identity either.
-    """
+    The identity is the launch record's, whether or not its row reached the disk."""
     from kiro_crew.apps import backend as bmod
 
     name = "pinned-app"
     install_app(_make_app_with_backend(tmp_path, name))
     seen: list[str | None] = []
 
-    def record(app_name, *_a, **_k):
-        # What a stop popping the record at this moment would hand the tree drain.
-        seen.append(bmod._processes[app_name].pid_start_time)
-        return None
-
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(bmod, "wrap_argv", lambda argv, **_k: (list(argv), None))
     monkeypatch.setattr(bmod, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(bmod, "popen_limited", lambda *_a, **_k: _fake_proc())
     monkeypatch.setattr(bmod, "_proc_start_time", lambda _pid: "ST-ROOT")
+    monkeypatch.setattr(bmod, "_read_pidfile_for_update", lambda **_k: None)
     monkeypatch.setattr(bmod, "_own_spawned_tree", lambda *_a: True, raising=False)
     monkeypatch.setattr(bmod, "_survived_spawn", lambda _proc, _port: True)
-    monkeypatch.setattr(bmod, "_record_app_pid", record)
-    monkeypatch.setattr(bmod, "_start_health_supervisor", lambda _ap, _hc: None)
+    monkeypatch.setattr(
+        bmod,
+        "_start_health_supervisor",
+        lambda _ap, _hc: seen.append(bmod._processes[name].pid_start_time),
+    )
     try:
         ap = bmod.start_app_backend(name)
     finally:

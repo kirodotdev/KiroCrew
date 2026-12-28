@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -317,7 +318,6 @@ def test_busy_keys_name_only_bound_sessions_with_a_running_task():
     store.bind("a", "dashboard:a", None)
     store.bind("b", "dashboard:b", None)
     assert store.busy_session_keys() == frozenset({"dashboard:a"})
-    assert store.running_count(bt.BACKEND_KAS) == 1
 
 
 def test_runtime_exit_ends_that_engines_jobs_as_outcome_unknown():
@@ -355,6 +355,60 @@ def test_the_record_is_bounded_and_drops_ended_tasks_first():
     assert len(ids) == bt.MAX_TASKS_PER_SESSION and "live" in ids
 
 
+def test_a_running_kas_jobs_row_is_never_dropped(caplog):
+    # Its row is what stops the job, holds its chat and times it.
+    store = _store()
+    with caplog.at_level(logging.INFO, logger=bt.logger.name):
+        for n in range(bt.MAX_TASKS_PER_SESSION + 3):
+            store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
+    assert len(store.running("s")) == bt.MAX_TASKS_PER_SESSION + 3
+    assert caplog.text.count("jobs run in one chat") == 1
+    # Once they end, the bound holds again.
+    for n in range(bt.MAX_TASKS_PER_SESSION + 3):
+        store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_COMPLETED)
+    store.upsert("s", bt.BACKEND_KAS, "next", status=bt.STATUS_RUNNING)
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION
+    assert store.get("s", "next") is not None
+
+
+@pytest.mark.parametrize("ends_by", ["upsert", "end_running"])
+def test_the_bound_holds_once_jobs_past_it_end_with_no_new_job(ends_by):
+    """Rows past the bound that end are dropped as they end, not at the next new job."""
+    store = _store()
+    heard: list[str] = []
+    store.bind("s", "dashboard:s", lambda _sid, task: heard.append(task.id))
+    over = bt.MAX_TASKS_PER_SESSION + 3
+    for n in range(over):
+        store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
+    heard.clear()
+    if ends_by == "upsert":
+        for n in range(over):
+            store.upsert("s", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_COMPLETED)
+            assert store.get("s", f"j{n}") is not None  # its end's turn is still to be read
+    else:
+        assert len(store.end_running("s", bt.STATUS_OUTCOME_UNKNOWN)) == over
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION
+    assert heard == [f"j{n}" for n in range(over)]  # each ended row was heard first
+
+
+def test_a_claude_row_whose_end_is_unseen_is_dropped_past_the_bound_and_logged(caplog):
+    store = _store()
+    with caplog.at_level(logging.INFO, logger=bt.logger.name):
+        for n in range(bt.MAX_TASKS_PER_SESSION + 1):
+            store.upsert("s", bt.BACKEND_CLAUDE, f"t{n}", status=bt.STATUS_LAUNCHED)
+    assert len(store.tasks("s")) == bt.MAX_TASKS_PER_SESSION and store.get("s", "t0") is None
+    assert "t0" in caplog.text
+
+
+def test_a_session_dropped_with_running_jobs_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(bt, "MAX_SESSIONS", 1)
+    store = _store()
+    store.upsert("old", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    with caplog.at_level(logging.WARNING, logger=bt.logger.name):
+        store.upsert("new", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+    assert store.tasks("old") == [] and "with 1 running jobs" in caplog.text
+
+
 def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     store = _store()
     store.note_wake_notification("s", "j")
@@ -370,7 +424,7 @@ def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     assert store.wake_origin("s") == {"reason": "check_in", "task_id": None}
 
 
-def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
+def test_an_engine_turn_with_no_job_notification_waiting_is_no_wake():
     store = _store()
     store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
     store.upsert("s", bt.BACKEND_KAS, "live", status=bt.STATUS_RUNNING)
@@ -378,14 +432,12 @@ def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
     # A running job alone is no reason: a workflow step's turn would pass.
     assert store.note_wake_start("s", frame) is False
     assert store.is_job_wake("s", frame) is False
-    # A notification with another frame after it is no reason either.
-    store.note_wake_notification("s", "done")
-    store.disarm_wake("s")
-    assert store.note_wake_start("s", frame) is False
     store.note_wake_notification("s", "done")
     assert store.note_wake_start("s", frame) is True
     assert store.is_job_wake("s", frame) is True
     assert store.is_job_wake("s", frame) is False  # read once
+    # One notification gives one wake: the engine's next turn is no wake.
+    assert store.note_wake_start("s", object()) is False
 
 
 def test_a_job_the_model_stopped_arms_no_wake():
@@ -789,17 +841,16 @@ async def test_a_turn_the_engine_starts_with_no_job_behind_it_stays_unread(_fres
 
 @pytest.mark.asyncio
 async def test_a_turn_started_while_a_job_runs_with_no_notification_stays_unread(_fresh_store):
-    # Only the frame right after a job's notification opens a wake: a running job
-    # alone does not, or a workflow step's turn would take the chat's Trust.
+    # Only a job's notification opens a wake: a running job alone does not, or a
+    # workflow step's turn would take the chat's Trust.
     rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
         _feed(reader, _job_update("running"))
-        _feed(reader, _notification())
-        _feed(reader, _card())  # another frame between the notification and the turn
+        _feed(reader, _card())
         _feed(reader, _info("turn_start", turnStart=True))
-        await async_wait_until(lambda: handle._queue.qsize() >= 4, describe=lambda: "4 queued")
+        await async_wait_until(lambda: handle._queue.qsize() >= 3, describe=lambda: "3 queued")
     finally:
         await _stop(task)
     assert calls == [] and not handle.agent_turn_pending()
@@ -993,20 +1044,6 @@ def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypat
     assert relief("dashboard:other", 6000, 4000) is False
 
 
-def test_the_running_job_cap_stops_the_job_past_it(monkeypatch, _fresh_store):
-    slot = _slot()
-    state = _State(slot)
-    stopped: list[str] = []
-    monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, reason, _n: stopped.append(reason) or True
-    )
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [bt.STOP_JOB_CAP]
-
-
 def test_a_job_under_a_timed_grant_stops_when_the_grant_ends(monkeypatch, _fresh_store):
     slot = _slot()
     state = _State(slot)
@@ -1102,42 +1139,13 @@ def test_a_stop_that_fails_puts_the_job_back_in_every_limit(monkeypatch, _fresh_
     task = _fresh_store.get("sid-1", "j")
 
     async def scenario() -> None:
-        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_JOB_CAP, "stopping it") is True
-        assert _fresh_store.running_count(bt.BACKEND_KAS) == 0
+        assert dash_bt.crew_stop(state, "sid-1", task, bt.STOP_TIME_LIMIT, "stopping it") is True
+        assert _fresh_store.get("sid-1", "j").stop_reason == bt.STOP_TIME_LIMIT
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
     assert _fresh_store.get("sid-1", "j").stop_reason is None
-    assert _fresh_store.running_count(bt.BACKEND_KAS) == 1
     assert len(notices) == 2 and "could not stop" in notices[1]
-
-
-def test_a_failed_cap_stop_is_not_retried_by_its_own_rollback(monkeypatch, _fresh_store):
-    slot = _slot()
-    state = _State(slot)
-    calls: list[str] = []
-    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
-    monkeypatch.setattr(dash_bt, "_provider_for", lambda _s, _sid: object())
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-
-    async def refused(_provider: Any, task_id: str) -> Any:
-        calls.append(task_id)
-        raise bt.JobCallError("The engine refused it.")
-
-    monkeypatch.setattr(dash_bt, "cancel_job", refused)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-
-    async def scenario() -> None:
-        for n in range(bt.MAX_RUNNING_JOBS + 1):
-            _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-        for _ in range(20):
-            await asyncio.sleep(0)
-            pending = [t for t in state._background_tasks if not t.done()]
-            if pending:
-                await asyncio.gather(*pending)
-
-    asyncio.run(scenario())
-    assert calls == [f"j{bt.MAX_RUNNING_JOBS}"]
 
 
 def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_hard_bound(
@@ -1156,22 +1164,6 @@ def test_rss_relief_gives_way_to_the_recycle_after_a_failed_stop_or_past_the_har
     _fresh_store.clear_crew_stop("sid-1", "j")
     # A stop the engine refused is not asked again: the recycle runs instead.
     assert relief("dashboard:chat-1", 6000, 4000) is False
-
-
-def test_the_cap_stops_the_job_that_crossed_it(monkeypatch, _fresh_store):
-    # Judged once, by the crossing upsert itself: no clock, so tied start times
-    # cannot make it stop another job.
-    slot = _slot()
-    state = _State(slot)
-    stopped: list[str] = []
-    monkeypatch.setattr(
-        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
-    )
-    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
-    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
-    for n in range(bt.MAX_RUNNING_JOBS + 1):
-        _fresh_store.upsert(f"s{n}", bt.BACKEND_KAS, f"j{n}", status=bt.STATUS_RUNNING)
-    assert stopped == [f"j{bt.MAX_RUNNING_JOBS}"]
 
 
 def test_a_running_job_holds_its_chat(monkeypatch, _fresh_store):
@@ -1390,19 +1382,28 @@ async def test_every_card_a_yolo_can_answer_notes_its_call(tmp_path, monkeypatch
     assert noted == [("req-1", slot.key)]
 
 
-def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeypatch, _fresh_store):
+@pytest.mark.parametrize("mac", [True, False], ids=["macos", "linux-windows"])
+def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(
+    monkeypatch, _fresh_store, mac
+):
+    # Both branches of ``relief.job_sizes`` on every host: macOS matches a group only to
+    # a job whose call KAS named (``job_start``), the others by KAS's start alone.
+    monkeypatch.setattr(relief.platform_compat, "IS_MACOS", mac)
     slot = _slot()
     state = _State(slot)
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: on macOS a job whose call is
+    # not named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1410,6 +1411,7 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
     base = relief._epoch("2026-12-16T10:00:00.000Z")
@@ -1489,11 +1491,13 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
 
 def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fresh_store):
     answers: list[Any] = [{"jobs": []}, None]
-    asked: list[tuple[str, dict]] = []
+    asked: list[str] = []
 
     class _Provider:
         async def kas_job_call(self, method: str, params: dict, _t: float) -> Any:
-            asked.append((method, params))
+            if method == bt.METHOD_STEER:
+                return {"queued": True, "messageId": params["messageId"]}
+            asked.append(params["jobId"])
             return answers.pop(0)
 
     state, _slot_ = _bound(monkeypatch, _Provider())
@@ -1512,11 +1516,12 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
-    assert [params["jobId"] for _m, params in asked] == ["ok", "bad"]
+    assert asked == ["ok", "bad"]
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]
-    state._slots.clear()  # the chat is gone: nothing to ask
+    state._slots.clear()
+    state.provider = None  # the chat and its session are gone: nothing to ask
     assert dash_bt.crew_stop(state, "sid-1", _fresh_store.get("sid-1", "ok"), "x", "y") is False
 
 

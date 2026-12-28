@@ -44,7 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from kiro_crew.computer_use import disabled_target
+from kiro_crew.computer_use import disabled_target, render
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_AUTO,
@@ -120,8 +120,12 @@ class PointHit:
 
 
 def describe(role: str, title: str) -> str:
-    """How a refusal or a result names a control: its role, then its title when it has one."""
-    return f"{role} '{title}'" if title else role
+    """How a refusal or a result names a control: its role, then its title when it has one.
+
+    *title* is a snapshot's. A title read from the app alone is not shown: it could be a
+    credential that only the row before it names, which the window's own read withholds.
+    """
+    return f"{role} '{render._clip(title, DEFAULT_TEXT_LIMIT)}'" if title else role
 
 
 def holds(frame: "tuple[float, float, float, float] | None", point: "tuple[float, float]") -> bool:
@@ -140,15 +144,16 @@ def holds(frame: "tuple[float, float, float, float] | None", point: "tuple[float
 def matches(elements: "tuple[ElementRec, ...]", hit: PointHit) -> "tuple[ElementRec, ...]":
     """The records of *elements* that are *hit*, in index order.
 
-    A record matches when its role, title and frame equal the hit's. A frameless
+    A record matches when its role, title and frame equal the hit's, the title as the app
+    gave it. A frameless
     record never matches, and neither does any record when the hit has no frame.
     """
     return tuple(
         rec
         for rec in elements
         if rec.frame is not None
-        and rec.role == hit.role
-        and rec.title == hit.title
+        and render.fingerprint(rec)
+        == render.fingerprint(ElementRec(0, hit.role, rec.subrole, hit.title))
         and rec.frame == hit.frame
     )
 
@@ -183,21 +188,20 @@ def resolve(
         raise ComputerUseError(ERR_POINT_BOUNDS_UNKNOWN.format(app=label, x=int(x), y=int(y)))
     if tuple(live) != tuple(snap.window_bounds):
         raise ComputerUseError(ERR_POINT_WINDOW_MOVED.format(app=label, x=int(x), y=int(y)))
-    limit = DEFAULT_TEXT_LIMIT if snap.walk_budget is None else snap.walk_budget.text_limit
-    hit = svc.point_target(app, point, origin=snap.window_bounds, text_limit=limit)
+    hit = svc.point_target(app, point, origin=snap.window_bounds)
     if isinstance(hit, str):
         raise ComputerUseError(hit)
     if not holds(hit.frame, (x - live[0], y - live[1])):
         raise ComputerUseError(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
     found = matches(snap.elements, hit)
-    control = describe(hit.role, hit.title)
     if not found:
         if snap.truncated or snap.depth_truncated:
             raise ComputerUseError(
-                ERR_POINT_TRUNCATED.format(app=label, x=int(x), y=int(y), control=control)
+                ERR_POINT_TRUNCATED.format(app=label, x=int(x), y=int(y), control=hit.role)
             )
         raise ComputerUseError(ERR_POINT_NOT_INDEXED.format(app=label, x=int(x), y=int(y)))
     if len(found) > 1:
+        control = describe(hit.role, found[0].title)
         indices = ", ".join(str(rec.index) for rec in found)
         raise ComputerUseError(
             ERR_POINT_AMBIGUOUS.format(

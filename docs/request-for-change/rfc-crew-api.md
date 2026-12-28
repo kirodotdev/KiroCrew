@@ -887,6 +887,37 @@ turn ran. After a power cut, a key wakes the Bot at most once only where the dis
 key's folder was written (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as
 recorded in https://github.com/kirodotdev/KiroCrew/pull/59433#issuecomment-8084446976).
 
+On `POST /v1/crew/workflows/runs`, one key starts at most one run within its 24 hours, a gateway restart
+included: the key and the run's id are on disk before the run starts. When the first request kept no answer,
+a retry with the same key is 202 with the run it started, as that run reads then. When the gateway does not
+hold that run, the retry is 404 `idempotency_result_gone` and starts none. Whether the run did its work is
+not known then: an app's run is not kept across a restart, and the gateway may have stopped just before the
+start. The caller checks the state of its work, then sends a new key. An owner's saved task plan is on disk
+just before its start: when the gateway stopped in between, or the start failed and the plan could not be
+removed, the retry is 202 with that plan. It can read `running`, but does no work until the owner resumes it.
+A key that cannot be written is 503 `instance_unavailable`: no run started, and the same key can be sent
+again. When the gateway cannot remove the key of a start it refused or that failed, a retry with that key can
+be 404 `idempotency_result_gone` too, though no run started. After a power cut, a key starts at most one run
+only where the disk can confirm that the key's folder was written (amendment, 2026-12-27, accepted by
+maintainer buluoray on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60728#issuecomment-8127971519).
+
+On `POST /v1/crew/schedules/{schedule_id}/run`, one key starts at most one run of the schedule within its 24
+hours, a gateway restart included: the key and the id of the run's `Response` are on disk before the run
+starts. When the first request kept no answer, a retry with the same key is 202 with that first run's
+`response` while the gateway holds the run or its `Response`, also after the schedule is deleted. When the
+gateway holds neither, the retry is 404 `idempotency_result_gone`. Neither retry starts a run. After that 404
+it is not known whether the run did its work: the gateway may have stopped just before the start, or before
+it kept the `Response`. The caller checks the state of its work, then sends a new key. A `Response` that
+cannot be read right now is 503 `instance_unavailable`, and the key keeps its result. A key that cannot be
+written is 503 `instance_unavailable` too: no run started, and the same key can be sent again. The caller's
+access, the schedule and whether it is running are judged again once the key is written, and a refusal starts
+nothing and frees the key. When the gateway cannot remove the key of a run it refused, a retry with that key
+can be 404 `idempotency_result_gone` too, though no run started. After a power cut, a key starts at most one
+run only where the disk can confirm that the key's folder was written (amendment, 2026-12-27, accepted by
+maintainer buluoray on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60879#issuecomment-8133277159).
+
 On the two `POST`s under `/v1/crew/inbound-webhooks` the answer holds a token, so the gateway keeps that
 the key's request ran and never the answer. A retry with the same key within 24 hours changes nothing and is
 404 `idempotency_result_gone`: the caller finds the webhook in the list and rotates it, with a new key. A
@@ -1210,6 +1241,38 @@ sign-off, and can be withdrawn.
 7. Checks in front of the route (`Host`, cross-site, compressed body, relay) still answer in the
    gateway's older shapes, not the contract's error body. The route's description lists each one.
 
+**What a wake used** (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as
+recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549). This
+replaces "The event does not say what the turn used" in item 4 above.
+
+1. When the wake's turn ran, each of its `bot.turn.completed` events on the owner's stream carries
+   `turn_refs`: every ref that turn took, in order.
+2. `usage` is on the event of the first ref in `turn_refs` alone, so a sum over the events counts
+   each turn once. When that event has no `usage`, what the turn used is not known; it is not 0. Each
+   figure in it is whole or left out. It is left out when one of the wake's own turns did not report
+   all of it, when the engine did not end one of them itself (a stall, a time limit, a Stop it did not
+   answer), when a turn is cancelled just as what it used is being saved, and when a person stops the
+   wake while one continuation runs and another waits.
+3. `usage` holds what the engine reported for the wake's own turn and its continuations. Workers the
+   Bot started are not in it. Claude Code's token counts leave out the sub-agents it runs itself, here
+   and on the dashboard. A message the owner typed into the turn is in it. Credits the engine reports
+   between two turns count in the one that runs next, as on the dashboard. `credits` is left out, not
+   null, when the engine reported none.
+4. `model` is the model that served the turn, never the one that was only asked for; after a
+   continuation, the last one. `engine` is the harness that ran it, in the words of the Bot's
+   `acp_backend`, or `claude_code` when that is the machine's provider. `engine_version` is the
+   version it reported when it started; for a harness reached through an adapter, the adapter's
+   version. Each is left out when it is not known. `model` is also left out when the engine chose it
+   and did not say which, when the engine takes a model only as it starts and never confirms it, when
+   the engine did not end the turn itself, when a turn is cancelled just as what it used is being
+   saved, and when Claude Code moved to another model by itself.
+5. The gateway keeps these fields beside the stream and adds them to the event when it is read. When
+   they cannot be read, or the oldest of them were dropped to keep to a size limit, the event comes
+   without them, and no reader is told to resync for that. A gateway older than this amendment gives
+   the same events without these fields: a downgrade loses no event, and after an upgrade the fields
+   are there again. A gateway that meets a field here that it does not know leaves out that field
+   alone.
+
 **Candidates for more wrappers.** The route inventory assigns 96 existing routes (distinct method
 and path) to the Owner tier: conversations, approvals, events, models, Bots, memory, schedules,
 artifacts, workflows, notifications, instances, sign-in, and `/v1/chat/completions`. They are
@@ -1443,6 +1506,55 @@ at the gateway. Without `approvals:answer` only the owner can answer: the turn w
 then the tool is declined, the approval reads `expired` and the turn goes on without the tool. When
 the turn has too little time left to wait at all, the tool is declined at once and no approval is
 listed.
+
+#### 8.1 A Bot that is stuck (amendment, 2026-12-23)
+
+Accepted by maintainer rayrayxu on 2026-12-24, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and, for the
+sentence on the engine's own sub-agents in item 4, on 2026-12-25, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8084440262. Accepted by maintainer
+Bolin Chen on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300.
+
+`GET /v1/crew/owner/bots/{slug}/health` tells the owner whether the Bot's own chat is moving. It
+answers the state of the chat, the state of its engine, how many messages are queued and, while a turn
+runs, when the turn started, when something last happened in it and what it waits for: an approval, an answer to a question, its workers, a timer
+it set, a rate limit, a retry, the engine, or nothing.
+
+1. `stalled` is the verdict the dashboard's session health already gives: no progress for
+   `stall_after_seconds`. The API adds no second threshold. A turn that waits for a person is never
+   `stalled`.
+2. `GET /v1/crew/owner/bots/{slug}` keeps its body.
+3. No event tells a change of this answer yet: a client reads it when it wants to know. An event
+   for it is a follow-up (#58489).
+4. `status` is `running` while a turn runs. It is `idle` only when no turn runs and no Kiro Crew
+   sub-agent or workflow of the chat runs, waits to start or still hands back its result; this is asked the
+   way the dashboard's Reload session asks it. When one of those runs or cannot be ruled out, `status` is
+   `unknown`, never `idle`. The engine's own background sub-agents make `status` `unknown` when the
+   gateway knows of them. It does not know of all of them, so `idle` does not rule them out (#58270
+   tracks how the owner sees them). `engine` is `unknown` when the engine could not be asked.
+
+   The same rule holds for every field: what could not be read, or has no record yet, is `unknown`
+   (`queued` is `null`), never `idle` or `0`. That is so when the Bot's chat record cannot be read, and
+   when the gateway has started again and has not brought the chat back yet. A client treats `unknown`,
+   and any value it does not know, as "work may be running": it does not end or replace the Bot's session
+   on that answer, reads again later, or has the owner look at the chat on the dashboard.
+5. The API shows a stuck Bot and does not end the turn. The owner does that on the dashboard: Stop if a
+   turn runs, then Reload session. Reload session is refused while a turn runs.
+
+After the gateway dies. This was measured on a real gateway that was ended with SIGKILL while a Bot's
+turn ran.
+
+6. No terminal event is sent for that turn, because nothing is left to send it.
+7. After the gateway starts again the turn does not read as running: `health` answers `unknown` until
+   the chat is brought back, then `idle` with no `turn`, and the chat's row in `GET /v1/crew/chats` is `idle`. The transcript holds a row that says the
+   turn was interrupted.
+8. The owner's instance stream may answer `410 resync_required` to an old cursor. The caller then reads
+   `health` and the transcript and goes on from `latest_seq`.
+9. The message is not sent again. The next message starts a new engine session.
+
+It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
+as `false`.
 
 ### 9. Versioning and compatibility
 

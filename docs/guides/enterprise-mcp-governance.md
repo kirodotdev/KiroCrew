@@ -56,7 +56,7 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 `~/.kiro/settings/mcp.json` as bare pointers, `{"type": "registry"}` with no
 `command` or `url`. Kiro Crew carries each pointer into the `kirocrew` agent spec
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
-and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
+and the dashboard lists it as **Not checked** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
 auto-approve rules as any other user server. Sessions on the Claude backend
 still withhold every marked entry, and so do KAS sessions unless the engine takes
@@ -832,7 +832,9 @@ into a log nobody reads. `--force` skips the cached ETag / Last-Modified
 validators, because a `304` tells you nothing about whether the document you just
 published reads correctly.
 
-`kirocrew policy show` then prints the ceiling actually in effect, and
+`kirocrew policy show` then prints the ceiling as it reads it when you run it (a
+gateway already running keeps its own until it is restarted or refreshes, and
+some controls change only at a restart), and
 `kirocrew policy validate` load-checks the policy plus every profile. No `policy`
 subcommand is exposed as an MCP tool, deliberately: the governed subject does not
 get to enumerate its own ceiling.

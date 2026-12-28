@@ -284,6 +284,13 @@ def mcp_server_muted_in_any_store(
     """
     if mcp_entry_is_muted(agent_entry):
         return True
+    if isinstance(agent_entry, Mapping):
+        from kiro_crew.mcp_server_policy import refusal
+
+        # A declaration no config scope holds can still name a server the
+        # organization's policy refuses.
+        if refusal(name, agent_entry):
+            return True
     from kiro_crew.mcp_utils import mcp_server_alias
 
     if scope_muted is None:
@@ -293,6 +300,9 @@ def mcp_server_muted_in_any_store(
 
 def mcp_scope_muted_aliases() -> frozenset[str]:
     """The canonical aliases of every server some MCP config scope mutes.
+
+    A server the organization's policy refuses (``mcp_server_policy``) is in the set
+    too: every reader of it decides what may start, and that one may not.
 
     The scope half of :func:`mcp_server_muted_in_any_store`, read once, for a
     caller deciding many servers in one pass (the gateway rewriter). Same files,
@@ -308,7 +318,9 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
     except Exception:
         logger.debug("could not read the MCP scopes for the mute check", exc_info=True)
         return frozenset()
-    return frozenset(
+    from kiro_crew.mcp_server_policy import refused_aliases
+
+    return refused_aliases(by_source) | frozenset(
         mcp_server_alias(key)
         for servers in by_source.values()
         if isinstance(servers, dict)

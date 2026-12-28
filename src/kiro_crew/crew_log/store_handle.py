@@ -938,7 +938,7 @@ class CrewLog:
         if records == 0:
             return (digest.hexdigest(), hashed)
         try:
-            paths = segment_paths(self._kind, self._id)
+            paths = _listed_segments(self._kind, self._id)
             for path in paths:
                 with open(path, "rb") as source:
                     for index, raw in enumerate(
@@ -997,7 +997,7 @@ class CrewLog:
 
         try:
             try:
-                for path in segment_paths(self._kind, self._id):
+                for path in _listed_segments(self._kind, self._id):
                     with open(path, "rb") as source:
                         for index, raw in enumerate(
                             bounded_raw_records(source, path, cap=MAX_ENTRY_BYTES, label="crew log")

@@ -155,12 +155,11 @@ class _PointBackend(FakeComputerUseBackend):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
-        self.asked.append((point, origin, text_limit))
+        self.asked.append((point, origin))
         if point in self.hits:
             return self.hits[point]
-        return super().point_target(app, point, origin=origin, text_limit=text_limit)
+        return super().point_target(app, point, origin=origin)
 
     def click(
         self,
@@ -299,7 +298,7 @@ class TestThePointResolvesToTheControlOnTop:
         """The screen point, the snapshot's window origin and its text limit."""
         _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, text_limit=40)
         _click_at(_ON_OPEN)
-        assert point_backend.asked == [(_ON_OPEN, FAKE_WINDOW_BOUNDS, 40)]
+        assert point_backend.asked == [(_ON_OPEN, FAKE_WINDOW_BOUNDS)]
 
     def test_the_resolved_request_never_moves_the_pointer(
         self, point_backend: _PointBackend
@@ -439,10 +438,8 @@ class TestEveryMissRefusesByNameWithNothingSent:
     @pytest.mark.parametrize(
         ("budget", "point", "control"),
         [
-            pytest.param(
-                {"max_tree_nodes": 3}, _ON_SYSTEM_OVER_RENAME, "AXCell 'System'", id="node-budget"
-            ),
-            pytest.param({"max_tree_depth": 1}, _ON_OPEN, "AXButton 'Open'", id="depth-budget"),
+            pytest.param({"max_tree_nodes": 3}, _ON_SYSTEM_OVER_RENAME, "AXCell", id="node-budget"),
+            pytest.param({"max_tree_depth": 1}, _ON_OPEN, "AXButton", id="depth-budget"),
         ],
     )
     def test_a_cut_off_walk_names_the_control_and_the_budget(
@@ -549,7 +546,7 @@ class _StubService:
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         return self.snap.window_bounds
 
-    def point_target(self, app: AppRef, point: Any, *, origin: Any, text_limit: int) -> Any:
+    def point_target(self, app: AppRef, point: Any, *, origin: Any) -> Any:
         return self.answer
 
 
@@ -596,9 +593,9 @@ class TestTheDefaultSeamFailsClosed:
     def test_the_service_forwards_to_the_backend(self, point_backend: _PointBackend) -> None:
         svc = cu_service.get_shared_service()
         app = FAKE_FILES_APP
-        answer = svc.point_target(app, _ON_OPEN, origin=FAKE_WINDOW_BOUNDS, text_limit=9)
+        answer = svc.point_target(app, _ON_OPEN, origin=FAKE_WINDOW_BOUNDS)
         assert answer == _hit(_OPEN)
-        assert point_backend.asked == [(_ON_OPEN, FAKE_WINDOW_BOUNDS, 9)]
+        assert point_backend.asked == [(_ON_OPEN, FAKE_WINDOW_BOUNDS)]
 
 
 class TestEveryOtherClickKeepsItsPath:

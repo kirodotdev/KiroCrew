@@ -34,6 +34,7 @@
  *     in its description/keywords/tab.
  */
 import { readDecisions } from '../../pages/settings/decisionsPreview'
+import { isOverviewBuiltinSuppressed } from '../../pages/overviewBuiltins'
 import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
@@ -158,6 +159,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
 export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.artifact-deploy',
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools',
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools',
   'developer.explore',
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
@@ -190,6 +192,8 @@ export const SLACK_TOOLS_SWITCH_KEY = 'slack.slack_mcp'
 export const ENABLE_REMOTE_CREWS_SETTING_ID = 'instances.enable-remote-crew-management'
 /** Settings > Remote Crew's Remote Control card (manual entry in settingsManual.ts). */
 const REMOTE_CONTROL_SETTING_ID = 'instances.remote-control'
+/** Settings > Remote Crew's phone card, which a build without tailnet access removes. */
+const PHONE_ACCESS_SETTING_ID = 'instances.phone-access'
 /** Feature Previews > Kiro Managed Environments, drawn only where its sign-in values are set. */
 const MANAGED_ENV_PREVIEW_SETTING_ID = 'developer.kiro-managed-environments'
 export const AUTO_CONNECT_CREWS_SETTING_ID = 'instances.auto-connect-crews'
@@ -270,6 +274,11 @@ export interface SettingsSearchGovernance {
    */
   approvalModesShown?: boolean
   /**
+   * Whether this viewer can see the phone card, which is the owner's alone. `false`
+   * only once the gateway said the viewer is not the owner; `undefined` keeps the entry.
+   */
+  phoneAccessShown?: boolean
+  /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
    * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
@@ -334,6 +343,7 @@ export function settingEntryOffered(
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
+  if (entry.id === PHONE_ACCESS_SETTING_ID) return governance.phoneAccessShown !== false && !isOverviewBuiltinSuppressed('tailnet-mobile')
   if (entry.configKey === 'dashboard.default_approval_mode') return governance.approvalModesShown !== false
   // Feature Previews draws Kiro Managed Environments where its sign-in values are set
   // or the stored switch is on (so it can be turned off); the LTS check above still wins.

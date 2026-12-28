@@ -497,11 +497,13 @@ export async function registryQueryFn(): Promise<{
     }
 }
 
-export default function useAppsData(): AppsData {
+/** `rereadOnMount` reads the app list again on each mount: nothing says when an app's own server ends. */
+export default function useAppsData({ rereadOnMount = false }: { rereadOnMount?: boolean } = {}): AppsData {
   const libraryViewRef = useRef(new Map<string, LibrarySlot>())
   const { data: apps = [], isLoading: appsLoading, error: appsError } = useQuery<InstalledApp[]>({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),
+    refetchOnMount: rereadOnMount ? 'always' : true,
     // The ['apps'] cache is shared with observers that fetch it raw
     // (MigrationCheck, the command palette's apps provider), and React Query
     // keeps one queryFn per key — whichever observer registered last fetches.

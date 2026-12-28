@@ -368,7 +368,7 @@ title is exposed. A session created by another caller is absent. For an
 ownership-fenced caller the persisted field is only a claim (a sandboxed shell can
 write the line), so the candidate is kept on the creation-record terms
 `session_revive` applies: only when the crew log's creation record
-(`_creation_parent`) names the caller. A record naming another creator drops it;
+(`caller_access._creation_parent`) names the caller. A record naming another creator drops it;
 no record to check it against (the crew log off or unseeded, or a session it does
 not cover) drops it and makes `history` `incomplete`, because the caller may have
 created it. The person's own tab is not fenced and lists the claim as
@@ -2273,8 +2273,9 @@ widening is approval-free. The resume half matters on its own: `session/load`
 re-initializes the session's servers and would otherwise re-mount what `session/new`
 withheld. Switching off one TOOL of that server is narrower and is weighed against the
 backend: where withholding the server is the whole of its per-tool deny channel
-(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, goose today) the mount is withheld
-too, while codex refuses the call at permission time and claude's and opencode's
+(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, no shipped harness) the mount is withheld
+too, while Crew's relay hides the tool on goose and the other `RELAY` harnesses, codex
+refuses the call at permission time and claude's and opencode's
 deny rules refuse it inside the harness, so they keep their mounts. A
 server the projection could not keep narrowed on THIS session
 (`SessionProjection.unhonoured_servers`) is withheld from the mount on every backend. Because the mount is

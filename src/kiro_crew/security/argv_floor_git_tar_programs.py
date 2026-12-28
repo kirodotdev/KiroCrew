@@ -16,6 +16,7 @@ it reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_git_grammar import _git_may_dial, _git_verb_at
@@ -23,6 +24,9 @@ from .argv_floor_git_tar_parallel import _unmasked
 from .argv_floor_self import _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh_gate import _SSH_FAMILY_VERBS, _gate_words, _glob_can_name_ssh_verb
 from .shell_normalizer import _glob_could_expand_to, _shell_join_continuations
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 #: A word, cut at anything not a path or glob character, that could name git/tar. A match
 #: starts only where such a run starts, so a long run naming neither costs one scan.
@@ -120,3 +124,54 @@ def _runs_git_tar_unseen(text: str) -> bool:
         if any(_can_name_git_tar(w) for w in _FRAME_VERB_WORD_RE.findall(probe)):
             return True
     return False
+
+
+#: A ``-C`` and the word after it: lowered, the payload walk can read that word as the
+#: script of a shell's ``-c``. The word is captured only when it is one quoted plain
+#: variable, which a shell always passes as exactly one argument.
+_CASED_C_OPERAND_RE = re.compile(r'(?<!\S)-C[ \t]+("\$[A-Za-z_]\w*")')
+#: The whole grammar of a line whose frames may drop, read with each such operand made
+#: dots: shell scripts and local git reads. An allowlist of the line, so a spelling it
+#: does not name (a glob, another case, a wrapper, an abbreviated option) stays refused.
+_SCRIPT_RUN = r"(?:bash|sh) [\w./-]+\.sh(?: [\w./=-]+)*"
+_LOCAL_GIT_READ = r"git -C \.+ (?:status|log|diff|show|rev-parse|rev-list)(?: [\w./=:^~-]+)*"
+_PLAIN_STEP_RE = re.compile(rf" *(?:{_SCRIPT_RUN}|{_LOCAL_GIT_READ}) *")
+_STEP_END_RE = re.compile(r"&&|;|\n")
+
+
+def _case_folded_option_frames(walked: str, raw: str) -> "set[str]":
+    """Payload frames of *walked* (a lowered, masked line) that exist only because a
+    written ``-C`` was lowered to ``-c``, a flag every shell reads case-sensitively: in
+    ``bash x.sh && git -C "$R" status`` the lowered walk reads ``$r`` as ``bash``'s
+    script. Empty, so no frame drops, unless every step of the line, with each quoted
+    variable after ``-C`` made dots, is a ``_PLAIN_STEP_RE`` step, the walk then finds no
+    payload, and *walked* unmasked is *raw* lowered character for character."""
+    from .argv_floor_ssh_words import _unmask_separators
+
+    walk = _shell_normalizer._shell_payload_walk
+    if len(walked) != len(raw) or _unmask_separators(walked) != raw.lower():
+        return set()
+    restored, literal = list(walked), list(raw)
+    operands: "set[str]" = set()
+    for match in _CASED_C_OPERAND_RE.finditer(raw):
+        start, end = match.span(1)
+        operands.add(match.group(1).strip('"').lower())
+        restored[match.start() : start] = raw[match.start() : start]
+        literal[start:end] = restored[start:end] = "." * (end - start)
+    steps = _STEP_END_RE.split("".join(literal))
+    if not operands or not all(not s.strip() or _PLAIN_STEP_RE.fullmatch(s) for s in steps):
+        return set()
+    if len(walk("".join(restored))) != 1:
+        return set()
+    folded = {s for s, _ in walk(walked) if s != walked}
+    return folded if folded <= operands else set()
+
+
+def _runnable_frames(
+    frames: "list[tuple[str, list[str]]]", walked: str, raw: str, skip: "Callable[[str], bool]"
+) -> "list[int]":
+    """The indexes of the payload walk *frames* of *walked* the git/tar floor pairs with
+    the written walk: the top frame, and each payload frame *skip* keeps that is not one
+    only a lowered ``-C`` made (``_case_folded_option_frames``)."""
+    folded = _case_folded_option_frames(walked, raw)
+    return [i for i, (s, _) in enumerate(frames) if not (i and (skip(s) or s in folded))]

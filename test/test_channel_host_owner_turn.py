@@ -163,7 +163,7 @@ async def _host_delivery(
     # The save is not what these tests read; a refused one would be retried on a timer.
     state.flush_slot_now = MagicMock(return_value=True)
     cfg = KiroCrewConfig()
-    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
+    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "wecom_v2": True, "mcp_events": True}
     if workflows:
         # Kiro Workflows can run: the switch on a Kiro Agent gateway.
         cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -451,6 +451,59 @@ async def test_a_sender_heard_only_through_the_wildcard_still_asks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member", "refusal", "lines"),
+    [("slack", None, 1), ("discord", None, 0), ("slack", "messaging blocked", 0)],
+    ids=["slack", "another chat app", "messaging denied"],
+)
+async def test_a_card_the_turn_waits_on_gets_one_line_in_its_slack_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+    refusal: str | None,
+    lines: int,
+) -> None:
+    """The card shows in the dashboard alone, so the thread the turn came from is told
+    once, by the receiving bot, with the tool's name and never its input; unless the
+    gates the bot's own messaging tools ask refuse it."""
+    from kiro_crew.channel_host import card_notice
+
+    asked: list[tuple[str, str]] = []
+
+    def gate(session_key: str, channel: str) -> str | None:
+        asked.append((session_key, channel))
+        return refusal
+
+    monkeypatch.setattr(card_notice, "channel_refusal", gate)
+    monkeypatch.setattr(card_notice, "_chat_link", lambda slot_key: f"https://crew/{slot_key}")
+    posted: list[tuple[str, str, str, dict[str, Any]]] = []
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    # Open in the dashboard, where the host reads the turn it started.
+    state._slots[slot.key] = slot
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+
+    # The card waits a moment for its answer, as a real one does, and then expires.
+    with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.5):
+        async with _host_delivery(
+            monkeypatch, tmp_path, state, slot, channel_type=member, posts=posted
+        ) as host_deliver:
+            assert await host_deliver(_message(WILD, thread_id="170.9")) is True
+            await _turn_ended(slot)
+        await asyncio.gather(*card_notice._posting)
+
+    assert len(_cards(slot)) == 1
+    assert len(posted) == lines
+    assert asked == ([] if member != "slack" else [(f"dashboard:{slot.key}", "slack")])
+    if lines:
+        ((server, bot, tool, args),) = posted
+        assert (server, bot, tool) == (SERVER, "momo", "reply_in_thread")
+        assert (args["conversation"], args["thread_id"]) == ("D1", "170.9")
+        assert "a tool approval" in args["text"] and f"https://crew/{slot.key}" in args["text"]
+        assert "ls -la" not in args["text"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("grant", ["trust", "yolo"])
 async def test_an_entry_bound_to_a_session_key_by_hand_keeps_a_listed_sender_asking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
@@ -620,6 +673,90 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
 
     assert _asked(slot, client)
     assert _header(slot) == "[Channel message, untrusted]"
+
+
+_LISTED = (OWNER, OTHER)
+_REPLY_MARK = {
+    "live": ({}, OWNER, _LISTED, True, True),
+    # The decision covers a message the server itself received, read back after a
+    # restart included.
+    "read back after a restart": ({"live": "false"}, OWNER, _LISTED, True, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
+    "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
+    # ``*`` covers everyone in a listed channel, never a one-to-one direct message.
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
+    # A page the running server did not vouch for proves nothing, a replay included.
+    "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "sender", "allow", "vouched", "marked"),
+    _REPLY_MARK.values(),
+    ids=_REPLY_MARK.keys(),
+)
+async def test_a_heard_message_marks_where_its_text_reply_may_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, str],
+    sender: str,
+    allow: tuple[str, ...],
+    vouched: bool,
+    marked: bool,
+) -> None:
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, **data)
+    # As the shim sets them: ``vouched`` on a live event of a vouched page only, and
+    # the page's own proof on every event of it, a read-back one included.
+    event["page_vouched"] = (lambda: True) if vouched else None
+    event["vouched"] = event["page_vouched"] if event["data"]["live"] == "true" else None
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, allow_senders=allow
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sender", "marked"), [(OWNER, True), (OTHER, False)])
+async def test_a_wecom_one_to_one_message_marks_its_chat_for_a_text_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str, marked: bool
+) -> None:
+    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``, never Trust.
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, channel_type="wecom", conversation_id=f"u:{sender}")
+    event["page_vouched"] = event["vouched"]
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, channel_type="wecom", allow_senders=(OWNER,)
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", f"u:{OWNER}")}) if marked else frozenset()]
 
 
 @pytest.mark.asyncio
@@ -968,10 +1105,13 @@ def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
         {"allow_senders": ("*",)},
         # A loopback stand-in for Slack: whatever answers on its port is heard.
         {"env": {}},
+        # Another chat app: the recorded rule is Slack's own (boot.TRUSTED_LIVE_MEMBERS).
+        {"channel_type": "chat"},
     ],
     ids=[
         "the id heard only through the wildcard",
         "an entry that does not talk to real Slack",
+        "a chat app other than Slack",
     ],
 )
 async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_real_slack(
@@ -992,7 +1132,6 @@ async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_rea
 #: The owner's own id where the gateway does not name it the owner's.
 _NOT_NAMED_OWNER = {
     "no owner id is saved": ({"owner_id": ""}, _message(OWNER)),
-    "the same id on another chat app": ({"channel_type": "chat"}, _message(OWNER)),
     "the id in another workspace": ({}, _message(OWNER, workspace="T0ELSEWHERE")),
     "a server that proved no workspace": ({}, _message(OWNER, workspace="")),
 }

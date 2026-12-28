@@ -55,6 +55,7 @@ DECLARED: dict[str, Any] = {
     "memoryModes": ["persistent"],
 }
 KEY = "notes-followup-abc123"
+SESSION_KEY = f"dashboard:{KEY}"
 #: *KEY* in another letter case: one transcript file with it on a case-insensitive disk.
 KEY_ALIAS = "notes-followup-ABC123"
 
@@ -721,6 +722,133 @@ class TestOnePrefixOneApp:
         assert len(denials) == 2
 
 
+class TestDelete:
+    """``DELETE /api/sessions/{key}?app_launch=<app>``: the create's declaration holds it too."""
+
+    async def _delete(self, state, key: str, query: str = f"?app_launch={APP}", app_token=""):
+        from kiro_crew.dashboard.handlers.sessions import api_session_delete
+
+        async def handler(request: web.Request) -> web.Response:
+            if app_token:
+                request["app"] = app_token
+            return await api_session_delete(request)
+
+        app = web.Application()
+        app["state"] = state
+        app.router.add_delete("/api/sessions/{key}", handler)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.delete(f"/api/sessions/{key}{query}")
+            return resp.status, await resp.json()
+
+    @pytest.mark.asyncio
+    async def test_a_declared_chat_is_deleted(self, tmp_path, declared, denials):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+        status, body = await self._delete(state, SESSION_KEY)
+        assert (status, body) == (200, {"ok": True})
+        assert not state.conversation_log.has_log(SESSION_KEY) and denials == []
+
+    @pytest.mark.asyncio
+    async def test_both_answers_are_recorded_as_a_delete_the_app_asked_for(
+        self, tmp_path, declared, denials, monkeypatch
+    ):
+        from kiro_crew.dashboard.handlers import sessions
+
+        allowed: list[tuple[str, ...]] = []
+        monkeypatch.setattr(sessions, "_audit_app_allow", lambda *row: allowed.append(row))
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+        _seed_transcript(state, "chat-1")
+        assert (await self._delete(state, "dashboard:chat-1"))[0] == 403
+        assert denials[-1][:3] == (APP, "chat_launch_delete", "session=dashboard:chat-1")
+        assert allowed == []
+        assert (await self._delete(state, SESSION_KEY, "?app_launch=other"))[0] == 403
+        assert denials[-1][1] == "chat_launch_delete"
+        assert (await self._delete(state, SESSION_KEY))[0] == 200
+        assert allowed == [(APP, "chat_launch_delete", f"session={SESSION_KEY}")]
+
+    @pytest.mark.asyncio
+    async def test_a_key_that_holds_a_credential_stays_out_of_the_record(
+        self, tmp_path, declared, denials, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.chat_names.holds_credential", lambda key: "chat-1" in key)
+        state = _make_state(tmp_path)
+        _seed_transcript(state, "chat-1")
+        assert (await self._delete(state, "dashboard:chat-1"))[0] == 403
+        assert denials[-1][2] == "session=?"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key", "reason"),
+        [
+            ("dashboard:chat-1", "the key is outside the declared prefix"),
+            ("dashboard:other-1", "the key is outside the declared prefix"),
+            (KEY, "the key is outside the declared prefix"),
+            (f"dashboard:{APP}", "the key is outside the declared prefix"),
+        ],
+    )
+    async def test_a_chat_outside_the_declaration_stays(
+        self, tmp_path, declared, denials, key, reason
+    ):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, key.removeprefix("dashboard:"))
+        status, body = await self._delete(state, key)
+        assert status == 403 and body["code"] == "app_chat_launch_refused"
+        assert state.conversation_log.has_log(f"dashboard:{key.removeprefix('dashboard:')}")
+        assert denials[-1][3] == reason
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_could_not_be_deleted_is_a_refusal(
+        self, tmp_path, declared, monkeypatch
+    ):
+        """The page rejects on the status, so a kept transcript never reads as deleted."""
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+
+        def busy(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError("busy")
+
+        monkeypatch.setattr("kiro_crew.history_projection.stage_attachments_removal", busy)
+        status, body = await self._delete(state, SESSION_KEY)
+        assert (status, body["code"]) == (409, "session_files_not_removed")
+        assert state.conversation_log.has_log(SESSION_KEY)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_with_no_history_yet_answers_that_nothing_was_there(
+        self, tmp_path, declared
+    ):
+        state = _make_state(tmp_path)
+        state.get_or_create_slot(KEY)
+        assert await self._delete(state, SESSION_KEY) == (200, {"ok": False})
+
+    @pytest.mark.asyncio
+    async def test_the_own_key_is_deleted_where_it_is_declared(self, tmp_path, monkeypatch):
+        own = parse_chat_launch(OWN, APP)
+        monkeypatch.setattr(chat_launch, "declared_chat_launch", lambda _name: own)
+        state = _make_state(tmp_path)
+        _seed_transcript(state, APP)
+        assert await self._delete(state, f"dashboard:{APP}") == (200, {"ok": True})
+
+    @pytest.mark.asyncio
+    async def test_another_apps_chat_and_an_undeclaring_app_are_refused(
+        self, tmp_path, declared, denials
+    ):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY, embed_app="other")
+        assert (await self._delete(state, SESSION_KEY))[0] == 403
+        assert denials[-1][3] == "the saved transcript was opened by another app"
+        assert (await self._delete(state, SESSION_KEY, "?app_launch=other"))[0] == 403
+        assert (await self._delete(state, SESSION_KEY, "?app_launch="))[0] == 403
+        assert state.conversation_log.has_log(SESSION_KEY)
+
+    @pytest.mark.asyncio
+    async def test_the_persons_own_delete_is_unchanged(self, tmp_path, denials):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, "chat-1")
+        assert await self._delete(state, "dashboard:chat-1", "") == (200, {"ok": True})
+        assert denials == []
+
+
 @pytest.mark.asyncio
 async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials):
     """The real lookup: an app with no enabled record declares nothing."""
@@ -734,7 +862,6 @@ async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials)
 
 #: The agent of the kept turn the resume names.
 RESUMED_AGENT = "notes-reviewer"
-SESSION_KEY = f"dashboard:{KEY}"
 
 
 @pytest.mark.usefixtures("declared")

@@ -48,6 +48,8 @@ kirocrew cron remove <id>
 
 With `--script`, `--agent` must name a Bot. The job is then bound to that Bot, as a `cron_add` call with `member_id` binds one, so each `ctx.crew_log_append()` record lands on the Bot's Dashboard page with no model turn. A template name is refused with `--script`, and `--agent` is refused with `--command`. `cron list` shows the binding as `bot: <id>`.
 
+A script cron bound to a Bot can also read that Bot's applied Dashboard page back with `ctx.dashboard_read()`: it returns `{page_html, page_version, fields, read}`, where `fields` maps each declared field to its type and `read` holds the values the tab shows (`fields`, `agentic`, `written_at`, `missing`, `stale_after`, `locale`), redacted the same way. A value the gateway could not resolve is named in `read["missing"]` and left out of `read["fields"]`, never filled with a default. `page_html` is the page as the tab draws it: a package's theme `<style>` comes first, then the markup, and a Bot on a template page answers that page. A Bot with no page in force answers an empty `page_html` and the same `read` keys, each empty. The read needs no open tab and no model turn, and it only ever reads the Bot the job is bound to. `cron preview` prints the call instead of making it.
+
 A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registers it, it does not copy it. `--script` and `--command` are mutually exclusive, as are `--every`/`--cron`/`--at`; `--agent` goes with `--script` only as a Bot name (above). Every refusal prints on stderr and exits non-zero with nothing written (2 for a flag-combination error, 1 for a validation, security or store refusal), so an installer can register a job headlessly.
 
 `cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
@@ -443,7 +445,7 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
-A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+A running agent job's panel on the Schedule page lists the Kiro Agent background jobs its run started. A background job runs for at most 2 hours; then Kiro Crew stops it, and its row says so. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 

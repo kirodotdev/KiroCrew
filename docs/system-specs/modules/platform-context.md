@@ -90,6 +90,7 @@ omit the policy.
 | `speech` | adapter | `DefaultSpeechProviderRegistry` (no STT or TTS providers, `default_stt()` / `default_tts()` → `None`) | edition-registered speech-to-text and text-to-speech providers and the edition's default choice. **ADD-only**: a registered name joins the built-in `stt.provider` / `voice_reply.provider` sets and can never shadow a built-in, a retired STT name or `off` (boot raises `PlatformCompositionError`). The edition default applies only to an absent key; a stored value always wins. Validation, defaults, STT/TTS dispatch, live dictation and the capability lists route through it (pluggable speech providers RFC, [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)) |
 | `acceptance_checks` | adapter | `DefaultAcceptanceCheckProvider` (`run_acceptance_check()` → exit 2, no report) | the edition's checks behind `kirocrew acceptance-check`, the goal conductor's `edition_check` ([Acceptance check command](#acceptance-check-command-edition_check)) |
 | `decision_models` | adapter | `DefaultDecisionModelRegistry` (`entries()` → `()`) | decision models the edition adds to the Decision model list in Settings. **ADD-only**: an entry's id can never be a built-in model's, `none`, `custom`, `clef` or a duplicate (boot raises `PlatformCompositionError`). Config can select a registered entry by the address the owner-only provider route builds and cannot load code ([decisions § 17](decisions.md#17-decision-models-an-edition-adds-platformcontextdecision_models)) |
+| `remote_sign_in` | adapter | `DefaultRemoteSignInProvider` (`provider_for()` → `None`) | the bearer the gateway's remote resource holder presents to a remote (`url`) MCP server: a `SignInProvider` (`kiro_crew.mcp_gateway.remote_sign_in`) for the url's exact endpoint (`url_key`). The holder never borrows an engine's OAuth grant: with the Default it presents the entry's own `headersHelper` bearer (run through the sandboxed stdio-MCP launcher, on POSIX hosts only: the holder runs no helper on Windows), and a server with neither is refused (`not_signed_in`) |
 | `feature_apps` | tuple | **RESERVED** — `()`; apps register via `apps_loader` (provenance record only) | — (slot inert) |
 
 > `remote_provisioners` note — this seam lets the Set-up tab under Settings →
@@ -131,7 +132,7 @@ omit the policy.
 
 > `external_access` note — three surfaces the core offers unconditionally, none of
 > which had a composition point. Two are installable-content registries: skill
-> discovery (skills.sh) and MCP server discovery (the official registry) hardcoded
+> discovery (skills.sh) and MCP server discovery (then only the official registry) hardcoded
 > their public provider at registration time, so a managed deployment could not
 > restrict where installable code came from without patching the core. The third is
 > **cloud deployment**: `kiro_crew/deploy/` provisions S3, CloudFront, IAM roles and
@@ -200,8 +201,8 @@ cfg = KiroCrewConfig.load()
 ctx = boot_platform(cfg)      # platform/bootstrap.py (idempotent)
 ```
 
-`boot_platform` is the single idempotent entry point — `cli.main` and
-`run_gateway` both call it; only the first call resolves the profile and
+`boot_platform` is the single idempotent entry point — `cli.main`, `gateway_entry.start` and
+`run_gateway` all call it; only the first call resolves the profile and
 installs the context. `bootstrap_context`:
 1. `build_default_context(cfg, profile=resolve_profile(...))` composes all `Default*` adapters and selects the applicable Level-1 governance ceiling through `load_security_policy`.
 2. If profile != standalone: `discover_companion_context` (fail-closed), then validate `contract_version` and the ADD-only security floor.
@@ -839,9 +840,9 @@ Core consumption sites read the context rather than a module global. Standalone
 behavior is unchanged because each Default adapter delegates to that same global.
 Wired sites:
 
-- `cli.py:main` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
+- `cli.py:main` / `gateway_entry.py:start` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
   startup (gateway raises fail-closed; cli is defensive — standalone never raises). A
-  `PlatformCompositionError` in `cli.main` still stops every command except `doctor` and the
+  `PlatformCompositionError` in the first two still stops every command except `doctor` and the
   sign-in verbs, but as one `❌ <error>` line plus a `kirocrew doctor` hint and exit 1, not a
   traceback (an LTS build's policy refusal exits through `refuse_policy_boot` first).
 - `slack/gateway_runtime/service_boot.py` gateway boot — `AgentRuntime.run_first_run_setup()` through
@@ -1173,7 +1174,7 @@ Wired sites:
   a row for it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
-  checks at exactly two sites: the `gateway` dispatch in `cli.py` (before
+  checks at exactly two sites: `gateway_entry.start` (before
   faulthandler/lock/`asyncio.run`) and `_token` in `cli_server_requests.py` (before TTL
   parsing). The method returns **already-resolved callables** — checks are
   never `module:function` strings resolved from config (an agent-writable
@@ -1408,7 +1409,9 @@ Wired sites:
   (the async sibling — same re-raise-`PlatformCompositionError` / degrade-other
   contract, centralized so the fail-closed policy cannot diverge). `stop_services`
   takes the same `app` handle as `start_services` (symmetric) so a companion need
-  not stash services in process-global state.
+  not stash services in process-global state. `start_services` is awaited before the
+  whole application answers. Every enabled app is still owed its start then, and none starts before
+  `start_services` has returned: it must not wait for an app, and leaves that to a task.
 - `dashboard/server_runtime/security_middleware.py` `_mixed_internal_api_paths()` — unions
   `dashboard.mixed_internal_api_paths()` into the module-level
   `_MIXED_INTERNAL_API_PATHS` at BOTH `token_auth_middleware` construction sites
@@ -1694,7 +1697,10 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   do, asked only right after `available()` returned False so it reads the state
   that probe left, which `BoundedCapabilityManager` passes through and MCP
   discovery search shows as the edition provider's `unavailable` outcome, see
-  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search");
+  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search"; it
+  MAY also add an OPTIONAL synchronous, I/O-free `registry_name() -> str`, what its
+  users call its MCP registry, which the MCP store shows as the source's name in
+  place of "Packages");
   `async list_mcp()/list_skills()/list_agents() -> List[Dict[str, Any]]`
   (structured entries — the manager parses its own output; the core keeps no
   text grammar; **`list_skills()` containment invariant:** every skill row MUST
@@ -1759,7 +1765,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   unbounded read would accumulate pending gateway tasks on every poll (the same
   wedge class the bound exists to prevent), even though reads mutate nothing.
   `sync_plugins` takes the INSTALL bound (it may shell a package manager once per
-  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
+  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` and `registry_name()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
   lock-safe and race-safe: it runs the companion `uninstall_mcp` calls FIRST, in
   a phase BEFORE acquiring the process-wide MCP file lock (`_get_mcp_lock`) —
   deduped by name, bounded-concurrent (`_MCP_DEFERRED_UNINSTALL_CONCURRENCY`)
@@ -1815,7 +1821,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   own registry output into entries; the core passes them through as
   `{"servers": [...]}`). MCP discovery reads each row's `id`, `title`,
   `description`, `installed` and an optional `featured`: a row whose `featured`
-  is literally `true` joins the Add Server dialog's starting list after the
+  is literally `true` joins the Browse view's starting list after the
   bundled rows (`CapabilityProvider.featured`), and is all an edition that
   withholds the official registry shows there. That list reads the unfiltered
   listing, so a featured row must fall within its first `_LIST_LIMIT_GUARD`
@@ -1959,10 +1965,15 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   per returned scope — so a companion re-surfaces its Claude toggle with no core
   edit, and the public build (empty list) shows Kiro only.
   - **`/api/mcp/apply` omitted-field semantics (contract).** A per-server change
-    object carries a presence boolean per scope. Every scope key, the core
-    `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
+    object carries a presence boolean per scope. Every scope key, `kirocrew`, the
+    core `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
     omitted key leaves that file as it is, the entry and its `disabled` flag,
-    and only an explicit `false` removes the server. The
+    and only an explicit `false` turns the server off in Kiro Crew or removes it
+    from a global. A page therefore sends only the scope its user changed, so a copy
+    of the others that another tab made stale is never written back. When the change
+    removes the last global entry, the store first gets what only that entry said
+    ([mcp](../../architecture/mcp.md)); with `kirocrew` left out, the on or off state
+    the server had goes along. The
     OSS SPA does not know a companion's scope keys, so it omits them, and
     omit-preserve keeps an unrelated apply from silently deleting a
     companion-managed server from its provider global (e.g. `~/.claude.json`); a

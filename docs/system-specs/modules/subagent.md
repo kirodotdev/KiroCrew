@@ -520,12 +520,16 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   any memory accounting is in view or the view's `cgroup.controllers` or
   `cgroup.events` is unreadable; the stall reading is also None when
   `memory.pressure` is unreadable or its `full` `total=` is missing or malformed.
-- **macOS** — the kernel's own available figure (free + active + inactive
-  pages: everything not wired and not in the compressor) via the Mach
-  `host_statistics64` syscall through `ctypes`/`libSystem`
-  (`_macos_vm_reclaimable_pages`), combined with the `os.sysconf` page size.
-  It is what `memory_pressure` prints as the free percentage. The spawn floor
-  reads the same figure (below).
+- **macOS** — Crew's one macOS figure, `platform_compat.macos_available_pages`
+  (`_macos_vm_reclaimable_pages` delegates to it), from the Mach
+  `host_statistics64` syscall through `ctypes`/`libSystem` with the `os.sysconf`
+  page size: free, file-backed and purgeable pages, and the anonymous active and
+  inactive pages as far as swap can still take them
+  (`platform_compat.macos_swap_headroom_bytes`). While swap can grow that is free +
+  active + inactive, the kernel's own figure, which `memory_pressure` prints as the
+  free percentage; when the swap volume fills it falls to what can be reclaimed
+  without swap. `platform_compat.host_available_mib` and the spawn floor read the
+  same figure (below).
   This is **in-process, non-blocking, no subprocess** — required because the
   probe runs on the gateway event loop at startup and the spawn-audit guard
   rejects unrouted subprocess spawns. A reload re-runs it off the loop
@@ -1260,9 +1264,11 @@ contract.
 
 The level never rewrites the figure and never moves the posture, which stays
 figure-based. It is reported beside them: `summary_lines` (the
-`resource_status` tool, whose guidance then names the pressure instead of
-"ample headroom right now"), the `[RESOURCES]` context line, and the diagnostics
-bundle. The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
+`resource_status` tool) and the diagnostics bundle. It decides the advice, never
+a gate: the tool's guidance, the `[RESOURCES]` context line and the memory bell
+notes follow it instead of the figure
+([resource-protection](../../architecture/resource-protection.md), "On macOS the
+advice follows the kernel's pressure level"). The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
 admits no new speculative pre-warm while the hold applies, and leaves the idle
 ones already live to the host bands; the re-probe after a
 pre-warm registered does not read it. The cron, runner and adaptive-controller
@@ -2943,6 +2949,11 @@ set from those modules' AST and fails when it stops matching the table, so a new
 parked state cannot be added by a producer without a teardown rule. A companion test drives
 each rule in the table on its own, so a classification nothing reads cannot go unchecked.
 
+The desktop agent's one Stop uses the same gate and the same disarming of follow-ups with no
+parent that ends (`subagent_manager/spawn_tree.py`, `TreeStop`; see `computer-use.md`, "The run
+and its helpers"): it owns the ids of a chat's spawn tree taken at the press, stops those and drops each report of them, the tab
+route's too, which asks the gate again once it has waited for the tab's turn.
+
 ### `cancel_for_teardown(agent_ids) -> stopped`
 The CANCELLATION half. Takes ids rather than a parent key, because a key would be
 re-resolved here and that is the defect the snapshot exists to avoid. Every id is
@@ -4189,7 +4200,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead; the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead, except a run beside that chat (`cron_run_principal`); the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -6052,7 +6063,12 @@ a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 [learn-cron-dashboard](learn-cron-dashboard.md), "A planned restart stops the
 sub-agent runs after the sessions close"). Either way a run under an open tab is
 left for this sweep with no tombstone. The next start's `_reconcile_orphans` takes the
-record once (`take_for_boot`: read, then deleted), and resumes from it only what the
+record once (`take_for_boot`: read, then deleted), after the notice hold is released, or at
+once when there is no orphan. A stop while the notices are held therefore leaves the record,
+and a run that stop cuts is recorded beside it, each judged by what cut it
+(`write_record(owed=True)`): the runs this start still had to resume move to
+`<data home>/resume-subagents-carried-over.json` as a restart's record that keeps their
+time, and the stop's own runs take the record's place. `take_record` takes both. The sweep resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
@@ -7033,7 +7049,8 @@ Ownership names every user. Each process that mounts a tree it did not allocate
 ADDS itself to the tree's `.owner` marker once live (`agent_scratch.adopt_owner`;
 one pid per line, read-modify-write under a process-wide lock, dead pids pruned
 on the way, and `sweep_dead_scratch` keeps a directory while ANY named pgroup
-lives). Naming only one side is wrong whichever process dies first: a parent
+lives, asked before it walks the tree and again after the walk).
+Naming only one side is wrong whichever process dies first: a parent
 that crashes under running dedicated children, or a successor that fails beside
 its draining predecessor, would leave a dead-only marker over a live user and
 the sweep reads dead-plus-idle as reclaimable. Outcomes: `"refused"` (a link
@@ -7057,6 +7074,10 @@ tail names. It is opened `O_NONBLOCK`: a FIFO planted at the marker's name
 passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
+
+A dead, idle tree that holds a git repository keeps only its work, in `<data home>/rescue`, which no sandbox tier masks (`agent_scratch_rescue`). Before the final look under `_SWEEP_LOCK`, `agent_scratch._plan_rescue` lists the repositories by the walk `holds_git_repository` uses (`_repositories`) and `agent_scratch_rescue.save_work` runs git on each into a random `.saving-*` staging entry: a `git bundle` of `--all --not --remotes` for an independent repository (for a linked worktree, only a detached `HEAD` no branch, tag or remote-tracking ref reaches), and two `git diff --binary` patches over a copy of the index: `--cached` against `HEAD`, and the work tree against that index with the untracked text files added intent-to-add (any object `add` writes goes to a throwaway object store); `--ignore-submodules=dirty` keeps gitlink changes. A write anywhere in the tree while git ran discards the save for this sweep. A tree with nothing to save is deleted outright. Under the lock `agent_scratch_rescue.finish` publishes the entry as `<UTC time>-<name>` first, then runs `git worktree remove --force --force` in the repository of each linked worktree whose repository is outside the tree, then deletes the tree; a spawn that touched the tree since the idle reading discards the staging entry. Git on agent-written repositories runs only through `sandboxed_spawn_argv` (strict, `extra_private_dirs` naming the tree, `popen_limited`/`run_limited`); with no sandbox backend (Windows, a Linux without user namespaces) the save fails and the tree takes the whole-tree quarantine. Every call also carries `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.allow=never`, `--no-pager`, `--no-replace-objects`, `--literal-pathspecs`, an empty value for every `filter.<name>.*`, `diff.<name>.*`, `merge.<name>.driver` and `hook.<name>.command` the repository's resolved config lists, and an environment with no `GIT_*` value of the gateway's plus `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` at the null device; each call is killed at `GIT_TIMEOUT_SECONDS` or past its output limit. The git directory and every pointer file (`.git`, `commondir`, the worktree's `gitdir`) are read by hand with `lstat`; a git directory outside the tree, `objects/info/alternates`, a `.git` link, a link (or a path leading outside the tree) at any of `_GIT_DIR_PARTS`, a linked worktree its repository does not record at this path, more than one stash, an unreadable untracked file, unmerged index entries, assume-unchanged or skip-worktree entries, local `lfs/objects`, a `.git/modules` repository no checkout uses, a registered worktree outside the tree, or a bare repository holding worktrees raises `RescueFailed`; so does an `OSError` (`_plan_rescue` turns one into it), and so does any git failure, a timeout, or work larger than the cap: the tree then takes the whole-tree quarantine below and its name joins `_UNSAVEABLE`. `enforce_limits` deletes entries `RESCUE_TTL_SECONDS` after their time and the oldest first while the folder is over `agent.scratch_rescue_cap_gb`. Each sweep converts a quarantined tree that holds a repository and had no write for the grace window the same way (`_convert_quarantined`, reading git's recorded paths against `scratch/<original name>` and running `git worktree repair` before the remove), and removes `.quarantine` once empty. An ownerless tree with no repository is still moved whole.
+
+The rescue folder is shared: every sandbox tier can read, change and delete the saved work of every session in it, by the owner's choice (#59086), so a saved entry is the operator's copy of a dead tree's work, not a private one.
 
 A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
@@ -7091,9 +7112,17 @@ directory. So before the sweep reclaims a tree whose named groups are all dead,
 it reads the process table once per pass (`agent_scratch_users.scratch_users`,
 Linux `/proc`) and keeps any tree that a live process still uses: a
 `SCRATCH_ENV_KEYS` value in its exec-time environment, its working directory or
-an open descriptor names a path inside it. Each pass that keeps such a tree logs
-a WARNING naming the tree and the pid; the first pass after that process is gone
-reclaims it. The exec-time environment of the sweeping process and of each exec
+an open descriptor names a path inside it. The first pass that keeps such a tree
+for a pid logs a WARNING naming the tree and the pid, and so does the first pass
+`_KEPT_REWARN_SECONDS` (24 hours) after that WARNING, so the line comes back
+about once a day while the tree is held; the passes between log it at
+DEBUG (`agent_scratch._log_kept`). A different pid on the tree warns at once,
+and so does the same pid with another start id (`platform_compat.get_process_start_id`),
+since that is a recycled pid.
+The memo (`_KEPT_WARNED`, in memory only, one entry per tree) drops a tree when
+a pass finds no live user of it, and at the end of each full pass once the tree
+is gone or its pid has exited. The first pass after that process is gone
+reclaims the tree. The exec-time environment of the sweeping process and of each exec
 supervisor above it (`platform_compat.is_exec_supervisor_of_this_process`, such
 as the `toolbox-exec` launcher that runs the gateway as its child) is not read:
 a gateway started from an agent shell keeps that shell's exports there after it

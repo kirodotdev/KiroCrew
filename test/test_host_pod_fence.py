@@ -86,6 +86,19 @@ def test_a_start_sent_before_the_down_that_reached_the_host_first_starts_nothing
     assert len(launches) == 1
 
 
+def test_a_start_the_transport_sends_twice_is_not_called_a_later_one(
+    host, launches, monkeypatch
+) -> None:
+    """The second copy finds the first one's pod: ``pod_busy`` keeps the name on the record,
+    where ``superseded`` says that nothing runs under it."""
+    _as(monkeypatch, "record-a", sent=2000)
+    job_mod.start(START)
+    base._unit(host, "active")
+    with pytest.raises(job_mod.JobError) as again:
+        job_mod.start(START)
+    assert again.value.code == "pod_busy" and len(launches) == 1
+
+
 def test_a_down_sent_before_a_later_start_leaves_that_pod(launches, monkeypatch) -> None:
     _as(monkeypatch, "record-a", sent=3000)
     job_mod.start(START)

@@ -39,9 +39,10 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     goose_side_home_supported,
 )
-from kiro_crew.agent_sdk.host_auth import signed_out_message
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
     drop_records_without_placeholders,
@@ -599,6 +600,10 @@ async def api_chat_threads_summary(request: web.Request) -> web.Response:
     if not await threads_enabled():
         return _feature_off()
     state: DashboardState = request.app["state"]
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.threads_summary"
     )
@@ -620,6 +625,10 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     mid = request.match_info["mid"]
     if not _valid_mid(mid):
         return web.json_response({"error": "invalid mid", "code": "invalid_mid"}, status=400)
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.thread_detail"
     )
@@ -709,6 +718,8 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
             },
             status=413,
         )
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot, refused = _resolve_slot(request, state, slot_key, "chat.thread_reply")
     if refused is not None:
         return refused
@@ -1389,12 +1400,15 @@ async def _thread_turn_body(
     except Exception as exc:
         if _is_auth_required(exc):
             # A signed-out harness is actionable: say what to do, and latch the
-            # readiness service signed-out as the main chat does.
+            # readiness service signed-out as the main chat does, unless the
+            # harness signs in on its own.
             logger.warning("Thread turn auth required: slot=%s mid=%s", slot.key, mid)
             from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
-            _mark_kiro_signed_out(state)
-            _final(signed_out_message(backend or ""), is_error=True)
+            if not signs_in_separately(getattr(exc, "backend", "")):
+                _mark_kiro_signed_out(state)
+            # The error's own text: it can also name the credential mask.
+            _final(str(exc), is_error=True)
         else:
             logger.exception("Thread turn failed: slot=%s mid=%s run_id=%s", slot.key, mid, run_id)
             _final(_FAILED_FALLBACK, is_error=True)

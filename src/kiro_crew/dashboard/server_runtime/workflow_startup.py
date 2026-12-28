@@ -93,7 +93,7 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
     except Exception:  # noqa: BLE001 -- the gateway runs on without them
         logger.warning("KAS workflow hooks not installed", exc_info=True)
     try:
-        # Background jobs: the idle hold, the RSS relief, the job cap and the
+        # Background jobs: the idle hold, the RSS relief, the run-time limit and the
         # engine-exit record (each one off while its Feature Preview is off).
         from kiro_crew.dashboard import background_tasks
 
@@ -108,7 +108,7 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
     attachment_started = False
     try:
         from kiro_crew.dashboard.handlers import workflows as wf_handlers
-        from kiro_crew.dashboard.workflow_inject import inject_bound_workflow_result
+        from kiro_crew.dashboard.workflow_inject import DELIVERY_TASK, inject_bound_workflow_result
         from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
         from kiro_crew.workflows.service import WorkflowService
@@ -188,7 +188,8 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
 
             try:
                 delivery = asyncio.create_task(
-                    inject_bound_workflow_result(state, run_id, snapshot, on_injected=_auto_turn)
+                    inject_bound_workflow_result(state, run_id, snapshot, on_injected=_auto_turn),
+                    name=f"{DELIVERY_TASK}{snapshot.get('session_key')}",
                 )
                 state._background_tasks.add(delivery)
                 delivery.add_done_callback(state._background_tasks.discard)
@@ -381,6 +382,8 @@ def _kick_workflow_initialization(state: DashboardState) -> None:
     # Already loaded by the server import (chat_regenerate, chat_rewind, tool_approval).
     from kiro_crew.kas_workflows.chat import note_dashboard_wiring
 
+    # From here on, not from the task's own first step: a stop can come between the two.
+    state._interrupted_restore_pending = True
     hooks = asyncio.create_task(_install_kas_workflow_hooks(state), name="kas-workflow-hooks")
     state.kas_workflow_hooks_task = hooks
     state._background_tasks.add(hooks)

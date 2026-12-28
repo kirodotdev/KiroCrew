@@ -66,6 +66,9 @@ CONSULTS: dict[tuple[str, str], str] = {
     ("subagent_manager/cancellation.py", "CancellationCoordinator.cancel_for_parent_impl"): (
         "Stop all's running sweep takes starting_claim_ids_for and stops each through cancel"
     ),
+    ("subagent_manager/spawn_tree.py", "TreeStop._end.end"): (
+        "the desktop agent's Stop: an owned run in starting_claim_of goes to cancel"
+    ),
     ("subagent_manager/admission/waits.py", "_WaitsMixin._cancel_live_or_row"): (
         "failed-sibling cascade: a row in _live_agent_ids goes to cancel"
     ),
@@ -84,13 +87,6 @@ EXEMPT: dict[tuple[str, str], str] = {
     ),
     ("subagent_manager/admission/waits.py", "_WaitsMixin.taskq_expire_waits_apply"): (
         "stops runs whose wait deadline passed; only a running parent enters a wait"
-    ),
-    (
-        "subagent_manager/cancellation.py",
-        "CancellationCoordinator.snapshot_teardown_children_impl",
-    ): (
-        "a parent end leaves a claimed row to its claimer (allow_admitted=False); "
-        "its task cancels are follow-up watchers"
     ),
     ("subagent_manager/cancellation.py", "CancellationCoordinator.cancel_for_teardown_impl"): (
         "a parent end leaves a claimed row to its claimer (allow_admitted=False)"

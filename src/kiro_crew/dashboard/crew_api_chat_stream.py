@@ -441,6 +441,13 @@ def running(state: Any, key: str) -> _Turn | None:
     return records.turns.get(key) if records is not None else None
 
 
+def slots_with_a_turn(state: Any) -> list[Any]:
+    """The open chats whose running turn has a record."""
+    records = book(state)
+    keys = records.turns if records is not None else ()
+    return [slot for key in keys if (slot := state._slots.get(key)) is not None]
+
+
 def turn_start(state: Any, key: str) -> tuple[int, str] | None:
     """The crew-log number of the turn running in the slot *key* and the ``meta.mid``
     of the last row the chat held when it opened (``""`` for none), or ``None``.

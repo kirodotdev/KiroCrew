@@ -281,6 +281,8 @@ def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
             request_ids_dropped=int(getattr(left, "request_ids_dropped", 0) or 0)
             + int(getattr(right, "request_ids_dropped", 0) or 0)
             + cut,
+            unbilled_answers=int(getattr(left, "unbilled_answers", 0) or 0)
+            + int(getattr(right, "unbilled_answers", 0) or 0),
         )
     except Exception:
         logger.debug("usage sum failed", exc_info=True)

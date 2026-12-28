@@ -136,7 +136,8 @@ def test_first_user_only_listing_reads_each_transcript_at_most_twice(seeded) -> 
 
 
 def test_second_user_only_listing_reads_no_transcripts(seeded) -> None:
-    """The second listing with nothing changed: 0 opens, 0 locks, 0 uncached message reads."""
+    """The second listing with nothing changed: 0 opens, of the saved heads too, 0 locks,
+    0 uncached message reads."""
     reads = _count_has_messages(seeded.monkeypatch, uncached=True)
     first = _listing(seeded.log)
     _past_the_listing_memo(seeded.clock)
@@ -144,9 +145,10 @@ def test_second_user_only_listing_reads_no_transcripts(seeded) -> None:
     reads["n"] = 0
     second = _listing(seeded.log)
     measured = dict(seeded.io.snapshot(), message_reads=reads["n"])
-    assert (measured["opens"], measured["locks"], measured["message_reads"]) == (0, 0, 0), (
+    budgeted = ("opens", "heads", "locks", "message_reads")
+    assert [measured[name] for name in budgeted] == [0] * len(budgeted), (
         f"F1: a steady user_only listing over {FILES} files cost {measured} "
-        "(budget 0 opens, 0 locks, 0 uncached message reads)"
+        "(budget 0 opens, 0 of the saved heads, 0 locks, 0 uncached message reads)"
     )
     assert second == first == LISTED, f"F1: steady listings answered {first} then {second} rows"
     _assert_sees_a_write(seeded.log, second)
