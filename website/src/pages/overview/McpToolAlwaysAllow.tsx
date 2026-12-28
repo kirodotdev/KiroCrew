@@ -46,7 +46,7 @@ export function toolGrantState(data: McpToolGrants | undefined, server: string, 
 }
 
 function allows(pattern: string, tool: string): boolean {
-  const parts = pattern.split('*').map(part => part.replace(/[.+^$()|]/g, '\\$&'))
+  const parts = pattern.split('*').map(part => part.replace(/[\\.+?^${}()|[\]]/g, '\\$&'))
   return new RegExp(`^${parts.join('.*')}$`, 's').test(tool)
 }
 
