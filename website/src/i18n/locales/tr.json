@@ -11217,7 +11217,7 @@
         "terminal_output_not_queued_full": "Ajanın ihtiyacı varsa komutun çıktısını mesajına yapıştır.",
         "terminal_output_not_queued_secret": "Ajanın ihtiyacı varsa çıktıyı kendin yapıştır. Bir parola ya da anahtara benziyordu.",
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
-        "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Ölçülebilen ve durdurulabilen arka plan görevleri arasında en çok belleği bu kullanıyordu ({{mb}} MB).",
+        "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Bu, en çok belleği kullanan arka plan görevlerinden biriydi ({{mb}} MB).",
         "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
