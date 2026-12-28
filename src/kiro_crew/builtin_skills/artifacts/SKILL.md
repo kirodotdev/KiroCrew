@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Persist, version, and iterate on LLM-generated UI (widgets, HTML, markdown). Load for Dynamic Dashboards on long workflows and conductor runs, or when saving, finding or updating a previously-rendered widget.
+description: "Load when saving, finding or updating a rendered widget, or for Dynamic Dashboards on long workflows and conductor runs: persist, version and iterate on LLM-generated UI (widgets, HTML, markdown)."
 triggers: artifact, save widget, save this, iterate, iterate on, update the widget, change the widget, widget version, library, find widget, iterate again, redo the
 ---
 

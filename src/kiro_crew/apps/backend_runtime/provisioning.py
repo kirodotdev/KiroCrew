@@ -33,6 +33,7 @@ from kiro_crew.apps.interpreter import app_deps_dir
 from kiro_crew.apps.manager import _DEPS_STAGING_SWEEP_RE
 from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, requirements_in_tree
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.sandbox import (
@@ -81,10 +82,15 @@ def _bundled_pip_wheel() -> Path | None:
     pip". pip runs straight from its wheel on ``PYTHONPATH`` (what ``ensurepip``
     itself does), so nothing is written into the interpreter tree and no
     network is needed. None when pip is already importable or no wheel ships.
+    A pip only in the user site counts as absent: a volatile install's child runs
+    with no user site (``isolated_user_config``), so it cannot see it.
     """
     import importlib.util  # local: a module-level name would leak into the facade
+    import site
 
-    if importlib.util.find_spec("pip") is not None:
+    pip = importlib.util.find_spec("pip")
+    user_site = os.path.join(site.getusersitepackages(), "")
+    if pip is not None and not (pip.origin or "").startswith(user_site):
         return None
     spec = importlib.util.find_spec("ensurepip")
     if spec is None or not spec.origin:
@@ -931,6 +937,13 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                     mode="standard",
                     # A source build runs third-party setup code.
                     extra_hidden_dirs=app_setup_mask_targets(),
+                    # A local-path requirement (``./lib``, ``-e ./lib``) builds in its
+                    # own folder; every app folder is otherwise read-only to a spawn.
+                    # SECURITY: only volatile requirements can name one, and they read
+                    # the sealed live file. A non-volatile install reads the snapshot
+                    # in writable data/, so it keeps the app folder sealed: a rewrite
+                    # of that snapshot cannot reach the app's code.
+                    extra_writable_dirs=(str(root),) if volatile else (),
                 )
                 pip_cmd = cgroup_scope_argv(pip_cmd)  # cgroup DoS ceiling
                 # check=True: a non-zero pip exit IS a provisioning failure. It
@@ -947,6 +960,11 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 with (
                     tempfile.TemporaryFile() as _pipbuf,
                     _capped_spill(_pipbuf, _DEPS_SPILL_HARD_CAP),
+                    # Only a volatile pip writes the app folder: it gets no user
+                    # config a shell wrote. A pinned one keeps the operator's.
+                    (
+                        isolated_user_config(str(root)) if volatile else contextlib.nullcontext({})
+                    ) as _user_cfg,
                 ):
                     try:
                         run_limited(
@@ -955,7 +973,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                             stdout=subprocess.DEVNULL,
                             stderr=_pipbuf,
                             timeout=60,
-                            env=_env,
+                            env={**_env, **_user_cfg},
                             cwd=str(root),
                         )
                     except subprocess.CalledProcessError as _pip_exc:

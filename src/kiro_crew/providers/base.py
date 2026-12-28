@@ -219,7 +219,11 @@ class LLMProvider(ABC):
 
     @property
     def native_context_documents(self) -> dict[str, str]:
-        """Exact documents supplied at native startup, empty without evidence."""
+        """Exact documents supplied at native startup, empty without evidence.
+
+        A restored Claude session adds what its replayed history shows of the agent
+        prompt (``session_head.note_replayed``).
+        """
         return {}
 
     @property
@@ -932,6 +936,12 @@ class LLMProvider(ABC):
     def swaps_conversation_in_place(self) -> bool:
         """True when a fresh conversation can start on this session's live process
         now, keeping the sub-agent sessions that process hosts. Default False."""
+        return False
+
+    @property
+    def prompt_unanswered(self) -> bool:
+        """True when the last prompt of this conversation was sent and has no answer.
+        Default False."""
         return False
 
     @property

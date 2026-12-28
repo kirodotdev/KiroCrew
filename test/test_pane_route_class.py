@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.dashboard.instance_pane_route_class import (
     _ALLOW,
@@ -53,6 +54,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # Putting the earlier settings back is the machine owner's own step too.
+        ("GET", "/api/security/bots-missing"),
+        ("POST", "/api/security/bots-missing/put-back"),
+        ("POST", "/api/security/bots-missing/undo"),
+        ("POST", "/api/security/bots-missing/keep"),
         # A narrower soft-confirm allow is the machine owner's own write.
         ("PATCH", "/api/security/soft-confirm-allows"),
         # The Computer Use live view's two routes, described above.
@@ -68,6 +74,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
         ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
+        ("GET", "/api/computer-use/desktop-agent/voice-provider"),
+        ("PUT", "/api/computer-use/desktop-agent/voice-provider"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
@@ -76,12 +84,20 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/members/{slug}/channels/restart"),
         # Usage details are a host-owner read; CrewGoals renders in relayed panes.
         ("GET", "/api/members/{slug}/usage"),
+        # The owner's standing grants for an app's owner actions are the owner's own
+        # consent on this machine (owner_actions/grants.py): a pane relayed from another
+        # crew must neither read nor revoke them.
+        ("GET", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # The saved session list a page draws before its gateway is up. Only a top-level
+        # page asks for it (``website/index.html``), and a relayed pane is a frame.
+        ("GET", "/api/chat/short-list"),
         # A Bot's definition is the host owner's write ("The Bot's definition and
         # every other members write stay denied", instance_pane_route_class): its
         # removal, avatar, capabilities and worker kit, and their previews, in both
@@ -112,6 +128,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The note a terminal run leaves in the chat: a relayed pane has no terminal.
         ("POST", "/api/chat/slots/{slot}/terminal-run"),
         # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        # Start now is owner-only and moves a turn ahead of fair admission; a relayed
+        # pane stays deny-other until relaying it is decided.
+        ("POST", "/api/chat/slots/{slot}/start-now"),
         ("POST", "/api/chat/slots/{slot}/question/answer"),
         # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
         ("POST", "/api/chat/slots/{slot}/question/dismiss"),
@@ -156,8 +175,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
-        # A Bot's home channel open, the stream on its Bot page.
-        ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"),
         (
             "PUT",
             "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
@@ -301,6 +318,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),
@@ -548,6 +566,26 @@ def test_reader_keeps_a_browser_get_beside_a_transport_call(tmp_path: Path) -> N
     assert {("GET", "/api/x"), ("GET", "/api/y/x1")} <= calls, sorted(calls)
 
 
+def test_reader_keeps_a_builder_an_importer_hands_to_a_non_transport_call(
+    tmp_path: Path,
+) -> None:
+    """A builder a transport call consumes is still a GET when a file importing
+    it hands its result to another call (``openTab(exportUrl(id))``)."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "export const exportUrl = (id: string) => `/api/exports/${encodeURIComponent(id)}`\n"
+        "post(exportUrl(id), {})\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import {\n  exportUrl,\n} from './client'\nopenTab( exportUrl(item.id))\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert {("POST", "/api/exports/x1"), ("GET", "/api/exports/x1")} <= calls, sorted(calls)
+
+
 def test_spa_resolution_gaps_fail_closed_and_reject_stale_exceptions() -> None:
     samples = {("GET", "/api/ok"), ("GET", "/api/missing")}
     locations = {
@@ -785,6 +823,7 @@ def test_reader_expands_literal_union_parameter(
     } <= spa_call_sites(tmp_path)
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_pane_route_class")
 @pytest.mark.asyncio
 async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: Any) -> None:
     """Every HTTP call the SPA makes resolves to a live route classified ALLOW,
@@ -795,7 +834,8 @@ async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: An
 
     from kiro_crew.dashboard.instance_pane_route_class import _resolve
 
-    locations = spa_call_site_lines()
+    with source_corpus.untraced():
+        locations = spa_call_site_lines()
     calls = set(locations)
     assert len(calls) > 300, "the SPA call-site reader found almost nothing"
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
@@ -1071,3 +1111,39 @@ def test_every_pane_read_of_a_file_diff_is_owner_only() -> None:
 )
 def test_an_ordinary_read_is_not_owner_only(path: str) -> None:
     assert not is_owner_only_read("GET", path)
+
+
+def test_the_webhook_list_is_owner_only_for_its_token_previews() -> None:
+    """``GET /api/webhooks`` lists the first and last four random characters of every
+    webhook token, a credential's preview like a channel config's, so it is an
+    owner-only read; its own writes are not reads."""
+    assert ("GET", "/api/webhooks") in OWNER_ONLY_READS
+    for read in ("GET", "HEAD"):
+        assert is_owner_only_read(read, "/api/webhooks")
+    for write in ("POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(write, "/api/webhooks")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/webhooks/tokens",
+        "/api/webhooks/tokens/wht_x",
+        "/api/webhooks/contexts",
+        "/api/webhooks/contexts/x",
+        "/api/webhooks/test",
+        "/api/webhooks/switch",
+        "/api/webhooks/x",
+        "/api/webhooksx",
+        "/api/webhooks-x",
+        "/api/webhook",
+        "/api/x/webhooks",
+        "/api/hooks/agent",
+        "/api/automations",
+    ],
+)
+def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
+    """The entry is the one route: every route under it, and every route spelled near
+    it, is read as it was before the entry."""
+    for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+        assert not is_owner_only_read(method, path), (method, path)

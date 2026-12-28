@@ -214,7 +214,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
-        _broken_hook_link_seals
+        _broken_hook_link_seals _configured_kiro_hooks_dirs _materialize_configured_kiro_hooks_dir
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -334,7 +334,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _background_warm _kick_background_warm
         prewarm_backend warm_backend _probe_unshare userns_available _backend
         unavailable_kind _warn_no_isolation detect_backend reset_backend wrap_argv
-        remedy_recovery
+        remedy_recovery _unsealed_spawn _note_unsealed_spawn sealed_since _seal_record
+        _seal_began _UNSEALED_HELD _record_unsealed_spawn held_unsealed_note UnsealedLaunch
+        held_wrap
         """.split()),
     "kiro_crew.sandbox_cgroup": tuple("""
         _CGROUP_DEFAULT_MAX_PROCESSES _CGROUP_DEFAULT_CPU_WEIGHT _CGROUP_MEMORY_FRACTION
@@ -394,14 +396,14 @@ _MOVED: dict[str, tuple[str, ...]] = {
         RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
-        _SHIM_GROUP_ANCHOR_FD_FLAG
+        _SHIM_GROUP_ANCHOR_FD_FLAG _SHIM_START_FD_FLAG
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
         _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
-        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
+        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG _SHIM_UNSEALED_MARKER_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
         """.split()),

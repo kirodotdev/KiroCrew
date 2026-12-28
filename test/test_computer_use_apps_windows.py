@@ -18,6 +18,7 @@ Two of these carry security weight rather than convenience:
 from __future__ import annotations
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from computer_use_identity_helpers import FRAME_HOST, stage_program_files
@@ -455,6 +456,152 @@ class TestHwndOwnsPointFailsClosed:
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
         monkeypatch.setattr(ffi, "root_window_at_point", boom)
         assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
+
+    def test_a_popup_the_window_OWNS_is_still_refused(self, monkeypatch) -> None:
+        """``GA_ROOT`` stops at an owned menu, so its pixel is not the window's own."""
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x500)
+        assert apps_windows.hwnd_owns_point(self._app(), 10.0, 20.0) is False
+
+
+class TestPointInOwnedPopup:
+    """Chooses the refusal's wording only: an owned popup is not 'another window'."""
+
+    @staticmethod
+    def _app(window_id: int = 0x500) -> AppRef:
+        return AppRef(
+            name="target", pid=42, bundle_id="target.exe", window_id=window_id, window_title="T"
+        )
+
+    def _patch(self, monkeypatch, root: int, owner: int) -> None:
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: root)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: owner)
+        monkeypatch.setattr(ffi, "window_class", lambda h: "Popup")
+        monkeypatch.setattr(ffi, "window_is_owned_by", lambda h, o: False)
+
+    @pytest.mark.parametrize(("dialog", "expected"), [(0x500, True), (0x999, False)])
+    def test_a_popup_of_a_targeted_dialog_is_found_midway_in_the_owner_chain(
+        self, monkeypatch, dialog: int, expected: bool
+    ) -> None:
+        """popup -> dialog -> main window: ``GA_ROOTOWNER`` names only the main window."""
+        owners = {0x600: dialog, dialog: 0x400}
+
+        def get_window(handle, relation):
+            assert relation == ffi.GW_OWNER
+            return owners.get(handle.value)
+
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "window_class", lambda h: "Popup")
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x400)
+        user32 = SimpleNamespace(GetWindow=get_window)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    def test_an_owner_chain_that_never_ends_is_given_up(self, monkeypatch) -> None:
+        user32 = SimpleNamespace(GetWindow=lambda handle, relation: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert ffi.window_is_owned_by(0x600, 0x500) is False
+
+    def test_a_popup_owned_by_the_window_is_recognised(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x600, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is True
+
+    #: The window that opened a popup: the app's, its dialog (0x700), another app's, none.
+    _OPENERS = [(0x500, True), (0x700, True), (0x999, False), (0, False)]
+
+    @pytest.mark.parametrize(("menu_owner", "expected"), _OPENERS)
+    def test_a_menu_is_judged_by_its_threads_menu_owner(
+        self, monkeypatch, menu_owner: int, expected: bool
+    ) -> None:
+        """Measured: a real menu has no owner (``GA_ROOTOWNER`` answers the menu itself),
+        and only its thread's ``hwndMenuOwner`` names the app's window."""
+
+        def class_name(handle, buf, size):
+            buf.value = "#32768"
+            return len(buf.value)
+
+        def gui_thread_info(thread, info_ref):
+            assert thread == 7
+            info_ref._obj.hwndMenuOwner = menu_owner
+            return 1
+
+        user32 = SimpleNamespace(
+            GetClassNameW=class_name,
+            GetAncestor=lambda handle, flags: handle.value,
+            GetWindow=lambda handle, relation: {0x700: 0x500}.get(handle.value),
+            GetWindowThreadProcessId=lambda handle, pid_ref: 7,
+            GetGUIThreadInfo=gui_thread_info,
+        )
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    @pytest.mark.parametrize(("active", "expected"), _OPENERS)
+    def test_a_drop_down_list_is_judged_by_its_threads_active_window(
+        self, monkeypatch, active: int, expected: bool
+    ) -> None:
+        """Measured: a ``COMBOBOX`` list is a child of the desktop, which is its root owner
+        too, and only its thread's ``hwndActive`` names the app's window."""
+        desktop = 0x10
+
+        def class_name(handle, buf, size):
+            buf.value = "ComboLBox"
+            return len(buf.value)
+
+        def gui_thread_info(thread, info_ref):
+            assert thread == 7
+            info_ref._obj.hwndCapture = 0x600
+            info_ref._obj.hwndActive = active
+            return 1
+
+        user32 = SimpleNamespace(
+            GetClassNameW=class_name,
+            GetAncestor=lambda handle, flags: handle.value if flags == ffi.GA_ROOT else desktop,
+            GetWindow=lambda handle, relation: {0x700: 0x500}.get(handle.value),
+            GetWindowThreadProcessId=lambda handle, pid_ref: 7,
+            GetGUIThreadInfo=gui_thread_info,
+        )
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", lambda x, y: 0x600)
+        monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": user32})
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is expected
+
+    def test_the_agent_cursor_over_the_popup_is_passed_over(self, monkeypatch) -> None:
+        """The same window ``hwnd_owns_point`` judged: the one beneath the cursor's own."""
+        self._patch(monkeypatch, root=0x777, owner=0x500)
+        monkeypatch.setattr(ffi, "window_root_owner", lambda h: 0x500 if h == 0x600 else h)
+        monkeypatch.setattr(ffi, "window_pid", lambda h: 9100)
+        monkeypatch.setattr(ffi, "root_window_beneath", lambda h, x, y: 0x600)
+        monkeypatch.setattr(apps_windows.overlay, "overlay_window", lambda: (9100, 0x777))
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is True
+
+    def test_another_applications_window_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x999, owner=0x999)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_the_window_itself_is_not_a_popup(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0x500, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+
+    def test_no_window_and_no_window_id_are_not_popups(self, monkeypatch) -> None:
+        self._patch(monkeypatch, root=0, owner=0x500)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
+        # A failed owner read is 0 too, and must not match an app with no window.
+        self._patch(monkeypatch, root=0x600, owner=0)
+        assert apps_windows.point_in_owned_popup(self._app(window_id=0), 1.0, 1.0) is False
+
+    def test_a_raising_lookup_is_not_a_popup(self, monkeypatch) -> None:
+        def boom(x, y):
+            raise OSError("the window server said no")
+
+        monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
+        monkeypatch.setattr(ffi, "root_window_at_point", boom)
+        assert apps_windows.point_in_owned_popup(self._app(), 10.0, 20.0) is False
 
 
 @contextmanager

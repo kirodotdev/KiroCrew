@@ -235,6 +235,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "schedule": _r(format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)),
                 "cron_expr": j.schedule.cron_expr if j.schedule.kind == "cron" else None,
                 "every_secs": j.schedule.every_secs if j.schedule.kind == "every" else None,
+                # A one-shot's run time (epoch seconds): the page says a paused one
+                # missed it, and keeps Run on for it.
+                "at": j.schedule.at_ts if j.schedule.kind == "at" else None,
                 "created_ts": j.created_ts or None,
                 "last_status": j.last_status,
                 # The installed app that owns this job, or None for a person-owned
@@ -297,6 +300,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # A reminder starts no session, so the form offers it no session switch.
+                "notify_only": j.notify_only is True,
                 # Same reason: the edit form's switch would read "resume" and a
                 # save would turn a "fresh" job back.
                 "on_tab_close": j.on_tab_close,
@@ -564,9 +569,9 @@ async def create_or_adopt_cron_folder(state: DashboardState, name: str) -> tuple
 def wire_app_cron_folder_creator(state: DashboardState) -> None:
     """Let the app cron bridge create missing folders through this dashboard.
 
-    Call only after ``state.load_cron_folders()`` (before it the in-memory list is
-    empty, and a create would save over the folders on disk), and only after the
-    socket binds, so the startup registration pass adds no write to the boot path.
+    Call only after ``state.load_cron_folders()``: before it the in-memory list is
+    empty, and a create would save over the folders on disk. The gateway's own start
+    never asks for one (``register_app_crons_with_service(create_folders=False)``).
     """
 
     async def _create(name: str) -> tuple[str, str | None]:

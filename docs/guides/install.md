@@ -221,15 +221,15 @@ interpreter. The selected channel is recorded to `~/.kiro/crew/channel`.
 
 Before it downloads anything, the installer checks free space. It stops, naming
 the directory, when the disk beside the data home (where the managed venv and
-Python go) has less than about 500 MB free or the temp directory has less than
-about 100 MB (set `TMPDIR` to use another). A step that still runs out of space
+Python go) has less than about 1800 MB free or the temp directory has less than
+about 400 MB (set `TMPDIR` to use another). A step that still runs out of space
 says so in plain words, and a failed first install removes the managed venv it
 started. The Python it downloaded to `~/.kiro/crew-python` stays, so a re-run
 does not fetch it again.
 
 Updates to a managed venv (`kirocrew update`, an approved in-app update, and the
 gateway's automatic update) build each new version as its own tree beside it,
-`crew-venv-<version>` (about 350 MiB with its dependencies), and switch the
+`crew-venv-<version>` (about 1100 MiB with its dependencies), and switch the
 `crew-venv-current` link to it. After each update the engine keeps the current
 tree, the previous one (a recovery target), and any tree a running `kirocrew`
 process still uses; older ones are removed. A direct installer run still
@@ -367,10 +367,14 @@ that output is not kept. If the build fails, the update still installs the new
 revision's dependencies, then stops before restarting, names that file (or, with
 no log, says so: run `npm ci` and `npm run build` in `website/` to see the
 output), and the gateway keeps running its current version: a restart would
-pair the new backend with the previous dashboard bundle. The checkout already
-holds the new revision, so a second update reports it up to date: fix the cause
-the log names, then run the frontend and stage steps below before restarting. A clone with no `website/` or no `npm` skips the build and keeps its
-shipped bundle, as before. To follow a release lane on a laptop or server,
+pair the new backend with the previous dashboard bundle. Fix the cause the log
+names, then run `kirocrew update` again before restarting: it builds the
+dashboard when the one in place comes from another version, also when the code
+is already up to date, as after a `git pull`. With uncommitted changes or local
+commits it tells you to run `make build` instead; on a release tag, run
+`make build` yourself, because a plain `kirocrew update` moves to a branch. A clone with no `website/` or
+no `npm` skips the build and keeps the bundle it has; the update says so when
+that bundle is from another version. To follow a release lane on a laptop or server,
 use the one-line install: it updates from the channel's signed release feed and
 has no git history to diverge.
 
@@ -464,7 +468,7 @@ Any CLI subcommand works the same way, for example
 The equivalent by hand:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
@@ -507,13 +511,10 @@ supported forms below take `kirocrew` from one source only:
 ```bash
 # 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
 #    uv's default index strategy (first-index) takes `kirocrew` only from the
-#    first index that lists it; PyPI serves only the dependencies. The CDN
-#    answers 403 for a package it does not host, so the index needs
-#    ignore-error-codes for uv to move on to PyPI for those.
+#    first index that lists it; PyPI serves only the dependencies.
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 #    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
@@ -571,7 +572,7 @@ command installed on `PATH`.
 Optional extras. Kiro Crew is not on PyPI, so `pip install "kirocrew[voice]"`
 would fetch the unrelated PyPI project of that name — install an extra's own
 distributions into the environment that runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
-"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"` for `voice`). The dashboard
+"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"` for `voice`). The dashboard
 prints the exact command, already pointed at the right interpreter. On a
 `cli.sh` managed-venv install, an update and an installer re-run keep every
 extra the existing install has, and name any other package they did not carry,
@@ -677,6 +678,11 @@ supports Linux write leases. If your XDG data directory is on NFS, FUSE, or
 another filesystem that rejects leases, Kiro Crew leaves managed files
 untouched and defers repair. Keep the AppImage at its prior path or use a desktop
 package on that host.
+
+If the AppImage stops with "No suitable fusermount binary found on the $PATH"
+although `fuse3` is installed, its `fusermount3` is not on the `PATH`. Start the
+AppImage once with `FUSERMOUNT_PROG=<full path of fusermount3>` set. The launcher
+it writes keeps that setting, so menu launches and `kirocrew://` links work too.
 
 A launcher or icon that existed before this feature, or whose contents or
 metadata you changed, remains user-owned and is not replaced. Deleting a managed
@@ -1190,9 +1196,15 @@ profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
 
+**Without sudo rights**, run it anyway: when sudo refuses and no profile for Kiro Crew
+is on disk yet, it prints one command that installs it, for an administrator to run, or
+why there is none.
+
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
-next steps, that agents cannot run until this command installs the profile.
+next steps, that agents cannot run until this command installs the profile. Those
+steps then name `kirocrew service install` before `kirocrew gateway`: the install
+refuses while a gateway runs, and the service starts the dashboard itself.
 
 The installer skips the profile silently, with a reason it can print, when
 AppArmor is not an active LSM, when the sysctl is not `1`, when

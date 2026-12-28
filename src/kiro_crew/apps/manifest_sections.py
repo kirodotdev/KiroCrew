@@ -907,6 +907,11 @@ class Permissions:
     #: it launched and inside the owner's ``app_hosts`` limits, through ``ctx.hosts``
     #: (``apps/hosts_sdk.py``). A staged grant family like ``pods`` (``apps/hosts_grant.py``).
     hosts: bool = False
+    #: May make webhook connections to its own Bots and chats, and list, rotate and remove
+    #: only those, through ``ctx.webhook_connections`` (``apps/webhook_connections_sdk.py``).
+    #: Not ``webhookSource``, which is a route of its own. A staged grant family like
+    #: ``pods`` (``apps/webhook_connections_grant.py``).
+    webhookConnections: bool = False  # noqa: N815
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -924,6 +929,8 @@ class Permissions:
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
     exposeToApps: list[str] = field(default_factory=list)  # noqa: N815
+    #: The declared keys no field above reads, which grant nothing. Not serialized.
+    unknown_keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {}
@@ -1001,6 +1008,8 @@ class Permissions:
             d["pullRequests"] = True
         if self.hosts:
             d["hosts"] = True
+        if self.webhookConnections:
+            d["webhookConnections"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -1018,7 +1027,10 @@ class Permissions:
         return list_grant_errors(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Permissions:
+    def from_dict(cls, data: dict[str, Any], app_name: str = "") -> Permissions:
+        # *app_name* is the manifest's own name, which ``chatLaunch.ownKey`` is judged
+        # against; without it such a declaration reads as nothing.
+        #
         # `is True`, not `bool(...)`, for every CAPABILITY GRANT below. `bool()` on a
         # JSON value that is not a boolean grants on anything truthy — and the
         # string `"false"` is truthy, so a manifest that writes `"spawn": "false"`
@@ -1070,7 +1082,7 @@ class Permissions:
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
             sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
-            chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
+            chatLaunch=parse_chat_launch(data.get("chatLaunch"), app_name),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
             reachableByUserSessions=declared_verbs(data.get("reachableByUserSessions")),
             desktopCapabilities=declared_capabilities(data.get("desktopCapabilities")),
@@ -1095,11 +1107,18 @@ class Permissions:
             pods=data.get("pods") is True,
             pullRequests=data.get("pullRequests") is True,  # noqa: N815
             hosts=data.get("hosts") is True,
+            webhookConnections=data.get("webhookConnections") is True,  # noqa: N815
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
+            # The ``bad_*`` fields and this one are parse state, not manifest keys.
+            unknown_keys=sorted(
+                k
+                for k in data
+                if k not in cls.__dataclass_fields__ or k.startswith("bad_") or k == "unknown_keys"
+            ),
         )
 
 
@@ -1149,7 +1168,7 @@ class SetupConfig:
     onUninstall: str = ""  # shell command run before removing app files  # noqa: N815
     onEnable: str = ""  # run on enable, and after an enabled app's update  # noqa: N815
     onDisable: str = ""  # shell command run when app is disabled  # noqa: N815
-    # onEnable / onDisable / onUninstall run through `/bin/bash` and are NOT run
+    # onEnable / onDisable / onUninstall run through the system bash and are NOT run
     # on native Windows (no `/bin/bash`): the runner refuses them with an
     # unsupported-platform reason before any spawn. (`onInstall` runs in the
     # separate install transaction and is not covered by that refusal.) See

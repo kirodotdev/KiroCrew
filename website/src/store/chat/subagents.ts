@@ -512,8 +512,10 @@ export function markParentStopped(state: ChatState, slot: string) {
 function keepDrivenRun(state: ChatState, slot: string | null, a: SubagentActivity) {
   if (!a.computerUse || !slot || isUnsafeKey(slot) || isUnsafeKey(a.id)) return
   const { id, label, agent, childSession, computerUse } = a
-  const kept = ((state.drivenRuns ??= {})[safeKey(slot)] ??= {})
-  kept[safeKey(id)] = { id, label, agent, childSession, computerUse, task: a.task.slice(0, 81) }
+  const all = (state.drivenRuns ??= {})
+  // A chat may have the name of an Object method, which `??=` would take for its record.
+  if (!Object.hasOwn(all, safeKey(slot))) all[safeKey(slot)] = {}
+  all[safeKey(slot)][safeKey(id)] = { id, label, agent, childSession, computerUse, task: a.task.slice(0, 81) }
 }
 
 export const subagentReducers = {

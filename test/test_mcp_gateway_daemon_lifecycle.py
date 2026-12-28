@@ -362,7 +362,7 @@ class TestOwnerLivenessSweeper:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         stop = asyncio.Event()
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: "1000")
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: "1000")
         alive = {"v": True}
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: alive["v"])
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
@@ -377,7 +377,7 @@ class TestOwnerLivenessSweeper:
         """``pid_exists`` alone would keep serving whoever inherited the number."""
         stop = asyncio.Event()
         start = {"v": "1000"}
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: start["v"])
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: start["v"])
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.05)
@@ -393,7 +393,7 @@ class TestOwnerLivenessSweeper:
         """One EACCES between two good reads must not end a serving daemon."""
         stop = asyncio.Event()
         seq = iter([None, None, None, "1000", "1000"])
-        monkeypatch.setattr(gw, "_process_start_time", lambda pid: next(seq, "1000"))
+        monkeypatch.setattr(gw, "_get_process_start_id", lambda pid: next(seq, "1000"))
         monkeypatch.setattr(gw, "_pid_exists", lambda pid: True)
         task = asyncio.create_task(gw._owner_liveness_sweeper(4242, "1000", False, 0.01, stop))
         await asyncio.sleep(0.15)
@@ -569,7 +569,7 @@ async def test_the_owner_is_classified_before_the_daemon_serves(
     """
     owner = os.getppid()
     events: list[str] = []
-    real_start_time = gw._process_start_time
+    real_start_time = gw._get_process_start_id
     real_pid_exists = gw._pid_exists
     real_serve = gw.transport.serve
 
@@ -598,7 +598,7 @@ async def test_the_owner_is_classified_before_the_daemon_serves(
     # ``run_gatewayd`` publishes these for the life of the process; put them back.
     monkeypatch.setattr(gw, "_OWNER_PID", gw._OWNER_PID)
     monkeypatch.setattr(gw, "_OWN_START_TIME", gw._OWN_START_TIME)
-    monkeypatch.setattr(gw, "_process_start_time", _start_time)
+    monkeypatch.setattr(gw, "_get_process_start_id", _start_time)
     monkeypatch.setattr(gw, "_pid_exists", _pid_exists)
     monkeypatch.setattr(gw.transport, "serve", _serve)
     monkeypatch.setattr(gw, "_owner_liveness_sweeper", _watch)

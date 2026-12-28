@@ -480,8 +480,8 @@ class TestResolveLocalSource:
         assert src is None
         assert err == "local 'path' is required"
 
-    @pytest.mark.parametrize("bad", ["~\x00x", "~\ud800"], ids=ascii)
-    def test_a_home_path_with_a_nul_or_surrogate_is_not_a_directory(self, bad: str) -> None:
+    @pytest.mark.parametrize("bad", ["~\x00x", "~\ud800", "~no-such-user-here/pack"], ids=ascii)
+    def test_a_home_path_that_names_no_home_is_not_a_directory(self, bad: str) -> None:
         src, err = th._resolve_local_source(bad)
         assert src is None
         assert err is not None and "not a directory" in err
@@ -1431,6 +1431,22 @@ class TestApiThemeAsset:
         resp = await th.api_theme_asset(_asset_request("../etc", "logo.svg"))
         assert resp.status == 400
         assert _body(resp)["error"] == "invalid theme slug"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tail", ["\\\\127.0.0.1\\share\\x.css", "\\foo.css", "C:x.css"])
+    async def test_anchored_tail_is_400_before_any_file_lookup(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch, tail: str
+    ) -> None:
+        import kiro_crew.dashboard.theme_validate as tv_mod
+
+        _make_pack(themes_dir / "lcars")
+        lookups: list[str] = []
+        real = tv_mod._theme_pack_dir
+        monkeypatch.setattr(
+            tv_mod, "_theme_pack_dir", lambda slug: lookups.append(slug) or real(slug)
+        )
+        resp = await th.api_theme_asset(_asset_request("lcars", tail))
+        assert (resp.status, _body(resp)["error"], lookups) == (400, "invalid path", [])
 
     @pytest.mark.asyncio
     async def test_missing_asset_is_404(self, themes_dir: Path) -> None:

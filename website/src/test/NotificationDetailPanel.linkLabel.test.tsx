@@ -44,6 +44,16 @@ describe('NotificationDetailPanel -- link button label', () => {
   // Unmount first: a language switch re-renders a mounted panel outside act().
   afterEach(async () => { cleanup(); await i18next.changeLanguage('en') })
 
+  it.each([
+    ['bots_missing', { count: 2, before: 14 }, 'Review missing Bots'],
+    ['sandbox_off', undefined, 'Open the sandbox setting'],
+  ])('names the %s note\'s one button after what it opens', (id, params, name) => {
+    const note = { ...pausedNote, url: '/settings/security', i18n: { id, params } } as unknown as Notification
+    renderWithProviders(<NotificationDetailPanel n={note} onClose={vi.fn()} />)
+    expect(screen.getByRole('button', { name })).toBeTruthy()
+    expect(screen.queryByText(pausedNote.title)).toBeNull()
+  })
+
   it('names the paused-share note\'s button after the review it opens', () => {
     renderWithProviders(<NotificationDetailPanel n={pausedNote} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Review shared servers' })).toBeTruthy()

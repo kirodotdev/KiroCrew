@@ -119,6 +119,30 @@ class TestTheUnitFileNeverOutlivesAFailedLoad:
         # An installed unit without it is stale, so the next start re-renders it.
         assert "SyslogLevelPrefix=" in unit_mod._REQUIRED_DIRECTIVES
 
+    def test_the_pods_drop_in_carries_the_cli_data_home_only_when_overridden(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The boot writes its own audit rows to its data home, so a CLI run with
+        ``KIROCREW_HOME`` set must hand that home to the pod, or they land in the
+        default home instead. It goes in the drop-in ``pod up`` rewrites on every
+        start, never in the shared template, which is written once and would keep
+        the first CLI's home for every later pod. With no override, no line."""
+        home = tmp_path / "cli-home"
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        line = f"Environment={systemd_quote(f'KIROCREW_HOME={home}')}"
+        assert line in unit_mod.render_dropin(tmp_path / "wt").splitlines()
+        assert "KIROCREW_HOME=" not in unit_mod.render_unit(PodConfig.load())
+
+        monkeypatch.delenv("KIROCREW_HOME")
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
+
+        # An explicit default home is no override, even when HOME is a link.
+        (tmp_path / "real-home").mkdir()
+        (tmp_path / "home-link").symlink_to(tmp_path / "real-home")
+        monkeypatch.setenv("HOME", str(tmp_path / "home-link"))
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home-link" / ".kiro" / "crew"))
+        assert "KIROCREW_HOME=" not in unit_mod.render_dropin(tmp_path / "wt")
+
 
 class TestHostStateIsFenced:
     """A pod test must not be able to write the machine's own systemd unit.

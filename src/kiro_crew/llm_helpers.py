@@ -120,6 +120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lite_rewrites,
         _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _lite_start_models,
         _member_pass,
         _MemberPassRuntime,
         _raise_if_unfinished,
@@ -128,6 +129,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _retire_member_call,
         _rewrite_lite_spec,
         _start_fresh_conversation,
+        background_session_model,
         background_turn,
         begin_member_consolidation_pass,
         end_member_consolidation_pass,
@@ -179,9 +181,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         swap_refused_model,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
+        WAITING_FOR_APPROVAL,
         ToolApprovalPolicy,
         _answer_for,
         _approval_expired,
+        _ask_person,
         _body_field_link_origin,
         _orphan_reject_done,
         _orphan_rejects,
@@ -222,6 +226,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
         _discard_failed_prompt,
+        _ended_well,
         _join_continued,
         _without_retried_stalls,
         retry_refused_model,
@@ -315,10 +320,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         DENY_CAUSE_SURFACE_POLICY,
         DENY_CAUSE_UNREADABLE_IDENTITY,
     )
+    from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )
     from kiro_crew.deny_notice import (  # noqa: F401
+        DENY_CAUSE_APPROVAL_DEFERRED,
         host_reject_kwargs,
         steer_refusal_notice,
         unreadable_identity_clause,
@@ -343,6 +350,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.image_refs import (  # noqa: F401
         strip_image_refs,
     )
+    from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals  # noqa: F401
     from kiro_crew.messaging.alternation_echo import (  # noqa: F401
         could_be_echo,
         echo_prefix_len,

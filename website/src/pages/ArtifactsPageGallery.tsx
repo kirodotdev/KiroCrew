@@ -38,7 +38,8 @@ export type GridEntry = { kind: 'local'; key: string; art: Artifact }
 
 type LibCtx = {
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  /** Absent when this tab may not remove an artifact. */
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null
@@ -227,6 +228,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
               * No press claim: onDelete opens a modal confirm and only then
               * starts the removal, which flips `deleting` before the next
               * discrete event, so `deleting` alone refuses a second press. */}
+            {onDelete && (
             <button
               type="button"
               aria-disabled={deleting}
@@ -241,6 +243,7 @@ function LocalCardBody({ a, context }: { a: Artifact; context: LibCtx }) {
             >
               {deleting ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
             </button>
+            )}
           </div>
         </div>
       </div>
@@ -388,7 +391,7 @@ export function LibraryMasonry({
   /** Fill the remaining page height only when no remote sections need the page axis. */
   fillPage: boolean
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null

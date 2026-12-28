@@ -21,31 +21,66 @@ See ``docs/system-specs/modules/computer-use.md``.
 
 from __future__ import annotations
 
-from kiro_crew.computer_use.backend import (
-    ComputerUseBackend,
-    UnsupportedBackend,
-    get_shared_backend,
-    platform_id_for_current_os,
-    register_computer_use_backend,
-    reset_shared_backend,
-    select_default_backend,
-)
-from kiro_crew.computer_use.index import SnapshotIndex, get_shared_index, reset_shared_index
-from kiro_crew.computer_use.types import (
-    AppRef,
-    BackendStatus,
-    ComputerUseDenied,
-    ComputerUseError,
-    ComputerUseUnsupported,
-    DriverResult,
-    ElementRec,
-    KeyParseError,
-    PermissionProbe,
-    PolicyConfig,
-    Snapshot,
-    SnapshotRequest,
-    StaleIndex,
-)
+import importlib
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.backend import (  # noqa: F401
+        ComputerUseBackend,
+        UnsupportedBackend,
+        get_shared_backend,
+        platform_id_for_current_os,
+        register_computer_use_backend,
+        reset_shared_backend,
+        select_default_backend,
+    )
+    from kiro_crew.computer_use.index import (  # noqa: F401
+        SnapshotIndex,
+        get_shared_index,
+        reset_shared_index,
+    )
+    from kiro_crew.computer_use.types import (  # noqa: F401
+        AppRef,
+        BackendStatus,
+        ComputerUseDenied,
+        ComputerUseError,
+        ComputerUseUnsupported,
+        DriverResult,
+        ElementRec,
+        KeyParseError,
+        PermissionProbe,
+        PolicyConfig,
+        Snapshot,
+        SnapshotRequest,
+        StaleIndex,
+    )
+
+#: Public name -> the module that binds it.
+_LAZY_EXPORTS: dict[str, str] = {
+    "ComputerUseBackend": "kiro_crew.computer_use.backend",
+    "UnsupportedBackend": "kiro_crew.computer_use.backend",
+    "get_shared_backend": "kiro_crew.computer_use.backend",
+    "platform_id_for_current_os": "kiro_crew.computer_use.backend",
+    "register_computer_use_backend": "kiro_crew.computer_use.backend",
+    "reset_shared_backend": "kiro_crew.computer_use.backend",
+    "select_default_backend": "kiro_crew.computer_use.backend",
+    "SnapshotIndex": "kiro_crew.computer_use.index",
+    "get_shared_index": "kiro_crew.computer_use.index",
+    "reset_shared_index": "kiro_crew.computer_use.index",
+    "AppRef": "kiro_crew.computer_use.types",
+    "BackendStatus": "kiro_crew.computer_use.types",
+    "ComputerUseDenied": "kiro_crew.computer_use.types",
+    "ComputerUseError": "kiro_crew.computer_use.types",
+    "ComputerUseUnsupported": "kiro_crew.computer_use.types",
+    "DriverResult": "kiro_crew.computer_use.types",
+    "ElementRec": "kiro_crew.computer_use.types",
+    "KeyParseError": "kiro_crew.computer_use.types",
+    "PermissionProbe": "kiro_crew.computer_use.types",
+    "PolicyConfig": "kiro_crew.computer_use.types",
+    "Snapshot": "kiro_crew.computer_use.types",
+    "SnapshotRequest": "kiro_crew.computer_use.types",
+    "StaleIndex": "kiro_crew.computer_use.types",
+}
 
 __all__ = [
     "AppRef",
@@ -72,3 +107,16 @@ __all__ = [
     "reset_shared_index",
     "select_default_backend",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))

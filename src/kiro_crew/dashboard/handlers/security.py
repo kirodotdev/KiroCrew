@@ -644,7 +644,8 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown builtin rule"}, status=404)
 
-    # Floor-enforced rules (always-on git-publish floor) are never opt-out-able:
+    # Floor-enforced rules (the always-on git-publish and environment-credential
+    # floors) are never opt-out-able:
     # a disable must be rejected here, before any state write, or the write
     # records a choice nothing ever reads (silent no-op opt-out). Enabling stays a
     # harmless write below. Pure set lookup — no FS, safe on the event loop.
@@ -1177,6 +1178,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         app_lifecycle_lock,
     )
     from kiro_crew.apps.teardown import (  # noqa: F401
+        run_on_disable,
         teardown_app_runtime,
     )
     from kiro_crew.config.loader import (  # noqa: F401

@@ -161,6 +161,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
+  'chat.compact-long-chats-in-the-background': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation', 'summarize long chats ahead of time'],
   'chat.compaction-method': ['soft compaction', 'faster compaction', 'compaction mode', 'compact without summarizing', 'rotate the session'],
   'chat.compaction-time-limit-seconds': ['compaction timeout', 'compact timeout', 'how long compaction may take'],
   'chat.completion-event-characters': ['subagent result length', 'completion message length', 'worker report length'],
@@ -280,7 +281,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
   'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
 
-  // Connections
+  // Connections & MCP
+  'connections.connections': ['connections', 'connect a service', 'connect an account', 'integrations', 'sign in to a service'],
+  'connections.mcp-servers': ['mcp', 'mcp server', 'add server', 'add an mcp server', 'tool server', 'mcp settings', 'manage mcp servers'],
   'connections.oauth-client-asana': ['asana oauth', 'asana client id', 'asana client secret', 'connect asana'],
   'connections.oauth-client-github': ['github oauth', 'github client id', 'github client secret', 'connect github'],
   'connections.oauth-client-google': ['google oauth', 'google client id', 'connect gmail', 'connect google drive', 'google calendar'],
@@ -305,6 +308,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools': ['slack v2', 'channel servers', 'second slack connection', 'channel mcp server'],
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools': ['wecom v2', '企业微信', 'wecom ai bot', 'channel mcp server'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
@@ -315,7 +319,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
-  'developer.summarize-long-kiro-agent-chats-ahead-of-time': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
@@ -328,7 +331,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],
   'developer.visual-refresh': ['new look', 'new design', 'redesign', 'new ui'],
-  'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
+  'developer.three-starter-cards-on-a-new-chat': ['first run cards', 'start screen cards', 'new chat suggestions', 'show more ideas'],
+  'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
 
@@ -397,6 +401,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
   'instances.enable-remote-crew-management': ['remote crews', 'add a remote crew', 'cloud desktop crew', 'remote crew management is disabled'],
+  'instances.phone-access': ['use this on your phone', 'open crew on my phone', 'tailscale', 'qr code'],
   'instances.remote-control': ['use from my phone', 'kiro mobile', 'reach crew from other devices', 'relay', 'turn off remote control'],
 
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
@@ -405,6 +410,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Memory
   'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
+  'memory.show-removed-lesson-notice-in-chat': ['removed lesson notice', 'lesson removed message', 'contradicting lesson removed', 'hide lesson removal notice', 'lesson sweep notice'],
   'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications
@@ -418,6 +424,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],
+  'notifications.include-remote-crews': ['notifications from other computers', 'remote crew notifications', 'answer remote crews from the bell', 'all crews in one bell'],
+  'notifications.smart-notification': ['notifications that wait on me', 'hide noisy notifications', 'only important notifications', 'quieter notifications'],
   'notifications.sound-category-agent': ['agent message sound', 'proactive message sound'],
   'notifications.sound-category-all': ['default notification sound', 'fallback sound'],
   'notifications.sound-category-approval': ['approval sound', 'question sound', 'needs approval sound'],
@@ -443,7 +451,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'secrets.wakatime-api-key': ['wakatime key', 'wakatime token', 'coding time tracking'],
 
   // Security
-  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['mcp', 'autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.bots-missing': ['lost bots', 'bots disappeared', 'restore settings', 'undo settings change', 'put back bots'],
   'security.config-pending': ['config.json edited', 'settings changed outside', 'pending config changes', 'apply config edits'],
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],

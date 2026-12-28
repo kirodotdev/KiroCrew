@@ -9,6 +9,7 @@ process and the re-exec replaced by recording stand-ins.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import signal
 import sys
@@ -28,7 +29,9 @@ class _Calls:
         self.child = 0
         self.execs: list[tuple[str | None, str | None]] = []
         self.child_result: tuple[bool, str] = (True, "ok")
-        self.installed: list[str] = ["1.0.0"]
+        self.installed: list[str | None] = ["1.0.0"]
+        #: What a restart of this install runs: ``(launcher, interpreter)``.
+        self.target: tuple[str | None, str | None] = (None, "/usr/bin/python3")
         #: Installed version once the apply child has run (``None``: unchanged).
         self.installed_after: str | None = None
 
@@ -47,7 +50,7 @@ def calls(tmp_path, monkeypatch):
         return rec.child_result
 
     async def target():
-        return None, "/usr/bin/python3"
+        return rec.target
 
     monkeypatch.setattr(update_boot_apply, "_run_apply_child", child)
     monkeypatch.setattr(update_boot_apply, "_resolve_exec_target", target)
@@ -271,13 +274,145 @@ def test_a_failed_apply_clears_the_arm_keeps_the_old_version_and_records_the_err
     assert update_next_start.status_fields()["pending_apply_error"] == "the installer said no"
 
 
-def test_an_apply_that_changed_nothing_does_not_reexec(calls) -> None:
+def test_an_apply_that_changed_nothing_does_not_reexec_and_says_so(calls) -> None:
     update_next_start.arm("2.0.0")
 
     assert _boot() is False
 
     assert calls.child == 1 and calls.execs == []
-    assert update_next_start.read().armed is False
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version) == (False, "")
+    assert state.pending_apply_error == (
+        "The update to 2.0.0 ran, but Kiro Crew is still 1.0.0. Run `kirocrew update`."
+    )
+
+
+@pytest.mark.parametrize("readable", ["1.0.0", None], ids=["reads-the-old-one", "unreadable"])
+def test_an_install_a_launcher_starts_goes_through_it_after_every_apply(calls, readable) -> None:
+    """Only the launcher knows which version is current: this process may read the version
+    it runs from, or none."""
+    calls.installed, calls.target = [readable], ("/opt/crew/bin/kirocrew", None)
+    update_next_start.arm("2.0.0")
+
+    assert _boot() is True
+
+    assert calls.child == 1 and calls.execs == [("/opt/crew/bin/kirocrew", None)]
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version, state.applied_by) == (False, "2.0.0", "1.0.0")
+
+
+@pytest.mark.parametrize(
+    ("runs", "armed", "error"),
+    [
+        ("2.0.0", "2.0.0", ""),
+        # The command brought in a release newer than the one that was offered.
+        ("2.0.1", "2.0.0", ""),
+        ("0.9.0", "0.9.0", ""),
+        ("1.0.0", "2.0.0", "The update to 2.0.0 ran, but Kiro Crew is still 1.0.0"),
+        # A rollback that did not come in is no more in place than an update.
+        ("1.0.0", "0.9.0", "The update to 0.9.0 ran, but Kiro Crew is still 1.0.0"),
+    ],
+    ids=["the-one", "a-newer-one", "a-rollback", "the-old-one", "no-rollback"],
+)
+def test_the_start_after_an_apply_says_whether_it_came_in(
+    calls, monkeypatch, runs, armed, error
+) -> None:
+    calls.target = ("/opt/crew/bin/kirocrew", None)
+    update_next_start.arm(armed)
+    assert _boot() is True
+
+    monkeypatch.setattr("kiro_crew.__version__", runs)
+    assert _boot() is False
+    # Once: the start applies and starts nothing for it again.
+    assert calls.child == 1 and len(calls.execs) == 1
+    state = update_next_start.read()
+    assert (state.armed, state.applied_version) == (False, "")
+    assert state.pending_apply_error.startswith(error) and bool(state.pending_apply_error) is bool(
+        error
+    )
+
+    _boot()
+    assert update_next_start.read() == state
+
+
+def _staged_boot() -> None:
+    """What a start that serves already does about the record."""
+    asyncio.run(update_boot_apply.settle_last_update())
+
+
+@pytest.mark.parametrize(("runs", "says"), [("2.0.0", False), ("1.0.0", True)])
+def test_a_staged_start_says_whether_the_last_update_came_in(
+    calls, monkeypatch, runs, says
+) -> None:
+    update_next_start.finish(applied="2.0.0")
+    monkeypatch.setattr("kiro_crew.__version__", runs)
+    _staged_boot()
+    state = update_next_start.read()
+    assert state.applied_version == ""
+    assert ("Kiro Crew is still 1.0.0" in state.pending_apply_error) is says
+
+
+def test_a_staged_start_forgets_an_error_of_another_version(calls, monkeypatch) -> None:
+    update_next_start.finish(error="it did not install")
+    _staged_boot()
+    assert update_next_start.read().pending_apply_error == "it did not install"
+    monkeypatch.setattr("kiro_crew.__version__", "1.1.0")
+    _staged_boot()
+    assert update_next_start.read().pending_apply_error == ""
+
+
+def test_a_staged_start_leaves_an_armed_update_to_the_next_one(calls) -> None:
+    armed = update_next_start.arm("2.0.0")
+    _staged_boot()
+    assert update_next_start.read() == armed
+    assert calls.child == 0 and calls.execs == []
+
+
+def test_a_staged_start_goes_on_when_the_record_cannot_be_settled(calls, monkeypatch) -> None:
+    def _unreadable() -> None:
+        raise OSError("the disk is away")
+
+    monkeypatch.setattr(update_next_start, "read", _unreadable)
+    _staged_boot()
+
+
+def test_every_start_settles_the_record_or_applies_what_is_armed() -> None:
+    from kiro_crew.slack import gateway
+
+    run = " ".join(inspect.getsource(gateway.GatewayOrchestrator.run).split())
+    assert (
+        "if self._listener is None: await apply_armed_update_at_boot() "
+        "else: await settle_last_update()"
+    ) in run
+
+
+def test_a_version_in_another_spelling_is_the_one_that_was_armed(calls, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.__version__", "2.0.0rc1")
+    calls.installed = ["2.0.0rc1"]
+    update_next_start.arm("2.0.0-rc.1")
+
+    assert _boot() is False
+
+    assert update_next_start.read() == update_next_start.NextStartState()
+
+
+def test_what_follows_an_apply_is_loaded_before_the_folder_can_go(calls, monkeypatch) -> None:
+    """The install may delete the version this process runs from (``test_late_imports.py``
+    says that the list holds what the rest of the apply imports)."""
+    order: list[str] = []
+    child = update_boot_apply._run_apply_child
+
+    async def installs():
+        order.append("installs")
+        return await child()
+
+    monkeypatch.setattr(update_boot_apply, "_run_apply_child", installs)
+    monkeypatch.setattr(update_boot_apply.late_imports, "load", lambda: order.append("loads"))
+    update_next_start.arm("2.0.0")
+
+    _boot()
+
+    assert order == ["loads", "installs"]
 
 
 def test_the_arm_is_cleared_before_the_exec_so_a_restart_onto_the_same_version_cannot_loop(
@@ -676,6 +811,18 @@ def test_an_update_that_asked_a_question_at_boot_tells_the_person_to_run_it(call
     assert _boot() is False
 
     assert "needs your confirmation" in update_next_start.read().pending_apply_error
+
+
+def test_the_reason_is_the_line_that_says_what_failed_not_the_advice_after_it(calls) -> None:
+    update_next_start.arm("2.0.0")
+    calls.child_result = (
+        False,
+        "Updating\n❌ The command failed.\n  This host's policy\n  owns it.",
+    )
+
+    _boot()
+
+    assert update_next_start.read().pending_apply_error == "The command failed."
 
 
 def test_an_update_that_failed_silently_still_leaves_a_reason(calls) -> None:

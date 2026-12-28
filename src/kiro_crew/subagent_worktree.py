@@ -41,10 +41,11 @@ def prepare_run_worktree(run_id: str, cwd: str) -> Any:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.crewmate_worktree import WorktreeRefused, make_run_worktree
     from kiro_crew.subagent import validate_cwd
+    from kiro_crew.subagent_backend_guards import allowed_cwd_roots
     from kiro_crew.subagent_persistence import read_run_worktree_record, write_run_worktree_record
 
     try:
-        roots = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots or [])
+        roots = allowed_cwd_roots(KiroCrewConfig.load())
     except Exception:  # noqa: BLE001 - fail closed, as the cwd gate does
         roots = []
     recorded = read_run_worktree_record(run_id)

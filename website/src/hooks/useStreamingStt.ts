@@ -9,6 +9,7 @@ import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
+import { captureStopped, voiceSessionSocket } from '../lib/duplexVoice'
 import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 
 /**
@@ -306,6 +307,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     onLevelRef.current?.(0)
     setRecording(false)
     const ws = wsRef.current
+    captureStopped(ws)
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) || !flushCaptureRef.current) { cleanup(); return }
     setDraining(true)
     // Keep the port until its final short frame arrives; its acknowledgment
@@ -366,7 +368,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt${query}`)
+    const url = `${proto}//${window.location.host}/api/ws/stt${query}`
+    // A hands-free session may run over the duplex provider the owner picked.
+    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as
@@ -442,7 +446,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           reportedError = true
           if (!captureStoppedRef.current) announceStopped(onStoppedRef.current)
           onErrorRef.current?.(
-            streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
+            streamErrorMessage(String(msg.code || ''), String(msg.message || ''), String(msg.account || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
             String(msg.code || ''),
           )
@@ -573,7 +577,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     try {
       if (ctx.state === 'suspended') await ctx.resume()
     } catch {
-      if (sessionRef.current === session) {
+      // A context cleanup() closed rejects its resume too: the cause is already said.
+      if (sessionRef.current === session && !session.cancelled && ctxRef.current === ctx) {
         onErrorRef.current?.(i18nT('hooks.useStreamingStt.audio_start_failed'))
         cleanup()
       }

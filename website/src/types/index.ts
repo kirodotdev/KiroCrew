@@ -66,6 +66,7 @@ export type {
   McpHarnessSignInUnused,
   McpKasChatSignIn,
   McpServer,
+  McpSource,
   McpApplyChange,
   McpGlobalScope,
   McpUnreadableFile,
@@ -116,6 +117,7 @@ export type {
   CrewTimelineLane,
   CrewTimelineMark,
   CrewTimelineSegment,
+  PersonAsk,
 } from './index.chat'
 export type {
   PullRequestCommit,

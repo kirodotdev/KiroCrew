@@ -303,7 +303,8 @@ so) and re-exported by `kiro_crew.subagent`, which stays the place to read and p
 | `_TURN_LIMIT` | 0 | Default tool-call limit per subagent, from `constants.DEFAULT_SUBAGENT_MAX_TURNS`: 0 is **no limit** (no config setting; per-spawn via `max_turns`, and an embedder may pass `SubagentManager(default_turn_limit=...)`) |
 | `_MAX_CREDITS` | 5000.0 | Credits one run may spend before it is stopped, from `constants.DEFAULT_SUBAGENT_MAX_CREDITS` (configurable via `agent.subagent_max_credits`; 0 is off). Checked at the run's own permission requests, and for calls the engine runs itself (they raise no request to refuse) at a terminal tool result once no dispatched call is still in flight, so every dispatched call has its audit row and its Pre and Post hooks before the run ends (`limit_bail.end_if_spent`). Both read against the live credits of the prompt in flight (`_RunCreditAccounting.live_credits`) through `limit_bail.limit_reached`, and against the settled credits through `limit_bail.over_budget` before every prompt (a Stop-hook continuation, a refusal resume, a recovery nudge, a retry, and the first prompt of a recovery that starts the same record again with the credits its first attempt spent) and before each wait that follows a settled prompt: the withheld terminal's stop-recovery or infrastructure-retry wait, and a failed prompt's usage-limit park or retry backoff (every `usage.settle` in the run's stream is followed by this check before the run waits or sends). A prompt that ended well is checked once more, on its live credits, before the run waits for its own background jobs (`turn_support.jobs_wait`): a run over its budget waits for none, its jobs are stopped and its result says the run reached its credit budget; that wait reads a turn limit or a deadline of 0 as no limit. It cancels nothing because no prompt is in flight, and keeps this attempt's text or what an earlier attempt streamed as the partial. No limit ending replaces an ending that is already owned (`limit_bail.ending_owned`: the run is done, an error is already stamped (a failed child under `on_child_failure=fail_parent`, an expired wait), or a Stop, a parent end or a reap has begun and its teardown has not cancelled the run task yet). `limit_bail.mark_limit_ended` is the one writer of a turn-limit, credit-budget or child-escalation ending and records nothing then; the limit is not named as a request's refusal reason either (`limit_reached` answers none), so the stop's ending stands and no limit failure is counted. It ends as the turn limit does: bail reason `credit_limit`, `error = "credit_limit:<n>"`, partial result kept, and `spawn_continue` resumes it. A harness that bills no credits never reaches it. The checks read what the provider has reported: `live_credits` sees a prompt's spend while it runs only where the transport reports it then; the KAS session handle sets a prompt's credits from its `turn_completion` frame (`session_handle_kas._apply_kas_turn_completion`), so on KAS the per-call checks see earlier prompts only, the budget is enforced at the next prompt boundary, a prompt that crosses it runs to its end, and one that ends normally is the run's result. |
 | `_STALL_IDLE_SECS` | 120 | Seconds with no stream activity before a running subagent is surfaced as **stalled** in the running-card (configurable via `agent.subagent_stall_idle_secs`). The badge never terminates anything. Its one effect beyond the card: a stalled child no longer holds the parent's user messages (`chat_turn.queue_drain.subagents_hold_user_messages`): a new send is dispatched, and a message already parked when the flag is set drains immediately — the `subagent_stalled` event fires `chat_turn.queue_drain.drain_idle_parent_queue_for_stall`, which starts the idle parent slot's queued-turn drain (a running slot and a live sibling are left alone). A child parked at the spawn approval does not hold user messages either: `running_agents_for` marks its row `awaitingSpawnApproval` (`_parked_at_spawn_approval`), because it has no process, the reaper never flags it stalled, and it may never start; once approved it holds like any running child. The user closes it from the UX (per-row stop / Stop-all), and the parent is told: a flagged stall outside any tool call, not read as working, sends it a health notice (*Health notices to the parent*), and a positive run deadline still applies. A WATCHDOG stall (`EVENT_COMPLETE` with `error: tool stall`) is a different signal and IS acted on: see *Stop reason → state*. |
-| `_SYSTEM_PREFIX` | (string) | Injected before task text to prevent spawn recursion |
+| `_SYSTEM_PREFIX` | (string) | Injected before task text to prevent spawn recursion, on every run but one whose spawn named a registered agent (`turn_session.takes_focused_prefix`). It says not to create other agents unless the task tells the run to: against a bare ban, a run asked for helpers of its own saw two orders that clash and did neither. The same test builds the run with `spawns_forbidden`, so Kiro Crew's own contract leaves out its sub-agent span (`test/test_subagent_spawn_span.py`), and starts the session as a `"focused"` run (`subagent_run`; `"named"` for the others), so on claude the session leaves out `Agent`, `Task`, `Workflow` and `AskUserQuestion`, a named run's `AskUserQuestion` alone (claude-code-provider, *The built-ins a sub-agent run leaves out*) |
+| `_NEXT_TASK_NOTE` | (string) | Opens the message of every continued run (`SubagentInfo.conversation_key` is set: `spawn_continue`, a retried follow-up, a restart resume), before `_SYSTEM_PREFIX` and for a named agent too (`turn_session.task_message`). The restored history still holds the task before this one, and a child read that task's limit on its own reply ("do not name the file") as still in force and refused to answer the next one. The sentence is conditional, because a run cut off by a restart or a limit is continued the same way with its task unfinished. `info.task` and the text skills match stay the caller's. Pinned by `test/test_subagent_next_task_note.py` |
 | `COMPLETION_KEEP_DEFAULT_CHARS` | 3000 | Default character cap for the completion event injected into the parent session (configurable via `agent.completion_keep_chars`). Lives in `context_management.py` alongside the helper. |
 
 ### Turn Limit Resolution Chain
@@ -519,12 +520,16 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   any memory accounting is in view or the view's `cgroup.controllers` or
   `cgroup.events` is unreadable; the stall reading is also None when
   `memory.pressure` is unreadable or its `full` `total=` is missing or malformed.
-- **macOS** — the kernel's own available figure (free + active + inactive
-  pages: everything not wired and not in the compressor) via the Mach
-  `host_statistics64` syscall through `ctypes`/`libSystem`
-  (`_macos_vm_reclaimable_pages`), combined with the `os.sysconf` page size.
-  It is what `memory_pressure` prints as the free percentage. The spawn floor
-  reads the same figure (below).
+- **macOS** — Crew's one macOS figure, `platform_compat.macos_available_pages`
+  (`_macos_vm_reclaimable_pages` delegates to it), from the Mach
+  `host_statistics64` syscall through `ctypes`/`libSystem` with the `os.sysconf`
+  page size: free, file-backed and purgeable pages, and the anonymous active and
+  inactive pages as far as swap can still take them
+  (`platform_compat.macos_swap_headroom_bytes`). While swap can grow that is free +
+  active + inactive, the kernel's own figure, which `memory_pressure` prints as the
+  free percentage; when the swap volume fills it falls to what can be reclaimed
+  without swap. `platform_compat.host_available_mib` and the spawn floor read the
+  same figure (below).
   This is **in-process, non-blocking, no subprocess** — required because the
   probe runs on the gateway event loop at startup and the spawn-audit guard
   rejects unrouted subprocess spawns. A reload re-runs it off the loop
@@ -1015,9 +1020,19 @@ record is process-local, like the pressure hold's clocks.
   share, a ROOT start of a lane already running at least its own share waits as
   a memory wait, whatever the host reads, and no reading is taken: the cause is
   `lane_share`, the SEL outcome `deferred_lane_share`, the label `low_memory`
-  with no figures, the detail "waiting for its turn: subagents in another lane
+  with no figures and `cause: lane_share`, the detail "waiting for its turn: subagents in another lane
   are waiting to start and this lane already runs its share
-  (agent.lane_weights)". Neither the detail nor the SEL outcome names memory,
+  (agent.lane_weights)" (`LANE_SHARE_DETAIL`). The chip words that label as
+  "waiting for their turn", and the chat sidebar row as "Others go first"
+  (its first word differs from "Waiting for free RAM", since a narrow sidebar
+  cuts the label), never as a memory shortage. A start the share still holds when its
+  wait reaches `agent.subagent_queue_max_wait_secs` ends as
+  `LANE_SHARE_NEVER_STARTED` ("never started: waiting for its turn (...); retry
+  once a running agent finishes") instead of `QUEUED_WAIT_EXPIRED_TEXT`: the
+  deferral in force at that re-check decides (`queued_wait_expired_text`, read
+  off the gate's detail for a start with no durable row and off the newest
+  `deferred` event's `reason` for a durable one), so a start the share held
+  until another lane's wait ended and the floor then held names memory. Neither the detail nor the SEL outcome names memory,
   since the host may have plenty free while the share holds, and the detail
   says lane, not chat, since one person's chats share a lane under Shared Crew
   and background jobs share the system lane. A lane's share is its `agent.lane_weights` weight's
@@ -1126,14 +1141,18 @@ It keeps a start (`_memory_pressure_holds`) when, in addition:
   so a mixed wave's "finished" header cannot hide it and the retry is not read
   as automatic. Each note names the reason its members ended with: the card
   tells this terminal from the low-memory expiry (`QUEUED_WAIT_EXPIRED_TEXT`)
-  by `neverStartedPressurePrefix` in the same file, and gives each its own
+  by `neverStartedPressurePrefix` in the same file, and the per-lane share's
+  (`LANE_SHARE_NEVER_STARTED`, which opens "never started: waiting for its
+  turn") by `neverStartedLaneSharePrefix`, and gives each its own
   counted note. The Subagents panel heads such a run "Never started", not
   "Error", and replaces the backend terminal (written for the parent agent,
   Slack and the CLI, none of which has the control) with a sentence naming the
   same reason and the Retry failed control; it still counts under Retry failed,
   which is the way out that sentence names. The wave digest the parent reads says the same after its tally,
   "K of the ❌ never started", counting members whose error opens with
-  `NEVER_STARTED_MEMORY_PREFIX`, the opening words of both memory terminals (a refusal is not counted, since resubmitting it
+  `NEVER_STARTED_MEMORY_PREFIX`, the opening words of both memory terminals; members whose error
+  opens with the per-lane share's `NEVER_STARTED_LANE_SHARE_PREFIX` are counted on a line of
+  their own that says to resubmit them "once a running agent finishes" (a refusal is not counted, since resubmitting it
   would only be refused again; a member the spent episode ended at once IS
   counted, so the line says to resubmit them "once memory eases", since a
   resubmit while that episode lasts is ended at once too), so the parent
@@ -1245,9 +1264,11 @@ contract.
 
 The level never rewrites the figure and never moves the posture, which stays
 figure-based. It is reported beside them: `summary_lines` (the
-`resource_status` tool, whose guidance then names the pressure instead of
-"ample headroom right now"), the `[RESOURCES]` context line, and the diagnostics
-bundle. The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
+`resource_status` tool) and the diagnostics bundle. It decides the advice, never
+a gate: the tool's guidance, the `[RESOURCES]` context line and the memory bell
+notes follow it instead of the figure
+([resource-protection](../../architecture/resource-protection.md), "On macOS the
+advice follows the kernel's pressure level"). The eager-spawn admission (`chat_turn.prewarm_allowance._pressure_hold_blocks_prewarm`)
 admits no new speculative pre-warm while the hold applies, and leaves the idle
 ones already live to the host bands; the re-probe after a
 pre-warm registered does not read it. The cron, runner and adaptive-controller
@@ -1994,14 +2015,22 @@ roster and `spawn_list`'s "Available agents" line drop the names the parent's
 declaration forbids and say so
 (`mcp_tools.spawn._parent_allowlist_filter`). That is advisory — the tool
 server resolves its own session's template best-effort and filters nothing
-when it cannot — and the gate above is the decision.
+when it cannot — and the gate above is the decision. The roster rides once, at the
+end of `spawn_run`'s description: its `agent` and `agents` fields and
+`spawn_sub_agents`' `agent_or_mode` point there or at `spawn_list` instead of
+carrying a second copy in every request.
+
+The contract's `spawn_run` bullet sends an agent the person names to `spawn_run`
+(`kas_engine_subagents.NAMED_AGENT_SENTENCE`). Claude Code's own agent tool lists only its
+own types, so without that sentence a session there answered that a named Kiro Crew agent
+does not exist.
 
 Both rosters also list an agent whose spec mounts nothing
 (`client_mcp_array.spec_is_toolless`, judged on the spec a spawn of that name
 runs: `declared_spec_claim` with `agent.spec_pins`, unmarked when that answer is
 ambiguous or refused) after the agents that have tools, marked
-`(no tools)` (`mcp_tools.spawn._roster_with_tools_first`), so the parameter
-roster's cap cuts such names first. Such an agent, `kirocrew-lite` among them,
+`(no tools)` (`mcp_tools.spawn._roster_with_tools_first`), so the cap on
+`spawn_run`'s roster cuts such names first. Such an agent, `kirocrew-lite` among them,
 can only answer in text; a bare name in front of a model read like any other
 child, and a file job sent to one was lost. The mark is advisory: the agent stays
 spawnable by name, and the gate is unchanged. Both rosters list the user-level folder only (`list_agents()` with no project dir); a
@@ -2623,8 +2652,59 @@ ladder decides it in strict priority order and answers it on the wire:
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
    it gave with nobody asked ([slack-gateway](slack-gateway.md), background
    approvals item 7), and `CallbackResponder` records that prompt's crew-log
-   decision as `by: host` with its `cause`
+   decision as `by: host` with its `cause`. The run does not wait the prompt out:
+   see *A card outlives its turn's wait* below
 5. **Deny by default** — none of the above matched → reject
+
+**A card outlives its turn's wait** (`late_approvals.LateApprovals`, one per execution of a
+run, `SubagentInfo._late_approvals`, handed to the ladder as `Policy.late`). The run waits
+`APPROVAL_FOREGROUND_SECS` (30 s) for a person, on rung 4 and on a deny rule's override card
+alike, while `agent.tool_approval_timeout_secs` holds its default; when the owner chose
+another value the run waits each card out. With no answer by then:
+
+- The call is refused for now with cause `approval_deferred` (SEL reason `approval_deferred`),
+  whose text says the card is open, nobody refused the call and its other steps can go on in
+  calls of their own, and the run goes on. The
+  approver keeps waiting in a task of its own, with its own window (2 h), so the card, its
+  Slack post, its crew-log pair and every surface that answers it are unchanged. The same call
+  made again meanwhile draws no second card.
+- An answer is told to the agent in its running prompt where the harness takes a steer, and at
+  the turn's end otherwise (`LateApprovals.prompt_runs`: one that comes after the prompt's
+  completion is told at the end, and ends the wait for the run's background jobs, which is
+  taken up again after that prompt: a job may wait for what the approved call does). A person's yes is kept for the call it is for
+  (`deferred_approvals.agents_call_key`), the held limits or the rule its card named, and the
+  run's authority then (`owner_grants` mark, `_deny_follows_chat_mode`, and how often a
+  caller without that authority steered it, `LateApprovals.note_redirected`): the same call made
+  again walks the whole ladder first and takes the yes in place of a card, once, within
+  `LATE_ANSWER_TTL_SECS` (1 h) of the click. A yes to a deny rule counts only while that rule
+  may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
+  card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
+  it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
+  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
+  drops its yes.
+- The call made again after a late approval is the turn its first ask was counted as
+  (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
+  asks for a command and then for its folder), so a run at its `max_turns` still
+  makes it. A repeat while the card is open, and one after a no, count as any other call.
+- A run keeps at most `LATE_ANSWERS_MAX` cards, yeses and answers to tell, and the yeses of
+  an open call until its result. A run that is full waits a new card out.
+- A turn that ended well is followed by the open cards (`turn_support.late_answer`, after the
+  Stop hooks and the run's background jobs): the run waits there with `_awaiting_approval` set,
+  and each answer, a no and an expiry included, is its next prompt. A yes told in the turn and
+  not used is told once more. A run over its credit budget waits for none. The agent that
+  started the run gets its result after that wait, so it still waits for the last card, for up
+  to that card's window. The ended prompt's usage row is written before the wait,
+  and before the wait for background jobs while a card is open. A gateway restart
+  drops the open cards: a run that is resumed asks again (`subagent_restart_resume.py`), and
+  one that is not reports to its parent as any run a restart cut.
+- A Stop, a reap, a deadline or any other end of the execution closes the run's open cards and
+  forgets its yeses (`_run_impl`); a Slack card then reads "Closed", without buttons, and
+  the dashboard's is retired as expired: nobody's no is recorded.
+
+A call that cannot be told from another (a native child's, one whose arguments the harness did
+not state whole, one that acts on a screen Crew cannot name, a Claude shell command:
+`deferred_approvals.agents_call_key`) keeps the whole wait.
+Pinned by `test_late_approvals.py`.
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`
 (`answering_mode.of_run`) reads on each request the mode of what the run's spawn
@@ -2868,6 +2948,11 @@ again; reading "landed" for a parked one rebuilds a retired conversation.
 set from those modules' AST and fails when it stops matching the table, so a new
 parked state cannot be added by a producer without a teardown rule. A companion test drives
 each rule in the table on its own, so a classification nothing reads cannot go unchecked.
+
+The desktop agent's one Stop uses the same gate and the same disarming of follow-ups with no
+parent that ends (`subagent_manager/spawn_tree.py`, `TreeStop`; see `computer-use.md`, "The run
+and its helpers"): it owns the ids of a chat's spawn tree taken at the press, stops those and drops each report of them, the tab
+route's too, which asks the gate again once it has waited for the tab's turn.
 
 ### `cancel_for_teardown(agent_ids) -> stopped`
 The CANCELLATION half. Takes ids rather than a parent key, because a key would be
@@ -3652,7 +3737,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | `error: tool stall` | `stalled` | yes | continue-nudge in place ×`STOP_RECOVERY_MAX_RETRIES`, then `failed` (partial flagged) | `slot._tool_stall_retries` continue-nudge ×`STOP_RECOVERY_MAX_RETRIES`, then "Session stuck"; skipped while a Stop is pressed or was pressed during the turn | attempt fails → existing bounded retry ladder (retry prompt names the stall) | same as `max_turn_requests`: a cron turn has no continue-nudge of its own, so `_cron_stopped_early` records "a tool call hung and the tool-stall watchdog ended it" with the stop reason in `last_error` and the alert |
 | `stale_recover` | `recovering` | yes | same budget as `stalled` (the sub-agent has no reset+resume ladder; a truly wedged session stalls again and exhausts the budget); a run that streamed nothing yet (no text, tool call or native sub-agent activity) re-sends the prompt that was probed instead of the nudge | session reset + resume + continue-nudge, `slot._stale_recovery_retries`; the nudge is the tool-stall one when the terminal names a stalled call; a turn that streamed nothing, not even native sub-agent activity, re-sends the message verbatim; the continue-nudge, like the verbatim re-send, is not queued while a Stop is pressed or was pressed during the turn | attempt fails → retry ladder | the stream raises (`unfinished_turn_error`): the failed-run path |
 | `cancelled` | `cancelled` | no | `user_stopped` → neutral `stopped` (error unset); otherwise `error="cancelled (stop_reason=cancelled)…"`, tombstone `cancelled` | user stop | attempt fails → retry ladder | a Schedule-page cancel files `cancelled`; otherwise the gate verdict decides |
-| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
+| `error: compaction failed` | `failed`; `recovering` only with `compaction_transient=True` | only transient | terminal `failed` (verdict not passed: no in-place replay is safe) | passes the ACP verdict; transient + no model text or tool call yet (a control notice such as claude's "Compacting..." does not count) → re-queue; otherwise, unless the person stopped the turn, a terminal `compaction_failed_turn_ended` row says the turn ended and a message continues it | attempt fails | same as `max_turn_requests` (no transient verdict is passed) |
 | `refusal` | `failed` (`retryable=False`) | no | `failed` | actionable refusal notice, no retry | attempt fails | same as `max_turn_requests` |
 | `max_turn_requests`, `max_tokens` | `failed` (`retryable=False`) | no | `failed` | `max_turn_requests`: the step-limit card (`turn_step_limit`, an error row offering Continue), no retry and no empty-turn continue; a channel turn ends on the same sentence | attempt fails | `error` and one alert, text kept behind the reason; one `record_failure` for a clean tally, else the gate verdict's own count and exemptions; a sequence step is the run's last |
 | other `error:*` | `failed` (`retryable=True`) | no | `failed` | pipe-death re-queue (`_acp_pipe_death_retries`), skipped while a Stop is pressed or was pressed during the turn (so `error: cancel unacked` never re-runs the stopped turn) | attempt fails | same as `max_turn_requests`, not re-run; not read as a failure when a cancel or the reaper already took the run (`error: cancel unacked`) |
@@ -3780,7 +3865,7 @@ An unmarked `CancelledError` (see intentional-cancel rule) triggers `_schedule_c
 - One-shot: gated by `info._cancel_retry_used`; the recovered run's own cancel is terminal.
 - **Ending claim**: a whole answer — a successful complete event, post-processed into `result` with no await since — takes `info._ending_claimed` synchronously unless a stop got there first (`done`, `_reap_started`, `user_stopped`, a stamped `error`), and records the success stats there. From the claim on, the run ends completed whatever lands: `cancel()`, `cancel_for_teardown` and `_force_reap` (the reaper's too) treat the claim as `done` and stamp nothing, and a cancel, the shutdown or the deadline only cut the tail short — the result write is drained, `done` is set in its `finally`, and every arm of `_run_impl` treats an already-set `done` as first-arrival-wins, its log line saying the run completed. A respawn would re-run finished work, and a failure would discard a whole answer. Because nothing else can end it, the claimed result write is bounded by `_STATE_DRAIN_TIMEOUT` even uncancelled: past it the worker finishes detached under the `_abandoned_state_writers` hold, `done` is set and the flag lands late or not at all, so a wedged filesystem holds the run, its lane slot and its parent for seconds, not until the run deadline. While a claimed run is not yet `done`, `settle_before_delete` answers `pending` (the DELETE route's 409 `completion_delivery_pending`), since its report does not exist yet. A whole answer a stop got to first claims nothing and counts no success, so the stop owns its ending: under a reap in flight the tail records nothing and `_run` writes the reap's ending with the reap-echo arm's own record (`_record_reap_ending`: neutral for a user Stop or a parent end, a failure naming the deadline otherwise) and leaves the report to the reap, its record naming how far the answer got (`SubagentInfo._answer_finished`, set by the tail: "the run was stopped as it finished its answer" after a complete event, "the runtime was torn down before the run finished" for a stream that just stopped, which also classifies as a normal end of turn; `test_a_reap_in_flight_names_whether_the_answer_had_finished`). The reap-owned report still hands the parent a finished answer: when `_answer_finished` is set the completion (`_compose_subagent_completion`) keeps the stop's outcome and error but carries the answer, named as finished rather than as a partial, so a run that completed under its reap never reaches the parent as only a stop (`test_a_finished_answer_a_reap_got_to_first_reaches_the_parent`); a user stop no reap has reached yet records the neutral stop, since `cancel()` stamps `user_stopped` synchronously before it awaits its reap (`test_a_user_stop_no_reap_has_reached_yet_records_the_neutral_stop`); a run another path already ended keeps that record and counts no success (`test_a_run_another_path_already_ended_counts_no_success`). The tail writes no error over an ending another path has recorded (`done`, an error a failed child under `on_child_failure=fail_parent` or an expired wait stamped, a Stop or a parent end) and adds no generation-failure warning to an ending another path owns (`limit_bail.ending_owned`, read once before the tail's first ending write), so that ending survives a stream that completes or ends before the stop's cancel lands; output kept after a generation failure is still flagged partial, and the result is still the run's whole processed text, which replaces the streamed copy a Stop keeps in case the stream never ends (`test_subagent_run_turn_owned_ending.py`). A stream that fails under a reap in flight that is not a Stop or a parent end still records its own stop, as the shutdown contract needs for a turn `close_all` cancels (`test_subagent_shutdown_close_all_race.py`). None records `result_complete` (see Gateway Restart Reconciliation). Recording a bare `done` there let the reap's record guard skip, so a deadline-stopped run was reported completed and cleared its session's failure count (`test_a_deadline_reap_that_got_there_first_owns_the_ending`). The per-turn usage row is read synchronously and appended on a task held in `_report_tasks`, so no ending waits for it and `cancel_all()` drains it within its report bound.
 - Explicit handshake: `_resume` awaits the ORIGINAL task's full teardown (session release/reset, slot decrement, registry pop) before respawning — never a timed sleep.
-- No second process: when that teardown's kill reported a failure, or stopped at `_TEARDOWN_KILL_TIMEOUT` and runs on (`SubagentInfo._kill_unconfirmed`, `_late_kill`), `_resume` waits for the running kill up to the same bound, and when the process is still not confirmed gone (`process_stop_unconfirmed`) it respawns nothing: the run finalizes failed (`kill failed: the first attempt's process was not confirmed stopped, so the run was not started again beside it`) and its tombstone carries `leaked_process` with the first attempt's pid, which the next start ends. A recovery that would have succeeded fails when the first process will not die; two processes on one conversation is the worse failure. A continuation of a finished run in that state answers `conversation_busy` (`_conversation_busy`), after `continue_conversation_async` waits for a running kill up to the same bound (`test_subagent_no_rerun_beside_live_process.py`). A reap (a Stop, a deadline, a parent end, or one a shutdown cancels) whose kill was refused or never decided sets `_kill_unconfirmed` the same way, so its continuation is refused too (`TestAReapWhoseKillFailsHoldsTheConversation`). That hold lives in memory, so after a gateway restart `continue_conversation_async` reads the `leaked_process` mark off disk instead (`_leaked_process_holding`): a run on the conversation whose recorded pid is alive and passes the startup sweep's start-time check (`_is_orphan_process`) answers the same `conversation_busy`; a dead pid, a pid reused by a later process, or a mark with no pid frees it, and without `/proc` a live pid holds until the startup sweep drops the mark (`test_subagent_continue_beside_leaked_process.py`).
+- No second process: when that teardown's kill reported a failure, or stopped at `_TEARDOWN_KILL_TIMEOUT` and runs on (`SubagentInfo._kill_unconfirmed`, `_late_kill`), `_resume` waits for the running kill up to the same bound, and when the process is still not confirmed gone (`process_stop_unconfirmed`) it respawns nothing: the run finalizes failed (`kill failed: the first attempt's process was not confirmed stopped, so the run was not started again beside it`) and its tombstone carries `leaked_process` with the first attempt's pid, which the next start ends. A recovery that would have succeeded fails when the first process will not die; two processes on one conversation is the worse failure. A continuation of a finished run in that state answers `conversation_busy` (`_conversation_busy`), after `continue_conversation_async` waits for a running kill up to the same bound (`test_subagent_no_rerun_beside_live_process.py`). A process group that ends by itself within a second of its leader's exit is no such failure (`process_identity._group_emptied`), so a run whose last children were still exiting stays free to continue. A reap (a Stop, a deadline, a parent end, or one a shutdown cancels) whose kill was refused or never decided sets `_kill_unconfirmed` the same way, so its continuation is refused too (`TestAReapWhoseKillFailsHoldsTheConversation`). That hold lives in memory, so after a gateway restart `continue_conversation_async` reads the `leaked_process` mark off disk instead (`_leaked_process_holding`): a run on the conversation whose recorded pid is alive and passes the startup sweep's identity check (`is_recorded_process`), or whose identity cannot be read, answers the same `conversation_busy`; a dead pid, a pid reused by a later process, or a mark with no pid frees it, and without `/proc` a live pid holds until the startup sweep drops the mark (`test_subagent_continue_beside_leaked_process.py`).
 - The original task ends CANCELLED: after scheduling the recovery, `_run`'s CancelledError arm re-raises (its finally still runs and reports nothing while `_recovering`). A waiter holding the original task handle therefore sees the cancel (`await task` raises `CancelledError`, a `wait_for`/`timeout` that fired raises `TimeoutError`) instead of a clean completion while the run has moved to `"{id}:recovery"` and has not yet acquired its session. `_resume` waits with `asyncio.wait`, which is indifferent to how the task ended. The terminal arms (user stop, shutdown, spent one-shot, tool-activity suppression) still return normally.
 - Slot re-acquisition: waits (bounded, `_RECOVERY_SLOT_WAIT_SECS`) for free capacity; the slot claim and `create_task` are ATOMIC (no await between) so a concurrent `_drain_queue` cannot overshoot `max_concurrent`. The dispatcher honours the same invariant from its side with reserve-then-commit: when `spawn_impl` stops at the store claim (`ClaimPoint`) it has ALREADY taken the slot (`_running_count += 1`, stagger token) synchronously, the claim is awaited on the writer thread, and the re-entry (`_claimed=`) consumes that reservation instead of counting again; a claim the store refused or could not take, or a refusal at re-entry, releases it (`release_reservation`). So nothing admitted during the await -- a `spawn`, a `resume_grant`, a recovery re-acquisition -- can take a slot the dispatcher is about to use.
 - Shutdown-reachable: the pending `_resume` task is registered in `_tasks` under `"{id}:recovery"` so `cancel_all()` cancels it; a cancelled recovery finalizes the record terminally and never respawns. This arm is report-free (no finalize claim is taken), and a record it terminalizes never carries a done-but-unreported hold — holds are armed only at a report's done-flip, which this arm's `not info.done` guard proves never ran — so `batch_reports_in_flight` cannot strand on it.
@@ -3862,7 +3947,7 @@ The verdict and its evidence are recorded in the reaper's log line but are delib
 
 The slow-command record (`record_slow_command`, `subagent_persistence_tombstones.py`) is append-only and deliberately NOT a tombstone: a tombstone marks an agent dead and is consumed by orphan-reconciliation / TTL cleanup, whereas a stalled subagent is still running. Fields: `id`, `flagged` (ts), `last_tool` (redacted), `tool_count`, `turns`, `idle_secs`, `elapsed_secs`, `parent_session`, `session_sharing`.
 
-`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
+`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. It is cleared when the run goes on without the answer and set again while the run waits for its open cards at a turn's end. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
 
 A run blocked in its own `spawn_sub_agents` wave is not flagged either while a child it started (`parent_session_key` equal to the run's own session key, `conversation_key` or `subagent:<id>`) is running and not itself stalled (`OrphanStallMonitor._waits_on_moving_children`, keyed on the in-flight call's trusted tool name as `taskq_child_registered` is): the children stream on their own sessions, so the parent's silence is their work. Once no child is moving, idle time decides again from a fresh two-sweep suspicion.
 
@@ -4115,7 +4200,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead; the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead, except a run beside that chat (`cron_run_principal`); the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -4775,6 +4860,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   accepts in flight and rows the pump has popped are excluded. Each failed row is reported
   through `_report_queued_stop(params, error=QUEUED_WAIT_EXPIRED_TEXT)`: the
   queued-stop report with `never started: waiting for memory (not enough memory freed up in time); retry once memory frees up` as its `error`
+  (`LANE_SHARE_NEVER_STARTED` instead for a row whose newest `deferred` event
+  carries the per-lane share's sentence; the store row is failed with the same
+  text, and the owed-report replay reports each row with the error its
+  terminal `transition` recorded)
   (outcome `failed`), so batch accounting, the digest and a waiting parent's wake
   are the stop's, and so is the depth: `_report_queued_stop` re-publishes the
   parent's queued depth itself, once per row and before the terminal record is
@@ -5126,6 +5215,60 @@ Caller sites:
 Delegation guidance is injected from `src/kiro_crew/config/prompt.md`; no dedicated
 `skills/subagent/SKILL.md` ships.
 
+A child's turn-end contract asks for a closing text alone. The quiet end,
+`nothing_to_do`, is one of the person-only lines below: no sub-agent runner reads it, so
+a child that ended on it would hand its parent no result.
+
+A child renders the same file, minus the lines only a chat with a person can use.
+Each sits in a `{{PERSON_CHAT_BEGIN}}` span that `sections.person_chat_section`
+drops for a `subagent:` key that no dashboard tab shows (a workflow's result tab
+runs a person's turns on its sub-agent's key and keeps them): the diff rule and the
+fence rule beside it, the image-thumbnail line, the `[OPTIONS: …]` paragraph, the
+`find_ui`, `propose_change` and `propose_hook` lines, `set_project` and
+`reset_conversation`, the agent-config and sandbox-config bullets, the monitoring
+paragraph and the AWS access route. Its `[CRITICAL RULES]` forbid the `[OPTIONS: …]`
+marker, carry the fence rule, and have it name each changed file without its diff:
+the parent receives the head of the child's text (`agent.completion_keep`), so diffs
+ahead of the report push the report out. `guide_start` and the card tools refuse it,
+no monitor loop can be armed on its key, and `directive_origin` refuses the two
+directives. `find_ui` and `search_docs` still answer it where the guide server is
+mounted, and that server's instructions carry the look-it-up-first rule; KAS mounts no
+guide server for a child (`SUBAGENT_REFUSED_SERVERS`), because the two read-only tools
+are not worth its memory per run. Its first message carries its own AWS line
+(`aws_access.subagent_line`), which names the same `aws_access` route.
+
+In place of those routes it renders the `{{AGENT_READER_BEGIN}}` span, which no session
+a person reads gets: name a missing MCP server, setting or hook in the result, never
+hand-edit Kiro Crew's own config files, read a read-only error on them as the
+sandbox's limit, and wait with `wait` inside the turn. A child whose session states
+background jobs on (a `spawn_run` run that reads its own jobs) watches an outside
+system with a job started with `start_in_background: true` that loops its check, and
+keeps `wait` for a state no command can check
+(`sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE`); the run waits for the job.
+
+The Slack thread-visibility bullet goes too
+(`sections.slack_section`): only a dashboard tab that shows a `subagent:` key can be
+linked to a Slack thread, and that tab keeps the bullet, while Slack's Resume can bind
+any other listed session to one. A workflow step renders the child's contract too
+([context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run)).
+A child whose spawn named no registered agent (`turn_session.takes_focused_prefix`)
+also leaves out the `{{SUBAGENTS_BEGIN}}` span (`sections.subagent_section(forbidden=True)`):
+the spawn, `task_run`, `workflow_run` and `session_create` guidance, because its
+`_SYSTEM_PREFIX` says to create no agents unless the task asks for them. A task that does ask
+reaches the tool by its own description (`spawn_sub_agents` on KAS and Claude Code,
+`spawn_run` elsewhere). A named child keeps the span (`test/test_subagent_spawn_span.py`). On
+Claude Code a named child is told to wait for the helpers it starts with `Agent`, which its
+turn's end would stop, and any other child that it has no `Agent` and starts helpers with
+`spawn_sub_agents`
+([claude-code-provider](claude-code-provider.md#the-built-ins-a-sub-agent-run-leaves-out)). The
+trailing-space rule, the turn-end contract, `learn_add`, the
+destructive-AWS ban and every untrusted-data rule stay;
+`test/test_subagent_contract_diet.py` pins both lists.
+
+A child that loses that span also gets no skill index row for the packaged skills whose
+procedure starts agents or sessions (`agent_spec._AGENT_STARTING_SKILLS`). Search, list,
+read and `$key` still reach them, and a named child keeps every row.
+
 ### CLI: `kirocrew spawn run "task"`
 
 Posts to the dashboard API on the configured `--port`. By default it waits until
@@ -5217,9 +5360,10 @@ completions ring the bell only and nothing resumes it after its turn ends, so
 neither receipt tells it to end its turn. The `spawn_run` receipt says
 it is for parallel work alongside the caller's own and that `spawn_sub_agents`
 collects a child's result in the same turn; it does not tell the caller to
-poll, because a `spawn_run` parent keeps its slot. The `spawn_continue` receipt
-names `spawn_status` for the continued run, since `spawn_sub_agents` cannot wait
-on one.
+poll, because a `spawn_run` parent keeps its slot. `spawn_run`'s description says
+the same before a child is started, so the work is not done twice. The
+`spawn_continue` receipt names `spawn_status` for the continued run, since
+`spawn_sub_agents` cannot wait on one.
 
 `POST /api/spawn` answers `{id, task, status, parent_work_supported}`. `status` is
 `spawned`, or `queued` with `reason` and `reason_detail` when the gate deferred or held
@@ -5259,7 +5403,7 @@ into implementation workers.
 Parameters:
 - `task` (str): single task description. A brief (`task`, each `tasks[].task`, `spawn_continue`'s `task`, `spawn_steer`'s `message`, each `spawn_sub_agents` `agents[].prompt`) is held to `MAX_LONG_STRING`, the task-spec bound, and the tool list advertises it as that field's `maxLength` and names it in the description, so the model knows the limit before it writes.
 - `tasks` (list[str | dict]): multiple tasks for parallel execution, dispatched as one wave (one `batch_id`, one completion digest). An entry is a prompt string, or an object `{task: str, model?: str, reasoning_effort?: str, backend?: str, label?: str, light?: bool}` validated by `SPAWN_RUN_TASK_ITEM_SCHEMA` (unknown keys refused, each field under the same rule as its top-level counterpart; errors name the path, e.g. `tasks[0].cwd`). An object's non-empty field overrides the call's batch-wide value for that task only, so the same prompt can run on two models and be reviewed together. A per-task template stays in `agents`. Every other parameter (`max_turns`, `cwd`, `keep`, `crew`, `target_member`, `include_*`) stays batch-wide; it can join the object form later without another shape change. Effort verdict lines name each task's own level.
-- `cwd` (str, optional): absolute path to launch subagent in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`). Validated via realpath + prefix match. Pool skipped when cwd is set. These roots are a least-privilege allowlist and are never widened automatically: a persisted list whose roots all fail to exist on the host rejects every cwd, and the operator must edit `agent.subagent_cwd_allowed_roots` (or delete the key to take the shipped default). Neither the loader nor the guard stats the configured roots.
+- `cwd` (str, optional): absolute path to launch subagent in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`). Validated via realpath + prefix match. Pool skipped when cwd is set. These roots are a least-privilege allowlist and are never widened automatically: a persisted list whose roots all fail to exist on the host rejects every cwd, and the operator must edit `agent.subagent_cwd_allowed_roots` (or delete the key to take the shipped default). Neither the loader nor the guard stats the configured roots. A config file that does not parse loads as defaults, so every cwd gate and the spawn tools' `cwd` hint take the list through `subagent_backend_guards.allowed_cwd_roots(config)`: such a load (`config.unparsed.read_as_defaults`) answers `[]`, so the shipped roots never stand in for an owner's list during a tear, and no `cwd` override is admitted until the file parses again.
 - `isolate` (str, optional): `"worktree"` gives each task of the call its own git worktree of the repository `cwd` is in, batch-wide like `cwd`; needs `cwd`. Not on `spawn_sub_agents` and not in the `tasks[]` object form. A task without it runs exactly as before. See *Isolated runs: a worktree of their own* below.
 - `max_turns` (int, optional, 0 or more, no upper bound): override tool-call budget for this spawn (0 or omitted: no limit). `spawn_continue.max_turns` takes the same range. The tool list serves the range as `minimum`/`maximum` read from the same constants as the `FieldSpec`, and `test/test_spawn_schema_hints.py` pins every integer field of every served spawn tool to its `FieldSpec` bounds
 - `agent` (str, optional): one agent template applied to every task.
@@ -5579,7 +5723,7 @@ when the parent's own call already returned every member it carries:
   a turn on an engine that does not note landing: a monitor nudge into a Slack
   thread, a webhook `hook:` session, a channel agent (whose lifetime lease also
   parks such a completion until the agent ends), side threads, workflow agents,
-  Issue Radar and the auto-improvement runner. Two windows can still lose a
+  Issue Radar and the Auto-Improvement app's runner. Two windows can still lose a
   result, and both need kiro-cli to stop waiting for a call the server is not
   told to drop: a cut turn's `spawn_sub_agents` call whose first member's POST
   reaches the gateway only after the successor's prompt is in flight (the MCP
@@ -5693,7 +5837,7 @@ Folder-per-agent persistence at `~/.kiro/crew/subagents/{id}/`:
 
 ```
 ~/.kiro/crew/subagents/{id}/
-  state.json      # {id, task, agent, parent_session, started, pid, turns, last_tool, ...}
+  state.json      # {id, task, label (when the caller gave one), agent, parent_session, started, pid, turns, last_tool, ...}
   result.txt      # result text (APPENDED per streamed chunk, started afresh at each attempt's first chunk; rewritten whole from memory by a claimed completed ending, capped in place by any other)
   tombstone.json  # {id, task, parent_session, started, died, cause, outcome, result_available, ...} (written on failure/orphan and on delivery)
 ```
@@ -5732,8 +5876,25 @@ process standing. Its outcome already reached the parent, so it sends no notice;
 pid `state.json` records through the same guarded kill as step 1 (`_end_orphan_process`,
 audited `orphan_reconcile_kill`), and `clear_leaked_process` drops the flag, keeping the rest
 of the tombstone, unless the kill `failed`, in which case the next start tries again. A live
-pid the identity check cannot vouch for (`_is_orphan_process` False: no `/proc` on macOS or
-Windows, or a process whose `/proc/<pid>/stat` start time is after the recorded spawn) is not signalled; `_end_orphan_process`
+pid the identity check cannot vouch for (`subagent_manager/pid_record.py` `is_recorded_process`
+False) is not signalled. On Linux the PID record carries `pid_incarnation`
+(`platform_compat.process_incarnation_id`: start ticks plus boot UUID), and only a live pid with
+that same identity is the run's, whatever the wall clock did since. When the identity could not be
+read (a `/proc` that hides the boot UUID), at the record (`pid_incarnation` is then the start ticks
+with an empty boot part, or null without them) or now, and
+the start ticks do not rule the live pid out,
+`_end_orphan_process` signals nothing and returns `unreadable`: the `leaked_process` flag stays, or
+is set on an orphan's tombstone (which is then not resumed automatically), so the conversation
+is held and the next start tries again. An orphan whose kill `failed` is flagged and held the
+same way. The sweep adds every orphan's pid record to the manager's `_held_orphans` when it lists them and
+drops each it judges free, so one it fails to judge stays held. `_leaked_process_holding` judges by that
+record, so it holds before the tombstone is written and when `state.json` can no longer be read, and drops it once the pid is gone. `continue_conversation_async` waits
+(`_orphans_judged`) until the sweep has judged every orphan's process, and past
+`_ORPHANS_JUDGED_WAIT_SECS` answers `conversation_busy`. An exited process not yet
+reaped counts as not running (`_is_pid_alive`). A record with no `pid_incarnation` field
+(an earlier version wrote it) falls back to `_is_orphan_process`, which
+compares the `/proc/<pid>/stat` start time with the wall-clock `pid_recorded_at` and is False
+without `/proc` (macOS, Windows). `_end_orphan_process`
 returns `unverified` for it, never the None that means not running, and the flag is dropped
 with a WARNING naming the pid and saying the process may still be running, because the next
 start would read the same answer. The restart kill therefore signals only where `/proc`
@@ -5873,7 +6034,7 @@ streamed a fragment first (which is what a long run usually has done), therefore
 carry the run's progress (`turns`, `last_tool`) and the
 resume handle (`spawn_continue(conversation="<owner>", task=...)`, where the owner is
 the `conversation_key`'s subagent id when the run was itself minted by `spawn_continue`,
-else the run's own id — one session-map key per sid) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
+else the run's own id — one session-map key per sid; an owner holding a quote, backtick, backslash, space or control is not quoted, and the run's own id is, `_QUOTABLE_OWNER`; a backtick in `last_tool` is written as U+02CB so the command cannot close its code span) — `orphan_resume_hint` — but ONLY when the conversation is resumable by the one rule
 `SessionMap.get` applies before it hands a sid out, `session_map.session_files_resumable`
 (for kiro-cli the `.json` present and the `.jsonl` holding at least
 `_RESUMABLE_JSONL_MIN_BYTES`; for any other backend `session/load` decides, so the
@@ -5902,7 +6063,12 @@ a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 [learn-cron-dashboard](learn-cron-dashboard.md), "A planned restart stops the
 sub-agent runs after the sessions close"). Either way a run under an open tab is
 left for this sweep with no tombstone. The next start's `_reconcile_orphans` takes the
-record once (`take_for_boot`: read, then deleted), and resumes from it only what the
+record once (`take_for_boot`: read, then deleted), after the notice hold is released, or at
+once when there is no orphan. A stop while the notices are held therefore leaves the record,
+and a run that stop cuts is recorded beside it, each judged by what cut it
+(`write_record(owed=True)`): the runs this start still had to resume move to
+`<data home>/resume-subagents-carried-over.json` as a restart's record that keeps their
+time, and the stop's own runs take the record's place. `take_record` takes both. The sweep resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before
@@ -6883,7 +7049,8 @@ Ownership names every user. Each process that mounts a tree it did not allocate
 ADDS itself to the tree's `.owner` marker once live (`agent_scratch.adopt_owner`;
 one pid per line, read-modify-write under a process-wide lock, dead pids pruned
 on the way, and `sweep_dead_scratch` keeps a directory while ANY named pgroup
-lives). Naming only one side is wrong whichever process dies first: a parent
+lives, asked before it walks the tree and again after the walk).
+Naming only one side is wrong whichever process dies first: a parent
 that crashes under running dedicated children, or a successor that fails beside
 its draining predecessor, would leave a dead-only marker over a live user and
 the sweep reads dead-plus-idle as reclaimable. Outcomes: `"refused"` (a link
@@ -6908,14 +7075,27 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
-A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
 names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
 build output (`agent_scratch_build_output`) and tool caches
 (`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
 `index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
 with the convention's signature). The tag is the only file read, without
-following a link and only the signature's bytes. Each move into the quarantine
+following a link and only the signature's bytes. The sweep does not walk a
+young tree again on every pass (`agent_scratch._strip_unless_unchanged`): it
+walks one in full at least once per `_STRIP_RECHECK_SECONDS` (24 hours), and
+also on the first sweep after its top folder changes (an entry added, removed
+or renamed there, or its times set), after a walk that removed something or
+could not list a folder or read or remove an entry, after a walk that began within
+`_STRIP_MARK_SETTLE_SECONDS` (2 seconds) of a change to its top folder, and
+after a gateway start, since the mark of a complete walk (its top folder's
+device, inode, mtime and ctime, read before the walk) is kept only in memory.
+A change below the top folder moves none of the times the mark holds, so it
+waits for the next full walk. Nothing works in the quarantine, so a
+re-walk of an unchanged tree removes nothing, and it was most of the sweep's
+`lstat` cost. Marks of trees that left the quarantine are dropped each pass.
+Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 
@@ -6928,9 +7108,17 @@ directory. So before the sweep reclaims a tree whose named groups are all dead,
 it reads the process table once per pass (`agent_scratch_users.scratch_users`,
 Linux `/proc`) and keeps any tree that a live process still uses: a
 `SCRATCH_ENV_KEYS` value in its exec-time environment, its working directory or
-an open descriptor names a path inside it. Each pass that keeps such a tree logs
-a WARNING naming the tree and the pid; the first pass after that process is gone
-reclaims it. The exec-time environment of the sweeping process and of each exec
+an open descriptor names a path inside it. The first pass that keeps such a tree
+for a pid logs a WARNING naming the tree and the pid, and so does the first pass
+`_KEPT_REWARN_SECONDS` (24 hours) after that WARNING, so the line comes back
+about once a day while the tree is held; the passes between log it at
+DEBUG (`agent_scratch._log_kept`). A different pid on the tree warns at once,
+and so does the same pid with another start id (`platform_compat.get_process_start_id`),
+since that is a recycled pid.
+The memo (`_KEPT_WARNED`, in memory only, one entry per tree) drops a tree when
+a pass finds no live user of it, and at the end of each full pass once the tree
+is gone or its pid has exited. The first pass after that process is gone
+reclaims the tree. The exec-time environment of the sweeping process and of each exec
 supervisor above it (`platform_compat.is_exec_supervisor_of_this_process`, such
 as the `toolbox-exec` launcher that runs the gateway as its child) is not read:
 a gateway started from an agent shell keeps that shell's exports there after it

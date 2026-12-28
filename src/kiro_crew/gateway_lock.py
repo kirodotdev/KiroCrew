@@ -502,6 +502,24 @@ class LockPathProbeError(LockProbeError):
         super().__init__(path, OSError(_lock_path_refusal(path)))
 
 
+#: The homes whose lock this process holds now, as :func:`_home_key` names them.
+_held_homes: set[str] = set()
+
+
+def _home_key(home: Path) -> str:
+    return os.path.realpath(home)
+
+
+def held_by_this_process(home: Path) -> bool:
+    """Whether a :class:`GatewayLock` of this process holds *home* now.
+
+    Read from what :meth:`GatewayLock.acquire` recorded, not from the file: on Windows
+    the mandatory lock hides the pid stamp from every other handle, this process's own
+    included, so :func:`lock_holder` cannot name the holder there.
+    """
+    return _home_key(home) in _held_homes
+
+
 class GatewayLock:
     """Process-lifetime exclusive lock on a single ``KIROCREW_HOME``.
 
@@ -619,6 +637,7 @@ class GatewayLock:
             self._stamp_pid(fd)
             self._fd = fd
             self._home_fd = home_fd
+            _held_homes.add(_home_key(self._home))
             logger.info("acquired gateway singleton lock on %s (pid %d)", self._home, os.getpid())
             return self
         raise GatewayLockError(
@@ -631,6 +650,8 @@ class GatewayLock:
 
     def release(self) -> None:
         """Release both descriptors if held. Idempotent."""
+        if self._fd is not None:
+            _held_homes.discard(_home_key(self._home))
         if self._home_fd is not None:
             _release_fd(self._home_fd)
             self._home_fd = None

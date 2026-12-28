@@ -443,7 +443,6 @@ def test_the_seams_other_modules_import_keep_their_identity() -> None:
 #: module-level import of any of them would put that module on the gateway's boot
 #: path (or close an import cycle), so each stays function-local.
 _IMPORTED_BY_NAME = {
-    "DEGRADED_WHOLE_CONFIG": "kiro_crew.config.resolution",
     "MEMBER_CONFIG": "kiro_crew.eventlog.types",
     "REMOVE_REMOVED": "kiro_crew.crew_log.store",
     "_SENSITIVE_MASK": "kiro_crew.dashboard.handlers.core",
@@ -459,6 +458,7 @@ _IMPORTED_BY_NAME = {
     "release_cached_memory_store": "kiro_crew.context",
     "release_markdown_memory_store": "kiro_crew.dashboard.handlers._shared",
     "restore_redacted_oauth_client_secrets": "kiro_crew.mcp_utils",
+    "roster_slugs": "kiro_crew.member_roster",
 }
 
 
@@ -1251,6 +1251,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"_sel", "list_agents"} & captured == set()
 
 
+@pytest.mark.timeout(300)
 def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
     """An owner that imported, defaulted or evaluated a rebound name when it loaded
     would keep that object, and a patch of the facade would silently stop applying

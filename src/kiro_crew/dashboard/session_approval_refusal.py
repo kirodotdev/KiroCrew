@@ -1,8 +1,9 @@
 """What an app is told when it lacks the user-session control grant.
 
 An app token reaches tool approvals, approval modes and question cards on the
-owner's chat sessions only with ``permissions.sessionApproval`` declared, the
-owner's consent, and the app enabled. Without one of them the route answers
+owner's chat sessions, and a channel agent's tool request, only with
+``permissions.sessionApproval`` declared, the owner's consent, and the app
+enabled. Without one of them the route answers
 ``403 session_approval_not_granted``. The ``cause`` in the body says which one is
 missing, and ``error`` says who clears it and how:
 
@@ -31,7 +32,10 @@ from kiro_crew.apps import permissions as app_permissions
 _ALLOW_BUTTON = "Enable and allow chat control"
 _ENABLE_BUTTON = "Enable"
 
-_WHAT = "approve tool requests, answer question cards or change approval modes in chat sessions"
+_WHAT = (
+    "approve tool requests, answer question cards or change approval modes in chat "
+    "sessions, or answer a channel agent's tool request"
+)
 
 
 def session_approval_refusal_text(app_name: str, cause: str) -> str:

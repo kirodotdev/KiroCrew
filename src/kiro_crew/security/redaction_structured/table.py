@@ -555,7 +555,7 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "id": "slack.webhook_url",
         "tier": SECRET,
         "detector": "url_path_secret",
-        "hosts": ["hooks.slack.com"],
+        "hosts": ["hooks.slack.com", "hooks.slack-gov.com"],
         "path_prefix": "/services/",
         "segment": 3,
     },
@@ -566,6 +566,37 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "hosts": ["discord.com", "discordapp.com"],
         "path_prefix": "/api/webhooks/",
         "segment": 2,
+    },
+    # The same route under each API version Discord still serves; an interaction's reply
+    # goes to it with the interaction token in the token's place.
+    *(
+        {
+            "id": f"discord.webhook_url.v{version}",
+            "tier": SECRET,
+            "detector": "url_path_secret",
+            "hosts": ["discord.com", "discordapp.com"],
+            "path_prefix": f"/api/v{version}/webhooks/",
+            "segment": 2,
+        }
+        for version in (10, 9, 8, 7, 6)
+    ),
+    # A Slack interaction's ``response_url``: ``/actions/<app or team>/<number>/<secret>``.
+    {
+        "id": "slack.response_url",
+        "tier": SECRET,
+        "detector": "url_path_secret",
+        "hosts": ["hooks.slack.com", "hooks.slack-gov.com"],
+        "path_prefix": "/actions/",
+        "segment": 3,
+    },
+    # A Feishu or Lark custom bot's webhook: the segment after the prefix is its secret.
+    {
+        "id": "feishu.webhook_url",
+        "tier": SECRET,
+        "detector": "url_path_secret",
+        "hosts": ["open.feishu.cn", "open.larksuite.com"],
+        "path_prefix": "/open-apis/bot/v2/hook/",
+        "segment": 1,
     },
     # Detector E: a base64 run whose decoded text holds a credential another row reads.
     {"id": "encoded_credential", "tier": SECRET, "detector": "encoded", "min_length": 24},

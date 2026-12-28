@@ -24,6 +24,7 @@ tested against a fake — no AWS calls in tests.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -37,17 +38,19 @@ from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir
-from kiro_crew.cloud import instance_types, sizes
+from kiro_crew.cloud import iam, instance_types, launch_api_key, sizes
 from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scrub_home
 
 # The job's state model lives in ``launch_job_model``; every name is served here too,
 # so callers and tests keep this module's path.
 from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
+    _COMMIT_ID_RE,
     _STEP_LABELS,
     AWAITING_SIGNIN,
     CANCELLED,
     DONE,
     FAILED,
+    LANE_NOTE,
     PENDING,
     RUNNING,
     STEP_ACTIVE,
@@ -61,13 +64,28 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     STEP_SKIPPED,
     TERMINAL,
     UNREADABLE_TARGET_ERROR,
+    LaneState,
     LaunchJob,
     LaunchStep,
     SigninPrompt,
+    _commits_field,
     _count_field,
+    _names_field,
+    _signin_mode,
     _time_field,
     default_steps,
     new_tag,
+)
+
+# The sign-in step's skip lives in ``launch_signin_skip``; every name is served here too.
+from kiro_crew.cloud.launch_signin_skip import (  # noqa: F401 - re-exported
+    _SKIPPED_SIGNIN,
+    ABORT_UNCONFIRMED_NOTE,
+    SIGNIN_SKIPPED_DETAIL,
+    SKIP_ABORT_UNCONFIRMED_DETAIL,
+    SigninSkip,
+    _EitherSet,
+    _SkippedSignin,
 )
 from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.config.loader import config_dir
@@ -75,6 +93,9 @@ from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
 logger = logging.getLogger(__name__)
+
+#: The handle of a sign-in step a restart found done: nothing is started again.
+_SIGNED_IN_BEFORE = _SkippedSignin()
 
 
 def _remove_it(job: "LaunchJob") -> str:
@@ -163,8 +184,23 @@ def _teardown(engine: "LaunchEngine", job: "LaunchJob") -> bool:
         if job.created_nothing:
             return True
         raise RuntimeError(NO_STACK_ID_ROLLBACK)
-    kw = _stack_kw(engine.teardown, job)
-    return bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
+    kw = {**_stack_kw(engine.teardown, job), **_lane_kw(engine, job)}
+    confirmed = bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
+    if confirmed:
+        _discard_source(engine, job)
+    return confirmed
+
+
+def _discard_source(engine: "LaunchEngine", job: "LaunchJob") -> None:
+    """Delete what a launch uploaded for *job*, once its rollback confirmed the delete.
+
+    For an engine with an optional ``discard_source(tag, profile, region) -> str``; what
+    it could not delete is kept on the job (``source_left``).
+    """
+    discard = getattr(engine, "discard_source", None)
+    if discard is not None and job.tag:
+        left = discard(tag=job.tag, profile=job.profile, region=job.region)
+        job.source_left = left or job.source_left
 
 
 def _drop_unchecked_tag(job: "LaunchJob") -> None:
@@ -319,10 +355,16 @@ class LaunchJobStore:
         skip_signin: bool = False,
         instance_type: str = "",
         launched_by: str = "",
+        app_install: str = "",
         expires_at: float = 0.0,
         label: str = "",
+        signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
+        attach: Optional[Mapping[str, object]] = None,
     ) -> LaunchJob:
         """Build + persist a fresh PENDING job.
+
+        With *attach*, the record of a machine that is attached and not launched: DONE, in
+        no region, and complete in its first write.
 
         The size key is validated up front ONLY for the built-in EC2 provisioner:
         ``sizes.py`` is the EC2 instance-type ladder, and another provisioner's
@@ -345,19 +387,23 @@ class LaunchJobStore:
         job = LaunchJob(
             id=_new_job_id(),
             profile=profile,
-            region=region or _default_region(),
+            region=region if attach else region or _default_region(),
             size_key=size_key,
             provider_id=provider_id,
+            status=DONE if attach else PENDING,
+            attach=dict(attach or {}),
             steps=default_steps(step_labels),
             login_target=login_target or KiroLoginTarget(),
             subnet_id=subnet_id,
             signin_skipped=skip_signin,
             instance_type=instance_type,
             launched_by=launched_by,
+            app_install=app_install,
             expires_at=expires_at,
             label=label,
             # The built-in EC2 engine checks a fresh tag before its create.
             tag_unchecked=provider_id == BUILTIN_PROVISIONER_ID,
+            signin_mode=_signin_mode(signin_mode),
         )
         # Claim ownership BEFORE the file exists. `reap_orphans` spares only jobs this
         # process owns, and it runs off the event loop: a reap already in flight can
@@ -539,11 +585,14 @@ class LaunchJobStore:
         with self._lock:
             self._owned.discard(job_id)
 
-    def update(self, job_id: str, change: Callable[["LaunchJob"], None]) -> Optional["LaunchJob"]:
+    def update(
+        self, job_id: str, change: Callable[["LaunchJob"], None], *, durable: bool = False
+    ) -> Optional["LaunchJob"]:
         """Apply *change* to the job's file under the store's writer lock; ``None`` when absent.
 
         The read, the change and the save hold one lock, so a worker's save cannot land
-        between them and be overwritten by a copy read before it.
+        between them and be overwritten by a copy read before it. *durable* is
+        :meth:`save`'s: the change is on disk before this returns.
         """
         with self._lock:
             try:
@@ -556,8 +605,21 @@ class LaunchJobStore:
             if job is None:
                 return None
             change(job)
-            self.save(job)
+            self.save(job, durable=durable)
             return job
+
+    def save_signin(self, job: LaunchJob) -> None:
+        """Save a sign-in worker's copy of *job*, with the pods the file names now.
+
+        A pod's ``down`` can end while the sign-in runs, after the worker took its copy.
+        """
+        with self._lock:
+            now, unreadable = self._read(self._path(job.id))
+            if unreadable:
+                raise OSError(f"launch job {job.id} cannot be read")
+            if now is not None:
+                job.app_pods, job.app_pod_tips = now.app_pods, now.app_pod_tips
+            self.save(job)
 
     def keep_request(
         self, job_id: str, flag: Literal["cancel_requested", "skip_requested"]
@@ -676,8 +738,11 @@ class LaunchJobStore:
                     # the connect step before it sets FAILED -- a restart in that
                     # window lands here. Parking DONE would hide the one failure
                     # whose recovery is an explicit logout, behind a generic
-                    # "interrupted". Keep it failed, with its own words.
-                    job.status = FAILED
+                    # "interrupted". Keep it failed, with its own words. A key
+                    # hand-over that did not land is no refusal: ``run_launch`` ends
+                    # that one DONE with the step's words, and so does this.
+                    key = job.signin_mode == launch_api_key.SIGNIN_API_KEY
+                    job.status = DONE if key else FAILED
                     job.error = clip_words(signin_step.detail, 400) or job.error
                     self.save(job)
                     reaped.append(job.id)
@@ -730,13 +795,17 @@ class LaunchJobStore:
         # Under the writer lock, so an ``update`` or a kept request that read the job
         # before cannot write it back after it is gone.
         with self._lock:
-            self._removals.pop(job_id, None)
-            self._removed.pop(job_id, None)
             try:
                 path.unlink()
-                return True
+                gone = True
             except FileNotFoundError:
-                return False
+                gone = False
+            # The file is gone: nothing in memory names it again. A failed unlink raised
+            # above and keeps them all.
+            for held in (self._removals, self._removed, self._requests):
+                held.pop(job_id, None)
+            self._owned.discard(job_id)
+            return gone
 
 
 # ── Engine injection ─────────────────────────────────────────────────────────
@@ -939,96 +1008,6 @@ def target_is_unreadable(job: "LaunchJob") -> bool:
     )
 
 
-#: Recorded on a cancelled job whose remote login could not be confirmed
-#: stopped. The cancel still happened — but a login left polling can complete
-#: minutes later, so the only person who can check the box is told instead of
-#: being shown a launch that looks fully torn down.
-ABORT_UNCONFIRMED_NOTE = (
-    "Cancelled, but the Kiro sign-in on the instance was NOT confirmed stopped — "
-    "if that device code is approved it may still sign this crew in. Check the "
-    "instance, or delete it."
-)
-
-#: The sign-in step's detail when the owner skipped it.
-SIGNIN_SKIPPED_DETAIL = "Skipped."
-#: Appended when a skip could not confirm the remote login stopped.
-SKIP_ABORT_UNCONFIRMED_DETAIL = (
-    " The sign-in already started on the instance was not confirmed stopped, so "
-    "approving that code may still sign the crew in."
-)
-
-
-class SigninSkip(threading.Event):
-    """A skip request accepted only until the worker finishes the sign-in step."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._guard = threading.Lock()
-        self._open = True
-
-    def request(self) -> bool:
-        with self._guard:
-            if not self._open:
-                return False
-            self.set()
-            return True
-
-    def close(self) -> None:
-        with self._guard:
-            self._open = False
-
-
-class _EitherSet(threading.Event):
-    """Set when either of two events is: the sign-in wait ends on a cancel OR a skip.
-
-    Every handle's ``wait`` polls ``is_set()`` between attempts, so overriding it
-    (and ``wait``, for a caller that blocks on it) is the whole contract.
-    """
-
-    def __init__(self, first: threading.Event, second: threading.Event) -> None:
-        super().__init__()
-        self._events = (first, second)
-
-    def is_set(self) -> bool:
-        return any(e.is_set() for e in self._events)
-
-    def set(self) -> None:
-        # Whoever holds the wait's event and sets it means "stop": a cancel.
-        self._events[0].set()
-
-    def wait(self, timeout: Optional[float] = None) -> bool:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while not self.is_set():
-            left = 0.2 if deadline is None else min(0.2, deadline - time.monotonic())
-            if left <= 0:
-                return False
-            self._events[0].wait(left)
-        return True
-
-
-class _SkippedSignin:
-    """The handle a skipped sign-in step holds: no login was started, so there is
-    nothing to wait on, close or stop."""
-
-    already_logged_in = False
-    url = ""
-    code = ""
-    ports: list = []
-    error = ""
-
-    def wait(self, cancel: threading.Event) -> bool:
-        return False
-
-    def close(self) -> None:
-        return None
-
-    def abort(self) -> bool:
-        return True
-
-
-_SKIPPED_SIGNIN = _SkippedSignin()
-
-
 def _mark_signin_skipped(job: "LaunchJob", step: LaunchStep, *, stopped: bool = True) -> None:
     """Record a skipped sign-in: skipped, not failed, and no code left on screen."""
     job.signin_skipped = True
@@ -1064,7 +1043,20 @@ def mark_signed_in(job: "LaunchJob", detail: str = "Signed in.") -> None:
     s.detail = detail
     c = job.step(STEP_CONNECT)
     if c.state == STEP_DONE:
-        c.detail = "Added to My Crews."
+        c.detail = connect_done_detail(job, signed=True)
+
+
+def connect_done_detail(job: "LaunchJob", *, signed: bool) -> str:
+    """The words under a done connect step: a Lightsail host joins no crew list (its lane
+    runs no gateway), so it says the host answered its check; every other lane is in My
+    Crews."""
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    if job.provider_id == LIGHTSAIL_PROVISIONER_ID:
+        return "The host answered its check."
+    if signed:
+        return "Added to My Crews."
+    return "Added to My Crews. Sign in to Kiro on the crew after you connect."
 
 
 def _abort_signin(handle: SigninHandle, job: "Optional[LaunchJob]" = None) -> bool:
@@ -1156,6 +1148,45 @@ def _rollback_cancelled_stack(
         "running and billing."
     )
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
+
+
+#: What a lane's teardown may take from its ``LaneState``: each names this launch's own.
+_LANE_KEYS = (
+    "source_key",
+    "ec2_id",
+    "instance_arn",
+    "activation_id",
+    "node",
+    "account",
+    "create_started_at",
+)
+
+
+def _lane_kw(engine: "LaunchEngine", job: "LaunchJob") -> dict:
+    """What a lane kept for its own teardown (``LaneState``), for an engine that takes it."""
+    return {
+        key: job.lane_state[key]
+        for key in _LANE_KEYS
+        if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
+    }
+
+
+def _teardown_job(engine: "LaunchEngine", job: "LaunchJob") -> bool:
+    """The owner's delete of *job*'s host, with what its lane kept for the teardown."""
+    with _lane_policy(job):
+        return engine.teardown(
+            tag=job.tag, profile=job.profile, region=job.region, **_lane_kw(engine, job)
+        )
+
+
+def _lane_policy(job: "LaunchJob") -> "contextlib.AbstractContextManager[None]":
+    """A denial inside a launch or teardown of *job* names its own lane's policy."""
+    from kiro_crew.cloud import aws
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    if job.provider_id == LIGHTSAIL_PROVISIONER_ID:
+        return aws.lane_policy("kirocrew cloud iam-policy --lane aws_lightsail")
+    return contextlib.nullcontext()
 
 
 def _engine_resource_exists(engine: "LaunchEngine", job: "LaunchJob") -> bool:
@@ -1266,6 +1297,19 @@ def run_launch(
     cancel: Optional[threading.Event] = None,
     skip_signin: Optional[threading.Event] = None,
 ) -> LaunchJob:
+    """:func:`_run_launch` under the launch lane's policy command (:func:`_lane_policy`)."""
+    with _lane_policy(job):
+        return _run_launch(job, store, engine, cancel=cancel, skip_signin=skip_signin)
+
+
+def _run_launch(
+    job: LaunchJob,
+    store: LaunchJobStore,
+    engine: LaunchEngine,
+    *,
+    cancel: Optional[threading.Event] = None,
+    skip_signin: Optional[threading.Event] = None,
+) -> LaunchJob:
     """Drive ``job`` through the launch steps, persisting after each transition.
 
     Blocking (runs on a worker thread in production). Every state change is saved
@@ -1315,6 +1359,8 @@ def run_launch(
         store.save(job)
         return s
 
+    if checks_tag and job.step(STEP_PROVISION).state == STEP_PENDING:
+        job.tag_unchecked = True
     job.status = RUNNING
     if not job.tag:
         job.tag = new_tag()
@@ -1335,7 +1381,12 @@ def run_launch(
         if job.step(STEP_PREFLIGHT).state != STEP_DONE:
             s = _activate(STEP_PREFLIGHT)
             _check_signin_target_supported(engine, job)
-            engine.preflight(job.profile, job.region)
+            who = (
+                {"launched_by": job.launched_by}
+                if _accepts_keyword(engine.preflight, "launched_by")
+                else {}
+            )
+            engine.preflight(job.profile, job.region, **who)
             s.state = STEP_DONE
             store.save(job)
 
@@ -1368,6 +1419,9 @@ def run_launch(
             if _accepts_keyword(engine.provision, "on_stack_id"):
                 # Kept the moment the create returns, so every later delete names it.
                 extra["on_stack_id"] = lambda sid: _note_stack_id(job, store, sid)
+            notes = LaneState(job, functools.partial(store.save, job, durable=True))
+            if _accepts_keyword(engine.provision, "lane_state"):
+                extra["lane_state"] = notes
             try:
                 if resume is not None:
                     if not job.may_delete_unattended:
@@ -1381,6 +1435,12 @@ def run_launch(
                         region=job.region,
                         on_progress=show_progress,
                         **keep,
+                        **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
+                        **(
+                            {"cancelled": cancel.is_set}
+                            if _accepts_keyword(resume, "cancelled")
+                            else {}
+                        ),
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1394,6 +1454,7 @@ def run_launch(
                 if getattr(exc, "created_nothing", False) is True:
                     # Proof that no create ran, kept on a cancel's path too.
                     job.created_nothing = True
+                job.source_left = str(getattr(exc, "source_left", "") or job.source_left)
                 if getattr(exc, "tag_unverified", False) is True:
                     # The tag may name another launch's stack: no rollback (a cancel's or a
                     # failure's), removal or lookup of this job may reach it by that name.
@@ -1405,18 +1466,38 @@ def run_launch(
                 if cancel.is_set():
                     raise LaunchCancelled() from None
                 raise
-            s.detail = job.instance_id
+            note = str(job.lane_state.get(LANE_NOTE) or "")
+            s.detail = job.instance_id + (f"\n{note}" if note else "")
             s.state = STEP_DONE
             store.save(job)
 
         # 3) Sign in to Kiro (device code exposed as state while awaiting)
         _check_cancel()
-        s = _activate(STEP_SIGNIN)
+        # Done before a restart (a key handed over, a code approved): not repeated.
+        signed_before = job.step(STEP_SIGNIN).state == STEP_DONE
+        s = job.step(STEP_SIGNIN) if signed_before else _activate(STEP_SIGNIN)
         # Skipped before any login started: nothing is started on the box.
-        skipped_early = job.signin_skipped or skip_signin.is_set()
-        handle: SigninHandle = (
-            _SKIPPED_SIGNIN if skipped_early else _begin_signin_with_target(engine, job)
-        )
+        skipped_early = not signed_before and (job.signin_skipped or skip_signin.is_set())
+        if signed_before:
+            _close_skip()
+        elif not skipped_early and job.signin_mode == launch_api_key.SIGNIN_API_KEY:
+            # The key goes to the host next: a skip is accepted until here and refused after.
+            _close_skip()
+            skipped_early = skip_signin.is_set()
+        handle: SigninHandle
+        if signed_before:
+            handle = _SIGNED_IN_BEFORE
+        elif skipped_early:
+            handle = _SKIPPED_SIGNIN
+        elif job.signin_mode == launch_api_key.SIGNIN_API_KEY:
+            # No device code: the saved key goes to the host, and the step ends here. Not
+            # to a stack this launch knows by name only (a resume after a restart that
+            # came before the id was kept): it may be one rebuilt while the gateway was down.
+            by_name = not job.stack_id and _accepts_keyword(engine.provision, "on_stack_id")
+            refuse = launch_api_key.BY_NAME_DETAIL if by_name else ""
+            handle = launch_api_key.ApiKeySignin(engine, job, refuse=refuse)
+        else:
+            handle = _begin_signin_with_target(engine, job)
         started = handle
         # A sign-in that was REFUSED (verified identity mismatch on a reused
         # instance) is recorded here and raised only after register(): failing
@@ -1431,7 +1512,12 @@ def run_launch(
         try:
             if signin_error or handle.already_logged_in or not handle.url:
                 _close_skip()
-            if handle is _SKIPPED_SIGNIN:
+            if handle is _SIGNED_IN_BEFORE:
+                pass
+            elif isinstance(handle, launch_api_key.ApiKeySignin):
+                handle.record(job, s)
+                store.save(job)
+            elif handle is _SKIPPED_SIGNIN:
                 # A resumed launch keeps the cleanup outcome its recorded skip carries.
                 # A code kept from before the restart is a login no one stopped.
                 stopped = SKIP_ABORT_UNCONFIRMED_DETAIL not in s.detail and job.signin is None
@@ -1453,7 +1539,10 @@ def run_launch(
                 store.save(job)
             elif handle.url:
                 job.signin = SigninPrompt(
-                    url=handle.url, code=handle.code, ports=list(handle.ports or [])
+                    url=handle.url,
+                    code=handle.code,
+                    ports=list(handle.ports or []),
+                    shown_at=time.time(),
                 )
                 job.status = AWAITING_SIGNIN
                 store.save(job)  # UI now shows the URL + code
@@ -1526,10 +1615,8 @@ def run_launch(
             # words beside "Connect" reads as ready to use. Say what is still owed
             # when the sign-in did not confirm; the card's icon shows a waiting key in
             # that case and this is the sentence under it.
-            s.detail = (
-                "Added to My Crews."
-                if job.signin_detected or job.signin_skipped
-                else "Added to My Crews. Sign in to Kiro on the crew after you connect."
+            s.detail = connect_done_detail(
+                job, signed=bool(job.signin_detected or job.signin_skipped)
             )
             store.save(job)
 
@@ -1562,6 +1649,14 @@ def run_launch(
             job.error = clip_words(registration_error, 400)
             if job.error != registration_error:
                 _keep_detail(job, registration_error)
+        elif job.signin_mode == launch_api_key.SIGNIN_API_KEY:
+            # DONE as above: the host runs and is listed. Only the key did not land, and
+            # the card's sign-in still works, so the reason rides on the job.
+            signin = job.step(STEP_SIGNIN)
+            if signin.state == STEP_FAILED:
+                job.error = clip_words(signin.detail, 400)
+                if job.error != signin.detail:
+                    _keep_detail(job, signin.detail)
 
         job.status = DONE
         store.save(job)
@@ -1605,6 +1700,9 @@ def run_launch(
         whole = _whole_text(exc)
         if not summary and job.error != scrub_home(whole):
             _keep_detail(job, whole)
+        # The first refusal that a grant lifts: the one ``error`` names may be a Deny statement.
+        grantable = map(iam.grantable_action, getattr(exc, "denials", ()))
+        job.missing_action = next(filter(None, grantable), "")
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error
@@ -1683,7 +1781,7 @@ def run_signin_retry(
             f"{UNREADABLE_TARGET_ERROR}: refusing to sign in with the default identity. "
             "Use a release that can read it, or delete this crew and launch again."
         )
-        store.save(job)
+        store.save_signin(job)
         return job
     s.detail = ""
     job.error = ""
@@ -1698,7 +1796,7 @@ def run_signin_retry(
     # Asking to sign in now replaces an earlier choice to skip it.
     job.signin_skipped = False
     job.status = RUNNING
-    store.save(job)
+    store.save_signin(job)
     # Held separately from ``handle`` so the cancel path below can reach it
     # without making every use inside the try optional.
     started: Optional[SigninHandle] = None
@@ -1729,10 +1827,13 @@ def run_signin_retry(
                 mark_signed_in(job, "Already signed in.")
             elif handle.url:
                 job.signin = SigninPrompt(
-                    url=handle.url, code=handle.code, ports=list(handle.ports or [])
+                    url=handle.url,
+                    code=handle.code,
+                    ports=list(handle.ports or []),
+                    shown_at=time.time(),
                 )
                 job.status = AWAITING_SIGNIN
-                store.save(job)  # UI now shows the new URL + code
+                store.save_signin(job)  # UI now shows the new URL + code
                 signed = handle.wait(cancel)
                 if cancel.is_set() and not signed:
                     raise LaunchCancelled()
@@ -1801,5 +1902,5 @@ def run_signin_retry(
         job.error = clip_words(str(exc), 400)
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
     job.status = DONE
-    store.save(job)
+    store.save_signin(job)
     return job

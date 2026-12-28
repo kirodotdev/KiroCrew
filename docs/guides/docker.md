@@ -207,7 +207,8 @@ recreate the container as above, and it starts on the new image.
      kernel-verified unix socket) **plus** a filesystem secret, so they are
      unreachable through the published port by construction.
   4. **Self-authenticating routes** — inbound webhooks
-     (`POST /api/hooks/agent`, `GET /api/hooks/agent/status`,
+     (`POST /api/hooks/send`, `POST /api/hooks/agent`,
+     `GET /api/hooks/agent/status`,
      `POST /api/messaging/teams`), the connection OAuth callback
      (`GET /api/connections/oauth/callback`), and the HMAC-token frame
      documents (`/sandbox-doc/`, `/app-frame/`, `/app-frame-fetch/`) skip the
@@ -241,7 +242,7 @@ recreate the container as above, and it starts on the new image.
 
 ## Connecting GitHub and other OAuth providers
 
-**Settings → Connections** works in a container with the port mapping above
+**Settings → Connections & MCP** works in a container with the port mapping above
 and nothing more: no extra published port and no `dashboard.url` change.
 
 1. Register the provider's OAuth app with the redirect URI its card shows

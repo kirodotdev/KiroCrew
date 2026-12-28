@@ -531,10 +531,22 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
+    "ACP_BACKENDS_CREW_NAMES_SESSION": (
+        "standard ACP (unstable): session/set_title and the name session/new carries, "
+        "sent only where sessionCapabilities.title is advertised"
+    ),
     "ACP_BACKENDS_CWD_BOUND_SESSIONS": "standard ACP: whether session/load is sent for a moved cwd",
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
         "Crew-side: which servers Crew puts in the standard session/new array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": "standard ACP: a mcpServers element's sse type",
+    "ACP_BACKENDS_MCP_SSE_RELAY": "Crew-side: an SSE server is carried by Crew's own stdio relay",
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "standard ACP: a session/new error when one mcpServers element does not connect"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (

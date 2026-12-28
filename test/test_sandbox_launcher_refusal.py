@@ -350,13 +350,6 @@ class TestCorroboration:
 
 
 class TestOneOwnerForTheLauncherPrefixes:
-    def test_the_clone_probe_classifier_reads_the_sandbox_tuple(self) -> None:
-        # Two spellings of what the launcher says would drift apart the first time
-        # the launcher changed; the module that generates the launcher owns the one.
-        from kiro_crew.apps.builtins.auto_improvement.backend import clone_setup
-
-        assert clone_setup._LAUNCHER_EXIT_PREFIXES is sb.LAUNCHER_EXIT_PREFIXES
-
     def test_the_worktree_reader_matches_the_sandbox_exec_failure_pattern(self) -> None:
         # With a second spelling of the failed-exec line, the worktree handler and
         # launcher_refusal can drift apart, and a git that did not start reads as 503.
@@ -516,11 +509,9 @@ class TestAFailedExecIsOneLauncherLine:
 
     def test_every_reader_of_launcher_stderr_keeps_its_verdict(self, tmp_path: Path) -> None:
         # Each reader's verdict on the line: no sandbox refusal, no ACP sandbox-init
-        # failure, a launcher failure to the clone probe, whose surfaced detail is the
-        # line that names the command, and no refusal to the worktree handler, which
+        # failure, and no refusal to the worktree handler, which
         # reports the failed call as git's own.
         from kiro_crew.acp.transport_errors import is_sandbox_init_failure_output
-        from kiro_crew.apps.builtins.auto_improvement.backend import clone_setup
         from kiro_crew.dashboard.handlers import worktree
 
         def missing(file: str, args: list[str]) -> None:
@@ -532,5 +523,4 @@ class TestAFailedExecIsOneLauncherLine:
         assert line is not None and line.startswith(sb.LAUNCHER_EXIT_PREFIXES)
         assert sb.launcher_refusal(line) is None
         assert not is_sandbox_init_failure_output(line + "\n")
-        assert clone_setup._launcher_failure_detail(line + "\n") == line
         assert worktree._launcher_failure_line(line + "\n") == ""

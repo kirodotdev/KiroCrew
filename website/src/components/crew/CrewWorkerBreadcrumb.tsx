@@ -100,7 +100,7 @@ export function CrewWorkerBreadcrumb({ root, worker, mate = false }: { root: str
           draft is saved per chat, so the hand-off is safe. */}
       {/* A closed root is said once, by the composer's own line; its list cannot
           be read until it is reopened, which is not a failed read. */}
-      {!rootClosed && failed && <ErrorNotice variant="inline" className="pointer-events-auto" message={i18nT('commandCenter.workers_error')} askAgent />}
+      {!rootClosed && failed && <ErrorNotice variant="inline" className="pointer-events-auto" message={i18nT('commandCenter.workers_error')} read askAgent />}
       {((!mate && back.reopenFailed) || viaReopenFailed) && <ErrorNotice variant="inline" className="pointer-events-auto" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
     </div>
   )

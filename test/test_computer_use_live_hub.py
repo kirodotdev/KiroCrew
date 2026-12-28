@@ -1186,15 +1186,15 @@ def test_a_header_one_byte_over_the_cap_is_refused() -> None:
 # ── the test floor ──
 #
 # The shared hub and the shared driving registry live for the process, so the suite's
-# floor (``_fresh_computer_use_driver_runtime`` in
+# floor (``_fresh_computer_use_process_state`` in
 # ``test/conftest_resets_computer_use.py``) replaces both around every test. These drive
 # that guard directly.
 
 
 def _live_state_guard() -> Any:
-    from conftest_resets_computer_use import _fresh_computer_use_driver_runtime
+    from conftest_resets_computer_use import _fresh_computer_use_process_state
 
-    return _fresh_computer_use_driver_runtime()
+    return _fresh_computer_use_process_state()
 
 
 def _run_out(guard: Any) -> None:

@@ -22,9 +22,10 @@
  *   reached it first). A send while the panel has no State yet keeps the chat
  *   `ask` readied and the run it set going until the first State arrives, so
  *   that run keeps its Stop.
- * - A running run reads as done once the chat's turn ended with its reply in,
- *   as the gateway's own turn end makes it, even while the State that says so
- *   is still on its way.
+ * - A running run reads as done once the chat's turn ended with its reply in
+ *   and no sub-agent of it works, as the gateway's own turn end makes it, even
+ *   while the State that says so is still on its way. While one works the run is
+ *   live: Stop ends all of it, and the field's words are a request that joins it.
  * - One Stop is one stop request. The panel's Stop button sends it. The tray's
  *   Stop and the shortcut pressed during a run are the shell's, which sends it
  *   and tells the panel (`onShellStop`): the panel then only ends its own
@@ -35,8 +36,11 @@
  *   else starts input (listening in voice mode, the field in typing mode). A
  *   shortcut press never asks macOS for the microphone: without the grant the
  *   panel shows the Allow microphone step.
- * - Command+D switches voice and typing. Escape hides the panel while nothing
- *   runs; it never stops a run.
+ * - Command+D switches voice and typing. Escape and the panel's close button
+ *   (`hidePanel`) hide the panel while nothing runs; neither stops a run. In a
+ *   hands-free session the button hides at once, where Escape takes two presses
+ *   to end the listening: a key can be a stray one, a click on it is not. It
+ *   also stops a reply being read, which Escape leaves playing (`closePanel`).
  * - The panel never listens while its window is hidden: whatever hid it, the
  *   shell says so (`onPanelHidden`), and the listening ends as Stop listening
  *   ends it. A reply read aloud stops with a hands-free session; with no
@@ -79,8 +83,8 @@ import { api } from '../../api/client'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import type { ToolActivity } from '../../types'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { appendSlotMessage, confirmOptimisticSend, pendingQuestionFor, resolveNativeApprovalRows, resolveOptimisticSteer, selectSendConfirmed, selectSlotMessages, selectSlotPendingApproval, selectSlotToolLog, selectSlotTurnRunning } from '../../store/chatSlice'
-import { abortPendingSends, holdForStop, mintSendId, sendTurn, type SendReceiptStatus } from '../../chat-core/transport/sendTurn'
+import { appendSlotMessage, confirmOptimisticSend, pendingQuestionFor, resolveNativeApprovalRows, resolveOptimisticSteer, selectSendConfirmed, selectSlotMessages, selectSlotPendingApproval, selectSlotSubagentsActive, selectSlotToolLog, selectSlotTurnRunning } from '../../store/chatSlice'
+import { abortPendingSends, holdForStop, mintSendId, sendTurn, type SendReceipt, type SendReceiptStatus } from '../../chat-core/transport/sendTurn'
 import { applySteerReceipt } from '../../chat-core/transport/steerReceipt'
 import { useComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
@@ -92,11 +96,14 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { forwardToMain } from '../../utils/filePopout'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { settingsPath } from '../../components/settingsPath'
+import { CODE_PROVIDER_UNAVAILABLE } from '../../lib/sttProviders'
+import { speechProviderRefusal } from '../../lib/speechProviders'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
 import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
 import type { TrayFace } from './orbRuling'
+import { setDuplexPicked } from '../../lib/duplexVoice'
 import { useHandsFreeSession } from './useHandsFreeSession'
 import { afterFieldText } from './handsFree'
 import { i18nT } from '../../i18n/t'
@@ -168,7 +175,7 @@ export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: bo
       resolve(took)
     }
     try {
-      Promise.resolve(bridge.reportState({ live: true, listening })).then(took => answer(took === true), () => answer(false))
+      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest' })).then(took => answer(took === true), () => answer(false))
     } catch {
       answer(false)
     }
@@ -233,16 +240,28 @@ function unhandledReceipt(status: never): never {
   throw new Error(`desktop agent: no ruling for send receipt ${String(status)}`)
 }
 
-/** What a late-answered send turned out to be: a turn started for it, none did,
- *  or the reads that would tell failed. */
-export type LateSendVerdict = 'admitted' | 'not-admitted' | 'unknown'
+/** What a late-answered send turned out to be: the gateway took it, or nobody can say. */
+export type LateSendVerdict = 'admitted' | 'unknown'
 
 /** Gives words to the field of the panel on the page now, or null while there is none. */
 let openField: ((words: string) => void) | null = null
 
-/** A run the hold still keeps: `ask` set it running, and only a turn's end or a
- *  stop releases it. */
-const RUN_HELD = new Set(['running', 'paused'])
+/** The refusal of words that would have to wait in the chat, and what the person can end. */
+const NOT_TAKEN = 'desktop_agent_not_taken'
+function notTakenKey(why: unknown): string {
+  switch (why) {
+    case 'editor': return 'desktopAgent.panel.not_taken_editor'
+    case 'stopping': return 'desktopAgent.panel.not_taken_stopping'
+    case 'paused': return 'desktopAgent.panel.not_taken_paused'
+    case 'sign_in': return 'desktopAgent.panel.not_taken_sign_in'
+    default: return 'desktopAgent.panel.not_taken'
+  }
+}
+/** What the panel says of a request that was refused or did not get through. */
+function notSentText({ body, reason }: SendReceipt): string {
+  if (body?.code !== NOT_TAKEN) return reason || i18nT('desktopAgent.panel.send_failed')
+  return i18nT(notTakenKey(body.why))
+}
 
 function readMode(): DesktopAgentInputMode {
   return safeGetItem(INPUT_MODE_STORAGE_KEY) === 'typing' ? 'typing' : 'voice'
@@ -257,7 +276,20 @@ export function useDesktopAgentPanel() {
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const queryClient = useQueryClient()
-  const { state: read, failed: stateFailed, refetch: refetchState } = useDesktopAgentState()
+  const { state: told, failed: stateFailed, refetch: refetchState } = useDesktopAgentState()
+  /** The State as it was when the gateway took a request: until it says more, that request's
+   *  run is on its way. The State itself is the gateway's alone to change. */
+  const [takenAt, setTakenAt] = useState<DesktopAgentState | null>(null)
+  /** The request that is out, or that nobody can tell of, and the gateway's count of Stops as it
+   *  was asked. Its run may be on its way until its row shows it, or a Stop was taken since. */
+  const [unseen, setUnseen] = useState<{ slot: string; id: string; stops: number } | null>(null)
+  const unseenShows = useAppSelector(s => !!unseen && selectSendConfirmed(s, unseen.slot, unseen.id))
+  const isOut = !!unseen && !unseenShows && (!told || (told.run.stops ?? 0) === unseen.stops)
+  useEffect(() => { if (!isOut) setUnseen(null) }, [isOut])
+  const read = useMemo<typeof told>(() => {
+    const comes = told && (told === takenAt || (isOut && !told.run.helpers && (told.run.state === 'idle' || told.run.state === 'stopped')))
+    return comes ? { ...told, run: { ...told.run, state: 'running', reason: '' } } : told
+  }, [told, takenAt, isOut])
   /** The chat a successful `ask` readied while the panel had no State to put
    *  it in (the first read still out or failed, and no frame yet). The panel
    *  sends to it, shows its rows and keeps the run `ask` set going, so that
@@ -273,6 +305,7 @@ export function useDesktopAgentPanel() {
   const messages = useAppSelector(s => (slot ? selectSlotMessages(s, slot) : null))
   const toolLog = useAppSelector(s => (slot ? selectSlotToolLog(s, slot) : NO_LOG))
   const turnRunning = useAppSelector(s => (slot ? selectSlotTurnRunning(s, slot) : false))
+  const helpersRun = useAppSelector(s => (slot ? selectSlotSubagentsActive(s, slot) : false))
   const pendingCard = useAppSelector(s => (slot ? selectSlotPendingApproval(s, slot) : null))
 
   const [mode, setModeState] = useState<DesktopAgentInputMode>(readMode)
@@ -289,7 +322,7 @@ export function useDesktopAgentPanel() {
   /** The field as a draft to keep past this document: the hands-free
    *  session's answer (`HandsFreeSession.draft`), which leaves out words no
    *  check has judged yet. */
-  const draftRef = useRef<() => string>(() => '')
+  const draftRef = useRef<(switchedOff?: boolean) => string>(() => '')
   // The words a previous document parked are this one's now, so no later
   // document takes them again; this one parks its own as it goes away. A page
   // shown again from the back/forward cache still holds them in its field.
@@ -304,21 +337,22 @@ export function useDesktopAgentPanel() {
       safeRemoveItem(UNSENT_NEW_CHAT_STORAGE_KEY)
     }
     take()
-    const park = () => {
-      const words = draftRef.current()
+    const park = (switchedOff?: boolean) => {
+      const words = draftRef.current(switchedOff)
       if (!words.trim()) return
       safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
       if (freshRef.current) safeSetItem(UNSENT_NEW_CHAT_STORAGE_KEY, '1')
     }
     const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
-    window.addEventListener('pagehide', park)
+    const leave = () => park()
+    window.addEventListener('pagehide', leave)
     window.addEventListener('pageshow', unpark)
     return () => {
-      window.removeEventListener('pagehide', park)
+      window.removeEventListener('pagehide', leave)
       window.removeEventListener('pageshow', unpark)
       // The panel can also go while its page stays: its feature preview was turned off.
       goneRef.current = true
-      park()
+      park(true)
     }
   }, [])
   /** The words of a send still on its way, or empty: the Sending face shows
@@ -332,7 +366,7 @@ export function useDesktopAgentPanel() {
   /** The hands-free session closed because its capture would not start
    *  again, until the next listen. Apart from `error`: a capture's failure is
    *  not the run's, and the run's ending reads `error` (`DesktopAgentPage`). */
-  const [listeningEnded, setListeningEnded] = useState(false)
+  const [listeningEnded, setListeningEnded] = useState<boolean | 'longest'>(false)
   /** A send's answer came too late to say whether it was delivered. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const [micBlocked, setMicBlocked] = useState(false)
@@ -374,10 +408,10 @@ export function useDesktopAgentPanel() {
   const frontKnown = useRef(false)
   /** Ask the gateway to read the app in front now, the target hint the next
    *  ask seats. The read passes over Kiro Crew, so it names the person's app
-   *  even after a click in the panel made Kiro Crew active. This summon is the
-   *  newest from here on. */
+   *  even after a click in the panel made Kiro Crew active. It also starts the session
+   *  of the chat in use, unless New is chosen. This summon is the newest from here on. */
   const summonNow = useCallback(() => {
-    const answer = api.summonDesktopAgent().then(() => true, () => false)
+    const answer = api.summonDesktopAgent(freshRef.current).then(() => true, () => false)
     summonRef.current = answer
     // Without the keys the panel hears nothing of the person going elsewhere.
     frontKnown.current = document.hasFocus()
@@ -405,14 +439,16 @@ export function useDesktopAgentPanel() {
    *  panel after the chat's own end, so a running run reads as done from then
    *  on; a paused or stopped one stays as the State says. While the turn runs
    *  or a reply streams, the run is the State's; a send that is out keeps the
-   *  panel live by itself (`live`). */
-  const answered = readRun === 'running' && feed.reply !== '' && !feed.streaming && !turnRunning
+   *  panel live by itself (`live`). So is it while sub-agents of the run still
+   *  work, whichever says so first, the State or their own frames. */
+  const answered = readRun === 'running' && feed.reply !== '' && !feed.streaming && !turnRunning && !helpersRun && read?.run.helpers !== true
   const state = useMemo<DesktopAgentState | null>(
     () => (answered && read ? { ...read, run: { ...read.run, state: 'idle', reason: 'done' } } : read),
     [answered, read],
   )
   const run = answered ? 'idle' : readRun
-  const live = sending || run === 'running' || run === 'paused' || turnRunning
+  // A Stop is over once all it ends has ended: until then the gateway takes no request.
+  const live = sending || run === 'running' || run === 'paused' || turnRunning || (run === 'stopped' && read?.run.helpers === true)
   if (controlFailed && !live) setControlFailed(false)
 
   // A card the gateway no longer holds goes, before a frame shows it beside
@@ -459,7 +495,7 @@ export function useDesktopAgentPanel() {
     setInput: setText,
     onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
   })
-  const { disarmForSend, stopVoice, startVoice } = voice
+  const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
   /** Words a hands-free session judged meant for the agent. */
   const deliverRef = useRef<(words: string) => void>(() => {})
   const feedRef = useRef(feed)
@@ -470,9 +506,17 @@ export function useDesktopAgentPanel() {
     setText,
     deliver: words => deliverRef.current(words),
     lastLine: () => feedRef.current.reply.trim().split('\n').filter(Boolean).at(-1) ?? '',
-    available: !state || state.available,
-    onLost: () => setListeningEnded(true),
+    available: !state || (state.available && state.preview && state.voice_input !== false),
+    onLost: longest => {
+      setListeningEnded(longest ? 'longest' : true)
+      // The gateway ended a provider's session: the next start goes by the choice that stands.
+      if (longest === false) void refetchState()
+    },
   })
+  // Only a hands-free session runs over it, and that needs Computer Use.
+  const duplexVoice = state?.duplex_voice ?? ''
+  const duplexUsable = state?.available === true
+  useLayoutEffect(() => setDuplexPicked(duplexVoice, duplexUsable), [duplexVoice, duplexUsable])
   const { isOpen: sessionOpen, close: closeSession, openSession, escape: sessionEscape, onEndpoint: sessionEndpoint, handBack: sessionHandBack, sameSession: sessionStamp } = handsFree
   draftRef.current = handsFree.draft
   /** The shortcut sent a capture while the field was off the screen. */
@@ -485,6 +529,11 @@ export function useDesktopAgentPanel() {
     else if (spokenOnlyRef.current || !fieldInView()) sendSpokenRef.current()
     else submitRef.current()
   }
+  /** The shortcut sent a capture whose words are still being written down: its
+   *  request goes by itself, so the panel stays, and the app knows it as live. */
+  const [sendsHeard, setSendsHeard] = useState(false)
+  // `voice` is new in each render, and its own effects, which settle it, run first.
+  useEffect(() => { setSendsHeard(voice.sendWaits()) }, [voice])
   /** A capture of the panel's own runs. */
   const capturing = voice.voice.recording && voice.voiceOwned
   /** The panel listens: a capture runs, or a hands-free session is open. While
@@ -541,6 +590,11 @@ export function useDesktopAgentPanel() {
    *  sent (`onShellStop`) is only this, since the shell sent the request. */
   const stopLocally = useCallback(() => {
     stopCountRef.current += 1
+    // Words still being written down stay in the field.
+    if (sendWaits()) {
+      stopVoice()
+      setSendsHeard(false)
+    }
     endListening()
     if (slot) abortPendingSends(slot)
     stopSpeaking()
@@ -549,10 +603,9 @@ export function useDesktopAgentPanel() {
     if (!liveRef.current && !sendingRef.current) return
     stopPressedRef.current = true
     setStopping(true)
-  }, [endListening, slot])
+  }, [endListening, slot, sendWaits, stopVoice])
 
-  /** The panel's own Stop: its one stop request. A send that leaves the hold
-   *  with no turn to end it releases it here too. */
+  /** The panel's own Stop: its one stop request. */
   const stop = useCallback(async () => {
     stopLocally()
     try {
@@ -564,14 +617,21 @@ export function useDesktopAgentPanel() {
     }
   }, [stopLocally, applyState])
 
+  /** The words of a request were not sent. Their own turn is what starts a run, so
+   *  there is none to stop: the State says again what goes on. */
+  const notSent = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
+  }, [queryClient])
+
   /** Whether a card may be answered here: not from a Stop's press until the
    *  run is no longer live or that stop's request failed. */
   const cardsOpen = useCallback(() => !stopPressedRef.current, [])
 
   /** After a send whose answer came too late (*sendId* in *target*): whether the
-   *  gateway started a turn for it. A row the server echoed for this send, the
-   *  chat's turn running, or the slot list's row running say it did. Also reads
-   *  the State again, so the run the panel shows is the gateway's. Reads only. */
+   *  gateway took it. A row the server echoed for this send, the chat's turn running, or
+   *  the slot list's row running say it did. Nothing says that it did not: the words can
+   *  still be on their way. Also reads the State again, so the run the panel shows is the
+   *  gateway's. Reads only. */
   const lateSendVerdict = useCallback(async (target: string, sendId: string): Promise<LateSendVerdict> => {
     const seen = () => selectSendConfirmed(store.getState(), target, sendId) || selectSlotTurnRunning(store.getState(), target)
     if (seen()) return 'admitted'
@@ -580,9 +640,8 @@ export function useDesktopAgentPanel() {
       refetchState().catch(() => null),
     ])
     if (seen()) return 'admitted'
-    if (!Array.isArray(rows)) return 'unknown'
-    const row = (rows as { key?: unknown; running?: unknown }[]).find(r => r?.key === target)
-    return row?.running === true ? 'admitted' : 'not-admitted'
+    const row = Array.isArray(rows) ? (rows as { key?: unknown; running?: unknown }[]).find(r => r?.key === target) : undefined
+    return row?.running === true ? 'admitted' : 'unknown'
   }, [store, refetchState])
 
   /** Send *message* as a request. `fromField`: the words are the field's, and
@@ -592,8 +651,9 @@ export function useDesktopAgentPanel() {
    *  not sent. `keepCapture`: the words are a hands-free utterance's, which
    *  already left the voice input, so the next capture keeps running. `meant`:
    *  the listening session that judged them still holds; once it no longer
-   *  does, a send still waiting sends nothing and the words come back. */
-  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean }) => {
+   *  does, a send still waiting sends nothing and the words come back.
+   *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
+  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
     if (!message) return
     if (sendingRef.current) {
       if (!fromField) handBack(message)
@@ -662,7 +722,9 @@ export function useDesktopAgentPanel() {
         setError(i18nT('desktopAgent.panel.send_failed'))
         return
       }
-      const answer = await api.askDesktopAgent(fresh)
+      // The gateway knows words as a request by this start of their id.
+      const sendId = `desktop-${mintSendId()}`
+      const answer = await api.askDesktopAgent(fresh, sendId, opts?.clicked)
       if (!answer.ok) {
         giveBack()
         // A Stop that reached the gateway while `ask` was out: nothing failed.
@@ -672,17 +734,14 @@ export function useDesktopAgentPanel() {
       setFresh(false)
       if (stopCountRef.current !== stopsAtSend) {
         // Stop was pressed while `ask` was out and reached the gateway after
-        // it: that stop ends the run `ask` set going, so nothing is sent and
-        // the words stay in the field. No second stop: it is the one request.
+        // it: nothing is sent and the words stay in the field.
         giveBack()
         return
       }
       if (!meant()) {
         // The session that judged the words ended while `ask` was out: nothing
-        // is sent, and no turn will end the hold `ask` set going, so this
-        // send releases it.
+        // is sent.
         giveBack()
-        await stop()
         return
       }
       target = answer.slot
@@ -694,16 +753,19 @@ export function useDesktopAgentPanel() {
       }
       const prev = queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY)
       if (prev) {
-        queryClient.setQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY, { ...prev, slot: answer.slot, session_key: answer.session_key, run: { ...prev.run, state: 'running', reason: '' } })
+        queryClient.setQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY, { ...prev, slot: answer.slot, session_key: answer.session_key })
       } else {
         setAskedSlot(answer.slot)
       }
-      const sendId = mintSendId()
+      const asked = queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY) ?? null
       dispatch(appendSlotMessage({
         slot: target,
         message: { role: 'user', content: message, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { optimistic: true, sendId } },
       }))
+      setUnseen({ slot: target, id: sendId, stops: answer.stops })
       const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold })
+      // Only a late answer leaves it open.
+      if (receipt.status !== 'response-late' || receipt.unsent) setUnseen(null)
       /** This request's row goes: nothing runs for it here. */
       const dropRow = () => {
         dispatch(resolveOptimisticSteer({ slot: target, sendId, outcome: 'queued' }))
@@ -711,24 +773,24 @@ export function useDesktopAgentPanel() {
       const status: SendReceiptStatus = receipt.status
       switch (status) {
         case 'dispatched':
+          setTakenAt(asked)
           dispatch(confirmOptimisticSend({ slot: target, sendId }))
           break
         case 'queued':
-          // The chat's queue holds it now, and its queued row stands for it.
+          // Not of this gateway, which keeps no request for later. A queued row stands for it.
           dropRow()
           break
         case 'unknown':
           // Accepted, with an answer that could not be read: a turn may run,
           // so nothing is undone and nothing comes back.
+          setTakenAt(asked)
           break
         case 'refused':
         case 'transport-error':
           dropRow()
           giveBack()
-          setError(receipt.reason || i18nT('desktopAgent.panel.send_failed'))
-          // `ask` set the hold running and no turn will end it, unless a Stop
-          // pressed since already sent the request that does.
-          if (holdIsOurs()) await stop()
+          setError(notSentText(receipt))
+          notSent()
           break
         case 'response-late': {
           if (receipt.unsent) {
@@ -749,21 +811,15 @@ export function useDesktopAgentPanel() {
           const verdict = await lateSendVerdict(target, sendId)
           if (verdict === 'admitted') {
             // The turn runs and its end closes the run: the words were sent.
+            setTakenAt(asked)
+            setUnseen(null)
             dispatch(confirmOptimisticSend({ slot: target, sendId }))
             setUnconfirmed(false)
             if (field && textRef.current === field.after) setText(field.before)
             break
           }
           if (!atOnce) giveBack()
-          if (verdict === 'not-admitted') {
-            dropRow()
-            setUnconfirmed(false)
-            setError(i18nT('desktopAgent.panel.send_failed'))
-            // With still no State, the run is the one `ask` set going.
-            const run = queryClient.getQueryData<DesktopAgentState>(DESKTOP_AGENT_STATE_QUERY_KEY)?.run.state ?? 'running'
-            if (holdIsOurs() && RUN_HELD.has(run)) await stop()
-          }
-          // `unknown`: the words and the line stay, and so does Stop.
+          // Nobody can say: the words and the line stay, and so does Stop.
           break
         }
         default:
@@ -771,12 +827,14 @@ export function useDesktopAgentPanel() {
       }
     } catch {
       giveBack()
+      setUnseen(null)
       setError(i18nT('desktopAgent.panel.send_failed'))
+      notSent()
     } finally {
       sendingRef.current = false
       setSendingWords('')
     }
-  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, stop, lateSendVerdict, summonForAsk, sessionOpen])
+  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, sessionOpen])
   /** Steer *message* into the desktop chat's running turn: the person guiding
    *  the run, or a native question card's answer. `fromField`: the words are
    *  the field's, which empties now. Every steer goes through here, and its
@@ -862,7 +920,7 @@ export function useDesktopAgentPanel() {
       void steer(message, false)
       return
     }
-    void sendRequest(message, false)
+    void sendRequest(message, false, { clicked: true })
   }, [slot, store, steer, sendRequest, cardsOpen, handBack])
 
   /** An answer whose wait is gone (the card's `onFallbackSend`): back into the
@@ -917,6 +975,14 @@ export function useDesktopAgentPanel() {
   const startsSession = useCallback(
     () => sttReadyRef.current && availableRef.current && streamingRef.current, [],
   )
+  const stateRef = useRef(read)
+  stateRef.current = read
+  /** The first State, which names who listens, and the speech settings are there. */
+  const known = read !== null && voice.sttKnown !== false
+  const knownRef = useRef(known)
+  knownRef.current = known
+  /** The start of listening waiting for them. */
+  const stateAskRef = useRef<number | null>(null)
   /** The start of listening waiting for macOS's microphone answer, if any. */
   const micAskRef = useRef<number | null>(null)
   /** A hands-free session listens, or a start that opens one is out. */
@@ -936,6 +1002,11 @@ export function useDesktopAgentPanel() {
     // The mic button and the shortcut end a reply being read, in every mode.
     stopSpeaking()
     const asked = ++listenAskRef.current
+    if (!knownRef.current) {
+      stateAskRef.current = asked
+      if (!stateRef.current) void refetchState()
+      return
+    }
     micAskRef.current = asked
     const status = bridge ? await bridge.getMicStatus().catch(() => 'unknown' as const) : 'unknown'
     if (micAskRef.current === asked) micAskRef.current = null
@@ -946,6 +1017,11 @@ export function useDesktopAgentPanel() {
       return
     }
     setMicBlocked(false)
+    // Voice works, and the State still says no: who may listen could not be read.
+    if (stateRef.current?.voice_input === false && sttReadyRef.current) {
+      setListeningEnded(true)
+      return
+    }
     // A session listens to the room, so it opens only while Computer Use is
     // on, and only on a stream, whose endpoints end each utterance; otherwise
     // this is one capture into the field, as with voice off.
@@ -957,7 +1033,10 @@ export function useDesktopAgentPanel() {
     // Nothing that ends the listening while the microphone and its audio open
     // lets this one record (`endListening`, the Escape that hides the panel).
     void startVoice({ wanted: () => asked === listenAskRef.current })
-  }, [bridge, startVoice, focusField, openSession, startsSession])
+  }, [bridge, startVoice, focusField, openSession, startsSession, refetchState])
+  useEffect(() => {
+    if (known && stateAskRef.current === listenAskRef.current) void startListening()
+  }, [known, startListening])
 
   // The microphone is the panel's once its capture runs: every dashboard
   // window's dictation stops then, and not for a start that never recorded.
@@ -1009,6 +1088,22 @@ export function useDesktopAgentPanel() {
     if (handsFreeListening()) stopSpeaking()
     endListening()
   }, [handsFreeListening, endListening])
+
+  /** The person hides the panel: its close button (`closePanel`), and Escape
+   *  with no session open. Listening, or a start of it still out, ends as Stop listening ends
+   *  it, and the field keeps its draft. A live run keeps its
+   *  panel, and so do words that go by themselves once written down. Whether it hid. */
+  const hidePanel = useCallback((): boolean => {
+    if (liveRef.current || sendWaits()) return false
+    stopListening()
+    bridge?.hidePanel()
+    return true
+  }, [stopListening, bridge, sendWaits])
+  /** The close button: what it says it does, Stop and hide, holds for a reply
+   *  being read with no session too. */
+  const closePanel = useCallback(() => {
+    if (hidePanel()) stopSpeaking()
+  }, [hidePanel])
 
   /** Stop reading, the same control while a reply is read aloud: only the reply
    *  stops, and the listening goes on. */
@@ -1077,8 +1172,8 @@ export function useDesktopAgentPanel() {
   // it in the shell's queue, so the shell ends on the panel's own state once
   // that send is over.
   useEffect(() => {
-    void Promise.resolve(bridge?.reportState({ live, listening, tray })).catch(() => false)
-  }, [bridge, live, listening, tray])
+    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray })).catch(() => false)
+  }, [bridge, live, sendsHeard, listening, tray])
   // The panel can go while its page stays (its feature preview was turned off): no
   // control is left for a reply being read or a recording, so a start that still waits
   // for the microphone's answer, or for the microphone, records nothing (`wanted`).
@@ -1112,11 +1207,7 @@ export function useDesktopAgentPanel() {
     // so a stray press keeps the session.
     if (sessionEscape()) return 'take'
     // A bare Escape never stops a run; while one runs it does nothing here.
-    if (liveRef.current) return 'pass'
-    listenAskRef.current += 1
-    if (capturingRef.current) stopVoice()
-    bridge?.hidePanel()
-    return 'take'
+    return hidePanel() ? 'take' : 'pass'
   }, ESCAPE_PRIORITY.panel)
 
   // With Speak replies on, the chat's replies are read aloud sentence by
@@ -1125,11 +1216,20 @@ export function useDesktopAgentPanel() {
   // menu's Read aloud does. Each sentence is its own synthesis request, so the
   // hands-free echo rule compares what the microphone hears with the sentence
   // that plays, not with the sentences joined to it.
-  const speakReplies = state?.speak_replies === true
-  useEffect(() => (speakReplies && slot ? speakRepliesOf(slot, { clientFallback: true, bySentence: true }) : undefined), [speakReplies, slot])
+  // Off is off for this chat here, whatever Settings > Voice's auto-speak says.
+  const speakReplies = state?.speak_replies
+  const spoke = useRef(false)
+  useEffect(() => {
+    if (spoke.current && speakReplies === false) stopSpeaking()
+    spoke.current = speakReplies === true
+  }, [speakReplies])
+  useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot])
 
   /** The way to voice input's setup once a voice start did not record, or ''. */
-  const voiceOff = voice.setup.open ? i18nT('desktopAgent.panel.voice_setup') : ''
+  const refused = voice.setup.reason === 'unavailable' ? voice.setup.providerNotice : null
+  const voiceOff = voice.setup.open ? i18nT(refused ? 'components.voiceDisabledModal.open_settings' : 'desktopAgent.panel.voice_setup') : ''
+  /** Why, when its provider cannot run: its own words, or ours when its check failed. */
+  const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
   /** Settings > Voice, in the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
@@ -1142,6 +1242,7 @@ export function useDesktopAgentPanel() {
 
   // By the stream's code: the message is text in the language it failed in.
   const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const voiceNeedsSettings = voiceModelMissing || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
 
   return {
     state,
@@ -1152,6 +1253,7 @@ export function useDesktopAgentPanel() {
     cardsEnded,
     live,
     listening,
+    sendsHeard,
     speaking,
     sending,
     sendingWords,
@@ -1168,21 +1270,27 @@ export function useDesktopAgentPanel() {
     startInput,
     stopListening,
     stopReply,
+    closePanel,
     text,
     setText,
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
+    /** The run ended because nobody could tell whether its sub-agents still worked. */
+    helpersLost: reason === 'activity_unreadable' && !live && !fresh,
     // A voice error showing already says why the listening stopped.
-    listeningEnded: listeningEnded && !voice.voice.error ? i18nT('desktopAgent.panel.listening_ended') : '',
+    listeningEnded: listeningEnded === true && !voice.voice.error ? i18nT('desktopAgent.panel.listening_ended') : '',
+    liveVoiceStopped: listeningEnded === 'longest' ? i18nT('desktopAgent.panel.live_voice_stopped') : '',
     unconfirmed,
     micBlocked,
     fieldAsked,
     voiceOff,
+    voiceRefused,
     openVoiceSettings,
     // With no speech model downloaded another try fails the same way, so the line
     // names the way out in place of the stream's "try again".
     voiceError: voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error,
-    /** The voice failed for that cause: the face offers Open settings, not Retry. */
-    voiceModelMissing,
+    /** The voice failed for that cause, or its provider cannot run until the person
+     *  signs in or sets it up: the face offers Open settings, not Retry. */
+    voiceNeedsSettings,
     feed,
     chatReady: own.showChat,
     chatFailure: own.failure,
@@ -1192,6 +1300,7 @@ export function useDesktopAgentPanel() {
     submit,
     answerQuestion,
     restoreAnswer,
+    handBack,
     stop,
     pause,
     resume,

@@ -71,6 +71,9 @@ async def _remove_slot_for_history_key(
             popped = state._slots.pop(claim.registry_key, None)
             if popped is claim.slot:
                 slot = claim.slot
+                from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
+
+                chat_closed(state, claim.registry_key)
         else:
             logger.info(
                 "History delete: slot %s was replaced, rerouted, or reclaimed; preserving it",
@@ -105,6 +108,11 @@ async def _remove_slot_for_history_key(
             proven -= torn_down
 
     if slot:
+        # circular: chat_handlers imports the handlers package
+        from kiro_crew.dashboard.chat_handlers import _reject_pending_approvals
+
+        # An open approval card can outlive its turn, so no task cancelled below ends its wait.
+        _reject_pending_approvals(slot)
         cancelled = state.cancel_questions_for_slot(slot.key)
         if cancelled:
             logger.info(

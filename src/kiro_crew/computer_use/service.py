@@ -260,8 +260,7 @@ class ComputerUseService:
         asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
         desktop session the native driver can use, while the keystone *state* (read here
         when omitted) leaves the private desktop off, that is the offer to start one
-        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
-        driver, it is the backend's own read
+        (``private_desktop.offer_refusal``). Otherwise it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop
@@ -339,10 +338,9 @@ class ComputerUseService:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control the backend's live hit test finds at *point*, or its refusal."""
-        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+        return self.backend.point_target(app, point, origin=origin)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
@@ -475,7 +473,7 @@ class ComputerUseService:
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
-        snap = replace(snap, walk_budget=req)
+        snap = render.cleaned(replace(snap, walk_budget=req))
         turn = active_turn()
         put = partial(self.index.put, snap, session_key=session_key, turn=turn)
         if turn:
@@ -551,6 +549,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
             now_rec = self.index.resolve(fresh, rec.index)
@@ -580,8 +579,12 @@ class ComputerUseService:
             if rec is None:
                 raise
             now = exc.fact.now
-            described = None if now is None else render.describe_record(now)
-            raise self._drifted(app, rec, described, session_key=session_key) from None
+            # By its role: it was read alone, with nothing around it that would tell a
+            # credential, and the tree under the refusal shows it.
+            seen = None
+            if now is not None:
+                seen = f"another {render.describe_record(replace(now, title=''))}"
+            raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
         self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str

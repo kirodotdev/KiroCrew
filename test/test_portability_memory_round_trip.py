@@ -18,6 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import warnings
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -210,6 +211,39 @@ def test_database_export_opens_read_only(tmp_path, exists, filename):
         with contextlib.closing(sqlite3.connect(str(source))):
             pass
         assert source.exists()
+
+
+def test_the_export_checkpoint_leaves_writers_unblocked_with_a_reader_open(tmp_path):
+    source = tmp_path / "memory.db"
+    # The checkpoint's own driver: two SQLite libraries in one process do not see
+    # each other's locks.
+    driver = portability.sqlite3
+    writer = driver.connect(str(source), isolation_level=None, timeout=0)
+    reader = driver.connect(str(source), isolation_level=None)
+    with contextlib.closing(writer), contextlib.closing(reader):
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE sample (value INTEGER)")
+        writer.execute("INSERT INTO sample VALUES (1)")
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM sample").fetchall()
+        writer.execute("INSERT INTO sample VALUES (2)")
+        refused = 0
+        checkpoint = threading.Thread(target=portability._wal_checkpoint, args=(source,))
+        checkpoint.start()
+        while checkpoint.is_alive():
+            try:
+                writer.execute("INSERT INTO sample VALUES (3)")
+            except driver.OperationalError:
+                refused += 1
+            # Leave the checkpoint a gap to take the writer lock, if it takes it at all.
+            checkpoint.join(0.02)  # flake-ok: a pacing gap; the verdict is the refusal count
+        output = io.BytesIO()
+        portability._backup_sqlite(source, output)
+    restored = tmp_path / "restored.db"
+    restored.write_bytes(output.getvalue())
+    with contextlib.closing(sqlite3.connect(str(restored))) as db:
+        values = {row[0] for row in db.execute("SELECT value FROM sample")}
+    assert (refused, values >= {1, 2}) == (0, True)
 
 
 # ── Database members stream ──

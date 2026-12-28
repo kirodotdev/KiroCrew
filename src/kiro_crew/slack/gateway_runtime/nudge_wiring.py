@@ -221,6 +221,10 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
                 if terminal_key not in notified_monitor_terminals:
                     notified_monitor_terminals.add(terminal_key)
                     _schedule_terminal_notification(loop, terminal_key)
+        if loop is not None and (event == "removed" or (loop.active and not loop.approval_stalled)):
+            from kiro_crew.dashboard.inbox_settle import settle_loop
+
+            settle_loop(self.dashboard_state, loop.slot_key)
         if self.dashboard_state and loop is not None:
             loop_payload: dict[str, Any] = {
                 "id": loop.id,
@@ -772,7 +776,10 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         return False
     try:
         key = loop.slot_key
-        meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+        source = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        meta = {**(source or {}), LOOP_WAITS_FIELD: key}
         title = "Monitoring loop paused — a tool approval went unanswered"
         body = (
             f"The loop is paused at cycle {loop.cycle_count} and spends no "
@@ -781,7 +788,9 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         )
         if not is_channel_key(key):
             body += " Sending any message in that chat resumes it too."
-        self.dashboard_state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+        self.dashboard_state.notify(
+            "agent", title, body, meta=meta, channel=MONITOR_CHANNEL, waits_on_person=True
+        )
         return True
     except Exception:
         logger.debug("AutoNudge hold notification failed", exc_info=True)
@@ -825,9 +834,23 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
         state = self.dashboard_state
 
-        def _emit(title: str, body: str, *, merged: bool, no_sound: bool = False) -> None:
+        def _emit(
+            title: str, body: str, *, merged: bool, no_sound: bool = False, reports: bool = False
+        ) -> None:
             if not merged and not no_sound:
-                state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+                # A loop that stopped short of its goal stays stopped until the user
+                # restarts it or gives it up, so it waits on them; one whose pull
+                # request is ready only *reports*.
+                from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+                state.notify(
+                    "agent",
+                    title,
+                    body,
+                    meta=meta if reports else {**(meta or {}), LOOP_WAITS_FIELD: key},
+                    channel=MONITOR_CHANNEL,
+                    waits_on_person=not reports,
+                )
                 return
             payload = payload_from_legacy("agent", title, body, meta, channel=MONITOR_CHANNEL)
             if merged:
@@ -949,7 +972,7 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             body = f"{body}\n\n{monitor.target}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
-            _emit(title, body, merged=merged)
+            _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
             return True
         capped_out = loop.max_cycles and loop.cycle_count >= loop.max_cycles
         # Every branch below except the terminal one explains why the loop stopped

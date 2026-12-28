@@ -9,6 +9,7 @@ the run dir; ``sandbox_artifact_sweep`` reclaims the stale ones there. One of th
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import logging
 import os
@@ -59,7 +60,9 @@ from kiro_crew.sandbox_run_dir import (
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
     _broken_hook_link_seals,
+    _configured_kiro_hooks_dirs,
     _linked_kiro_hook_files,
+    _materialize_configured_kiro_hooks_dir,
     _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
@@ -284,7 +287,11 @@ def _plan_cwd(request: sandbox_plan.SandboxRequest, host_paths: list[str]) -> st
 
 
 def _live_plan_host(
-    request: sandbox_plan.SandboxRequest, *, permission_rule_leaves: tuple[str, ...] | None = None
+    request: sandbox_plan.SandboxRequest,
+    *,
+    permission_rule_leaves: tuple[str, ...] | None = None,
+    configured_hooks_dirs: tuple[str, ...] | None = None,
+    own_app_dirs: tuple[str, ...] = (),
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
@@ -297,6 +304,8 @@ def _live_plan_host(
     effective uid to tell which links on a hook's chain the agent could replace.
     *permission_rule_leaves* is the permission rule switch as the caller already read it
     (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
+    *configured_hooks_dirs* is the configured hooks folder the launch made.
+    *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -428,6 +437,20 @@ def _live_plan_host(
         ),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
+    # The configured hooks folder sits in the person's own folders, so it rides the
+    # project files' field: sealed after any operator write exception that holds it,
+    # never refusing that exception.
+    configured_hooks = tuple(
+        dict.fromkeys(
+            spelling
+            for folder in (
+                _configured_kiro_hooks_dirs()
+                if configured_hooks_dirs is None
+                else configured_hooks_dirs
+            )
+            for spelling in (folder, os.path.realpath(folder))
+        )
+    )
     # A hook file linked out of the hooks folder, or an agent spec linked out of the
     # agents tree, reaches a file in the person's own folders, so it rides the project
     # files' field: sealed without refusing an operator exception that holds it.
@@ -452,6 +475,7 @@ def _live_plan_host(
         keep: Callable[[str], bool],
         *,
         broken_names: list[str] | None = None,
+        refuse_hard_links: bool = False,
     ) -> tuple[list[str], list[str], list[str]]:
         # What a ``link_folder_walk`` reaches: each linked folder, each file a link
         # reaches outside those folders that *keep* keeps, and every link and folder on
@@ -464,6 +488,7 @@ def _live_plan_host(
             replaceable,
             is_scanned=None,
             broken_names=broken_names,
+            refuse_hard_links=refuse_hard_links,
         )
         # A folder link's own chain (``user -> ~/current -> ~/dotfiles/units``): each link
         # and folder on its way outside the sealed trees is guarded, so none can be
@@ -512,11 +537,22 @@ def _live_plan_host(
         )
         return False
 
+    def refuse_unlisted_hooks_folder(exc: OSError) -> None:
+        # A hooks folder the walk could not list for lack of descriptors or memory was
+        # never checked for a hard-linked hook, so the spawn is refused.
+        if platform_compat.IS_LINUX and exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
+            raise SandboxCeilingUnsealable(
+                f"{safe_terminal_line(str(exc.filename))} could not be checked for another "
+                f"hard link ({safe_terminal_line(exc.strerror or str(exc))}). Refusing the "
+                "spawn; try again once the gateway has descriptors and memory to spare."
+            ) from exc
+
     broken_hook_names: list[str] = []
     hook_files, hook_links, hook_way_folders = through_folder_links(
-        link_folder_walk(hook_roots, hook_folder_sealable),
+        link_folder_walk(hook_roots, hook_folder_sealable, on_error=refuse_unlisted_hooks_folder),
         lambda _name: True,
         broken_names=broken_hook_names,
+        refuse_hard_links=True,
     )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
@@ -591,9 +627,9 @@ def _live_plan_host(
             for t in (
                 *project_mcp_targets(request.project_folder),
                 *hook_files,
+                *configured_hooks,
                 # Seatbelt denies writing each link on a hook chain. The namespace
-                # launcher seals by following a name and refuses one it cannot open (a
-                # loop), so there the links are pinned below instead, link and all.
+                # launcher pins each link as itself below instead.
                 *(() if namespace else hook_links),
                 *policy_files,
             )
@@ -881,6 +917,56 @@ def _live_plan_host(
 
     carveout_probes = tuple(_carveout_probes(sandbox_plan.carveout_candidates(request)).values())
     operator_paths, operator_exceptions = configured_readonly_layer()
+    # Every installed app's folder is read-only too, its ``data/`` writable, except the
+    # folder of an app this spawn installs or runs a lifecycle script for. Call-time
+    # import, so this module's names stay what ``kiro_crew.sandbox`` forwards.
+    from kiro_crew.sandbox_app_seal import (
+        app_tree_layer,
+        declared_app_guards,
+        guarded_app_names,
+    )
+
+    app_paths, app_exceptions = app_tree_layer(
+        guarded_app_names(
+            (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *_CREW_READONLY_LEAVES)
+        )
+        | declared_app_guards(guarded_app_names((*app_leaves, *app_readonly_leaves))),
+        own_app_dirs,
+        operator_paths,
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+
+    # The plan accepts an exception inside ANY accepted read-only entry, so an operator
+    # exception that only the generated app seal holds (its own entry removed, or one the
+    # plan refuses such as ``/``) would re-open app code. Judge it against the operator
+    # entries the plan accepts, before the app seal joins them.
+    def _spellings(path: str) -> tuple[str, ...]:
+        normal = os.path.normpath(path)
+        return tuple(dict.fromkeys((normal, os.path.realpath(normal))))
+
+    accepted_operator, _refused = sandbox_plan.accepted_readonly_probes(
+        _operator_layer_probes(operator_paths, keep_unprobeable=True),
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+    operator_roots = tuple(
+        root for probe in accepted_operator for root in (probe.lexical, probe.canonical)
+    )
+
+    def _held(path: str, roots: Iterable[str]) -> bool:
+        return any(
+            sandbox_plan.path_within(spelling, os.path.normpath(root))
+            for spelling in _spellings(path)
+            for root in roots
+        )
+
+    app_roots = tuple(root for entry in app_paths for root in _spellings(entry))
+    operator_exceptions = tuple(
+        e
+        for e in operator_exceptions
+        if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
+    )
+    operator_paths = (*operator_paths, *app_paths)
+    operator_exceptions = (*operator_exceptions, *app_exceptions)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
     # The same pins for each operator read-only entry, keyed by the canonical spelling
     # the namespace plan accepts it under: a session's bind moves with its directory,
@@ -1023,6 +1109,7 @@ def _live_plan_host(
         installer_canonical_parents=installer_canonical_parents,
         operator_readonly_probes=operator_readonly_probes,
         operator_exception_probes=operator_exception_probes,
+        app_data_dirs=tuple(os.path.realpath(p) for p in app_exceptions),
         operator_parent_pins=operator_parent_pins,
         uid=uid,
         gid=gid,
@@ -1094,12 +1181,16 @@ def _spawn_plan(
     exec_cwd: str = "",
     project_folder: str = "",
     permission_rule_leaves: tuple[str, ...] | None = None,
+    configured_hooks_dirs: tuple[str, ...] | None = None,
 ) -> sandbox_plan.ConfinementPlan:
     """Plan one spawn for *backend* against this host, logging what the plan refused.
 
     The keyword arguments are the ones the builders below and their callers already
     take, gathered into one :class:`~kiro_crew.sandbox_plan.SandboxRequest`.
     """
+    from kiro_crew.sandbox_app_seal import split_own_app_dirs  # call-time, as above
+
+    own_app_dirs, extra_writable_dirs = split_own_app_dirs(extra_writable_dirs)
     request = sandbox_plan.SandboxRequest(
         tier=sandbox_level,
         backend=backend,
@@ -1123,7 +1214,12 @@ def _spawn_plan(
         exec_cwd=exec_cwd,
         project_folder=project_folder,
     )
-    host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
+    host = _live_plan_host(
+        request,
+        permission_rule_leaves=permission_rule_leaves,
+        configured_hooks_dirs=configured_hooks_dirs,
+        own_app_dirs=own_app_dirs,
+    )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
     for name, folder, reason in plan.broken_hook_folders:
@@ -1171,6 +1267,7 @@ def _build_launcher_script(
     exec_cwd: str = "",
     project_folder: str = "",
     permission_rule_leaves: tuple[str, ...] | None = None,
+    configured_hooks_dirs: tuple[str, ...] | None = None,
 ) -> str:
     """The Linux namespace launcher program for one spawn, as Python source text.
 
@@ -1203,6 +1300,7 @@ def _build_launcher_script(
             exec_cwd=exec_cwd,
             project_folder=project_folder,
             permission_rule_leaves=permission_rule_leaves,
+            configured_hooks_dirs=configured_hooks_dirs,
         )
     )
 
@@ -1224,6 +1322,13 @@ def _build_seatbelt_profile(
     Plans the spawn (:func:`_spawn_plan`) and renders the plan with
     :func:`kiro_crew.sandbox_seatbelt.render_seatbelt_profile`.
     """
+    # An absent configured hooks folder, and its absent parents, are made first, as for
+    # the namespace launcher: a parent the profile can name gets a literal deny, while an
+    # absent one could be planted as a link to a folder the agent chose. The default
+    # folders are left as they are, and an unset setting creates nothing. The setting is
+    # read once, so the folder made is the folder sealed.
+    configured_hooks = tuple(_configured_kiro_hooks_dirs())
+    _materialize_configured_kiro_hooks_dir(configured_hooks)
     return sandbox_seatbelt.render_seatbelt_profile(
         _spawn_plan(
             sandbox_plan.BACKEND_SEATBELT,
@@ -1236,6 +1341,7 @@ def _build_seatbelt_profile(
             extra_writable_dirs=extra_writable_dirs,
             extra_expose_files=extra_expose_files,
             project_folder=project_folder,
+            configured_hooks_dirs=configured_hooks,
         )
     )
 
@@ -1281,8 +1387,10 @@ def namespace_argv(
     _required_targets: list[str] = []
     _materialize_sealable_ceilings(_required_targets)
     # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
+    # The hooks setting is read once, so the folder made is the folder sealed.
     _materialize_kiro_mcp_registry()
-    _materialize_kiro_hooks_dirs()
+    configured_hooks = tuple(_configured_kiro_hooks_dirs())
+    _materialize_kiro_hooks_dirs(configured_hooks)
     # The folders whose files run later outside the sandbox, the same way, in the home
     # the module binds (the test floor points it at each test's own home), and kiro-cli's
     # permission rule files while their fence is on. Call-time import, so the facade's
@@ -1318,7 +1426,7 @@ def namespace_argv(
                 "could not create %s for its sandbox mask",
                 safe_terminal_line(target),
             )
-    # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
+    # The Bot records that gate an approval refuse like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
     # directories get the same treatment for the same reason.
@@ -1479,6 +1587,7 @@ def namespace_argv(
         exec_cwd=exec_cwd,
         project_folder=project_folder,
         permission_rule_leaves=rule_leaves,
+        configured_hooks_dirs=configured_hooks,
     )
     run_dir = _ensure_run_dir()
     # Prefix and suffix from the module constants, not a second spelling of them: the
@@ -1574,6 +1683,7 @@ def sandbox_exec_argv(
     # Likewise for ``channel-host``: a sandboxed process could plant a link there before
     # the folder was sealed, and the rule would leave the state it points at writable.
     _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "channel-host"))
+    _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "deployed-hosts"))
     # A pre-upgrade md-notebook staging temp holding the PAT sits at a name this profile
     # never denies (it names the state leaves and the staging directory, not an arbitrary
     # ``*.tmp`` sibling), so removing it is NOT Linux-only work. File materialisation

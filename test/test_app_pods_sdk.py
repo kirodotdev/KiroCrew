@@ -127,7 +127,29 @@ def checkout(tmp_path: Path) -> Path:
     path = tmp_path / "wts" / POD
     path.mkdir(parents=True)
     rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(path)})
+    _hold_both_families()
     return path
+
+
+def _listener_record(address: str, port: int = 18423) -> Path:
+    """Where the pod's gateway records its listener at *address* on *port*."""
+    from kiro_crew.instances import run_marker
+
+    run = PodConfig.load().home_dir(POD) / run_marker.RUN_DIR_NAME
+    run.mkdir(parents=True, exist_ok=True)
+    return run / run_marker.listener_secret_file_name(port, address)
+
+
+def _hold_both_families(secret: str = "generation-1") -> None:
+    """The pod's gateway holds 127.0.0.1 and [::1] on its port, as one generation: the
+    port the ``events`` fixture pins and the one the pod's name derives."""
+    from kiro_crew.instances import run_marker
+
+    for port in {18423, rt.derive_port(PodConfig.load(), POD)}:
+        for address in ("127.0.0.1", "::1"):
+            _listener_record(address, port).write_text(secret + "\n")
+        live = _listener_record("127.0.0.1", port).with_name(run_marker.secret_file_name(port))
+        live.write_text(secret + "\n")
 
 
 @pytest.fixture()
@@ -480,6 +502,7 @@ def test_a_call_queued_on_the_pod_lock_reads_the_grant_again_once_it_holds_it(
     checkout.mkdir(parents=True)
     cfg = PodConfig.load()
     rt.write_env_file(cfg, POD, {"CHECKOUT": str(checkout)})
+    _hold_both_families()
     minted: list[str] = []
     stub_mint, real_mutex = rt.mint_token, rt.pod_name_mutex
 
@@ -571,8 +594,104 @@ def test_the_pin_is_compared_under_the_lock_the_call_runs_in(
     assert events == ["lock", "pin", "pod_api GET /api/status write=False data=", "unlock"]
     events.clear()
     signin = _run(_mint(checkout, _request("owner")))
-    assert signin == pods.PodSignIn(MINTED, "http://127.0.0.1:18423")
+    assert signin == pods.PodSignIn(MINTED, "http://kc-pod-18423.localhost:18423")
     assert events == ["lock", "pin", "mint 2h", "unlock"]
+
+
+def test_the_sign_in_link_shares_no_cookie_with_the_dashboard(
+    granted, rows, events, checkout
+) -> None:
+    """The link the owner's browser opens is not on a host the dashboard is served on.
+
+    Browsers scope cookies by host, not port. A jar holding the dashboard's session
+    cookie for each loopback name the dashboard answers on sends none of them to the
+    pod link, and the cookie the pod sets on its link reaches no dashboard host.
+    """
+    from http.cookies import SimpleCookie
+
+    from aiohttp import CookieJar
+    from yarl import URL
+
+    signin = _run(_mint(checkout, _request("owner")))
+    link = URL(f"{signin.base_url}/?token={signin.token}")
+    assert link.port == 18423
+
+    async def _crossings() -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        jar = CookieJar(unsafe=True)  # unsafe: also keep cookies of an IP host
+        dashboards = [
+            URL(f"http://{h}:7777/") for h in ("127.0.0.1", "localhost", "kirocrew.localhost")
+        ]
+        for dashboard in dashboards:
+            jar.update_cookies(SimpleCookie("mc_token_7777=dash; Path=/; HttpOnly"), dashboard)
+        sent = {k: m.value for k, m in jar.filter_cookies(link).items()}
+        jar.update_cookies(SimpleCookie("mc_token_18423=pod; Path=/; HttpOnly"), link)
+        back = {str(d): {k: m.value for k, m in jar.filter_cookies(d).items()} for d in dashboards}
+        return sent, back
+
+    sent, back = _run(_crossings())
+    assert sent == {}
+    assert back == {k: {"mc_token_7777": "dash"} for k in back}
+
+
+@pytest.mark.parametrize("v6", ["missing", "another generation", "fifo", "stale pair"])
+def test_no_link_unless_the_pod_holds_both_loopback_families(
+    granted, rows, events, checkout, monkeypatch, v6: str
+) -> None:
+    """The link's name reaches both loopback families. Without proof that the pod
+    holds [::1] on its port as well (the same generation's record there, read as a
+    regular file only, matching the credential the mint sends), another program may:
+    no link, and no token minted."""
+    import os
+
+    # This host has [::1], so another program could hold it (the runner's own may not).
+    monkeypatch.setattr("kiro_crew.pod.link._host_has_ipv6_loopback", lambda: True)
+    record = _listener_record("::1")
+    record.unlink()
+    if v6 == "stale pair":
+        # Both listener records agree, but they are an earlier generation's: the live
+        # per-port credential the mint sends is another.
+        record.write_text("generation-0\n")
+        _listener_record("127.0.0.1").write_text("generation-0\n")
+    elif v6 == "another generation":
+        record.write_text("generation-0\n")
+    elif v6 == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("no FIFOs here")
+        os.mkfifo(record)
+    with pytest.raises(pods.AppPodFailed, match="does not hold both"):
+        _run(_mint(checkout, _request("owner")))
+    assert "mint 2h" not in events
+    assert [(r["operation"], r["outcome"]) for r in rows] == [("pod.token", "failure")]
+    if v6 == "stale pair":
+        _listener_record("127.0.0.1").write_text("generation-1\n")
+    # A host with no IPv6 loopback has nothing there for another program to hold.
+    monkeypatch.setattr("kiro_crew.pod.link._host_has_ipv6_loopback", lambda: False)
+    assert (
+        _run(_mint(checkout, _request("owner"))).base_url == "http://kc-pod-18423.localhost:18423"
+    )
+    _listener_record("127.0.0.1").unlink()
+    with pytest.raises(pods.AppPodFailed, match="does not hold both"):
+        _run(_mint(checkout, _request("owner")))
+
+
+def test_a_gateway_that_restarts_on_one_family_during_the_mint_gets_no_link(
+    granted, rows, events, checkout, monkeypatch
+) -> None:
+    """The records are read again after the mint: a pod gateway that restarted while
+    the token was minted and now holds 127.0.0.1 only (its new credential under that
+    address alone) gets no link, so the token is not handed out."""
+    monkeypatch.setattr("kiro_crew.pod.link._host_has_ipv6_loopback", lambda: True)
+    real_mint = rt.mint_token
+
+    def _restart_then_mint(*args: Any, **kwargs: Any) -> str:
+        _listener_record("127.0.0.1").write_text("generation-2\n")
+        _listener_record("127.0.0.1").with_name("gateway-18423.secret").write_text("generation-2\n")
+        return real_mint(*args, **kwargs)
+
+    monkeypatch.setattr(rt, "mint_token", _restart_then_mint)
+    with pytest.raises(pods.AppPodFailed, match="does not hold both"):
+        _run(_mint(checkout, _request("owner")))
+    assert "mint 2h" in events
 
 
 def test_the_same_checkout_by_another_spelling_is_the_same(granted, rows, events, checkout) -> None:
@@ -1072,6 +1191,29 @@ def test_every_owner_only_read_is_refused_through_the_seam(
     assert {(r["outcome"], r["error"]) for r in rows} == {("denied", pods.CREDENTIAL_ROUTE)}
 
 
+def test_the_webhook_list_is_refused_as_a_channel_config_is_and_no_other_webhook_route(
+    granted, rows, events, checkout, minted
+) -> None:
+    """``GET /api/webhooks`` carries each webhook token's preview, so the seam refuses it
+    with the refusal a channel config gets: the same code, text and audit row, nothing
+    minted or sent. The routes under it are not that read and go on as before."""
+    refusals = {}
+    for path in ("/slack/config", "/webhooks"):
+        for read in pods.READ_METHODS:
+            with pytest.raises(pods.AppPodRefused) as caught:
+                _run(_api(checkout, read, path))
+            row = {k: str(v).replace(path, "<path>") for k, v in rows.pop().items()}
+            refusals[path, read] = (caught.value.code, str(caught.value), caught.value.args, row)
+    assert events == [] and rows == []
+    for read in pods.READ_METHODS:
+        assert refusals["/webhooks", read] == refusals["/slack/config", read]
+        assert refusals["/webhooks", read][0] == pods.CREDENTIAL_ROUTE
+    for path in ("/webhooks/tokens", "/webhooks/contexts/x", "/webhooks/x", "/webhooksx"):
+        del events[:]
+        assert _run(_api(checkout, "GET", path)).status == 200
+        assert events == ["lock", "pin", f"pod_api GET /api{path} write=False data=", "unlock"]
+
+
 def test_a_host_that_cannot_redact_hands_back_no_answer(
     granted, rows, events, checkout, monkeypatch
 ) -> None:
@@ -1280,7 +1422,7 @@ def test_a_call_takes_the_pod_lock_on_the_seams_own_pool(
     if call == "api":
         assert answer == pods.PodApiAnswer(200, '{"ok": true}')
     else:
-        assert answer == pods.PodSignIn(MINTED, "http://127.0.0.1:18423")
+        assert answer == pods.PodSignIn(MINTED, "http://kc-pod-18423.localhost:18423")
     operation = "pod.api" if call == "api" else "pod.token"
     assert [(r["operation"], r["outcome"]) for r in rows] == [(operation, "allowed")]
 
@@ -1455,6 +1597,7 @@ def paced(
     )
     state.checkout.mkdir(parents=True)
     rt.write_env_file(PodConfig.load(), POD, {"CHECKOUT": str(state.checkout)})
+    _hold_both_families()
 
     class _Counted(loopback_http._DeadlineSocket):
         def __init__(self, *args: Any, **kwargs: Any) -> None:

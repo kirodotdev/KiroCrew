@@ -30,7 +30,7 @@ const INVOKES = {
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
   "desktop-agent:open-in-app": { args: [{ route: "/chat?sid=login" }], refusal: null },
 };
-const SENDS = ["desktop-agent:hide", "desktop-agent:claim-mic"];
+const SENDS = ["desktop-agent:hide", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
 const STATE = "desktop-agent:state";
 
 const click = (wc, type = "mouseDown") => wc.emit("input-event", {}, { type });
@@ -305,7 +305,7 @@ test("a gate or an owner that fails answers the channel's no and never rejects",
 test("the panel itself passes the gate, and reads the settings", BOUNDED, async () => {
   const { h, wc } = await withPanel();
   assert.deepEqual(await h.invoke("desktop-agent:get-config", wc), {
-    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true, owned: true, askApp: false,
+    enabled: true, hotkey: SUGGESTED_HOTKEY, suggested: SUGGESTED_HOTKEY, offered: true, owned: true, askApp: false, registered: SUGGESTED_HOTKEY, menuBarIcon: true,
   });
 });
 

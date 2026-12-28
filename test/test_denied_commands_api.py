@@ -280,16 +280,19 @@ def test_floor_ids_are_derived_from_the_category():
     # whose toggle actually works — the inverse of the no-op this accessor exists
     # to prevent. Brace expansion is the ungated one: it is caught by
     # ``_AMBIGUOUS_EXPANSION_RE`` inside the unverifiable-glue check, which no
-    # opt-out may reach.
+    # opt-out may reach. The other floor rows are the ones the always-on
+    # environment-credential check runs by id.
     from kiro_crew.security import (
+        _ENV_CRED_SHARED_RULES,
         BUILTIN_DENIED_RULES,
         floor_enforced_builtin_command_ids,
     )
 
     floor = floor_enforced_builtin_command_ids()
-    assert floor == {"git-publish-push-brace-expansion-refspec"}
+    env_cred = {r.id for r in _ENV_CRED_SHARED_RULES}
+    assert floor == {"git-publish-push-brace-expansion-refspec"} | env_cred
     git_publish = {r.id for r in BUILTIN_DENIED_RULES if r.category == "git-publish"}
-    assert floor < git_publish, "floor ids must be a strict subset of the category"
+    assert floor & git_publish < git_publish, "floor ids must be a strict subset of the category"
 
 
 # ── GET ──

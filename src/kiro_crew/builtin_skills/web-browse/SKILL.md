@@ -1,6 +1,6 @@
 ---
 name: web-browse
-description: Open a REAL external web page with the `browser` MCP tool; the user watches it live in the chat and can take over with one click. Use when the user wants to VIEW, read or verify a public URL (a local dev server = web-preview).
+description: "Use when the user wants to VIEW, read or verify a public URL (a local dev server = web-preview): open the REAL external page with the `browser` MCP tool; the user watches it live and can take over."
 triggers: open this page, show this site, view this url, render this page, open in browser, visit this url
 ---
 
@@ -51,12 +51,12 @@ dev name such as `myapp.test`, or a private-network IPv4 address such as
 `10.0.0.1` in an RFC 1918 block, plus a port) the user listed under **Settings →
 Browser → Local preview origins**; the gateway's own port is refused even when listed, and so is this
 dashboard under the other names the gateway knows it by (its tunnel, tailnet
-name or `dashboard.url`). You cannot edit the Local preview list. So a local dev
-server is the **web-preview** marker (the dashboard's Preview tab) unless the
-user told you its origin is listed; a refusal means it is not, so ask them to
-add it or to open it themselves. When the refusal says listing will not help
-(the dashboard's own port, or that port cannot be read), only ask them to open
-it themselves.
+name or `dashboard.url`). You cannot edit the Local preview list. Do not guess
+whether an origin is on it: try `navigate`. A refusal means it is not, so ask
+them to add it or to open it themselves, or show a local dev server with the
+**web-preview** marker (the dashboard's Preview tab). When the refusal says
+listing will not help (the dashboard's own port, or that port cannot be read),
+only ask them to open it themselves.
 
 The gate looks a host name up and refuses it when it points at a private
 address, but a name whose answer changes after that lookup can still get

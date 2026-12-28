@@ -395,6 +395,14 @@ A convention site that drops its gate call is not caught: the primitive call it
 still makes stays counted, so `BYPASS_SITES` does not move and the suite stays
 green. Adding a site to `ATTRIBUTED_KILL_PATHS` is what promotes it.
 
+The scope reaper (`session_scope_reap._pidfd_signal_owned`) and the group-member
+signal (`session_pid_provider_kill._signal_pid_by_identity`) pin the process
+through `_process_group_supervisor`'s pidfd calls, which make the raw syscalls on
+a Python built without `os.pidfd_open` and `signal.pidfd_send_signal`. Where no
+pidfd opens, the scope reaper signals nothing. The group-member signal re-checks
+the start id and signals by number only off Linux or where the kernel answers
+ENOSYS or EPERM; any other refused open signals nothing.
+
 Releasing before the signal is shared rather than re-implemented:
 `process_identity.release_teardown_lease` releases the lease held by the teardown's
 OWN subject — matched by the handle's pid and start identity, from the manager's
@@ -837,7 +845,8 @@ raw count as an attribute value opens a new series on nearly every pass.
 
 The kernel side of the unowned direction is Linux-only. It reads
 `session_scope_reap.instance_slice_pids`, which enumerates `cgroup.procs` of this
-install's per-instance child slice and each transient scope beneath it; an
+install's per-instance child slice and each transient scope beneath it, those in a
+Shared Crew per-principal slice included (`session_scope_reap.agent_scope_dirs`); an
 unresolvable slice returns the EMPTY set and the pass then has nothing to compare.
 Scoping to the per-instance child slice, not the shared parent, is what stops a
 co-resident gateway's process reading here as one of ours with no record.
@@ -924,8 +933,10 @@ degrades to UNKNOWN, never to a kill.
 Both are counts of a pattern the refactor is removing. Each may fall in any change,
 and a change that lowers one records the new number in the same commit. Neither
 rises for a site a change adds, except for an exception a maintainer has accepted
-and recorded beside the entry: `BYPASS_SITES` records one, the stdlib-only guest
-script `remote_session/workspace_tools.py`, which cannot import the gate.
+and recorded beside the entry: `BYPASS_SITES` records two, the stdlib-only guest
+script `remote_session/workspace_tools.py` and the stdlib-only host pod job
+`cloud/host_pod_job.py` (its one group signal in `stop_job` stops a detached job it
+started in a session of its own), neither of which can import the gate.
 
 - `test/test_kill_chokepoint_ratchet.py` — `BYPASS_SITES` counts, per module, src sites that
   call a kill primitive without going through the gate. It also pins what a falling

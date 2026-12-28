@@ -94,14 +94,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("status", handler);
     return () => ipcRenderer.removeListener("status", handler);
   },
-  // Boot-reveal handshake: main.js sends "boot-ready" once the gateway is up;
-  // loading.html replies "boot-complete" after its reveal animation fades out.
+  // The gateway is up and the dashboard is about to load: loading.html fades.
   onBootReady: (cb) => {
     const handler = () => cb();
     ipcRenderer.on("boot-ready", handler);
     return () => ipcRenderer.removeListener("boot-ready", handler);
   },
-  bootComplete: () => ipcRenderer.send("boot-complete"),
+  // The page has drawn its sessions: the splash above it can go (early-page.js).
+  pageDrawn: () => ipcRenderer.send("page-drawn"),
   // Persist the user's resolved theme accent (a hex string) so the next launch's
   // boot splash (loading.html) can paint in the user's chosen colour. Read back
   // by main.js and injected as a query param — see showLoadingThenConnect.
@@ -486,6 +486,8 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    // The pointer is over a clear corner of the panel's window (true), or not.
+    passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),
     askMic: () => ipcRenderer.invoke("desktop-agent:ask-mic"),
     onShellStop: (cb) => subscribe("desktop-agent:shell-stop", cb),
@@ -493,6 +495,13 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     onPanelHidden: (cb) => subscribe("desktop-agent:panel-hidden", cb),
     // The panel is in view again: its window shows, and no lock covers it.
     onPanelShown: (cb) => subscribe("desktop-agent:panel-shown", cb),
+    // Where the click that activated the panel's window went down (`down`) and
+    // came up, in CSS pixels. The page got no event of the press.
+    onFirstClick: (cb) => {
+      const heard = (_event, at) => cb({ down: at?.down === true, x: Number(at?.x), y: Number(at?.y) });
+      ipcRenderer.on("desktop-agent:first-click", heard);
+      return () => ipcRenderer.removeListener("desktop-agent:first-click", heard);
+    },
     onStopOtherVoice: (cb) => subscribe("desktop-agent:stop-other-voice", cb),
     claimMic: () => ipcRenderer.send("desktop-agent:claim-mic"),
     // The panel page's measured size; the main process clamps it and answers

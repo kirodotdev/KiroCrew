@@ -37,6 +37,7 @@ from kiro_crew.crew_log.session_tree import TreeNode
 from kiro_crew.crew_log.store import LOG_FILE, crew_log_root, log_exception_text
 from kiro_crew.crew_log.store import now_ms as store_now_ms
 from kiro_crew.crew_log.store import segment_first_seqs
+from kiro_crew.crew_log.store_paths import newest_segment
 
 logger = logging.getLogger(__name__)
 
@@ -597,14 +598,13 @@ def read_page(session_id: str, start: int, end: int) -> dict[str, Any]:
         if asked_tail:
             continue
         # Past *end*: the rest of the walk only finds the newest seq, which the
-        # file's last record states in one bounded read -- on a unit whose only
-        # segment is ``log.jsonl``, the file this walk already checked the header of.
-        # A unit of more segments walks on, so each later segment's header and
-        # boundary are checked before its seq counts. Walked on too when the tail is
-        # not settled, as before.
+        # newest segment's last record states in one bounded read. On a unit of more
+        # segments its header and the boundaries between segments are checked first, so
+        # a foreign or non-contiguous file's seq never counts, and the segments after
+        # the page are not walked. Walked on when the tail is not settled, as before.
         asked_tail = True
         if segment_first_seqs(KIND_SESSION, handle.id) != [1]:
-            continue
+            handle.check_tail_segment()
         tail = handle.tail_records(1)
         if tail:
             observed_last = max(observed_last, tail[-1][0].seq)
@@ -678,8 +678,8 @@ def _unit_id_in(directory: Path) -> str:
 def _written_at(directory: Path | str) -> float:
     """When *directory*'s log was last APPENDED to, as an mtime.
 
-    The log file, never the directory. A write to ``log.jsonl`` does not move the
-    mtime of the directory holding it -- a directory's mtime moves when its entry
+    The newest nonempty segment file, never the directory. A write to a segment does not move
+    the mtime of the directory holding it -- a directory's mtime moves when its entry
     SET changes, so for a unit created once and appended to forever it stays the
     creation time. Reading the directory instead would silently turn "newest
     first" into "most recently created first" and drop a long-lived active session
@@ -690,9 +690,20 @@ def _written_at(directory: Path | str) -> float:
     root must not be able to fail the whole listing.
     """
     try:
-        return os.stat(os.path.join(str(directory), LOG_FILE)).st_mtime
+        head = os.stat(os.path.join(str(directory), LOG_FILE)).st_mtime
     except OSError:
         return 0.0
+    try:
+        # A rolled unit's later segments are written after ``log.jsonl`` stopped moving,
+        # and starting one is what moves the directory. So the listing is paid only for
+        # a directory touched since the head was, not for every unit of a large root.
+        if os.stat(directory).st_mtime >= head:
+            newest = newest_segment(Path(directory), nonempty=True)
+            if newest is not None:
+                return os.stat(newest).st_mtime
+    except OSError:
+        pass
+    return head
 
 
 def _candidate_dirs(kind: str, *, written_after_ms: int = 0) -> tuple[list[Path], bool]:
@@ -746,7 +757,7 @@ def _candidate_dirs(kind: str, *, written_after_ms: int = 0) -> tuple[list[Path]
 def _listed_row(unit_id: str, *, with_type_counts: bool) -> dict[str, Any] | None:
     """One unit's row, or ``None`` when it cannot be read.
 
-    On a unit of one segment, without type counts, the row comes from the ``status``
+    Without type counts, the row comes from the ``status``
     fold (resumed from its savepoint) and the unit's last record. Otherwise it is ONE
     pass over the entries, feeding the ``status`` fold and counting types at
     the same time. Counting in a second walk would double the read of every file
@@ -767,7 +778,7 @@ def _listed_row(unit_id: str, *, with_type_counts: bool) -> dict[str, Any] | Non
     header = handle.header
     status: "dict[str, Any] | None" = None
     seen: dict[str, int] = {"ts": 0, "seq": 0}
-    if not with_type_counts and segment_first_seqs(KIND_SESSION, unit_id) == [1]:
+    if not with_type_counts:
         # The status fold resumes from its savepoint, and the unit's last record says
         # where the log ends, so a listed row costs the entries since the last listing
         # instead of the whole unit. Any doubt (no settled tail, a fold that refuses,

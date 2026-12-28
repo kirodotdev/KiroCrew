@@ -298,6 +298,10 @@ KAS_DELETE_DELAY_SECS_MAX = 86400
 # every search read a whole very large store.
 SEARCH_SCAN_WINDOW_MIN = 100
 SEARCH_SCAN_WINDOW_MAX = 100_000
+# The highest scan window a search may ask for past the newest one. It only rejects
+# nonsense input: 100 million sessions at the smallest window, so no store outgrows
+# the windows offered for it, and a window past the oldest session reads nothing.
+SEARCH_WINDOW_INDEX_MAX = 1_000_000
 # A hand-edited ``session.idle_exempt_keys`` can be any size, and every idle sweep copies it.
 # Each listed key can also keep a whole kiro-cli process and its MCP servers running, the
 # per-entry cost ``POOL_SIZE_MAX`` bounds for the warm pool, so the count shares that ceiling.
@@ -377,6 +381,16 @@ def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
         WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     )
 
+
+# Upper bounds of ``max_processes`` and ``max_memory_mb``: the widths of the
+# Windows Job fields they fill. ``ActiveProcessLimit`` is a 32-bit DWORD and
+# ``JobMemoryLimit`` a 64-bit byte count (megabytes times 2**20), and ctypes
+# truncates a wider value without an error, so 2**32 + 3 processes ran as a
+# ceiling of 3 and 2**32 as none (kirodotdev/KiroCrew#58794). A larger value is
+# refused like any other out-of-range one, so the documented default applies on
+# every platform instead of a wrapped ceiling.
+MAX_PROCESSES_MAX = 0xFFFFFFFF
+MAX_MEMORY_MB_MAX = (1 << 44) - 1
 
 # Keys whose out-of-domain value has already been reported, so a knob read once
 # per spawn warns once per process instead of once per agent launch. Same shape
@@ -514,8 +528,10 @@ class ResourceLimitsConfig:
             "TASKS (threads), and the Job object ActiveProcessLimit on Windows. "
             "0 is rejected by systemd, so 0 or unset means the module default. "
             "It sets no POSIX rlimit; the per-user process cap is the separate "
-            "max_user_processes.",
+            "max_user_processes. Accepted up to 4294967295 (the Windows "
+            "field's width); a larger value uses the module default.",
             nullable=True,
+            max=MAX_PROCESSES_MAX,
         ),
     )
     max_user_processes: int | None = field(
@@ -544,8 +560,11 @@ class ResourceLimitsConfig:
             "it is in RAM. 0 is rejected by "
             "systemd, so 0 or unset means the host-proportional module "
             "default. It sets no POSIX rlimit; the virtual address-space cap "
-            "is the separate max_address_space_mb.",
+            "is the separate max_address_space_mb. Accepted up to "
+            "17592186044415 (2^44 - 1, the Windows field's width in MB); a "
+            "larger value uses the module default.",
             nullable=True,
+            max=MAX_MEMORY_MB_MAX,
         ),
     )
     max_address_space_mb: int | None = field(
@@ -679,11 +698,15 @@ class ResourceLimitsConfig:
             return cls()
         return cls(
             max_open_files=_limit_int(section.get("max_open_files"), "max_open_files", lo=0),
-            max_processes=_limit_int(section.get("max_processes"), "max_processes", lo=0),
+            max_processes=_limit_int(
+                section.get("max_processes"), "max_processes", lo=0, hi=MAX_PROCESSES_MAX
+            ),
             max_user_processes=_limit_int(
                 section.get("max_user_processes"), "max_user_processes", lo=0
             ),
-            max_memory_mb=_limit_int(section.get("max_memory_mb"), "max_memory_mb", lo=0),
+            max_memory_mb=_limit_int(
+                section.get("max_memory_mb"), "max_memory_mb", lo=0, hi=MAX_MEMORY_MB_MAX
+            ),
             max_address_space_mb=_limit_int(
                 section.get("max_address_space_mb"), "max_address_space_mb", lo=0
             ),

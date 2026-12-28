@@ -1947,6 +1947,8 @@ class TestConsumedCronSteerIsNotAPersonSteer:
             _refusal_notices_settled=0,
             _user_authority_text="",
             _wake_cycle=None,
+            _echo_held=[],
+            _held_after_terminal=[],
         )
 
     @pytest.mark.asyncio

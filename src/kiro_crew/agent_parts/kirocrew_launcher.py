@@ -333,6 +333,23 @@ def _resolve_kirocrew_bin() -> str:
 
 
 def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
+    """:func:`_resolve_mcp_invocation`, resolved once per *subcommand* in one rebuild.
+
+    A rebuild names the same launch in every spec it writes
+    (``spec_rebuild_memo``). Outside a rebuild it is resolved on
+    every call. Each caller gets its own argument list.
+    """
+    from kiro_crew.build_reuse import reuse  # noqa: PLC0415  package init imports this module
+
+    command, args = reuse(
+        ("agent.mcp_invocation", subcommand),
+        lambda: _resolve_mcp_invocation(subcommand),
+        weight=lambda kept: len(kept[0]) + sum(map(len, kept[1])),
+    )
+    return command, list(args)
+
+
+def _resolve_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     """Resolve a CWD- and shebang-independent invocation for a built-in
     MCP server (``kirocrew-cron`` / ``kirocrew-core``).
 

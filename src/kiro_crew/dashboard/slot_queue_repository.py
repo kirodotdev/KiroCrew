@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.history_derivation import TRANSCRIPT_HEADER_MAX_BYTES
+from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.subagent import SubagentDelivery
 
 logger = logging.getLogger(__name__)
@@ -75,8 +77,8 @@ MAX_DURABLE_QUEUE_SCAN = 4 * MAX_DURABLE_QUEUE_ENTRIES
 #: process-local plumbing (retry callbacks, synthetic payloads) or is
 #: deliberately excluded — see :func:`durable_queue_entries`.
 #:
-#: ``_directive_user_origin``, ``_directive_channel_origin`` and
-#: ``_directive_owner_origin`` are NOT here, and
+#: ``_directive_user_origin``, ``_directive_channel_origin``,
+#: ``_directive_owner_origin`` and ``_directive_teammate_origin`` are NOT here, and
 #: their absence is a security property rather than an omission. They record that
 #: an entry's words arrived from an authenticated human (the owner, for the third),
 #: and the drain turns that into real authority: ``chat_runner`` reduces the consumed entries' flags into
@@ -109,9 +111,17 @@ SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
-#: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
+#: turn, reports as (``queue_report.reported_agent``). Gateway-written and
 #: process-local: a kinded entry is not durable, and an edit removes it.
 REPORT_AGENT_KEY = "_report_agent"
+#: Entry key: the chat whose live send queued the entry, set only for the slot's verified
+#: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
+#: durable: the session file is agent-editable, so a stored sender would be forgeable.
+LIVE_SENDER_KEY = "_live_sender"
+#: Entry key: the opener of the turn whose card this entry passes the answer of on, or a
+#: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
+#: no other's. Gateway-written and never durable, as the sender above.
+APPROVAL_OPENER_KEY = "_approval_opener"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -148,6 +158,37 @@ def stamp_source_channels(owner: Any, queue_id: str, channels: tuple[str, ...]) 
         if isinstance(item, dict) and item.get("id") == queue_id:
             item[SOURCE_CHANNELS_KEY] = clean
             return
+
+
+def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
+    """Record *sender_key* on the queued entry *queue_id* (:data:`LIVE_SENDER_KEY`)."""
+    if not sender_key:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
+    """Record *opener* on the queued entry *queue_id* (:data:`APPROVAL_OPENER_KEY`)."""
+    if not opener:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[APPROVAL_OPENER_KEY] = opener
+            return
+
+
+def batch_live_sender(consumed: list[dict[str, Any]]) -> str:
+    """The one :data:`LIVE_SENDER_KEY` behind every entry of *consumed* the owner did not
+    write; empty when they name two, or one names none."""
+    senders = {
+        item.get(LIVE_SENDER_KEY, "")
+        for item in consumed
+        if item.get("_directive_owner_origin") is not True
+    }
+    return senders.pop() if len(senders) == 1 else ""
 
 
 def source_channels_of(item: Any) -> tuple[str, ...]:
@@ -519,7 +560,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
 
     Provenance is dropped for the same reason and matters most:
     ``_directive_user_origin``, ``_directive_channel_origin``,
-    ``_directive_owner_origin`` and the entry's ``meta`` turn actor are never
+    ``_directive_owner_origin``, ``_directive_teammate_origin`` and the entry's ``meta`` turn actor are never
     restored. The server-only sound mark is restored only when False, because
     False can add a chime while True could silence a person's words. A restored
     entry is non-directive and actor-less by construction. The drain
@@ -571,7 +612,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         TURN_ACTOR_META_KEY,
     )
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
-    from kiro_crew.dashboard.session_control import (
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         CHANNEL_RECIPIENT_META_KEY,
         QUEUED_CONTAINMENT_META_KEY,
         SEND_ORIGIN_META_KEY,
@@ -814,6 +855,11 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
     """End the startup drain's attempt: an accepted card it did not start waits
     for a person like any other restored card, so readers stop counting it as
     work coming. A started card's successor is picked by id, not by this mark."""
+    from contextvars import copy_context
+
+    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard.chat_runner import _RESTORED_DRAIN_IDS
+
     released = False
     for key in keys:
         slot = state._slots.get(key)
@@ -821,6 +867,18 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
             released = item.pop(RESTORED_BOOT_ACCEPTED_KEY, False) or released
     if released:
         state.push_slots_update()
+    # An accepted card kept its thread busy, and one the drain let go or dropped left no
+    # turn end for a report that waited behind it: each such thread's reports go now.
+    # Outside the drain's accepted ids, so the report turn's own drain never sends a
+    # card the start let go.
+    due = [key for key in keys if mate_thread_wakes.has_pending(state, key)]
+    if not due:
+        return
+    outside_the_drain = copy_context()
+    outside_the_drain.run(_RESTORED_DRAIN_IDS.set, {})
+    loop = asyncio.get_running_loop()
+    for key in due:
+        loop.call_soon(mate_thread_wakes.schedule_flush, state, key, context=outside_the_drain)
 
 
 # Startup publishes the memory task after restoring slots; there is no event for that assignment.
@@ -1026,6 +1084,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Append an entry and return its process-local queue ID.
@@ -1049,6 +1108,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.append(item)
@@ -1076,6 +1137,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
     ) -> str:
         """Insert one entry while preserving retry callbacks and provenance.
@@ -1104,6 +1166,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_teammate_origin:
+            item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
             item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.insert(index, item)
@@ -1180,6 +1244,7 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        directive_teammate_origin: Senders = (),
     ) -> bool:
         """Edit a user-owned entry without changing its identity or position."""
         for item in owner._queue:
@@ -1267,8 +1332,10 @@ class SlotQueueRepository:
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
             # An edited card is the editor's to send, even with its words kept: its
-            # turn reports as no sub-agent run's agent.
+            # turn reports as no sub-agent run's agent, and no creator vouches for it.
             item.pop(REPORT_AGENT_KEY, None)
+            item.pop(LIVE_SENDER_KEY, None)
+            item.pop(APPROVAL_OPENER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
@@ -1305,6 +1372,10 @@ class SlotQueueRepository:
                 item["_directive_owner_origin"] = True
             else:
                 item.pop("_directive_owner_origin", None)
+            if directive_teammate_origin:
+                item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
+            else:
+                item.pop("_directive_teammate_origin", None)
             return True
         return False
 

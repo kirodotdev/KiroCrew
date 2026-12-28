@@ -184,9 +184,10 @@ def _call_arguments(raw: Any, server: str, tool: str) -> Any:
     """The arguments the bridge will send for this approved call.
 
     KAS Tool Search invokes a deferred tool as
-    ``{"tool_id": "<server>::<tool>", "arguments": {...}}``; the ``tools/call`` the
-    bridge forwards carries only the inner ``arguments``. The envelope is unwrapped
-    only when its ``tool_id`` names this exact server and tool. codex-acp states
+    ``{"tool_id": "<server>::<tool>", "arguments": {...}}`` (``tool::<server>::<tool>``
+    under a resource-v2 loader); the ``tools/call`` the bridge forwards carries only
+    the inner ``arguments``. The envelope is unwrapped only when its ``tool_id``
+    names this exact server and tool. codex-acp states
     an MCP call as ``{"server", "tool", "arguments"}`` (``createMcpRawInput``),
     unwrapped the same way only when both names match.
     """
@@ -616,7 +617,7 @@ def _refresh_refusal(code: str) -> Any:
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
-            "set it under Settings → Connections",
+            "set it under Settings → Connections & MCP",
             "client_not_configured",
         )
     from kiro_crew.connections.crew_oauth import safe_error_code
@@ -626,7 +627,7 @@ def _refresh_refusal(code: str) -> Any:
     return _refuse(
         502,
         f"the provider rejected the sign-in refresh ({shown}): check the OAuth app "
-        "under Settings → Connections, then reconnect if it persists",
+        "under Settings → Connections & MCP, then reconnect if it persists",
         "refresh_rejected",
     )
 

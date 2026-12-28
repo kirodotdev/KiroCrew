@@ -238,8 +238,8 @@ such a card waits answers it with **Allow once**, unless the rule asks even in Y
 Turning Trust on leaves it for your click.
 
 A chat started by an app, a cron job or a messaging channel gets no card. Neither
-does a turn that an app, a card on a Bot's Dashboard tab, a messaging channel or a
-Shared Crew teammate started, or a call whose exact command text the harness does not
+does a turn that an app, a [webhook connection](inbound-webhooks.md) an app made, a
+card on a Bot's Dashboard tab, a messaging channel or a Shared Crew teammate started, or a call whose exact command text the harness does not
 hand to Kiro Crew. A cron run's refusal still tells you: you get a notice naming the job,
 the rule and the command, and for a rule with a card you can allow it for that
 job on the Schedule page
@@ -466,7 +466,10 @@ not even with "disable all" — which rules are pinned
 is set by the policy's `commands` scope, and composes with your settings on a
 tightest-wins basis (the categories an enterprise typically pins are listed in
 [Blocked commands](blocked-commands.md)). `kirocrew policy show` and
-`kirocrew policy explain` print the ceiling in force.
+`kirocrew policy explain` print the ceiling as it is read when you run them. A gateway
+already running keeps the one it started with until it is restarted or refreshes from
+a central source. Some controls, such as `agent_backend`, change only at a restart,
+even after a refresh.
 
 **Governance reaches computer use through two on/off keys only.** Driving native
 desktop applications is an opt-in you grant on a protected file, enforced on its

@@ -32,7 +32,7 @@ from chat_runner_coverage_helpers import (
 )
 
 from kiro_crew import hooks, name_grant, person_ask
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
     GrantDeadline,
@@ -358,6 +358,43 @@ class TestRunChatAutoApproveRungs:
         assert chat_runner._tool_meta(perm).items() <= meta.items()
 
     @pytest.mark.asyncio
+    async def test_a_shell_approval_carries_the_description_as_its_reason(self, tmp_path):
+        """KAS has no reserved purpose argument: its shell tool's ``description`` says why."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        perm = _permission(
+            title="Publish the banner",
+            raw_tool_params={"command": "./publish.sh", "description": "Publish the banner"},
+        )
+        _set_stream(client, [perm, _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        assert json.loads(card["cls"])["tool_purpose"] == "Publish the banner"
+
+    @pytest.mark.asyncio
+    async def test_a_token_the_length_cap_cuts_is_not_shown_in_the_reason(self, tmp_path):
+        from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic(seed=88)
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        said = "word " * (_MAX_TOOL_PURPOSE // 5 - 2) + token
+        assert len(said) - len(token) < _MAX_TOOL_PURPOSE < len(said)
+        perm = _permission(raw_tool_params={"command": "./publish.sh", "description": said})
+        _set_stream(client, [perm, _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        shown = json.loads(card["cls"])["tool_purpose"]
+        assert shown.startswith("word ") and token[:8] not in shown
+
+    @pytest.mark.asyncio
     async def test_structured_non_shell_reprompt_never_matches_tool_identity_trust(self, tmp_path):
         """Consumed display input must not erase argument provenance."""
         state, client = _runner_state(tmp_path)
@@ -620,6 +657,8 @@ class TestRunChatAutoApproveRungs:
                 chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=refusal)
             ) as pattern_check,
             patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+            # A card the turn goes on from is born open, budget or none.
+            patch.object(deferred_approvals, "deferral_key", return_value=""),
         ):
             await _drive(state, slot)
 

@@ -982,6 +982,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 channel_id=channel,
                 thread_ts=thread_ts or msg_ts,
                 agent=_context_agent,
+                # After `!ta off` with no default agent configured this turn names none:
+                # it runs on the default one, never on the one the history names.
+                prompt_agent=_context_agent or "kirocrew",
                 memory_store=_memory_store,
                 resumed=resumed,
                 needs_reinjection=_needs_reinjection,

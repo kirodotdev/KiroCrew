@@ -154,9 +154,9 @@ class TestLowSignalLockSites:
         assert slot._title_low_signal is False
 
     @pytest.mark.asyncio
-    async def test_definitive_fallback_locks_flagged(self, monkeypatch):
+    async def test_definitive_fallback_locks_flagged_with_its_turn_judged(self, monkeypatch):
         async def _fake_generate(_state, _messages, *, session_key: str = ""):
-            return ""  # SKIP
+            return chat_title._NO_TOPIC
 
         async def _noop(*_a, **_kw):
             return None
@@ -171,6 +171,25 @@ class TestLowSignalLockSites:
         ]
         await chat_title._maybe_auto_title(_fake_state(slot), slot)
         assert slot._titled is True
+        assert slot._title_low_signal is True
+        assert slot._title_refresh_mark == 1, "the SKIP saw the reply: ask again a turn later"
+
+    @pytest.mark.asyncio
+    async def test_unlocked_fallback_stays_flagged(self, monkeypatch):
+        """An on-send SKIP saw no reply, so a reload's early refresh still retries it once."""
+
+        async def _fake_generate(_state, _messages, *, session_key: str = ""):
+            return chat_title._NO_TOPIC
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(chat_title, "_generate_title_via_kiro", _fake_generate)
+        monkeypatch.setattr(chat_title, "_persist_title", _noop)
+        slot = _ChatSlot("chat-1-1")
+        slot.messages = [{"role": "user", "content": "please look into the flaky build on main"}]
+        await chat_title._maybe_auto_title(_fake_state(slot), slot)
+        assert slot._titled is False
         assert slot._title_low_signal is True, "a fallback is an echo of the opener"
 
     @pytest.mark.asyncio

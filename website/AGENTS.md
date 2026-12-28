@@ -46,11 +46,19 @@ never add a per-app entry in `src/apps/builtinRegistry.ts`, `overlayRegistry.ts`
 or `builtinIcons.tsx`. `../test/test_no_new_builtin_apps.py` fails a new app
 directory, asset directory or `app.json`. A new app's UI, first-party included,
 is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
-registry (`kirodotdev/KiroCrewApps`). The built-in pages
-that still ship belong to apps being moved out; fixing one in place until it
-leaves is fine. A host surface an app cannot reach is an App Kit seam gap: fix the
+registry (`kirodotdev/KiroCrewApps`). The former
+built-ins have moved out; `src/apps/` still holds the Workflows page and, with
+`electron/`, the desktop windows of Mochi; fixing those in place until they leave is
+fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
+
+## The Bot chat page changes only with an RFC and approval
+
+Do not add anything to the Bot chat page (`src/pages/members/`, the Bot's chat
+column and its header) without an accepted RFC in `../docs/request-for-change/`
+and a maintainer's approval before the code. Fixing a bug in what is already
+there needs no RFC.
 
 ## Rules that must not wait for a pointer
 
@@ -77,6 +85,10 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 - **Security: every `dangerouslySetInnerHTML` goes through DOMPurify** via
   `md()` / `sanitize()` / `esc()` in `src/api/helpers.ts`. A bypass is an XSS bug,
   so there is no acceptable pointer for this one.
+- **An owner-only control asks the rule table.** Wrap it in `<OwnerOnly action>` or
+  read `useOwnerOnlyAction(action)`, with the action's name from `OWNER_RULES`; a
+  control with no row is a teammate's too. Steps:
+  [shared-crew](../docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission).
 - **Never format a date, number, or sort order without naming a locale.** Route
   through the `src/i18n/format.ts` seam; naming a locale explicitly IS the opt-out.
   CI-gated, and the failure (a Chinese UI rendering `7/30/2026`) ships silently.

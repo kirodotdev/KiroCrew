@@ -56,7 +56,7 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 `~/.kiro/settings/mcp.json` as bare pointers, `{"type": "registry"}` with no
 `command` or `url`. Kiro Crew carries each pointer into the `kirocrew` agent spec
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
-and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
+and the dashboard lists it as **Not checked** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
 auto-approve rules as any other user server. Sessions on the Claude backend
 still withhold every marked entry, and so do KAS sessions unless the engine takes
@@ -361,14 +361,14 @@ a `.dev` version:
 ```toml
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403, not 404, for a package it does not host. Without this
-# line uv stops at that answer instead of moving on to PyPI.
-ignore-error-codes = [403]
 ```
 
 Clients that cannot reach the CDN need your organisation's own index carrying
-the `kirocrew` wheel for your fleet's version: put its URL in `url`, and keep
-`ignore-error-codes` only if that index also answers 403 for a missing package.
+the `kirocrew` wheel for your fleet's version: put its URL in `url`. That index
+must answer 404 for a package it does not host and keep 403 for a client it
+refuses. Do not add `ignore-error-codes = [403]` to its entry: a client whose
+access lapses would then fetch the other project's `kirocrew` from PyPI instead
+of stopping.
 uv checks an index listed this way before public PyPI and moves on to PyPI for
 any package the index does not host, so `kirocrew`'s dependencies still
 resolve. Do not add `default = true` unless the index also proxies PyPI or hosts
@@ -632,7 +632,13 @@ unknown governed key, and with `boot.fail_closed` set they do not start.
 
 `security_policy.json` is Kiro Crew's **enterprise ceiling**: the trust-root
 document that denies tools, commands, filesystem paths and MCP calls at Kiro
-Crew's own gate, and that the agent can neither read nor rewrite. It is a
+Crew's own gate, and that the agent can neither read nor rewrite. Its
+`filesystem.read` and `filesystem.write` rules bind the file read and edit
+tools, and a tool call with no kind that carries a path and no command; a
+shell command is a `commands` item: the `commands` rules judge it, and the
+`filesystem.*` rules are not asked about the paths it names
+([Scope boundaries](../system-specs/modules/governance.md#scope-boundaries-documented-not-gaps)).
+It is a
 different mechanism from the MCP registry above — it governs Kiro Crew rather
 than what `kiro-cli` will connect to — and it needs no enterprise Kiro account.
 

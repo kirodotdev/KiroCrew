@@ -1,6 +1,6 @@
 ---
 name: team-lead
-description: "Run a goal as a team when you can also do the work yourself: decide what you keep, dispatch the rest, and keep the status board honest. The delta over goal-conductor, which carries the dispatch, patrol and acceptance procedure this one points at. Load it when you are handed a goal, not a task."
+description: "Load it when you are handed a goal, not a task, and can also do the work yourself: run it as a team, decide what you keep, dispatch the rest, keep the status board honest. Procedure: goal-conductor's."
 ---
 
 # Team Lead

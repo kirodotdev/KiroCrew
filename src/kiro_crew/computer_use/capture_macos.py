@@ -67,7 +67,7 @@ import time
 from dataclasses import replace
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import capture_identity, floors, macos_ffi
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
@@ -216,6 +216,11 @@ def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapsh
     # withheld window is never even encoded.
     if not floors.screenshot_permitted(snap):
         return snap
+    # The window can show another document or be on another desktop by now, and again once
+    # it was captured. Neither changes its id, its owner or its place.
+    snap = other_space_macos.picture_checked(snap)
+    if snap.image_omitted or not floors.screenshot_permitted(snap):
+        return snap
 
     frame = capture_identity.capture_unchanged(
         lambda: _window_identity(snap.app.window_id),
@@ -224,6 +229,9 @@ def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapsh
     )
     if frame is None:
         return replace(snap, image_omitted=OMITTED_WINDOW_CHANGED)
+    snap = other_space_macos.picture_checked(snap)
+    if snap.image_omitted or not floors.screenshot_permitted(snap):
+        return snap
     raw, width, height, omitted = frame
     if omitted:
         return replace(snap, image_omitted=omitted)
