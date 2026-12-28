@@ -1979,7 +1979,7 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
                 slot.key,
                 client,
                 session_id,
-                lambda: not (turn._turn_landed or _stop_pressed(turn)),
+                lambda: turn._stop_reason == "cancelled" and not _stop_pressed(turn),
             )
         else:
             _bg_dash.wake_turn_started(state, slot.key, session_id)

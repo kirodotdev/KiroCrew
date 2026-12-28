@@ -872,6 +872,8 @@ async def _drain(
     """
     from kiro_crew.slack import handler as h
 
+    from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
+
     first = True
     cut = False
     from kiro_crew.slack.thread_trust import end_grants_on_turn_event
@@ -926,8 +928,8 @@ async def _drain(
             turn._wake_compacted = True
         elif event.kind == h.EVENT_COMPLETE:
             await _recover_unacked_cancel(turn, event)
-            # The turn may end by itself while the cancel is on its way.
-            cut = cut and not h.stop_reason_landed(event.stop_reason or "")
+            # The turn may end or fail by itself while the cancel is on its way.
+            cut = cut and event.stop_reason == TURN_STOP_REASON_CANCELLED
             break
     return cut and not stop_pressed(turn)
 

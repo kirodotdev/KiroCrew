@@ -359,14 +359,14 @@ def cut_turns(make_state, provider, monkeypatch):
     ended: list[Any] = []
     monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: id(turn) in stopped)
 
-    async def run(*, stop: bool = False, landed: bool = False) -> None:
+    async def run(*, stop: bool = False, ended_as: str = "cancelled") -> None:
         async def cut_turn() -> None:
-            turn = SimpleNamespace(_kas_wake=False, _agent_cancel_owed=False, _turn_landed=False)
+            turn = SimpleNamespace(_kas_wake=False, _agent_cancel_owed=False, _stop_reason="")
             chat_runner._note_kas_wake(chat.state, slot, turn, provider)
             assert turn._agent_cancel_owed is True
             for _ in range(5):  # the turn goes on until its cancel lands
                 await asyncio.sleep(0)
-            turn._turn_landed = landed
+            turn._stop_reason = ended_as
             if stop:
                 stopped.add(id(turn))
                 ended.append(turn)  # kept, so no later turn takes its id
@@ -399,7 +399,9 @@ async def test_past_the_hourly_limit_the_model_is_told_once_a_pause_who_cut_its_
     assert ["For the next 60 min" in text for _s, text, _m in cut_turns.state.rows] == [True]
 
 
-@pytest.mark.parametrize("own_end", [{"stop": True}, {"landed": True}], ids=["stop", "landed"])
+@pytest.mark.parametrize(
+    "own_end", [{"stop": True}, {"ended_as": "end_turn"}, {"ended_as": "error"}], ids=str
+)
 @pytest.mark.asyncio
 async def test_a_turn_the_limit_did_not_cut_leaves_the_note_to_the_next(
     cut_turns, provider, own_end
@@ -425,11 +427,12 @@ async def test_a_paused_chats_next_session_and_a_note_not_queued_are_told_again(
     assert len(provider.notes()) == 3
 
 
-def test_the_minutes_a_notice_names_are_never_fewer_than_are_left(monkeypatch):
+def test_the_minutes_a_notice_names_are_never_fewer_than_are_left(monkeypatch, manual_clock):
     from kiro_crew.dashboard import background_stop_notices as notices
 
-    monkeypatch.setattr(notices.time, "monotonic", lambda: 1000.0)
-    assert [notices.minutes_left(1000.0 + s) for s in (0, 1, 60, 119, 3600)] == [1, 1, 1, 2, 60]
+    manual_clock.install(monkeypatch, notices)
+    now = notices.time.monotonic()
+    assert [notices.minutes_left(now + s) for s in (0, 1, 60, 119, 3600)] == [1, 1, 1, 2, 60]
 
 
 def test_a_note_ends_no_wait_for_a_job(make_state, provider):

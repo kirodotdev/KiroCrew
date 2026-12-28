@@ -18,7 +18,13 @@ class _EndsFirst(_Provider):
     async def cancel(self, **_kwargs: Any) -> None: ...
 
 
-@pytest.mark.parametrize("kind,told", [(_Provider, 1), (_EndsFirst, 0)], ids=["cut", "ended"])
+class _FailsFirst(_EndsFirst):
+    async def stream_unsolicited(self, timeout=None):
+        async for event in super().stream_unsolicited(timeout):
+            yield LLMEvent("complete", stop_reason="error") if event.kind == "complete" else event
+
+
+@pytest.mark.parametrize("kind,told", [(_Provider, 1), (_EndsFirst, 0), (_FailsFirst, 0)])
 @pytest.mark.asyncio
 async def test_only_a_turn_the_limit_cut_is_told_to_the_model(
     wake, monkeypatch, kind, told  # noqa: F811
