@@ -112,12 +112,26 @@ describe('row name for a Windows path', () => {
     const pills = render(<FileChangeChips fileChanges={[change(WIN, 'a', 'a\nb'), demoted]} style="minimal" />)
     // Demoted pill: its face is the filename.
     expect(pills.getByRole('button', { name: UNC }).querySelector('[data-fcc-pill-filename]')).toHaveTextContent(/^report\.md$/)
-    // Stats pill beside a demoted one names its file too, and its hover label
-    // is the same basename.
+    // Stats pill beside a demoted one names its file too, by its basename.
     const stats = pills.getByRole('button', { name: WIN })
     expect(stats.querySelector('[data-fcc-pill-filename]')).toHaveTextContent(/^notes\.md$/)
-    expect(stats.parentElement?.firstElementChild).toHaveTextContent(/^notes\.md$/)
+    // Its hover label is the full path, like every other chip style's tooltip,
+    // so two pills for files sharing a name do not hover as the same label.
+    expect(stats.parentElement?.querySelector('[data-fcc-pill-tooltip]')?.textContent).toBe(WIN)
     pills.unmount()
+
+    // A pill near the row's right end slides its label left so the message
+    // body, which clips sideways, does not cut the path off.
+    const edge = render(<FileChangeChips fileChanges={[change(WIN, 'a', 'b')]} style="minimal" />)
+    const pill = edge.getByRole('button', { name: WIN })
+    const wrap = pill.parentElement!
+    const tip = wrap.querySelector('[data-fcc-pill-tooltip]') as HTMLElement
+    const rect = (right: number) => ({ right, left: 0, top: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) })
+    wrap.parentElement!.getBoundingClientRect = () => rect(300)
+    tip.getBoundingClientRect = () => rect(420)
+    fireEvent.mouseEnter(pill)
+    expect(tip.style.left).toBe('-120px')
+    edge.unmount()
 
     const open = render(<FileChangeChips fileChanges={[change(WIN, 'a', 'b')]} />)
     fireEvent.click(open.container.querySelector(`[data-testid="fcc-toggle-${css(WIN)}"]`)!)

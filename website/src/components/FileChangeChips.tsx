@@ -678,21 +678,40 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
   )
 }
 
-/* ── Minimal: stats-only liquid-glass pill, filename hovers above on hover ──
+/* ── Minimal: stats-only liquid-glass pill, full path hovers above on hover ──
  *
  * `named` is true for a row that holds a demoted pill. A demoted pill has no
  * numbers, so its face is its filename plus a muted `file_only` marker; the
  * stats pill beside it then names its file too, because a row where some
  * pills say which file they are about and one does not leaves the reader
  * unsure whether the anonymous pill stands for the missing file or for the
- * whole set. A row with no demoted pill keeps the stats-only face, filename
+ * whole set. A row with no demoted pill keeps the stats-only face, full path
  * on hover. */
 function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boolean; onClick: () => void }) {
   const { added, removed } = fc.truncated ? { added: 0, removed: 0 } : countLines(fc.before, fc.after)
+  const tipRef = useRef<HTMLSpanElement | null>(null)
+  // The message body clips on both axes (`overflow-clip`), so the label stays
+  // one line (a second line would rise past the body's top) and fits the pill
+  // row: capped at the row's width, slid left until its right edge is inside
+  // the row. A path longer than the row loses its start to an ellipsis and
+  // keeps the file name; the pill's accessible name still carries all of it.
+  const fitTip = () => {
+    const tip = tipRef.current
+    const row = tip?.parentElement?.parentElement
+    if (!tip || !row) return
+    tip.style.maxWidth = `${row.clientWidth}px`
+    tip.style.left = '0px'
+    const over = tip.getBoundingClientRect().right - row.getBoundingClientRect().right
+    if (over > 0) tip.style.left = `${-over}px`
+  }
   return (
     <span className="relative inline-flex group/tip">
-      <span className="glass-surface absolute bottom-full left-0 mb-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-text whitespace-nowrap font-mono z-10 pointer-events-none opacity-0 translate-y-1 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 transition-all duration-150">
-        {basename(fc.path)}
+      {/* The full path, as the other chip styles' tooltips show it: two files
+          sharing a name would otherwise hover as the same label. */}
+      <span ref={tipRef} data-fcc-pill-tooltip className="glass-surface absolute bottom-full left-0 mb-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-text w-max whitespace-nowrap overflow-hidden text-ellipsis [direction:rtl] font-mono z-10 pointer-events-none opacity-0 translate-y-1 group-hover/tip:opacity-100 group-hover/tip:translate-y-0 transition-[opacity,translate] duration-150">
+        {/* rtl puts the cut and the ellipsis at the start; `bdi` keeps the
+            path's own left-to-right order. */}
+        <bdi dir="ltr">{fc.path}</bdi>
       </span>
       {fc.content_omitted ? (
         /* A demoted pill shows its filename and the `file_only` marker, muted
@@ -703,7 +722,7 @@ function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boole
            rather than one repeated line. The pill wraps, so `text-left` keeps a
            basename that breaks at a hyphen starting under the left edge like
            every other pill. */
-        <button type="button" onClick={onClick} className="glass-surface file-chip inline-flex max-w-full min-w-0 min-h-[22px] h-auto items-center gap-1 px-2.5 py-1 whitespace-normal text-left rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
+        <button type="button" onClick={onClick} onMouseEnter={fitTip} className="glass-surface file-chip inline-flex max-w-full min-w-0 min-h-[22px] h-auto items-center gap-1 px-2.5 py-1 whitespace-normal text-left rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
           <span data-fcc-pill-filename className="font-mono text-text">{basename(fc.path)}</span>
           {fc.omitted_reason === UNVERIFIED_WRITE ? (
             // The failed write's pill takes the failure's colour and icon, so
@@ -714,11 +733,11 @@ function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boole
           )}
         </button>
       ) : fc.truncated ? (
-        <button type="button" onClick={onClick} className="glass-surface file-chip inline-flex max-w-full min-w-0 min-h-[22px] h-auto items-center gap-1 px-2.5 py-1 whitespace-normal rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
+        <button type="button" onClick={onClick} onMouseEnter={fitTip} className="glass-surface file-chip inline-flex max-w-full min-w-0 min-h-[22px] h-auto items-center gap-1 px-2.5 py-1 whitespace-normal rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
           <TruncatedNotice fc={fc} />
         </button>
       ) : (
-        <button type="button" onClick={onClick} className="glass-surface file-chip inline-flex items-center gap-1 h-[22px] px-2.5 rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
+        <button type="button" onClick={onClick} onMouseEnter={fitTip} className="glass-surface file-chip inline-flex items-center gap-1 h-[22px] px-2.5 rounded-full text-[11px] font-medium cursor-pointer" aria-label={fc.path}>
           {named && <span data-fcc-pill-filename className="font-mono text-text">{basename(fc.path)}</span>}
           <Stats added={added} removed={removed} />
         </button>
@@ -734,7 +753,7 @@ function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boole
  *   changed file. Closed rows never load Pierre. Clicking a header expands the
  *   file inline and mounts Pierre until the row finishes collapsing; the
  *   filename opens the side-panel file tab when that action is available.
- * - `minimal`: stats-only glass pills that wrap, filename on hover. A complete
+ * - `minimal`: stats-only glass pills that wrap, full path on hover. A complete
  *   snapshot opens its standalone diff via `onOpenDiff`; a truncated snapshot
  *   opens the actual file via `onFileOpen` because no trustworthy diff exists.
  *   A turn's notices (budget, omitted files) follow the pills, once each.
