@@ -237,9 +237,15 @@ function readJson(text: string): OwnServerInput {
   return { drafts, ignored: [...ignored] }
 }
 
+/** The text inside a Markdown code block, when a guide's whole block was copied with its fences. */
+function withoutFence(input: string): string {
+  const text = input.trim()
+  return /^(```+|~~~+)[^\n`]*\n([\s\S]*?)\n?\s*\1$/.exec(text)?.[2].trim() ?? text
+}
+
 /** What the pasted text adds: a web address, a command, or a JSON block. */
 export function readOwnServers(input: string): OwnServerInput {
-  const text = input.trim().replace(/^\$\s+/, '')
+  const text = withoutFence(input).replace(/^\$\s+/, '')
   if (!text) return { drafts: [], ignored: [] }
   // A quoted word is a JSON name only before a colon; a quoted path starts a command.
   if (/^([{[]|"[^"]*"\s*:)/.test(text)) return readJson(text)
