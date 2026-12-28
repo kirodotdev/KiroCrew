@@ -186,6 +186,7 @@ async def _steer_host_deny(
     cause: str,
     title: str = "",
     reason_sent: bool = False,
+    card_rejected: bool = False,
 ) -> str:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
@@ -259,7 +260,12 @@ async def _steer_host_deny(
     title = title or str(getattr(event, "title", "") or "") or "unnamed tool call"
     try:
         return await steer_refusal_notice(
-            provider, title, safe_reason, cause=cause, reason_sent=reason_sent
+            provider,
+            title,
+            safe_reason,
+            cause=cause,
+            reason_sent=reason_sent,
+            card_rejected=card_rejected,
         )
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(provider.reject_tool(event.request_id))

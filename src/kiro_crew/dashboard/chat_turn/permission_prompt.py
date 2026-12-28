@@ -1183,7 +1183,16 @@ async def _on_permission_prompt(
         # call is refused as the policy refusal it was, never as a person's
         # "User denied", and it starts no batch cascade, as before the card.
         await _refuse_overridden_call(
-            turn, event, _override_offer.reason, why="deny_override_declined"
+            turn,
+            event,
+            _override_offer.reason,
+            why="deny_override_declined",
+            card_rejected=(
+                outcome in ("rejected", "rejected_once")
+                and not _host_deny_cause
+                and not _host_cancelled
+                and not _host_stopped
+            ),
         )
         return _Flow.CONTINUE
     if outcome == "approved_trust_reads":

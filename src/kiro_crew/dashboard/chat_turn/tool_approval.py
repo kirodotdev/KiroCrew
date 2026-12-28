@@ -1872,7 +1872,14 @@ async def _rejudge_overridden_call(
     return result if result.action == TOOL_DENY else None
 
 
-async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, why: str) -> None:
+async def _refuse_overridden_call(
+    turn: _ChatTurn,
+    event: Any,
+    reason: str,
+    *,
+    why: str,
+    card_rejected: bool = False,
+) -> None:
     """Refuse a call an override card was offered for, as the policy refusal it was.
 
     Used when the card is declined, times out or gets any answer but an allow
@@ -1899,7 +1906,15 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         error="hook_deny",
         metadata={"reason": why},
     )
-    await _steer_policy_notice(turn.client, title, shown_reason, _refusal_notices, slot, turn.state)
+    await _steer_policy_notice(
+        turn.client,
+        title,
+        shown_reason,
+        _refusal_notices,
+        slot,
+        turn.state,
+        card_rejected=card_rejected,
+    )
     await _reject_attributed(turn.client, event.request_id, attribution="steered")
     slot.append(
         "tool",

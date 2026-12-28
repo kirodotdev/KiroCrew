@@ -205,6 +205,7 @@ class Notice:
 
     cause: str
     reason: str
+    card_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,9 @@ class Ask:
         #: Whether a person allowed that pass on an override card, set by the
         #: pass; False when no person answered.
         self.deny_waived_by_person = False
+        #: Whether an override card shown to the person was rejected (not timed out
+        #: or interrupted), so the steered notice does not claim nobody rejected it.
+        self.deny_card_rejected = False
         #: What passed a rule with no person (``"yolo"``, or ``"session"`` for an earlier
         #: yes to its kind), for the audit row.
         self.deny_answered_by: set[str] = set()
@@ -892,7 +896,11 @@ _OUTCOME_OF: Mapping[str, Outcome] = MappingProxyType(
 async def _refuse(ask: Ask, policy: Policy, refusal: Refusal) -> Settled:
     policy.narrator.refusing(ask, refusal)
     policy.audit.refused(ask, refusal)
-    notice = Notice(refusal.cause, refusal.reason) if refusal.cause is not None else None
+    notice = (
+        Notice(refusal.cause, refusal.reason, card_rejected=ask.deny_card_rejected)
+        if refusal.cause is not None
+        else None
+    )
     await ask.wire.refuse(ask, notice)
     return Settled(
         _OUTCOME_OF[refusal.by],
@@ -982,7 +990,13 @@ class AcpWire:
 
     async def refuse(self, ask: Ask, notice: Notice | None) -> None:
         if notice is not None:
-            await _steer_host_deny(self.client, ask.event, notice.reason, cause=notice.cause)
+            await _steer_host_deny(
+                self.client,
+                ask.event,
+                notice.reason,
+                cause=notice.cause,
+                card_rejected=notice.card_rejected,
+            )
         await self.client.reject_tool(ask.request_id)
 
 

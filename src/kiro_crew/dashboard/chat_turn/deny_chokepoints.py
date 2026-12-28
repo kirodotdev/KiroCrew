@@ -168,6 +168,7 @@ async def _steer_policy_notice(
     hook_name: str = "",
     reason_sent: bool = False,
     checkin_slot: Any = None,
+    card_rejected: bool = False,
 ) -> bool:
     """Hand a deny reason to the model IN-BAND, before the rejection is answered.
 
@@ -216,6 +217,7 @@ async def _steer_policy_notice(
         ),
         hook_name=hook_name,
         reason_sent=reason_sent,
+        card_rejected=card_rejected,
     )
     if not notice:
         return False
