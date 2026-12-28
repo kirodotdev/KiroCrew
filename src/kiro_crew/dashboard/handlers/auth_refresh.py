@@ -238,6 +238,32 @@ def _chain_rate_limited(chain_id: str) -> bool:
     return _rate_limited(f"chain:{chain_id}" if chain_id else "")
 
 
+# Refresh calls holding a shared-executor job at once, before any bucket is
+# charged: the tailnet identity check and the wait for a duplicate's pending
+# rotation. A valid call is no longer charged to the peer address before
+# these, so this cap is what keeps retries from queuing work there.
+# shortcut: one process-wide number, not per caller; make it per peer if a
+# real deployment ever needs more than this many refreshes waiting at once.
+_REFRESH_WORKER_SLOTS_MAX = 8
+_refresh_worker_slots = 0
+
+
+def _take_worker_slot() -> bool:
+    """Reserve one worker slot; False when all are in use."""
+    global _refresh_worker_slots
+    with _refresh_rate_lock:
+        if _refresh_worker_slots >= _REFRESH_WORKER_SLOTS_MAX:
+            return False
+        _refresh_worker_slots += 1
+        return True
+
+
+def _release_worker_slot() -> None:
+    global _refresh_worker_slots
+    with _refresh_rate_lock:
+        _refresh_worker_slots -= 1
+
+
 def _set_access_cookie(
     resp: web.Response,
     request: web.Request,
@@ -605,11 +631,16 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # DISAGREE that is our own state contradicting itself, so neither is trusted
     # over the other: the request must satisfy both, and a mismatch is refused.
     expected_peer_keys = {key for key in (carried_peer_key, recorded_peer_key) if key}
-    verified_peer_key = (
-        await _verified_peer_key(request, carried_peer_key or recorded_peer_key)
-        if require_peer
-        else ""
-    )
+    verified_peer_key = ""
+    if require_peer:
+        if not _take_worker_slot():
+            return _rate_limited_response(user_id, chain_id)
+        try:
+            verified_peer_key = await _verified_peer_key(
+                request, carried_peer_key or recorded_peer_key
+            )
+        finally:
+            _release_worker_slot()
     if require_peer and (
         not verified_peer_key
         or not expected_peer_keys
@@ -657,9 +688,18 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             # write lands. Wait for that write on a worker, then read the grace entry
             # again. A rotation that failed or outlasted the wait leaves none, and the
             # duplicate is told to retry instead of revoking a chain nobody stole.
-            pending = await asyncio.to_thread(
-                state.await_pending_rotation, chain_id, jti, client_ip
-            )
+            # With every worker slot taken, the duplicate is told to retry the same
+            # way, so a burst of them cannot queue waits on the shared executor.
+            # ``timeout=0`` only asks whether a matching rotation is pending, without
+            # waiting, so a token with none still reaches revocation below.
+            pending = state.await_pending_rotation(chain_id, jti, client_ip, timeout=0)
+            if pending and _take_worker_slot():
+                try:
+                    pending = await asyncio.to_thread(
+                        state.await_pending_rotation, chain_id, jti, client_ip
+                    )
+                finally:
+                    _release_worker_slot()
             cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)

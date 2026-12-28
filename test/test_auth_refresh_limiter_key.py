@@ -12,6 +12,7 @@ state lives in ``tmp_path``.
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import time
 from pathlib import Path
@@ -37,6 +38,8 @@ COOKIE = refresh_cookie_name(str(PORT))
 def _isolated(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(h, "_refresh_rate_buckets", {})
     _floor_monkeypatch.setattr(h, "_refresh_rate_last_sweep", float("-inf"))
+    # raising=False: the fail-on-main proof runs this file against code without it.
+    _floor_monkeypatch.setattr(h, "_refresh_worker_slots", 0, raising=False)
     _floor_monkeypatch.setattr(h, "_audit", lambda *args, **kwargs: None)
     _floor_monkeypatch.setattr(
         rt, "_state_singleton", RefreshStateManager(state_path=tmp_path / "refresh_chains.json")
@@ -99,6 +102,75 @@ async def test_a_refused_peer_bound_call_does_not_spend_the_chain_allowance() ->
         response = await h.api_auth_refresh(_mk(token=token, remote=f"198.51.100.{i + 1}"))
         assert response.status == 401
     assert f"chain:{chain_id}" not in h._refresh_rate_buckets
+
+
+@pytest.mark.asyncio
+async def test_identity_checks_in_flight_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = asyncio.Event()
+    started: list[str] = []
+
+    async def _slow_peer(_request: web.Request, claimed: str = "") -> str:
+        started.append(claimed)
+        await gate.wait()
+        return ""
+
+    monkeypatch.setattr(h, "_verified_peer_key", _slow_peer)
+    token, _chain, _jti, _exp = generate_refresh_token(
+        "phone", family="fam", require_peer=True, peer_key="ts:node:phone@example.com|phone"
+    )
+    pending = [
+        asyncio.ensure_future(h.api_auth_refresh(_mk(token=token, remote=f"198.51.100.{i + 1}")))
+        for i in range(h._REFRESH_WORKER_SLOTS_MAX)
+    ]
+    try:
+        await asyncio.sleep(0)
+        assert len(started) == h._REFRESH_WORKER_SLOTS_MAX
+        # Bounded, so a cap that admits the extra call fails here instead of hanging.
+        extra = await asyncio.wait_for(
+            h.api_auth_refresh(_mk(token=token, remote="203.0.113.1")), timeout=5
+        )
+        assert extra.status == 429
+        assert len(started) == h._REFRESH_WORKER_SLOTS_MAX
+    finally:
+        gate.set()
+        statuses = [r.status for r in await asyncio.gather(*pending)]
+    assert statuses == [401] * len(pending)
+    assert h._refresh_worker_slots == 0
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_with_no_free_worker_slot_retries_without_queuing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token, chain_id, jti, exp = generate_refresh_token("alice", family="fam")
+    state = rt._get_state()
+    state.mark_consumed(jti, chain_id=chain_id, exp=exp, ip="127.0.0.1", replacement="")
+    timeouts: list[float | None] = []
+
+    def _pending(*_args: object, timeout: float | None = None) -> bool:
+        timeouts.append(timeout)
+        return True
+
+    monkeypatch.setattr(state, "await_pending_rotation", _pending)
+    monkeypatch.setattr(h, "_refresh_worker_slots", h._REFRESH_WORKER_SLOTS_MAX)
+    response = await h.api_auth_refresh(_mk(token=token))
+    assert response.status == 503
+    # Only the non-waiting probe ran; no wait was queued on the executor.
+    assert timeouts == [0]
+    assert not state.is_chain_revoked(chain_id)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_reuse_still_revokes_with_no_free_worker_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token, chain_id, jti, exp = generate_refresh_token("alice", family="fam")
+    state = rt._get_state()
+    state.mark_consumed(jti, chain_id=chain_id, exp=exp, ip="198.51.100.7", replacement="")
+    monkeypatch.setattr(h, "_refresh_worker_slots", h._REFRESH_WORKER_SLOTS_MAX)
+    response = await h.api_auth_refresh(_mk(token=token, remote="203.0.113.9"))
+    assert response.status == 401
+    assert state.is_chain_revoked(chain_id)
 
 
 @pytest.mark.asyncio
