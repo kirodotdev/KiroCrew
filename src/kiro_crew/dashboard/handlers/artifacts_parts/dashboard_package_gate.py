@@ -22,6 +22,7 @@ from kiro_crew.artifacts import (
     ArtifactValidationError,
     get_default_store,
 )
+from kiro_crew.artifacts_source_link import _drive_spelling, _gate_spelling, _same_file_spelling
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _redact_text
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import _run_off_loop, logger
 from kiro_crew.dashboard.state import _normalize_slot_key
@@ -53,7 +54,7 @@ async def _authoritative_promote_content(path: str, root: str) -> tuple[str | No
             # file's own directory is the boundary: it still pins the opened
             # descriptor to a known tree and keeps the sensitivity check on.
             data = hooks.safe_read_file_bytes_nolink(
-                path,
+                _gate_spelling(path),
                 within_root=root or os.path.dirname(path),
                 max_bytes=MAX_CONTENT_BYTES,
                 allow_truncate=False,
@@ -103,7 +104,16 @@ async def _promote_verdict(
     # rejected path is indistinguishable from a missing one.
     def _resolve() -> str:
         try:
-            canonical = hooks.validate_file_path(raw_source_path)
+            # A share a mapped drive serves is screened in that drive's spelling,
+            # worked out from the text alone, so nothing is looked up before the
+            # screen; the screen itself is unchanged.
+            spelled = _drive_spelling(raw_source_path)
+            canonical = hooks.validate_file_path(spelled)
+            # The mapping is matched case-insensitively: keep it only when the
+            # screened file is exactly the one the share spelling named.
+            if canonical and spelled != raw_source_path:
+                if not _same_file_spelling(os.path.normpath(raw_source_path), canonical):
+                    return ""
         except (ValueError, OSError):
             # An embedded NUL byte makes realpath raise ValueError; a hostile or
             # simply malformed path must be refused, never a 500.
