@@ -35,6 +35,8 @@ from kiro_crew.agent_sdk.backends import (
 )
 
 __all__ = [
+    "ASK_CUT_FIRST_LEAVES",
+    "ASK_CUT_FIRST_PROJECT_STORES",
     "NATIVE_ALLOW_STORES",
     "NATIVE_ALLOW_STORES_NONE",
     "PROJECT_ALLOW_STORES",
@@ -127,6 +129,19 @@ NATIVE_ALLOW_STORES: Mapping[str, tuple[NativeAllowStore, ...]] = {
         for name in ("mcp-config.json", "installed-plugins")
     ),
 }
+
+#: The leaves above, then the :data:`PROJECT_ALLOW_STORES` names, whose ``Edit`` ask rules
+#: a claude session leaves out first when its command line cannot carry every write-protected
+#: ask (``acp.client_claude_file_asks._ask_cuts``): such a session keeps every rule it kept
+#: before these rows were added.
+ASK_CUT_FIRST_LEAVES: tuple[str, ...] = (
+    ".claude.json",
+    ".claude/plugins",
+    *(f".config/opencode/{name}" for name in ("plugin", "plugins", "tool", "tools")),
+    ".pi/agent/models.json",
+    ".pi/agent/mcp.json",
+)
+ASK_CUT_FIRST_PROJECT_STORES: tuple[str, ...] = (".codex/config.toml",)
 
 #: Harnesses with no row above, and why.
 NATIVE_ALLOW_STORES_NONE: Mapping[str, str] = {
