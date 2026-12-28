@@ -58,9 +58,7 @@ logger = logging.getLogger(__name__)
 
 #: How Teams spells the commands the shared refusals point at. "conversation" (not
 #: "channel") because a Teams personal chat is not a channel.
-_TEAMS_COPY = ResumeCopy(
-    sessions_command=TeamsTransport.sessions_command, unlink_command="/unlink"
-)
+_TEAMS_COPY = ResumeCopy(sessions_command=TeamsTransport.sessions_command, unlink_command="/unlink")
 
 #: Transcript entries replayed after a resume, so the user sees where they left off.
 _REPLAY_MESSAGES = 5
