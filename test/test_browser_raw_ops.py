@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -211,6 +212,28 @@ def test_cdp_refuses_another_chat_s_context_when_the_log_cannot_be_written(
     out = run(ops.run_op("cdp", args, ctx))
     assert out["ok"] is False and out["code"] == "not_agent_tab"
     assert _raw_calls(fake) == []
+
+
+def test_the_security_log_row_says_denied_for_the_refusal_and_invoked_for_a_send(
+    fake: RawBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The op's own helper, with only the log's writer recorded: the row carries the
+    # outcome word the helper was handed.
+    from kiro_crew import sel as sel_module
+
+    rows: list[dict[str, Any]] = []
+    writer = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
+    monkeypatch.setattr(sel_module, "sel", lambda: writer)
+    fake.helpers["cdp"] = {}
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    for context in ("CTX-other", "CTX-own"):
+        args = {"method": "Storage.getCookies", "params": {"browserContextId": context}}
+        run(ops.run_op("cdp", args, ctx))
+    assert [(row["operation"], row["outcome"], row["resources"]) for row in rows] == [
+        ("browser.cdp", "denied", "method=Storage.getCookies code=not_agent_tab"),
+        ("browser.cdp", "invoked", "method=Storage.getCookies"),
+    ]
 
 
 @pytest.mark.parametrize(
