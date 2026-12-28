@@ -318,6 +318,14 @@ the answer `truncated`. There is no extraction cache: the shared 2 s budget
 already bounds what one keystroke can cost, and a cache keyed by content had to
 carry the partial-parse flag with it to stay honest.
 
+**`.docx`, `.pptx` and `.xlsx` are parsed out of process**
+(`kiro_crew.office_extract`, under the same `extractor` profile as a PDF): opening
+a workbook or parsing an XML part is one library call that no check inside it can
+end, so the child is ended at the request deadline. One child serves the whole
+document pass. A document whose child was stopped counts in `skipped_docs` and
+marks the answer `truncated`. Titles and rows come back unredacted, and the
+gateway redacts them.
+
 **`.pdf` is extracted out of process.** Extracting PDF text has no memory ceiling
 this process can enforce: `pdfplumber` exposes no length limit, and the allocation
 is the parsed character list itself, so any check runs after the memory is already

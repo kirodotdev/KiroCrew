@@ -965,14 +965,16 @@ class TestBrowseAndReveal:
 
 @pytest.fixture
 def small_pool(monkeypatch: pytest.MonkeyPatch):
-    """One two-worker pool standing in for BOTH executors.py pools, with a short
-    admission window, so a test can saturate it in milliseconds. One pool for
-    both on purpose: the saturation tests are about the gate, and a probe and a
-    transfer must be refused the same way when their pool is full."""
+    """One two-worker pool standing in for ALL THREE executors.py pools, with a
+    short admission window, so a test can saturate it in milliseconds. One pool
+    for all on purpose: the saturation tests are about the gate, and a probe, a
+    transfer and an office parse must be refused the same way when their pool is
+    full."""
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=_PROBE_THREAD_PREFIX)
     monkeypatch.setattr(f, "_PATH_PROBE_ADMIT_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(executors, "path_probe_executor", lambda: pool)
     monkeypatch.setattr(executors, "path_transfer_executor", lambda: pool)
+    monkeypatch.setattr(executors, "office_parse_executor", lambda: pool)
     release = threading.Event()
     try:
         yield pool, release
@@ -1534,12 +1536,23 @@ class TestExecutorPools:
         assert transfer._thread_name_prefix == _TRANSFER_THREAD_PREFIX
         assert probe is not executors.path_resolve_executor()
 
-    def test_shutdown_resets_both_pools(self):
+    def test_office_parses_have_a_pool_of_their_own(self):
+        """A parse may hold its worker until the deadline, so parses must never
+        queue in front of downloads and listings."""
+        office = executors.office_parse_executor()
+        assert office is executors.office_parse_executor()
+        assert office is not executors.path_transfer_executor()
+        assert office is not executors.path_probe_executor()
+        assert office._max_workers == executors._MAX_OFFICE_PARSE_WORKERS
+
+    def test_shutdown_resets_every_pool(self):
         probe = executors.path_probe_executor()
         transfer = executors.path_transfer_executor()
+        office = executors.office_parse_executor()
         executors.shutdown_maintenance_executor()
         assert executors.path_probe_executor() is not probe
         assert executors.path_transfer_executor() is not transfer
+        assert executors.office_parse_executor() is not office
 
 
 class TestFileWatch:

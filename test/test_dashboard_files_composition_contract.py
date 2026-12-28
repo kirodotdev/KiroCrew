@@ -118,7 +118,7 @@ _BASE_NAMES = frozenset("""
         _redact_value _repo_filter_refusal_cause _resolve_diff_path _resolve_project_git
         _resolve_project_relative _resolve_raster_ext _resolve_search_root
         _resolve_session_target _resolve_ws_dir _run_git_bounded _run_path_probe
-        _scan_completion_dir _screenshot_dir _sel _sheet_cell_json _sheet_formula_text
+        _scan_completion_dir _screenshot_dir _sel _sheet_cell_json
         _slot_project_snapshot _sniff_media_type _stream_media_part
         _subagent_parent_session_key _subsequence_run _upload_dir
         _validate_dashboard_path _vet_zip_eocd _worktree_probe_failure_is_empty_scope

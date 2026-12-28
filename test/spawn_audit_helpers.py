@@ -219,6 +219,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # ``pdfplumber`` commits a page's whole character list before any caller
         # can measure it, so the memory bound has to sit one process down.
         "pdf_extract.py::extract_pdf_segments",
+        # The Office parser child, under the same terms: ONE fixed argv (``-P -m
+        # kiro_crew.office_extract_child --max-rss=N``, N a module constant), the
+        # document on stdin only, ``scrub_env()``, and ``popen_limited`` under
+        # ``RLIMIT_PROFILE_EXTRACTOR``. A process is what lets a parse be stopped.
+        "office_extract.py::_spawn",
         # ``asyncio.run`` driving the async consent gate — matched because the
         # detector's receiver set covers asyncio.* and attr set covers .run,
         # but this is an event-loop entrypoint, not a subprocess primitive.

@@ -1,10 +1,16 @@
-"""Tests for /api/file-grep's workbook pass: the expansion cap and what it still reads."""
+"""Tests for /api/file-grep's workbook pass: its expansion cap, its deadline and what it reads."""
 
 from __future__ import annotations
 
 import zipfile
 
+import pytest
+from file_grep_helpers import rows_in_process
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
+
 from kiro_crew.dashboard.handlers import files as f
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 
 class TestWorkbookExpansion:
@@ -82,3 +88,49 @@ class TestWorkbookExpansion:
         )
         assert whole is True
         assert ("Ledger · row 5", "the WIDGET invoice") in segments
+
+
+class TestAParseIsBoundedByTheDeadline:
+    """The character cap bounds TEXT, not work.
+
+    A workbook of millions of empty rows yields no text at all -- so
+    `_GREP_DOC_MAX_CHARS` never trips and the loop runs to the end of the sheet
+    however long that takes. The row loop watches the shared deadline for exactly
+    the rows the cap cannot see.
+    """
+
+    def test_a_workbook_of_empty_rows_stops_at_the_deadline(self, tmp_path, monkeypatch):
+        import openpyxl
+
+        path = tmp_path / "blank.xlsx"
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.title = "Wide"
+        # Empty rows produce no text at all, so nothing here moves the char cap.
+        for _ in range(4000):
+            sheet.append([None])
+        sheet.append(["the WIDGET total"])
+        book.save(path)
+        monkeypatch.setattr(f, "_GREP_ROW_DEADLINE_STRIDE", 1)
+        monkeypatch.setattr(f, "workbook_rows", rows_in_process(seconds=0))
+
+        segments, whole = f._grep_xlsx_segments(
+            path.read_bytes(), str(path), f.time.monotonic() + 30
+        )
+        # Cut short, and SAYING so: the answer must not claim it saw the sheet.
+        assert whole is False
+        assert segments == ()
+
+    def test_a_workbook_within_the_deadline_reports_complete(self, tmp_path):
+        import openpyxl
+
+        path = tmp_path / "ok.xlsx"
+        book = openpyxl.Workbook()
+        book.active.title = "Ledger"
+        book.active.append(["the WIDGET invoice"])
+        book.save(path)
+        segments, whole = f._grep_xlsx_segments(
+            path.read_bytes(), str(path), f.time.monotonic() + 30
+        )
+        assert whole is True
+        assert any("WIDGET" in text for _label, text in segments)

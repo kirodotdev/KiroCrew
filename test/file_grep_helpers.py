@@ -1,8 +1,9 @@
-"""The fake streaming ripgrep child the /api/file-grep tests drive ``_grep_rg`` with."""
+"""Stand-ins for the child processes /api/file-grep starts: ripgrep and the office parser."""
 
 from __future__ import annotations
 
 import subprocess
+import time
 
 from kiro_crew.dashboard.handlers import files as f
 
@@ -92,3 +93,14 @@ def _rg_spawn(
     killed: list[int] = []
     monkeypatch.setattr(f.platform_compat, "kill_process_tree", lambda pid: killed.append(pid))
     return killed
+
+
+def rows_in_process(seconds: float):
+    """The parser child's row walk run here, where a test can patch what it reads."""
+
+    def rows(data, *, deadline, office, **caps):
+        from kiro_crew import office_extract_child
+
+        return office_extract_child.rows(data, stop_at=time.monotonic() + seconds, **caps)
+
+    return rows
