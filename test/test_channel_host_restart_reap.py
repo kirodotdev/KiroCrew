@@ -212,7 +212,9 @@ def test_replace_joins_a_pending_restart_reap_and_keeps_its_error(tmp_path, monk
         monkeypatch.setattr(server, "_drop_key_files", lambda: None)
         task = server._schedule_restart_reap(child)
         await started.wait()
-        replacing = asyncio.create_task(server.replace(_spec()))
+        replacing = asyncio.create_task(
+            server.replace(_spec())  # rename-ok: server config swap, not a file rename
+        )
         await asyncio.sleep(0)
         assert not replacing.done() and len(calls) == 0
         release.set()
