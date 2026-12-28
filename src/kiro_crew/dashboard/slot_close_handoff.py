@@ -365,20 +365,23 @@ async def tell_closed_chat(
     puts the one that waited in the chat's own queue.
 
     True once the bell's file holds it, or when the chat was deleted and nothing is told.
-    False when a note could not be written. None when the chat's record does not say that
-    it is closed.
+    False when a note could not be written, or when the chat's file cannot be read this
+    time. None when its record does not say that it is closed, or is damaged.
     """
     from kiro_crew.dashboard.chat_utils_injected_rows import WEBHOOK_MESSAGE_KIND
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+    from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
 
     log = state.conversation_log
     if log is None or not history_key:
         return None
     meta, readable = await asyncio.to_thread(log.get_metadata_status, history_key)
     if not readable:
-        return None
+        line = await asyncio.to_thread(log.metadata_line_state, history_key)
+        return None if line == METADATA_LINE_CORRUPT else False
     if not meta:
-        return True
+        # A file whose first line says nothing reads the same as no file.
+        return None if await asyncio.to_thread(log.has_log, history_key) else True
     if not meta.get("closed"):
         return None
     notes = _notes_of(

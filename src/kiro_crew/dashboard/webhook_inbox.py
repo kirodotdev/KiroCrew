@@ -453,6 +453,10 @@ class WebhookInbox:
                 # The close is not over: it can still fail and leave the chat open.
                 self._waiting.add(slot_key)
                 return NotNow("its chat is closing")
+            if history != "" and await asyncio.to_thread(
+                _row_on_disk, state.conversation_log, history, delivery_id
+            ):
+                return None  # The chat took it before it closed.
             told = await tell_closed_chat(
                 state,
                 slot_key,
@@ -464,7 +468,7 @@ class WebhookInbox:
             if told is None:
                 raise _Retry(refusal or delivery.CHAT_UNAVAILABLE)
             if not told:
-                return NotNow("the bell cannot be written")
+                return NotNow("the bell or the chat's file cannot be used")
             logger.info("webhook inbox: %s is in the bell: its chat is closed", delivery_id)
             return None
         if _holds_delivery(slot.messages, delivery_id):
