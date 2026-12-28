@@ -135,49 +135,53 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
 _JOB_POLL_SECS = 2.0
 
 
-def _jobs_running(session: Any) -> bool:
-    """Whether *session*'s live engine session runs a background job its end would stop."""
-    from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+def _jobs_hold(session: Any) -> bool:
+    """Whether *session* runs a KAS background job or awaits or holds its wake turn.
 
-    return provider_running_jobs(getattr(session, "provider", None)) > 0
+    Ending the session would stop the job, or drop the turn that reports its result
+    (``provider_jobs_held``).
+    """
+    from kiro_crew.agent_sdk.background_tasks import provider_jobs_held
+
+    return provider_jobs_held(getattr(session, "provider", None))
 
 
 def _turn_holds(session: Any) -> bool:
     """Whether a turn or a background job holds *session*, so a deferred reset waits for it.
 
     The turn semaphore is held from admission to the turn's end. An idle chat whose
-    background job still runs is held too: ending its session ends the job, and the
-    chat gets no turn to start it again (``provider_running_jobs``, the check the
-    model and agent switches make). A channel member holds its lease for its whole
-    listening life instead (``lifecycle_lease``), so waiting on it would never end;
-    such a session is reset at once, as before.
+    KAS background job still runs, or whose job's wake turn is on its way or unread,
+    is held too: ending its session ends the job or drops that turn, and the chat
+    gets no turn to start it again (``_jobs_hold``). A channel member holds its
+    lease for its whole listening life instead (``lifecycle_lease``), so waiting on
+    it would never end; such a session is reset at once, as before.
     """
     if session is None or getattr(session, "lifecycle_lease", False):
         return False
     semaphore = getattr(session, "semaphore", None)
     if semaphore is not None and semaphore.locked():
         return True
-    return _jobs_running(session)
+    return _jobs_hold(session)
 
 
 async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
     """Reset *session* under *key* once no turn and no background job holds it.
 
-    Waits on the turn semaphore, then on the session's running background jobs
-    (polled every ``_JOB_POLL_SECS``), then resets with ``skip_if_busy`` and a
-    ``refuse_if`` that re-reads the jobs in the pop's lock hold. A turn that took the
-    semaphore first, or a job started in the gap, declines that reset, so the loop
-    waits for it too. It ends once the reset lands or another path has replaced the
-    session.
+    Waits on the turn semaphore, then on the session's background jobs and their
+    wake turns (``_jobs_hold``, polled every ``_JOB_POLL_SECS``), then resets with
+    ``skip_if_busy`` and a ``refuse_if`` that re-reads ``_jobs_hold`` in the pop's
+    lock hold. A turn that took the semaphore first, or a job started in the gap,
+    declines that reset, so the loop waits for it too. It ends once the reset lands
+    or another path has replaced the session.
     """
     owner = lifecycle._owner
-    refuse_if = functools.partial(_jobs_running, session)
+    refuse_if = functools.partial(_jobs_hold, session)
     while owner._sessions.get(key) is session:
         async with session.semaphore:
             pass
         if owner._sessions.get(key) is not session:
             return
-        if not _jobs_running(session):
+        if not _jobs_hold(session):
             try:
                 if await owner.reset(
                     key, expect_session=session, skip_if_busy=True, refuse_if=refuse_if
@@ -188,7 +192,7 @@ async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, sessio
                     "Deferred reset of session %s failed", key, exc_info=True
                 )
                 return
-            if not _jobs_running(session):
+            if not _jobs_hold(session):
                 # A turn took the semaphore first: the next pass waits for it.
                 continue
         await asyncio.sleep(_JOB_POLL_SECS)
