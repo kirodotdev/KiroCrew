@@ -608,8 +608,8 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     img.getBoundingClientRect = () => RECT
     fireEvent.load(img)
     await waitFor(() => expect(document.querySelector('[data-image-comment-layer]')).not.toBeNull())
-    // No box is on screen, so there is no comment to ask about: a text draft
-    // saved for a passage that isn't selected asks nothing either.
+    // No box is on screen and none can come back over an image that is gone,
+    // so there is no comment to ask about.
     act(() => ref.current!.requestClose())
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()

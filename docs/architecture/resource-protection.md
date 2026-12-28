@@ -485,8 +485,11 @@ outside the mount being walked, every level counts as before.
 **On macOS the advice follows the kernel's pressure level.** Available memory reads low on a
 small Mac that is not short of memory, so `resource_status_advice.advised_level` takes the
 level the dashboard's memory pill shows (`resource_status_memory_pill.memory_pill`): NORMAL
-and WARN advise nothing, CRITICAL advises the lighter path, and the posture decides only when
-the level cannot be read. The `[RESOURCES]` line, the `resource_status` tool's guidance and
+and WARN advise nothing, CRITICAL advises the lighter path while swap can grow and against any
+heavy work once it cannot (`ResourceStatus.swap_headroom_bytes`, read by the probe at CRITICAL, under
+`MACOS_SWAP_GROWTH_MARGIN_BYTES`; the critical bell note then rings at once), and the posture
+decides only when the level cannot be read. With `resource_critical_gb` 0 the advice stays at
+the lighter path. The `[RESOURCES]` line, the `resource_status` tool's guidance and
 the tight, critical and recovery bell notes read it (`bell_posture` for the notes, where a
 tier whose GB line is 0 stays off), and name the level with no GB figure. At WARN the
 `[RESOURCES]` line says only that new subagents may queue. Advice only: `posture`, admission,
@@ -643,6 +646,19 @@ Linux without delegation, no user session, macOS), `cgroup_scope_argv` returns t
 unchanged and logs a **one-time loud SECURITY warning**. `RLIMIT_NOFILE` still applies, but
 the fork-bomb and memory ceilings are NOT enforced there. Operators on such hosts should run
 the gateway under an externally-configured cgroup or container limit.
+
+On Linux the fallback also leaves the agent's tree in the cgroup of the process that spawned
+it, normally the gateway's own: the scope wrapper is the only step that moves it, and the
+sandbox launcher writes no cgroup file. logind reads a process's login session from that
+cgroup (a `session-<id>.scope` unit), and polkit reads a caller's session the same way. So
+when that cgroup is a login session's scope (a gateway or a CLI command started from a console
+or SSH shell and left there; a user service is not), a sandboxed command counts as part of that
+session. polkit's `allow_active` answers are for clients in an active session on a local
+console, so in such a session a sandboxed command that asks over the system bus, which the
+sandbox leaves unchanged, can get the answers the logged-in user gets. A scoped tree runs
+under the user manager, in no session scope; polkit may still map such a caller to the user's
+graphical session, so on a desktop the difference can be small. On Linux the one-time
+warning says so, and so does the warning for a loss while the gateway runs.
 
 The user session half of that gate belongs to the user's login, not to the gateway process.
 On a host without lingering, logind stops the per-user manager and removes `/run/user/<uid>`

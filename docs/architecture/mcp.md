@@ -929,6 +929,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   print a registry address that carries a password. Kiro Crew never opens the
   settings holding the registry (`~/.npmrc`), and never a file whose path a
   child printed (`test/test_mcp_probe_npm_sign_in.py`).
+  A probe ends its server's whole process group in its own `finally`. The gateway's
+  exit and its in-place restart can come first, while a server has yet to answer, so
+  `_stop_running_checks` is registered with `pre_exec_stops` for both and ends every
+  server a probe still waits on, and one a queued probe starts after that.
 - **HTTP** servers get the same two JSON-RPC calls over POST. The configured url
   is first SSRF-vetted off the event loop through `link_unfurl.vet_unfurl_url`
   (the vet the link preview, calendar, WeCom and OAuth-discovery fetches share)
@@ -950,7 +954,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   address must have the configured url's own origin, so the entry's headers never
   leave it. No stream, or one that names no address in 5 seconds, keeps the
   POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
-  by `test/test_mcp_discovery_probe_sse.py`.
+  by `test/test_mcp_discovery_probe_sse.py`. On either transport an answer over 8 MB
+  (`MAX_STREAM_CHARS`) fails the probe before it is read whole, because the probe
+  runs in the gateway's own process. The probe asks for no compression and counts what
+  a server compresses anyway as it grows. Only the probe has this limit: the event
+  client (`channel_host/mcp_http.py`) shares the parser and not the limit.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -3804,6 +3812,19 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **Reads are shared, and a rate limit is waited out.** A whole read of a subject (no
+  provider error in its lifecycle or in a checks or review read beside it) is reused by
+  any poll of the same subject, under the same credential rule, while it is younger than
+  that poll's `interval_secs`, and a poll joins the newest read of that subject already
+  running (`ProviderProbe`, at most 512 kept, keyed by the URL as asked). An older read
+  still answers the polls already waiting on it, and never replaces a newer kept read. A new or reset subscription always gets a read
+  started for it, so an end before it is `already_ended`. Each read is owned by a task no
+  poll can cancel. So two chats on one pull request cost one read per interval. A GitHub
+  rate limit in any part of a read opens a cooldown window in this process (60 s,
+  doubling per window to 900 s, reset by a whole read; a read started before the window
+  opened moves nothing); a read checks it once it has a worker, no GitHub
+  read runs while it lasts, and each poll answers `rate_limited` with `retryAfterMs`,
+  which the holder waits out.
 - **`timestamp` is when it happened upstream.** A merge or close carries the
   provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
   and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
@@ -3843,9 +3864,9 @@ What holds:
   `dashboard.gitlab_hosts` (`reason: host_not_allowlisted`). On
   `pull_request.changed`, a failed checks or review read under a readable lifecycle
   (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
-  and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
-  cooldown is the task coordinator's, registered in the gateway process only, so in
-  this process it reads as none until it is shared. An extra whose end was sent is
+  and `pull_request.ended` read only the lifecycle, so it does not. The shared
+  GitHub cooldown is the task coordinator's, registered in the gateway process only, so
+  in this process only the server's own cooldown (above) applies. An extra whose end was sent is
   not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
   `unreadable` after the watch's provider-error budget, which belongs to the
   subscriber here.
@@ -4786,7 +4807,24 @@ answers `tools/list` from):
   its URI's queue (256 at most, then one "may have changed" mark, queued the same
   way) and is retried with backoff from 1 s to 60 s while its subscription is held;
   a stop keeps what is still queued owed. A holder pause posts its one notice also
-  for a URI with no row
+  for a URI with no row. A subscription belongs to the session's own chat, the tab
+  its key names: a call from another running tab of the session, or while two of
+  its tabs run, is refused `no_dashboard_slot` with the chat to use, and every wake
+  and notice goes to that chat. The inbox address of its conversation
+  (`SubscriptionMeta.to`) and the setter's signed right (`SubscriptionMeta.grant`)
+  are written by the subscribe commit that writes the subscription, removed with it,
+  and read by a wake from the record `charge_wake` returns; a re-subscribe always
+  replaces both, and a turn stopped before the commit stores no right. A record from
+  before is bound once to the own chat's inbox and keeps waking, with no right; a
+  tab that now holds another conversation is not woken for the old one. Each owed
+  window is charged once: the record that holds the day's count also holds the one
+  key of the window it last charged, with its day (`SubscriptionMeta.charged_window`,
+  `<day>:<created>:<seq>` of the row's next send), so a retry that day after a store
+  error, a missing address or a restart before the send is written is not charged
+  again, a retry on a later day is charged to that day, and the next window is
+  charged. A holder pause marks the row held with the holder's current reason, also at
+  each start before an older send is replayed: an older send answered or refused
+  meanwhile keeps it, until the next send is written. A daily-limit pause ends at the next charged send the new day allows
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;

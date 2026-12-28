@@ -371,6 +371,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # Health tells whether a turn runs. A reservation alone has no turn to
+                # describe.
+                ("crew_api_owner_bot_health.py", "_turn"),
+                ("crew_api_owner_bot_health.py", "_watch"),
                 # A card send is refused while a turn executes. It also reads the
                 # reservation directly (`_turn_admission_reserved`), which this
                 # table does not enumerate.
@@ -395,7 +399,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),
                 # A schedule is set from inside the turn that calls, not from a reservation.
-                ("handlers/automation.py", "_calling_slot"),
+                ("handlers/automation.py", "_running_slots"),
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),

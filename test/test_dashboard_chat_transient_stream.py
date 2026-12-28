@@ -180,6 +180,7 @@ class TestRunChatTransientRetryStreamFailure:
         """One more start inside the same turn: no second user row, no retrying row, no
         prompt sent twice, and the model's own retries are untouched."""
         from kiro_crew.acp.session_handle_mcp import KasGovernanceOffError
+        from kiro_crew.agent_sdk import start_patience
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _run_chat
 
@@ -193,6 +194,13 @@ class TestRunChatTransientRetryStreamFailure:
         for exc in missed.values():
             exc.new_start_reads_again = reads_again
         claims = self._sessions_failing_at(state, client, missed)
+        claim, patient = state.sessions.get_or_create.side_effect, []
+
+        async def _claim(*args, **kwargs):
+            patient.append(start_patience.PATIENT.get())
+            return await claim(*args, **kwargs)
+
+        state.sessions.get_or_create.side_effect = _claim
         if stopped:
             monkeypatch.setattr(chat_runner, "_stop_pressed", lambda _turn: bool(claims))
         counts: list[int] = []
@@ -207,6 +215,8 @@ class TestRunChatTransientRetryStreamFailure:
 
         recovers = starts > misses
         assert len(claims) == starts
+        # The second one is not ended early, however long the engine takes.
+        assert patient == [False, True][:starts]
         assert len(prompts) == (1 if recovers else 0)
         told = [row["content"] for row in slot.messages if row["role"] == "error"]
         assert len(told) == (0 if recovers else 1)

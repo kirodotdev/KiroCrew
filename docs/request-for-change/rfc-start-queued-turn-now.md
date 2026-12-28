@@ -19,7 +19,8 @@ superseded-by: []
 (see section 11). Phase 1 shipped in
 [#57218](https://github.com/kirodotdev/KiroCrew/pull/57218) and Phase 3 (App SDK,
 `ChatSlotSDK.start_now` at level 116) in
-[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040); Phase 2 is open.
+[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040), and Phase 2 (dashboard UI) in
+[#60042](https://github.com/kirodotdev/KiroCrew/pull/60042).
 Phase 1 differs from this text in the places the 2026-12-26 notes in sections 5.2, 5.5,
 5.6 and 5.7 name. It answers
 [#55496](https://github.com/kirodotdev/KiroCrew/issues/55496). Every claim about the code

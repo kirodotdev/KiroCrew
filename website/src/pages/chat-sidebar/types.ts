@@ -11,6 +11,8 @@ export interface Slot {
   admission_queued?: boolean
   /** The waiting turn's work id, which Start now names. */
   admission_work_id?: string
+  /** The queue ids of the drained sends the waiting turn runs. */
+  admission_queue_ids?: string[]
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).

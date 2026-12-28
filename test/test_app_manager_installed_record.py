@@ -756,7 +756,8 @@ class TestListingReusesTheWalk:
 
         assert [r["name"] for r in list_apps()] == ["real-app"]
         (app_home / "apps" / "stray" / "data").mkdir(parents=True)
-        self._settle(app_home, ns=self._SETTLED_NS + 1_000_000_000)
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        self._settle(app_home, ns=self._SETTLED_NS + 2_000_000_000)
         assert [r["name"] for r in list_apps()] == ["real-app"]
 
         assert walks == [os.fspath(app_home / "apps")] * 2

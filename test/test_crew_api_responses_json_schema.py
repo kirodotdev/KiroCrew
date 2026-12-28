@@ -408,6 +408,7 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
         "_message_is_typed": False,
         "_commands_off": False,
         "_expansions_off": False,
+        "_capped_request": True,
     }
 
 

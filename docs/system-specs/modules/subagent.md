@@ -5516,12 +5516,14 @@ when the parent's own call already returned every member it carries:
   (next bullet).
   `spawn_sub_agents` POSTs `mark-collected` from `on_answered` on True, for the
   members whose whole block the reply carries (`_carried_in_reply`; a member
-  whose block ends past the `MAX_RESPONSE_LEN` cut is left out). A cancelled,
+  whose block ends past the cut, `MAX_RESPONSE_LEN` or what the calling engine takes
+  (`mcp_reply_limit`), is left out, and with such an engine every member is when
+  the call's closing records alone pass its limit). A cancelled,
   refused, abandoned, crashed or torn answer marks nothing.
   `spawn_status` sends the same mark for its one run when the read is a full
   read of a finished run (`done: true`, `outcome: "completed"`, no
   `offset`/`limit`/`grep`, no `result_meta`) and the whole reply after
-  `sanitize_string` fits within `MAX_RESPONSE_LEN`, because that reply holds
+  `sanitize_string` fits within that same cut, because that reply holds
   the result the completion event carries: it answers through
   `subagent_read_collected.StatusReadAnswer`, whose `on_answered(True)` POSTs
   it. A running, paged, grepped, over-cap or failed read, a stopped or failed
@@ -7074,6 +7076,10 @@ tail names. It is opened `O_NONBLOCK`: a FIFO planted at the marker's name
 passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
+
+A dead, idle tree that holds a git repository keeps only its work, in `<data home>/rescue`, which no sandbox tier masks (`agent_scratch_rescue`). Before the final look under `_SWEEP_LOCK`, `agent_scratch._plan_rescue` lists the repositories by the walk `holds_git_repository` uses (`_repositories`) and `agent_scratch_rescue.save_work` runs git on each into a random `.saving-*` staging entry: a `git bundle` of `--all --not --remotes` for an independent repository (for a linked worktree, only a detached `HEAD` no branch, tag or remote-tracking ref reaches), and two `git diff --binary` patches over a copy of the index: `--cached` against `HEAD`, and the work tree against that index with the untracked text files added intent-to-add (any object `add` writes goes to a throwaway object store); `--ignore-submodules=dirty` keeps gitlink changes. A write anywhere in the tree while git ran discards the save for this sweep. A tree with nothing to save is deleted outright. Under the lock `agent_scratch_rescue.finish` publishes the entry as `<UTC time>-<name>` first, then runs `git worktree remove --force --force` in the repository of each linked worktree whose repository is outside the tree, then deletes the tree; a spawn that touched the tree since the idle reading discards the staging entry. Git on agent-written repositories runs only through `sandboxed_spawn_argv` (strict, `extra_private_dirs` naming the tree, `popen_limited`/`run_limited`); with no sandbox backend (Windows, a Linux without user namespaces) the save fails and the tree takes the whole-tree quarantine. Every call also carries `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.allow=never`, `--no-pager`, `--no-replace-objects`, `--literal-pathspecs`, an empty value for every `filter.<name>.*`, `diff.<name>.*`, `merge.<name>.driver` and `hook.<name>.command` the repository's resolved config lists, and an environment with no `GIT_*` value of the gateway's plus `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL` at the null device; each call is killed at `GIT_TIMEOUT_SECONDS` or past its output limit. The git directory and every pointer file (`.git`, `commondir`, the worktree's `gitdir`) are read by hand with `lstat`; a git directory outside the tree, `objects/info/alternates`, a `.git` link, a link (or a path leading outside the tree) at any of `_GIT_DIR_PARTS`, a linked worktree its repository does not record at this path, more than one stash, an unreadable untracked file, unmerged index entries, assume-unchanged or skip-worktree entries, local `lfs/objects`, a `.git/modules` repository no checkout uses, a registered worktree outside the tree, or a bare repository holding worktrees raises `RescueFailed`; so does an `OSError` (`_plan_rescue` turns one into it), and so does any git failure, a timeout, or work larger than the cap: the tree then takes the whole-tree quarantine below and its name joins `_UNSAVEABLE`. `enforce_limits` deletes entries `RESCUE_TTL_SECONDS` after their time and the oldest first while the folder is over `agent.scratch_rescue_cap_gb`. Each sweep converts a quarantined tree that holds a repository and had no write for the grace window the same way (`_convert_quarantined`, reading git's recorded paths against `scratch/<original name>` and running `git worktree repair` before the remove), and removes `.quarantine` once empty. An ownerless tree with no repository is still moved whole.
+
+The rescue folder is shared: every sandbox tier can read, change and delete the saved work of every session in it, by the owner's choice (#59086), so a saved entry is the operator's copy of a dead tree's work, not a private one.
 
 A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the

@@ -530,6 +530,37 @@ The image ships a `HEALTHCHECK` against `/api/health`. Orchestrators can use
 `/api/live` and `/api/ready` for liveness/readiness probes; all three are
 token-free and secret-free.
 
+## Restarts and the loop-stall budget
+
+When the gateway's event loop stays silent for longer than the loop-stall
+budget, the gateway dumps its thread stacks and exits. Some holds move the exit
+later, for example while the loop thread pages memory back in on Linux. With
+`dashboard.loop_stall_exit_after_secs` unset, the budget is 25 seconds, the
+default for a gateway that the desktop app watches. A container gateway that
+its supervisor starts again gets 90 seconds only when its environment carries
+`KIROCREW_SUPERVISED=1`, and the image does not set it. So when your
+deployment starts the container again after the gateway exits (a
+`docker run --restart` policy, an ECS service, a Kubernetes Deployment), pass
+`KIROCREW_SUPERVISED=1` to the container. Of the deployment files in this
+repository, only [`docker/compose.yaml`](../../docker/compose.yaml) sets it,
+next to its `restart: unless-stopped`. With `docker run`:
+
+```
+docker run -d --name kirocrew --restart unless-stopped \
+  -e KIROCREW_SUPERVISED=1 \
+  -p 127.0.0.1:5476:5476 \
+  -v kirocrew-home:/home/kirocrew \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+Only the value `1` counts. The gateway takes the marker out of its environment
+as it starts, so the terminals and app backends it starts do not inherit it.
+Commands that `docker exec` starts still see it; only a gateway reads it. An
+explicit `dashboard.loop_stall_exit_after_secs` overrides both defaults.
+Releases 0.17.0 and older do not read the marker. On 0.1.2 to 0.17.0, set
+`dashboard.loop_stall_exit_after_secs` to `90` in `config.json` instead, as in
+[Configuration](#configuration).
+
 ## Building locally
 
 The image consumes a built wheel (never the raw source tree), keeping Docker

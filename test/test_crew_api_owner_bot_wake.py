@@ -261,7 +261,7 @@ async def test_a_wake_opens_a_chat_that_was_never_opened_and_runs_there(world) -
     assert world.slot.memory_mode != "incognito" and not world.slot._app
     world.end()
     await world.over()
-    assert _events() == [{"bot": BOT, "wake_ref": "a", "result": "completed"}]
+    assert _events() == [{"bot": BOT, "wake_ref": "a", "result": "completed", "turn_refs": ["a"]}]
 
 
 @pytest.mark.asyncio
@@ -462,9 +462,9 @@ async def test_refs_wait_for_a_busy_bot_and_one_turn_takes_them_all(world) -> No
     world.end("failed")
     await world.over()
     assert _events() == [
-        {"bot": BOT, "wake_ref": "first", "result": "completed"},
-        {"bot": BOT, "wake_ref": "b", "result": "failed"},
-        {"bot": BOT, "wake_ref": "c", "result": "failed"},
+        {"bot": BOT, "wake_ref": "first", "result": "completed", "turn_refs": ["first"]},
+        {"bot": BOT, "wake_ref": "b", "result": "failed", "turn_refs": ["b", "c"]},
+        {"bot": BOT, "wake_ref": "c", "result": "failed", "turn_refs": ["b", "c"]},
     ]
 
 
