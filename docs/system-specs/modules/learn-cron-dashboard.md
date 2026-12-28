@@ -7384,7 +7384,7 @@ A refusal of the dashboard's switch keeps its code, except `slot_not_found` and 
 
 `POST /v1/crew/chats/{chat_id}/close` and `POST /v1/crew/chats/{chat_id}/reopen` (`dashboard/crew_api_closed_chats.py`, `dashboard/crew_api_chat_close.py`, `test_crew_api_chat_close.py`, `test/e2e/test_crew_api_chat_close.py`) serve the machine owner alone. The rules:
 
-- No route lists the closed chats. To find the one an id names, both routes read the history index and each transcript's metadata line, off the loop, build from the line the row and slot a reopen would make, and ask `crew_api_chat_rows.listed`, the open list's own rule. For a line marked `closed`, which a close writes and a reopen clears, that rule is the only one, so each chat the open list shows is found once closed. A line without the mark must also pass the Older sessions rule (`history_reads._is_user_listed_row`), so a chat put away without a close, or before the mark existed, can be missing. A transcript an open chat shows, one a reopen would not keep under its id, one that was never saved and the unmarked chat of one API turn are left out. An API turn's own end never marks its line, so a marked one is found: somebody closed it as a chat. A saved link to the chat itself, which a workflow's result tab leaves, is not a channel's link, here, in the dashboard's reopen and in the restore at start (`restore_inputs.marks_channel`). While the start still brings the saved chats back, an id no open chat has waits for all of them first (`tab_waits.crew_api_find`), and the close of a conductor until its workers are back; a wait that runs out is 503 `instance_unavailable` with nothing done. A lookup that runs meanwhile finds only a line marked `closed`. The lookup also says whether every saved chat could be read: not when the folder cannot be listed, a line cannot be read or is damaged, there is no history store, or a line without the mark was passed over because the start may still open it. An id found neither open nor closed is 404 `not_found` only when every saved chat was read, else 503 `instance_unavailable`, and nothing changes. A chat that was found is served whatever the other lines are.
+- No route lists the closed chats. To find the one an id names, both routes read the history index and each transcript's metadata line, off the loop, build from the line the row and slot a reopen would make, and ask `crew_api_chat_rows.listed`, the open list's own rule. For a line marked `closed`, which a close writes and a reopen clears, that rule is the only one, so each chat the open list shows is found once closed. A line without the mark must also pass the Older sessions rule (`history_reads._is_user_listed_row`), so a chat put away without a close, or before the mark existed, can be missing. A transcript an open chat shows, one a reopen would not keep under its id, one that was never saved and the unmarked chat of one API turn are left out. An API turn's own end never marks its line, so a marked one is found: somebody closed it as a chat. A saved link to the chat itself, which a workflow's result tab leaves, is not a channel's link, here, in the dashboard's reopen and in the restore at start (`restore_inputs.marks_channel`). While the start still brings the saved chats back, an id no open chat has waits for all of them first (`tab_waits.crew_api_find`), and the close of a conductor until its workers are back; a wait that runs out is 503 `instance_unavailable` with nothing done. A lookup that runs meanwhile finds only a line marked `closed`. The lookup also says which ids may be those of saved chats it could not read. That is every id when the folder cannot be listed, a file cannot be opened, there is no history store, or a line without the mark was passed over because the start may still open it. A first line that is not JSON in UTF-8 makes it only the id of that file's own chat, when the file's name alone gives the chat's key (`_sure_key`), and every id when it does not: an older build's `dashboard_dashboard_` name, one with letters a tab name does not keep, and every cron, channel or other file. The log tells of such a damaged file once per start, by its file number in the folder, never by its name, which can hold a secret, or its content; after `MAX_DAMAGED_TOLD` files it says once that there may be more and tells of no more, which changes no answer (`_read_line`). An id found neither open nor closed is 503 `instance_unavailable` when it may be one of those, else 404 `not_found`, and nothing changes. Limit until #60731 is fixed: when a chat also has a copy under an older build's file name, the damaged one of the two may go unnoticed, and then the chat's id can be 404. A chat that was found is served whatever the other lines are.
 - A close is `conductor_close.close_as_person`, the dashboard's own. `closed_workers` and `failed_workers` name by chat id the workers the list shows, asked of each worker just before it closes (`before_worker`), so one opened while the close runs is named too and its stream gets its end. A worker whose row cannot be read then still closes, but no list names it. The step that takes the chat out of the open chats asks again whether the list shows it. While the close runs, the records of the turns that ran when it began and of each worker's turn as it closes are marked (`_Turn.closing`, a count, as closes can overlap), so a stream's list check does not cut a stream whose chat the close has taken out. After the close, a turn record that is still open is ended as `cancelled`. The scheduler's run in a cron job's tab is not stopped by the close: the streams that follow it end as `incomplete` (`crew_api_chat_stream._Turn.let_go`), and its record goes on under a new response id, so a chat opened again before the run ends can stream all of it and a cursor taken before the close is `410 response_ended`. The record says the run is the scheduler's (`_Turn.elsewhere`, set by `open_run`), so a turn the owner sent that waits behind the run changes nothing.
 - A reopen is `resume.resume_slot_from_history`, with that rule asked again of the saved line and of the built chat before it is shown. It finds the transcript first, so a history that is gone is 404 `not_found` and no empty chat is made. When the line cannot be read during the reopen, the chat stays closed and the answer is 503 `instance_unavailable`, never 404: after the dashboard's `resume_identity_mismatch`, `resume_conflict` or `member_resume_conflict`, the route reads the chat's own line once more to tell a failed read from a chat that is gone or busy. A conflict whose line can be read by then stays 409 `chat_busy`.
 - A repeat is 200 with `already_closed` or `already_open`. A message sent before the close is kept and its turn cancelled; one sent while the close saves opens the chat again under the same id, as in the dashboard. A close or reopen that another one overtakes is 409 `chat_busy`. So is a reopen while a workflow's result tab shows the closed chat's transcript (`crew_api_chat_rows.is_result_tab`): the dashboard's reopen shows that tab instead of opening a second one on the same file, and that tab is not a chat of this API. The chat reopens once the tab is closed. So is either one while a close holds the chat out of the open chats and is not over (`snapshot_commit.slots_with_a_close_in_flight`), since a save that fails opens the chat again; a chat the list does not show stays 404 then too. An id found neither open nor closed is looked up among the open chats once more before the 404 or the 503, since the chat can open during the closed lookup. A chat the dashboard refuses to reopen is 409 `chat_not_reopenable`. A close that cannot save leaves the chat open and is 503 `instance_unavailable`; when another chat took its place meanwhile, the 503 says it is not known whether the chat closed.
@@ -7519,6 +7519,112 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 **MCP Custom Servers** (**Add your own** and **Edit setup** on the MCP Servers page, `McpOwnServerDialog.tsx`: a pasted address, command or JSON, then a form or the JSON itself): POST `/api/mcp/custom` `{servers: {name: spec}, enable?: bool=false}` — user-authored specs (stdio `command`/`args`/`env` XOR remote `url`/`scopes`/`clientId`/`headers`, unknown keys rejected by name; header names/values are shape-checked and a fresh spec carrying the redaction marker as a header value is refused — it means the user pasted a redacted read payload), validate-all-then-write (no partial batch), collision → 409 with `conflicts` list, a store that exists but does not parse → 500 `existing MCP config file is malformed` and one that exists but cannot be read (held by another program, no permission) → 500 `config_unreadable` (`cannot read the Kiro Crew mcp.json`), the store left as it was in both, servers land disabled unless `enable: true`, which the dialog sends unless its **Kiro Crew** switch is turned off first: the person typed the launch, so adding it is the consent act. Editing the pasted text keeps what was done in the form (the name, the keys typed, a row renamed or removed, a server unticked) unless the text says something new there, and an emptied box or a server pasted over another one starts over. The dialog names the fields Kiro Crew does not use (`disabled: true` and `enabled: false` among them), and refuses an entry that mixes two kinds of server, such as `url` with `args`, because one of the two would be dropped. A stored key given a new name has to be typed again, and so has a header value once the address goes to another origin than the one it was typed for. A value the text leaves open (`<token>`, `YOUR_KEY`, or a key left empty) is asked for before Add; of `Bearer <token>` only the token is asked for, and `Bearer` stands before the field and is saved with it. Two servers of one paste cannot be added under one name, nor two headers or variables of one server. Nothing in the dialog can be changed while a save runs, nor after one that was saved in part. GET `/api/mcp/custom/{name}` — full editable spec, env and header values as redaction markers that a PUT resolves back (the list endpoint omits env; prefilling from it would drop vars on save); owner or admitted teammate only. PUT `/api/mcp/custom/{name}` — replace spec, 404 when not Kiro Crew-managed, always preserves enabled/disabled state (editing is not consent to run; a pasted `disabled: false` cannot smuggle an enable). Non-allowlisted keys already on the entry (`disabledTools`, `autoApprove`, …) round-trip: an unmodified GET→PUT save succeeds and their on-disk values are preserved verbatim — they cannot be edited or removed via this endpoint (dropping `disabledTools` would silently widen the tool surface); modifying one → 400. `headers` stay editable: names may be added, removed or renamed; a value that is exactly the read's placeholder keeps the value stored under that same name, and any other value with visible text replaces it; an empty or whitespace-only value, a value that only contains the placeholder, or a placeholder under a name with no stored value → 400 `stored_headers_not_editable`; leaving `headers` out keeps the stored ones. A stored value never follows a changed `url`: a `url` change that would keep one → 400 `url_change_with_stored_headers`, and one whose headers are all typed again or removed is saved. Fresh POSTs carry nothing, so the tight allowlist still applies. After a write that rewrote the agent spec (`agent_spec_rewritten: true`) and leaves the server enabled (an add with `enable: true`, or an edit of an enabled server), every live session that applies the change at its next turn (KAS re-injects, Strands relaunches) is marked for it through `mark_reinjecting_providers`, as the sibling writers do, and each running chat whose session neither hot-reloads (kiro-cli), re-injects nor relaunches gets the server in its MCP report's `restart_to_load` and one `notice` row (`meta.kind: mcp_restart_to_load`, `servers`) saying to start a new chat; no session is restarted, and a server already listed is not told again (`chat_turn/mcp_session.py` `notice_mcp_restart_to_load`). A server whose alias the default agent spec the rebuild just wrote does not mount, such as one left out because its command was not found, is not told (`mcp_custom._loaded_by_new_sessions`; an unreadable spec tells every server, as before). For that drop the rebuild also writes a best-effort record (`mcp_dropped_servers`): while it holds, a new chat on the default agent names the server as left out, and once the program is installed the next such session reruns the rebuild (`agent.ensure_agent_materialized`); chats already open are not told then. All three SEL-audited; writes share the mcp.py file lock + the mcp_config_entries.py entry helpers with discover-install. Consent-disabled entries (custom adds + registry installs) surface in the servers table as `Disabled` rows — `list_servers()` marks Kiro Crew-scope `disabled: true` entries (incl. when config sync mirrors the disable into the agent file) and a disabled server is never probed (a probe would spawn the unconsented process); the table's enable action is the reachable consent step. The refusal is enforced inside **`probe_server()`** — the one function every probe passes through, ahead of its local/remote dispatch — so a new per-server entry point cannot become a way around the consent gate by forgetting to pre-filter. `probe_all()` keeps its own `disabled` filter as defense-in-depth and to shape its result (disabled rows are omitted from `GET /api/mcp/probe` rather than returned with `status="disabled"`); a caller may add a friendlier error on top (Mochi's `POST /api/apps/mochi/mcp-tools/{name}` answers 409 `server_disabled`), but that is UX, not the safety property. The refusal deliberately does NOT write the probe cache: it is keyed by name and shared with `GET /api/mcp`, so recording an empty `disabled` result would erase the tool list an earlier real probe stored. `GET /api/mcp` rows carry `kirocrewManaged` (gates the Edit setup action).
 
 ### Frontend (React SPA)
+
+The **Favorite sessions** editor and the **New chat with favorite** menu show
+the saved agent ID in each favorite's summary. A named favorite shows its
+summary below its label; an unnamed one shows agent · model on its first line
+and effort · memory mode on the second (`favoriteRowLines`). Both lines wrap
+rather than truncate, so two favorites that differ only there never read the
+same.
+
+`GET /api/dashboard/config` serves saved favorites to the owner and admitted
+Shared Crew teammates. An app or a relayed pane receives an empty
+`session_favorites` list. The general `/api/config/kirocrew` view (GET and
+PATCH replies) omits the key for everyone. Pod seeds also omit the owner's
+favorites. An app's host snapshot omits them from both the base config and
+the local overlay. The relay's separate file-viewer permission lets the owner
+read favorites in the configuration file on disk. The editor shows “No
+favorites yet” only after the dashboard config read succeeds with an empty
+list. If the read fails, the page shows its config error.
+
+The editor writes the whole list, so each add, edit, move and remove is
+applied to the list read fresh from `GET /api/dashboard/config` just before the
+write, never to the page's cached copy: a favorite another tab saved
+meanwhile survives, and the changed row is found there again by value. The
+write names the list it was built on (`session_favorites_base`); the PUT
+compares it with the stored list under the config locks and, when another save
+changed it in between, writes nothing and answers 409
+`session_favorites_changed`, and the editor applies its change again to a fresh
+read (`saveFavorites`, three tries). Such a write carries two full lists, so
+the PUT's body cap is the shared 64 KB plus twice
+`SESSION_FAVORITES_MAX_JSON_BYTES`, the most bytes one accepted list takes as
+JSON. It counts every character at 12 bytes, the surrogate-pair escape a
+client such as Python's `json.dumps` sends for one outside the Basic
+Multilingual Plane, so a full list saves rather than answering 413 whichever
+client spelled it. A favorites list `config.local.json` sets is refused with
+409 `config_overlay_owned` before the base is compared, as every overlay-owned
+dashboard key is, so the editor reports the overlay instead of retrying. The
+list holds each favorite once (`session_favorite_key`: every field, the label
+included), so that lookup is exact: the editor drops a repeat before it writes,
+`PUT /api/dashboard/config` refuses one with field `<index>.duplicate`, and the
+load-time coercer keeps a repeated favorite's first copy. A Bot and an agent
+template of one saved name read the same, so where the shown list holds both,
+each of those rows names its kind, and two projects of one folder name (two
+checkouts called `service`) each show their whole path (`favoriteClashes`). Opening the add or edit form loads the agent roster
+for the picker and offers Retry beside the draft if that read fails. A favorite
+records no harness: the menu lists every favorite enabled, and a pick sends its
+model to the create as a hand-picked model goes, whichever harness is active.
+The create menu leaves **New chat with favorite** out while none is saved, as
+it leaves **New chat in folder** out with no folder; a failed favorites read
+still draws it, with Retry. **Manage favorites…** navigates to Settings ▸ Chat ▸
+Favorite sessions. **Save as favorite** (`?favorite_from=<slot key>`) prefills
+the form from that session's row in the slot store. If the row is missing, the
+editor drops the link. If the list already holds 20 favorites, it drops the
+link and shows only the limit hint, skipping both the catalog and default-agent
+reads. A session stamped with the default template (an agent-less New) saves
+as "the default agent", with no agent and no
+project, so a per-chat session folder never becomes every later chat's; the
+stamp is compared with `default_template_stamp` from `GET
+/api/config/default-agent`, the name the spec declares, since
+`agent.default_agent` may spell its file stem. A template the session's
+catalog lists with `scope: "project"` is never taken for that stamp, even under
+the default's name: it is the project's own spec and keeps its agent and
+project. A session on any other agent template saves a `project` only when that
+session's own agent catalog (read by its slot key) lists the template with
+`scope: "project"`, a project spec that may shadow a global one of the same
+name: the one case the template that runs needs that directory. The agent,
+its kind and the project saved are the catalog's `session_source`, the chat's
+binding as its slot held it when those rows were listed (sent on a
+read of a chat by the owner or a Shared Crew teammate), never the slot row in the store, which can be older or
+newer than the catalog while the chat moves; so a template's scope, its name
+and its directory always come from one answer, and an answer without the field
+saves no project. A Bot that
+shares the name neither counts nor hides the template, as the name-folded
+roster does. The prefill waits for successful reads of that catalog and
+`GET /api/config/default-agent`, including a refetch of a cached answer. If
+either fails for the source session, the editor keeps the link and offers
+Retry. Opening Add or Edit consumes the link, as does opening the prefilled
+draft when both reads succeed. Picking a favorite with a project
+sends that directory with `projectAtCreate`, which skips the default folder and
+the previous chat's directory, and the server checks it as it checks any create
+that names a project. The loader keeps `project` only on a `template` favorite,
+only as an absolute path, and as written (it trims every other field); the
+summary names its folder after the agent, and picking another agent in the
+form drops it. A relayed pane (`isRelayedPane`) omits **Save as favorite**,
+**New chat with favorite**, **Manage favorites…** and the **Favorite sessions**
+page in Settings ▸ Chat. Settings search and the command palette also omit the
+entry in a relay. A direct link opens the default Chat settings view. A favorite's
+`model` is any id the model list advertises, up to 255 characters with no
+control character, as the create route takes any string. A framed or embedded pane (popout,
+desktop agent, `/embed/`; `isFramedOrEmbeddedPath`) offers neither **Save as
+favorite** nor **Manage favorites…**, since both lead to Settings, which such a
+pane does not show. A stored `memory_mode` of `persistent` is refused like any
+unknown mode. When the form names a model that takes no reasoning effort
+(`modelSupportsEffort`: older Haiku, the third-party families), the effort
+picker offers only the default and says the setting does not apply; picking
+such a model clears the level, and a level already saved on one stays visible
+and blocks Save until it is cleared. With no model chosen, or `auto`, every
+level is offered and kept: the model is picked when the chat starts, whether
+it takes the level there depends on the harness, and the chat's own effort
+control says so when the running model leaves it unapplied. Past the 20-row
+cap the loader counts the stored rows it drops without keeping their keys,
+and says one over-long list once (`_OVERFLOW_WARNED` holds only the last one
+reported). In the create menu, a pick
+with Cmd/Ctrl (plus Shift for the active tab) opens the chat as a tab through
+`createTabModeForClick` when the sidebar has a tab strip, and the rows say the
+gateway is connecting rather than offline while the first socket opens. A list
+of favorites longer than its box fades at the bottom (`MORE_BELOW_MASK`), with
+**Manage favorites…** outside the faded box.
 
 Redaction details cards hand keyboard focus from their opener into the card
 after its reveal. The reply's `RedactionProvider` records that opener; a delayed
