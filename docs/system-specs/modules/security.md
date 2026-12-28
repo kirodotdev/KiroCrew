@@ -1324,7 +1324,12 @@ equal to the plan's nonce -- lists that object as published under the name for t
 (each entry is `<replaced> -> <published>`, one per file of the run, each naming the run's latest
 file, so a save by another process in between, or an older gateway file put back, is not vouched
 for). One read answers,
-because the record is written before the file it vouches for is published. Everything else refuses
+because the record is written before the file it vouches for is published. A save can also land
+after the pin, while the seal is being placed: the bind then fails on a file no name reaches any
+more, or the name reaches another file than the one that was bound. `_seal_path` answers that by
+sealing again from the first look (`_SEAL_ATTEMPTS` tries in all), only for a name the plan vouches
+for and only when the name reached another file after the try than before it, so the new file
+passes every check above or the spawn refuses. Everything else refuses
 as before: a rewrite the gateway did not make, a swap after one of its writes (the swapped-in
 object is not listed), a record from another gateway process, and any other sealed name. The
 record directory is a no-follow read-only leaf in every tier (`_CREW_READONLY_LEAVES`,
