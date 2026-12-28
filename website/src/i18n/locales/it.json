@@ -15271,7 +15271,8 @@
         "org_setup_invalid": "Inserisci un URL emittente https e un ID client.",
         "org_error": "Non ha funzionato. Riprova.",
         "org_load_failed": "Impossibile leggere l'accesso dell'organizzazione.",
-        "org_retry": "Riprova"
+        "org_retry": "Riprova",
+        "org_previous_sign_in_kept": "Non è stato possibile rimuovere l'accesso dell'organizzazione precedente. Non è stato modificato nulla."
       },
       "memoryGraphTab": {
         "updated_ago": "Aggiornato {{ago}}",

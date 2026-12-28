@@ -1397,10 +1397,15 @@ one (`test/test_mcp_probe_stale_error.py`).
   (`SecretStorageServer(signs_in_organization=True)`) saves past it, and lifts
   the marker it saved past once that write lands (by revision, so a sign-out
   landing meanwhile keeps its own); other engines stay fenced while the new
-  sign-in runs. A delete that fails takes the marker back, since the sign-in is
-  still saved and its row still reads signed in. A setup that names another
-  issuer or client ID removes the previous organization's saved sign-in the
-  same way, after it writes the new block. When such a write
+  sign-in runs. Every other engine also writes the organization sign-in only
+  over the entry it last read (`store_if_revision`), so a chat holding an older
+  sign-in drops its save (an expiry record after a failed renewal, say) instead
+  of replacing one the owner signed in to since. A delete that fails takes the
+  marker back, since the sign-in is still saved and its row still reads signed
+  in. A setup that names another issuer or client ID removes the previous
+  organization's saved sign-in the same way, before it writes the new block;
+  when that removal fails it writes nothing and answers 503
+  `org_previous_sign_in_kept`, which the row says in its own words. When such a write
   is still running after the wait it answers 503 `org_sign_out_busy` and deletes
   nothing; a retry waits on that same write first, and a sign-out also waits
   for the release of a flow that already ended and is still draining its own, and until it settles (or while a

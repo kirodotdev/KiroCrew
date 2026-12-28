@@ -14531,7 +14531,8 @@
         "org_setup_invalid": "https 발급자 URL과 클라이언트 ID를 입력하세요.",
         "org_error": "실패했습니다. 다시 시도하세요.",
         "org_load_failed": "조직 로그인을 읽을 수 없습니다.",
-        "org_retry": "다시 시도"
+        "org_retry": "다시 시도",
+        "org_previous_sign_in_kept": "이전 조직의 로그인을 제거할 수 없습니다. 아무것도 변경되지 않았습니다."
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}} 업데이트됨",

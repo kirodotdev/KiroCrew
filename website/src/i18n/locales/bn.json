@@ -14901,7 +14901,8 @@
         "org_setup_invalid": "একটি https ইস্যুকারী URL ও ক্লায়েন্ট ID দাও।",
         "org_error": "কাজ হয়নি। আবার চেষ্টা করো।",
         "org_load_failed": "সংস্থার সাইন-ইন পড়া যায়নি।",
-        "org_retry": "আবার চেষ্টা করো"
+        "org_retry": "আবার চেষ্টা করো",
+        "org_previous_sign_in_kept": "আগের প্রতিষ্ঠানের সাইন-ইন সরানো যায়নি। কিছুই বদলানো হয়নি।"
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}} আপডেট করা হয়েছে",

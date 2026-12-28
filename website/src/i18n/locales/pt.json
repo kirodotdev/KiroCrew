@@ -15271,7 +15271,8 @@
         "org_setup_invalid": "Informe uma URL de emissor https e um ID do cliente.",
         "org_error": "Não funcionou. Tente novamente.",
         "org_load_failed": "Não foi possível ler o login da organização.",
-        "org_retry": "Tentar de novo"
+        "org_retry": "Tentar de novo",
+        "org_previous_sign_in_kept": "Não foi possível remover o login da organização anterior. Nada foi alterado."
       },
       "memoryGraphTab": {
         "updated_ago": "Atualizado {{ago}}",

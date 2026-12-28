@@ -14531,7 +14531,8 @@
         "org_setup_invalid": "请输入 https 颁发者 URL 和客户端 ID。",
         "org_error": "操作未成功。请重试。",
         "org_load_failed": "无法读取组织登录。",
-        "org_retry": "重试"
+        "org_retry": "重试",
+        "org_previous_sign_in_kept": "无法移除之前组织的登录。未做任何更改。"
       },
       "memoryGraphTab": {
         "updated_ago": "更新于{{ago}}",

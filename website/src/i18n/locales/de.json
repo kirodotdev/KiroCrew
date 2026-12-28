@@ -14901,7 +14901,8 @@
         "org_setup_invalid": "Gib eine https-Aussteller-URL und eine Client-ID ein.",
         "org_error": "Das hat nicht funktioniert. Versuch es noch einmal.",
         "org_load_failed": "Die Organisationsanmeldung konnte nicht gelesen werden.",
-        "org_retry": "Erneut versuchen"
+        "org_retry": "Erneut versuchen",
+        "org_previous_sign_in_kept": "Die Anmeldung der vorherigen Organisation konnte nicht entfernt werden. Es wurde nichts geändert."
       },
       "memoryGraphTab": {
         "updated_ago": "Aktualisiert {{ago}}",

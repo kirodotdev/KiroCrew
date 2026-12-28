@@ -15271,7 +15271,8 @@
         "org_setup_invalid": "Saisis une URL d'émetteur https et un ID client.",
         "org_error": "Cela n'a pas fonctionné. Réessaie.",
         "org_load_failed": "Impossible de lire la connexion de l'organisation.",
-        "org_retry": "Réessayer"
+        "org_retry": "Réessayer",
+        "org_previous_sign_in_kept": "La connexion de l'organisation précédente n'a pas pu être supprimée. Rien n'a été modifié."
       },
       "memoryGraphTab": {
         "updated_ago": "Mis à jour {{ago}}",

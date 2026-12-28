@@ -14531,7 +14531,8 @@
         "org_setup_invalid": "https の発行者 URL とクライアント ID を入力してください。",
         "org_error": "うまくいきませんでした。もう一度お試しください。",
         "org_load_failed": "組織のサインインを読み取れませんでした。",
-        "org_retry": "再試行"
+        "org_retry": "再試行",
+        "org_previous_sign_in_kept": "以前の組織のサインインを削除できませんでした。何も変更されていません。"
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}}に更新",

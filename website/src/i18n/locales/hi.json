@@ -14901,7 +14901,8 @@
         "org_setup_invalid": "https जारीकर्ता URL और क्लाइंट ID दर्ज करो।",
         "org_error": "यह काम नहीं किया। फिर से कोशिश करो।",
         "org_load_failed": "संगठन साइन-इन पढ़ा नहीं जा सका।",
-        "org_retry": "फिर से कोशिश करो"
+        "org_retry": "फिर से कोशिश करो",
+        "org_previous_sign_in_kept": "पिछले संगठन का साइन-इन हटाया नहीं जा सका। कुछ भी नहीं बदला गया।"
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}} अपडेट किया गया",

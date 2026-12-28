@@ -16706,7 +16706,8 @@
         "org_setup_invalid": "https ile başlayan bir yayıncı URL’si ve bir istemci kimliği girin.",
         "org_error": "Bu işe yaramadı. Yeniden deneyin.",
         "org_load_failed": "Kuruluş oturumu okunamadı.",
-        "org_retry": "Yeniden dene"
+        "org_retry": "Yeniden dene",
+        "org_previous_sign_in_kept": "Önceki kuruluşun oturumu kaldırılamadı. Hiçbir şey değiştirilmedi."
       },
       "memoryBackupsCard": {
         "a_restored_database_is_read_from_the_next_time_t": "Geri yüklenen veritabanını kullanmak için yeniden başlatın. O zamana kadar eski veritabanı etkin kalır.",

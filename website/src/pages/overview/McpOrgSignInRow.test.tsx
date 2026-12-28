@@ -238,6 +238,18 @@ describe('McpOrgSignInRow', () => {
     expect(screen.getByTestId('mcp-org-setup')).toBeInTheDocument()
   })
 
+  it('says the organization was not changed when the old sign-in could not be removed', async () => {
+    status.mockResolvedValue(ORG)
+    setup.mockRejectedValue(new ApiError(503, 'Service Unavailable', JSON.stringify({ code: 'org_previous_sign_in_kept' })))
+    draw()
+    fireEvent.click(await screen.findByRole('button', { name: /edit/i }))
+    fireEvent.click(within(screen.getByTestId('mcp-org-setup')).getByRole('button', { name: /save/i }))
+    expect(await screen.findByTestId('mcp-org-sign-in-error')).toHaveTextContent(
+      "The previous organization's sign-in could not be removed. Nothing was changed.",
+    )
+    expect(screen.getByTestId('mcp-org-setup')).toBeInTheDocument()
+  })
+
   it('closes a setup form filled from a setup another tab replaced', async () => {
     status.mockResolvedValue(ORG)
     setup.mockRejectedValue(new ApiError(409, 'Conflict', JSON.stringify({ code: 'org_changed' })))

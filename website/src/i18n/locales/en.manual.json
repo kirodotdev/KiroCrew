@@ -8641,7 +8641,8 @@
         "org_setup_invalid": "Enter an https issuer URL and a client ID.",
         "org_error": "That did not work. Try again.",
         "org_load_failed": "The organization sign-in could not be read.",
-        "org_retry": "Retry"
+        "org_retry": "Retry",
+        "org_previous_sign_in_kept": "The previous organization's sign-in could not be removed. Nothing was changed."
       },
       "memoryGraphTab": {
         "updated_ago": "Updated {{ago}}",

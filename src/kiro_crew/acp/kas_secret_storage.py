@@ -1110,7 +1110,13 @@ class SecretStorageServer:
             await self._store_client(names, value)
         elif names is not None:
             saved = await self._store_tokens(names, value)
-        elif not self._over_seen_only:
+        elif not self._over_seen_only and not (
+            # Any engine but the organization sign-in's own writes the organization
+            # sign-in only over the entry it last read: a chat holding an older
+            # sign-in never replaces one the owner signed in to since.
+            _IDP_SESSION_RE.match(key) is not None
+            and not self._signs_in_organization
+        ):
             self._seen[key] = await self._guarded(self._store.store(key, value))
         else:
             revision = await self._guarded(

@@ -221,6 +221,34 @@ async def test_setup_for_another_organization_forgets_the_old_ones_sign_in():
     assert key not in _vault().list_names()
 
 
+@pytest.mark.asyncio
+async def test_a_switch_whose_old_sign_in_cannot_be_removed_is_refused(monkeypatch):
+    """The vault reads but does not take writes: the old organization's sign-in
+    cannot go, so the switch writes nothing and says why, never 200."""
+    from kiro_crew.secrets import SecretVault
+
+    _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    _vault().set_sync(key, _SESSION)
+    real_set = SecretVault.set_sync
+
+    def set_sync(self, name, value):
+        if name.startswith(mcp_grant_kas.IDP_SIGNED_OUT_PREFIX):
+            raise OSError("store not writable")
+        return real_set(self, name, value)
+
+    monkeypatch.setattr(SecretVault, "set_sync", set_sync)
+    resp = await handler.api_mcp_org_sign_in_setup(
+        _request(
+            {"issuer": "https://other-idp.example.com", "clientId": _CLIENT_ID, "was": dict(_ORG)}
+        )
+    )
+
+    assert resp.status == 503 and _payload(resp)["code"] == "org_previous_sign_in_kept"
+    assert _read()["identityProvider"]["issuer"] == _ISSUER
+    assert key in _vault().list_names()
+
+
 def test_a_sign_out_whose_delete_fails_takes_its_marker_back(monkeypatch):
     """A failed delete leaves the sign-in saved and its row signed in, so engines
     must still be free to save its renewal."""
@@ -968,22 +996,68 @@ async def test_a_sign_out_landing_during_an_engine_store_still_wins(monkeypatch)
 
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
     key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
-    original = kas_secret_storage.McpGrantStore.store
+    # A chat engine writes the organization sign-in only over what it read
+    # (none here), so its write is the revision-checked one.
+    original = kas_secret_storage.McpGrantStore.store_if_revision
 
-    async def write_then_sign_out(self, k, value):
-        revision = await original(self, k, value)
+    async def write_then_sign_out(self, k, value, revision):
+        written = await original(self, k, value, revision)
         # The sign-out's delete ran before this write; only its marker remains.
         await asyncio.to_thread(
             _vault().set_sync,
             mcp_grant_kas.kas_idp_signed_out_marker_name(k),
             mcp_grant_kas.IDP_SIGNED_OUT,
         )
-        return revision
+        return written
 
-    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "store", write_then_sign_out)
+    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "store_if_revision", write_then_sign_out)
     await _engine_server().answer("_kiro/secret/store", {"key": key, "value": _SESSION})
 
     assert key not in _vault().list_names()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_holding_an_older_sign_in_cannot_overwrite_a_fresh_one():
+    """The owner signs out and in again while a chat holds the old sign-in: the
+    chat's later save (an expiry record after its renewal failed) is dropped, and
+    the fresh sign-in stays."""
+    _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    _vault().set_sync(key, _SESSION)
+    chat = _engine_server()
+    await chat.answer("_kiro/secret/get", {"key": key})
+
+    await handler.api_mcp_org_sign_in_sign_out(_request(dict(_ORG)))
+    fresh = json.dumps(
+        {"issuer": _ISSUER, "clientId": _CLIENT_ID, "idToken": "fresh", "signInId": "s2"}
+    )
+    await _engine_server(signs_in_organization=True).answer(
+        "_kiro/secret/store", {"key": key, "value": fresh}
+    )
+    expired = json.dumps({"issuer": _ISSUER, "clientId": _CLIENT_ID, "expiredAs": "s1"})
+    await chat.answer("_kiro/secret/store", {"key": key, "value": expired})
+
+    assert idp.session_state({"issuer": _ISSUER, "clientId": _CLIENT_ID}) == "signed_in"
+    found = _vault().get(key)
+    assert found is not None and json.loads(found.reveal())["signInId"] == "s2"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_renews_the_sign_in_it_read():
+    """Nothing changed since the chat read the sign-in: its renewal is saved."""
+    _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    _vault().set_sync(key, _SESSION)
+    chat = _engine_server()
+    await chat.answer("_kiro/secret/get", {"key": key})
+    renewed = json.dumps(
+        {"issuer": _ISSUER, "clientId": _CLIENT_ID, "idToken": "renewed", "signInId": "s1"}
+    )
+
+    await chat.answer("_kiro/secret/store", {"key": key, "value": renewed})
+
+    found = _vault().get(key)
+    assert found is not None and json.loads(found.reveal())["idToken"] == "renewed"
 
 
 @pytest.mark.asyncio

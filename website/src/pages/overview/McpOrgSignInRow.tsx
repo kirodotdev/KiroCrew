@@ -215,7 +215,9 @@ export default function McpOrgSignInRow() {
           askAgent={!setupOpen}
           message={i18nT(error === 'issuer_invalid' || error === 'client_id_invalid' || error === 'name_invalid'
             ? 'pages.overview.mcpTab.org_setup_invalid'
-            : 'pages.overview.mcpTab.org_error')}
+            : error === 'org_previous_sign_in_kept'
+              ? 'pages.overview.mcpTab.org_previous_sign_in_kept'
+              : 'pages.overview.mcpTab.org_error')}
           report={report}
         />
       )}

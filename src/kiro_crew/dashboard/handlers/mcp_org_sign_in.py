@@ -114,6 +114,7 @@ _UNKNOWN = {
     "org_config_unreadable": "the MCP config could not be read",
     "org_vault_unreadable": "the MCP sign-in vault could not be read",
     "org_sign_in_settling": "a sign-in may still be being saved",
+    "org_previous_sign_in_kept": "the previous organization's sign-in could not be removed",
 }
 
 
@@ -336,6 +337,27 @@ async def api_mcp_org_sign_in_setup(request: web.Request) -> web.Response:
                 {"error": _UNKNOWN["org_sign_in_settling"], "code": "org_sign_in_settling"},
                 status=503,
             )
+        # Another issuer or client ID replaces the organization: the old one's
+        # saved sign-in goes first, so no engine keeps a sign-in nothing shows.
+        # When it cannot be removed the switch is refused and nothing is written:
+        # after the write, no row would name the old sign-in any more.
+        if (
+            isinstance(current, dict)
+            and "invalid" not in current
+            and (current["issuer"], current["clientId"]) != (issuer.strip(), client_id.strip())
+            and await asyncio.to_thread(mint_kas_idp.forget_session, current) is None
+        ):
+            logger.warning(
+                "Organization for MCP sign-in not changed: the previous one's sign-in"
+                " could not be removed"
+            )
+            return web.json_response(
+                {
+                    "error": _UNKNOWN["org_previous_sign_in_kept"],
+                    "code": "org_previous_sign_in_kept",
+                },
+                status=503,
+            )
         loaded["identityProvider"] = _merged_block(
             loaded.get("identityProvider"), issuer.strip(), client_id.strip(), name
         )
@@ -345,14 +367,5 @@ async def api_mcp_org_sign_in_setup(request: web.Request) -> web.Response:
             raise
         except OSError:
             return _mcp._mcp_write_failed("mcp org sign-in setup")
-        # Another issuer or client ID replaces the organization: the old one's
-        # saved sign-in goes with it, so no engine keeps a sign-in nothing shows.
-        if (
-            isinstance(current, dict)
-            and "invalid" not in current
-            and (current["issuer"], current["clientId"]) != (issuer.strip(), client_id.strip())
-        ):
-            if await asyncio.to_thread(mint_kas_idp.forget_session, current) is None:
-                logger.warning("The previous organization's MCP sign-in could not be removed")
     logger.info("Organization for MCP sign-in set up from the MCP Servers page")
     return await _status_response()

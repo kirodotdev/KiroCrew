@@ -15271,7 +15271,8 @@
         "org_setup_invalid": "Introduce una URL de emisor https y un ID de cliente.",
         "org_error": "No funcionó. Inténtalo de nuevo.",
         "org_load_failed": "No se pudo leer el inicio de sesión de la organización.",
-        "org_retry": "Reintentar"
+        "org_retry": "Reintentar",
+        "org_previous_sign_in_kept": "No se pudo quitar el inicio de sesión de la organización anterior. No se cambió nada."
       },
       "memoryGraphTab": {
         "updated_ago": "Actualizado {{ago}}",
