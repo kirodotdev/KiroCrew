@@ -2501,7 +2501,7 @@ disposition:
   either (that capability still holds every other agent message), and a policy that
   would have held it, or a `channels` one with an entry matching
   `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
-  [2026-12-28](../../decisions/README.md)).
+  [2026-12-28](../../decisions/2026-12-28-bot-messaging-is-an-off-by-default-preview-no-governance-rule-holds.md)).
   This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any

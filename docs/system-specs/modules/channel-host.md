@@ -348,7 +348,7 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   since a post there leads as the owner's.
 - **Governance.** Kiro bot messaging is a built-in feature that supports
   Bots, not a chat app, so neither the `channels` scope nor `capabilities.messaging`
-  governs it: its start, its events (no `boot.admit`), each Bot's tools
+  governs it (decision [2026-12-28](../../decisions/2026-12-28-bot-messaging-is-an-off-by-default-preview-no-governance-rule-holds.md)): its start, its events (no `boot.admit`), each Bot's tools
   (`bot_messaging_boot.bot_posts_permitted`, the facade's `connect._serve` under
   `--builtin`) and its own server ask neither, and a pinned conversation list
   (`allowed_channel_ids`) does not hold it: the host that starts it (`ChannelHost(builtin=True)`) runs its
