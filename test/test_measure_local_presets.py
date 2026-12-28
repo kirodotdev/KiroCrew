@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "measure_local_presets.py"
@@ -128,7 +129,7 @@ def test_each_run_writes_its_own_server_log(
     class ExitedLauncher:
         def __init__(self, argv: list[str], **kwargs: Any) -> None:
             nonces.append(kwargs["env"][measure.local_runtime.ATTEST_ENV])
-            self.pid = 0
+            self.pid = UNALLOCATABLE_PID
             self.stdin = io.BytesIO()
             kwargs["stdout"].write(b"launcher failed\n")
 
