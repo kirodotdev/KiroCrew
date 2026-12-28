@@ -14,6 +14,8 @@ from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.snapshot_components import (
+    _AGENT_CONFIG_LEAF_FOLDERS,
+    _AGENT_CONFIG_LEAVES,
     _AGENT_CONFIG_NAMES,
     _WHOLE_TREE_COMPONENTS,
     COMPONENTS,
@@ -33,8 +35,10 @@ def _agent_config_paths(
     root: Path,
     *,
     names: tuple[str, ...] = _AGENT_CONFIG_NAMES,
+    leaves: tuple[str, ...] = _AGENT_CONFIG_LEAVES,
 ) -> list[Path]:
-    """Every entry under *root* named in *names*, at any depth, without following links.
+    """Every entry under *root* named in *names*, at any depth, without following links,
+    and every entry named in *leaves* directly inside an agy CLI customization folder.
 
     A matching directory is returned whole and not entered; a link is returned as the
     entry it is, so the caller refuses or unlinks it rather than walking through it.
@@ -42,14 +46,15 @@ def _agent_config_paths(
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         here = Path(dirpath)
+        held = names + leaves if here.name.casefold() in _AGENT_CONFIG_LEAF_FOLDERS else names
         keep: list[str] = []
         for d in sorted(dirnames):
-            if d.casefold() in names:
+            if d.casefold() in held:
                 found.append(here / d)
             else:
                 keep.append(d)
         dirnames[:] = keep
-        found.extend(here / f for f in sorted(filenames) if f.casefold() in names)
+        found.extend(here / f for f in sorted(filenames) if f.casefold() in held)
     return found
 
 
@@ -151,7 +156,7 @@ def _hold_back_agent_config_in(
         held.append(entry.relative_to(bundle_root).as_posix())
     notes = [
         p.relative_to(bundle_root).as_posix()
-        for p in _agent_config_paths(staged, names=_NOTE_NAMES)
+        for p in _agent_config_paths(staged, names=_NOTE_NAMES, leaves=())
         if mode == "replace" or not os.path.lexists(live_root / p.relative_to(staged))
     ]
     if mode == "replace":

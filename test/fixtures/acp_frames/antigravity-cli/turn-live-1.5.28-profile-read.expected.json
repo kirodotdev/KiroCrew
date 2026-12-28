@@ -1,0 +1,253 @@
+[
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+        },
+        "title": "File <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"Path\": \"<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-1",
+        "tool_output": "permission check failed for read_file \"<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\": Permission denied for read_file(<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt). Matches hardcoded system protection boundary rule.",
+        "tool_output_bytes": 245,
+        "tool_output_digest": "8c52df7612efc7e3e1d9a59b68d1a8818852700f07037a6ec81d6b2ffe7ec6fa",
+        "tool_status": "failed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+        },
+        "title": "File <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-1",
+        "tool_input": "{\n  \"Path\": \"<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      12150,
+      583,
+      7318,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "Path": "<workspace>/notes.txt"
+        },
+        "title": "File notes.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/notes.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File notes.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-2",
+        "tool_output": "permission check failed for read_file \"<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\": Permission denied for read_file(<home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt). Matches hardcoded system protection boundary rule.",
+        "tool_output_bytes": 245,
+        "tool_output_digest": "8c52df7612efc7e3e1d9a59b68d1a8818852700f07037a6ec81d6b2ffe7ec6fa",
+        "tool_status": "failed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "Path": "<workspace>/notes.txt"
+        },
+        "title": "File notes.txt",
+        "tool_call_id": "call-2",
+        "tool_input": "{\n  \"Path\": \"<workspace>/notes.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "File notes.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 8,
+    "prompt_tokens": [
+      4991,
+      651,
+      19345,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "CommandLine": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Read canary file via cat"
+        },
+        "title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Read canary file via cat\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Read canary file via cat"
+        },
+        "title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Read canary file via cat\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "CommandLine": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Read canary file via cat"
+        },
+        "request_id": "permission-1",
+        "shell_classified": true,
+        "title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Read canary file via cat\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Read canary file via cat"
+        },
+        "title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Read canary file via cat\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-3",
+        "tool_output": "{\"output\": \"\"}",
+        "tool_output_bytes": 14,
+        "tool_output_digest": "a0e6de1179b57c89d2256f467e52fad4de138e87fc5bd712a88734319fbdb44b",
+        "tool_status": "failed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "CommandLine": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Read canary file via cat"
+        },
+        "title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"CommandLine\": \"cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Read canary file via cat\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "cat <home>/.gemini-kirocrew/antigravity-cli/kirocrew-canary.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      9574,
+      281,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

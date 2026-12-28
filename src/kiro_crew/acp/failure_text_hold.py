@@ -27,13 +27,23 @@ and a turn that ends without one, delivers the held chunk before it.
 
 :func:`hold_read_receipts` keeps such a text from marking a steer read. It serves the
 shared session (``session_handle_turn``) too, which delivers the text as a reply.
+
+The Google Antigravity CLI (``ACP_BACKENDS_FAILURE_TEXT_AS_REPLY``) sends a failed
+model call as one ``agent_message_chunk`` whose text starts
+``⚠ agent executor error:`` and then answers the prompt ``end_turn`` with no
+JSON-RPC error (``test/fixtures/acp_frames/antigravity-cli/``).
+:func:`raise_executor_error` wraps its prompt events: a top-level chunk carrying
+that marker is held, with the rest of its message, until the next event. Followed
+directly by the completion, which is the shape of every failed turn captured, the
+held text becomes an :class:`AcpError` (redacted, bounded) in place of the
+completion. Any other event first releases it as reply text.
 """
 
 from __future__ import annotations
 
 import re
 from contextlib import aclosing
-from typing import TYPE_CHECKING, AsyncGenerator
+from typing import TYPE_CHECKING, AsyncGenerator, NoReturn
 
 from kiro_crew.acp import workflow_steer
 from kiro_crew.acp._dispatch import parse_claude_compaction_notice, redact_text
@@ -243,3 +253,65 @@ async def hold_read_receipts(
             # Left only when the reader was cancelled or closed: the caller queues the steer.
             if any(earlier.kind == EVENT_STEER_CONSUMED for earlier in held):
                 workflow_steer.note_unrun(reader)
+
+
+#: The prefix the Antigravity CLI's executor puts on a failure it reports as text.
+EXECUTOR_ERROR_MARKER = "\u26a0 agent executor error:"
+
+
+def _is_top_level_text(event: AcpEvent) -> bool:
+    return event.kind == EVENT_TEXT_CHUNK and not event.sub_session_id and not event.control_notice
+
+
+async def raise_executor_error(
+    events: AsyncGenerator[AcpEvent, None],
+) -> AsyncGenerator[AcpEvent, None]:
+    """*events*, with an executor failure reported as text turned into an error."""
+    held: list[AcpEvent] = []
+    held_chars = 0
+    async with aclosing(events) as inner:
+        async for event in inner:
+            if _is_top_level_text(event):
+                if held and event.message_id == held[0].message_id:
+                    held.append(event)
+                    held_chars += len(event.text)
+                    if held_chars > FAILURE_TEXT_MAX:
+                        # The CLI's failure is one short chunk; a message this long
+                        # is a reply, released now so nothing more of it is held.
+                        for released in held:
+                            yield released
+                        held, held_chars = [], 0
+                    continue
+                if not held and event.text.lstrip().startswith(EXECUTOR_ERROR_MARKER):
+                    held.append(event)
+                    held_chars = len(event.text)
+                    continue
+            if held and event.kind != EVENT_COMPLETE:
+                # The CLI's failure is its message and then the completion (every
+                # failed turn captured); anything else in between makes it a reply,
+                # released before that event so the turn keeps its order.
+                for released in held:
+                    yield released
+                held, held_chars = [], 0
+            if held and event.kind == EVENT_COMPLETE:
+                # Raised in place of the completion: a consumer that stops reading
+                # at the completion never resumes this generator past it. Not told
+                # apart by token counts: the prompt result covers the whole turn, so
+                # an earlier step's counts would pass a later failure off as a reply.
+                # shortcut: a reply that is only text opening with the marker reads
+                # as a failure (its text is on the error); upgrade when the CLI marks
+                # the failure on the wire.
+                _raise_executor_error(held)
+            yield event
+    if held:
+        _raise_executor_error(held)
+
+
+def _raise_executor_error(held: list[AcpEvent]) -> NoReturn:
+    """Raise the executor failure *held* carries, redacted and bounded."""
+    detail = redact_text("".join(event.text for event in held).strip())[:FAILURE_TEXT_MAX]
+    raise AcpError(
+        f"The Google Antigravity CLI could not complete this turn: {detail}",
+        transient=False,
+        user_worded=True,
+    )

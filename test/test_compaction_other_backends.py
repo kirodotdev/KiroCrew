@@ -275,7 +275,9 @@ class TestEveryKnownBackendIsClassified:
     #:
     #: ``antigravity``: Antigravity 1.4.4 has no verified manual-compaction command
     #: or status frame; declining is safer than claiming Crew can compact it.
-    UNCLASSIFIED: frozenset = frozenset({"strands", ACP_BACKEND_ANTIGRAVITY})
+    #: ``antigravity-cli``: the agy CLI advertises ``/compact``, which its empty prompt
+    #: allowlist refuses before the wire, and no compaction status was captured.
+    UNCLASSIFIED: frozenset = frozenset({"strands", ACP_BACKEND_ANTIGRAVITY, "antigravity-cli"})
 
     def test_every_known_backend_is_classified_or_listed(self) -> None:
         classified = (

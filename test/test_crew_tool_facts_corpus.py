@@ -24,6 +24,7 @@ BACKENDS = [path.name for path in backend_dirs()]
 #: The engines whose recordings hold a call that failed, in the engine's own word.
 SAY_FAILED = {
     "antigravity",
+    "antigravity-cli",
     "claude",
     "copilot",
     "deepseek",

@@ -20,6 +20,7 @@ REFUSES a backend with no harness rather than serving it as kiro-cli.
 from __future__ import annotations
 
 from kiro_crew.acp.harness.antigravity import AntigravityLaunch
+from kiro_crew.acp.harness.antigravity_cli import AntigravityCliLaunch
 from kiro_crew.acp.harness.base import (
     HarnessAdapter,
     LaunchAdapter,
@@ -44,6 +45,7 @@ from kiro_crew.acp.harness.opencode import OpencodeLaunch
 from kiro_crew.acp.harness.pi import PiLaunch
 from kiro_crew.acp.harness.strands import StrandsLaunch
 from kiro_crew.acp.types import (
+    ACP_BACKEND_AGY,
     ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -59,6 +61,7 @@ from kiro_crew.acp.types import (
 )
 
 __all__ = [
+    "AntigravityCliLaunch",
     "AntigravityLaunch",
     "ClaudeHarness",
     "ClaudeLaunch",
@@ -136,6 +139,7 @@ def harness_for(backend: str) -> HarnessAdapter:
 #: which keeps the Kiro construction path the client always had (harness-parity H13).
 _PROCESS_ADAPTERS: dict[str, type[ProcessAdapter]] = {
     ACP_BACKEND_ANTIGRAVITY: AntigravityLaunch,
+    ACP_BACKEND_AGY: AntigravityCliLaunch,
     ACP_BACKEND_CLAUDE: ClaudeLaunch,
     ACP_BACKEND_OPENCODE: OpencodeLaunch,
     ACP_BACKEND_GOOSE: GooseLaunch,

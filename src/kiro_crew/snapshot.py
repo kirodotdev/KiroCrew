@@ -141,6 +141,8 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     plain_account_name,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
+    _AGENT_CONFIG_LEAF_FOLDERS,
+    _AGENT_CONFIG_LEAVES,
     _AGENT_CONFIG_NAMES,
     _APP_DATA_TREES,
     _BOM_TOLERANT_JSON_OBJECTS,
@@ -196,6 +198,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     app_data_trees,
     archive_member_path,
     component_trees,
+    is_agent_config,
     is_named_workspace_tree,
     is_product_tree_database,
     name_crons_for_archive,
