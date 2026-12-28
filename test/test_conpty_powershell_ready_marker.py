@@ -3,7 +3,8 @@
 Windows only: it starts PowerShell 5.1, and ``pwsh`` when the host has it, through the
 real ``WindowsPty`` with the argv ``_windows_shell_argv`` builds. It shows the marker
 survives the ConPTY command-line join and ConPTY's own output filter, so a PowerShell
-tab can turn ready. The user's profile runs as it does in a dashboard tab.
+tab can turn ready. The runner's own profile is skipped, so the test does not hang on
+one that prompts.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ def _read_until(pty, needle: bytes, deadline: float) -> bytes:
         if left <= 0:
             break
         try:
-            data = chunks.get(timeout=left)
+            data = chunks.get(timeout=left)  # flake-ok: what is left of one overall deadline
         except queue.Empty:
             break
         if not data:
@@ -63,6 +64,9 @@ def test_real_conpty_powershell_emits_the_ready_marker(shell, tmp_path):
     token = "0123456789abcdef0123456789abcdef"
     marker = f"\x1b]697;KiroCrewReady;{token}\x07".encode("ascii")
     argv = _windows_shell_argv(shell, str(tmp_path), token)
+    # The runner account's own profile is not this test's input: one that prompts
+    # would hold the marker back. Everything else is the dashboard's argv.
+    argv.insert(argv.index("-NoExit"), "-NoProfile")
     pty = WindowsPty(argv, cwd=str(tmp_path), env=dict(os.environ), cols=120, rows=30)
     try:
         seen = _read_until(pty, marker, time.monotonic() + _DEADLINE_SECS)
