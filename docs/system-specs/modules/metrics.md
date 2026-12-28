@@ -2096,8 +2096,10 @@ the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that na
 none, so a total covers every turn since the chat began, across resets, model switches
 and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
 whole row to its predicate so the reader also matches the persisted `transcript`
-identity, including the live tab's `slot_history_key` when available, alongside
-name-only resolution by `slot_transcript_key` for the tab and its `linked_session_key`.
+identity, using the live tab's `slot_history_key` when available and falling back to
+name-only resolution by `slot_transcript_key` only when it is absent. The tab's
+`linked_session_key` is normalized alongside it. A reused tab name therefore does
+not include an old conversation's transcript when the live transcript differs.
 Thus an ordinary dashboard tab named `slack_notes` includes its
 `dashboard:slack_notes` transcript even though its name resembles a channel stem.
 A named link such as `planning` resolves to `dashboard:planning`; a namespaced link

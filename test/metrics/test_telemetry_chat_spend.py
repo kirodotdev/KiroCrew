@@ -129,6 +129,21 @@ def test_a_channel_shaped_dashboard_name_counts_its_live_transcript(_isolated_sh
     assert (out["credits"], out["turns"]) == (2.0, 1)
 
 
+def test_a_reused_cron_tab_name_counts_only_its_live_transcript(_isolated_shards, monkeypatch):
+    now = _now(monkeypatch)
+    _write(
+        _isolated_shards,
+        [
+            _row(NOW, slot="cron-abcdef12", credits=5.0, transcript="cron:abcdef12"),
+            _row(NOW, slot="cron-abcdef12", credits=2.0, transcript="dashboard:cron-abcdef12"),
+        ],
+    )
+
+    out = chat_spend("cron-abcdef12", transcript="dashboard:cron-abcdef12", now=now)
+
+    assert (out["credits"], out["turns"]) == (2.0, 1)
+
+
 def test_a_reused_tab_name_does_not_take_another_transcripts_rows(_isolated_shards, monkeypatch):
     now = _now(monkeypatch)
     _write(

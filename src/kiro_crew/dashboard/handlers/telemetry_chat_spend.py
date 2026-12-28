@@ -72,16 +72,16 @@ def _start_epoch(slot: str) -> float | None:
 def _row_keys(slot: str, linked: str, *, transcript: str = "") -> Callable[[dict[str, Any]], bool]:
     """Match the conversation's persisted transcript, with slot keys for older rows.
 
-    *transcript* is the live slot's ``slot_history_key``. Name-only resolution uses
-    ``slot_transcript_key``; a linked named chat needs that normalization too, while
-    a key already carrying a namespace is kept as is.
+    *transcript* is the live slot's ``slot_history_key``. Only when it is absent does
+    name-only resolution use ``slot_transcript_key``; a linked named chat needs that
+    normalization too, while a key already carrying a namespace is kept as is.
     Cron runs shown in their own tab belong only to that conversation.
     """
     from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
     if linked and ":" not in linked:
         linked = slot_transcript_key(linked)
-    transcripts = {slot_transcript_key(slot), linked, transcript} - {""}
+    transcripts = {transcript or slot_transcript_key(slot), linked} - {""}
     cron_prefix = linked + ":" if linked.startswith("cron:") and linked.count(":") == 1 else ""
     # One ownership read per run, not per row: a run writes one row per turn.
     run_has_tab: dict[str, bool] = {}
