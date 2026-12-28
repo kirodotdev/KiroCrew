@@ -33,6 +33,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
 import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
+const ConnectPage = lazy(() => import('./pages/ConnectPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
 import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
@@ -268,6 +269,8 @@ const MainRoutes = memo(function MainRoutes() {
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
       <Route path="/go/:kind/:id" element={<Suspense fallback={null}><GoLinkPage /></Suspense>} />
+      {/* A connect link from another product (`kirocrew://connect/<provider>?n=`, `pages/ConnectPage.tsx`). */}
+      <Route path="/connect/:provider" element={<ErrorBoundary><Suspense fallback={null}><ConnectPage /></Suspense></ErrorBoundary>} />
       <Route path="/terminal" element={<TerminalRoute />} />
       {/* The address form of the `/onboarding` slash command. */}
       <Route path="/onboarding" element={<OnboardingRoute />} />

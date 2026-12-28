@@ -976,6 +976,15 @@ def _run_session_history_list(args: dict[str, Any], ctx: ToolContext) -> str:
     return redact("\n".join(hist_lines))
 
 
+# A creator's send lifts its worker's hand-over fence; this says when that lift did
+# not reach disk, so a restart would fence the worker again.
+_FENCE_LIFT_UNCONFIRMED = (
+    "Note: this worker's fence lift save was not confirmed. That alone is no reason to "
+    "send again. If the gateway restarts before the save lands, this worker's reports "
+    "may stop reaching you until you send to it again."
+)
+
+
 def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
     if "crew" in args:
         from kiro_crew.mcp_session_crew import run_crew_send
@@ -1004,6 +1013,8 @@ def _run_session_send(args: dict[str, Any], ctx: ToolContext) -> str:
     caps = redact(_worker_capabilities_line(resp))
     if sent.resent_unprotected:
         caps += f"\nWarning: {possible_double('the message may have been delivered twice')}. Check the target with session_read_message."
+    if resp.get("fence_lift_unconfirmed"):
+        caps += f"\n{_FENCE_LIFT_UNCONFIRMED}"
     if resp.get("steered"):
         return (
             f"\U0001f4e8 Steered `{target}` — your message went into the turn it "
@@ -1147,6 +1158,8 @@ def _run_session_broadcast(args: dict[str, Any], ctx: ToolContext) -> str:
             lines.append(
                 f"  \u2705 `{target}` — queued until its turn ends{fell_back}"  # emoji-ok: tool text, the glyph of its sibling rows
             )
+        if row.get("ok") and row.get("fence_lift_unconfirmed"):
+            lines.append(f"    `{target}`: {_FENCE_LIFT_UNCONFIRMED}")
     if delivered < requested:
         lines.append(
             "Some targets were not reached — the rows above say which and why. "
