@@ -896,7 +896,7 @@ setup are the owner's too (`computer_use.write`); a teammate reads them and keep
 relay frames. `data_sharing.consent` sends chats or memories to a service outside the
 machine (the Decision Model and its provider, the memory provider), or usage records
 (`telemetry`), or the Crew's own memory to the owner's Kiro account
-(`memory.cloud_sync_enabled`; the routes that list, load, hold or delete that copy are
+(`memory.cloud_sync_enabled`; the routes that list, load or delete that copy are
 `account_memory.manage`, refused in `dashboard/handlers/launch_sources.py`), and
 `project_code.trust` lets a folder's own skills, hooks and MCP servers into its chats:
 each stays in force after the teammate leaves. `/api/memory/kiro`

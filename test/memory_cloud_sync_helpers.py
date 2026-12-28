@@ -260,8 +260,6 @@ class FakeInstance:
         self.excluded: set[str] = set()
         self.clock = 2_000_000.0
         self._minted = 0
-        #: Refuse every delete a pass asks for (a Markdown document has none).
-        self.keep_all = False
 
     def save(self, item: NewItem, store: str = "global", *, value: str = "") -> LocalItem:
         """Save *item* in *store* as Crew does on this machine; an equal id is replaced."""
@@ -300,12 +298,6 @@ class FakeInstance:
             for local_id in self.tombstones & missing
             if local_id.partition("|")[0] not in self.excluded
         }
-
-    async def delete(self, entry: LocalItem) -> bool:
-        if self.keep_all or entry.store in self.excluded or entry.local_id not in self.held:
-            return False
-        self.forget(entry)
-        return True
 
 
 def owner_only(path: Path) -> bool:

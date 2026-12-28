@@ -1,72 +1,44 @@
-"""One sync pass for one Crew instance: take the removals down, send the memory up.
+"""One sync pass for one Crew instance: send the memory up, note what the account removed.
 
-The local stores stay the memory Crew reads and writes. A pass makes the instance's
-cloud namespace hold what the stores hold, and applies one kind of change the other
-way: a memory the person deleted in Kiro Files.
+The local stores stay the memory Crew reads and writes, and a pass only reads them.
+A pass makes the instance's cloud namespace hold what the stores hold. Nothing comes
+down to the stores: **a pass never adds, changes, clears or deletes local memory**,
+whatever the account holds or lacks.
 
 1. **Read** every saved item of every sent store once, each with its digest. Only
-   kinds with both ways back are read and sent (:mod:`.kinds`): the ones a delete in
-   Kiro Files can be applied to here and a restore can rebuild.
+   kinds a restore can rebuild are read and sent (:mod:`.kinds`).
 2. **Pull removals.** Every record id the cloud lists as removed since the stored
-   cursor deletes the local item paired with it, changed here or not: the person
-   deleted it. A document or history day the store holds with nothing in it
-   (:attr:`.local.LocalItem.vacant`) has nothing left to delete, so the removal is
-   settled and text saved there afterwards is a new memory. Nothing else comes
-   down: a record the cloud lists as written is this instance's own write coming
-   back. A listing from the start (the first one, or
+   cursor is noted in the state as removed in the account
+   (:meth:`.state.SyncState.note_removed`): the person deleted it in Kiro Files, or
+   an erase the owner asked for deleted it (:mod:`.erase`). The item it was paired
+   with stays in its store as it is. A listing from the start (the first one, or
    after the cloud dropped the cursor) names no removal, and a record just sent may
-   not be in it yet, so absence from it deletes nothing by itself: each sent record
-   the listing does not name is asked for by id, and only one the cloud answers as
-   deleted is taken as removed. The cursor is kept only once every such record was
-   asked for (:data:`MAX_LIVE_CHECKS_PER_PASS` a pass).
-3. **Push.** An item with no row, or whose digest moved, is sent unless its cloud
-   removal is still pending here. A missing item deletes its paired cloud record
-   only if the item's own included store holds its SQLite tombstone.
+   not be in it yet, so absence from it says nothing by itself: each sent record the
+   listing does not name is asked for by id, and only one the cloud answers as
+   deleted is noted. The cursor is kept only once every such record was asked for
+   (:data:`MAX_LIVE_CHECKS_PER_PASS` a pass).
+3. **Push.** An item with no row, or whose digest moved, is sent, unless its row
+   says the account removed its record: that item is not sent again, edited since
+   or not. A missing item deletes its paired cloud record only if the item's own
+   included store holds its SQLite tombstone.
 
-Removals come first, so an item the person deleted is not sent back as a change.
+Removals come first, so an item whose record the person deleted is not sent back.
 
 **A deleted record id is never taken again by the cloud.** A put that answers a
 conflict asks whether the id is still live. Live means another write landed at the
 same time; the item is sent again next pass. Not live means the record was deleted:
 
 * the item was paired with it: the person deleted it and the removal has not been
-  listed yet, so the removal is noted and the next pull deletes the item here, as the
-  listing would have;
+  listed yet, so it is noted as the listing would have noted it;
 * the item was saved again here after Crew itself deleted an earlier one (the state
   holds that dead generation): it goes out under the next generation;
 * the state knows nothing of the id (it was lost): the pass cannot tell a deletion by
-  the person from one of its own, so the item is held, neither sent nor deleted.
+  the person from one of its own, so the item is held and not sent.
 
-A pass that would delete most of what it has sent (:func:`over_brake`:
+A pass that would delete in the account most of what it has sent (:func:`over_brake`:
 :data:`MASS_DELETE_MIN` and more than half) holds those deletions and reports them
-even when it has tombstone evidence.
-
-The same brake covers the removals a pass takes down, and :mod:`.state` says where
-they are kept. A removal the account names is noted as pending and deletes nothing
-by itself. A pass judges them only when its listing is complete, all of them
-together, the held batch's members included and whether or not their items were
-read this pass, against what was sent: the live rows and the pending ones, which
-only this instance's own accepted writes add to. At or over the brake they are the
-held batch and nothing is deleted, so a wrong listing cannot empty the stores.
-Below it they are applied, whether a batch was held or not: a held batch that is
-at most half of what was sent by then is applied by the pass that judges it so, as
-it is on disk after that judgment. The owner applies a held batch at any time
-(:func:`apply_held_removals`), naming the batch shown
-(:meth:`.state.SyncState.held_id`).
-
-**Only what the account confirmed is deleted.** A removal an erase intends
-(:meth:`.state.SyncState.intend_removal`) counts in the judgment and is never
-applied, by a pass or by the owner: :func:`_delete_here` deletes for a row only
-when the account said its record is removed (:attr:`.state.Row.confirmed`). A
-complete listing with no erase in progress
-(:meth:`.state.SyncState.erase_in_progress`) lets every intended member go, and a
-listing from the start lets go a member whose record it shows live; while an erase
-is in progress its members stay, since its next step marks them again.
-
-A cleared document or history day keeps its id, and text saved there afterwards is
-a new memory. The digest about to be cleared is therefore saved before the clear and
-the removal right after it: after a stop, text with another digest was saved since,
-and the removal is settled without clearing it.
+even when it has tombstone evidence: a store that was replaced or restored looks
+like that.
 
 The pass saves its state after the pull and as it pushes. It stops at the first
 answer that says nothing more will be taken now (:data:`.cloud.STOPPING_KINDS`) and
@@ -77,11 +49,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 
-from kiro_crew.memory_cloud_sync import kinds, records
+from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync.cloud import (
     KIND_CONFLICT,
     KIND_GONE,
@@ -94,8 +65,7 @@ from kiro_crew.memory_cloud_sync.state import (
     DEAD,
     HELD,
     LIVE,
-    PENDING_REMOVAL,
-    SOURCE_LISTING,
+    REMOVED_IN_ACCOUNT,
     ListingCheck,
     Row,
     SyncState,
@@ -107,10 +77,10 @@ logger = logging.getLogger("kiro_crew.memory_cloud_sync")
 MAX_WRITES_PER_PASS = 500
 #: Seconds between two cloud writes, under the service's per-person rate.
 WRITE_PAUSE_SECS = 0.2
-#: Writes sent or removals applied between two saves of the state.
+#: Writes sent between two saves of the state.
 SAVE_EVERY = 50
-#: A pass holds its deletions when it would delete at least this many records and
-#: more than :data:`MASS_DELETE_SHARE` of the records it has sent.
+#: A pass holds the deletions it would send when they are at least this many records
+#: and more than :data:`MASS_DELETE_SHARE` of the records it has sent.
 MASS_DELETE_MIN = 20
 MASS_DELETE_SHARE = 0.5
 #: Sent records one pass asks the cloud about by id, after a listing from the start.
@@ -131,15 +101,12 @@ class PassResult:
     #: Records written and deleted in the cloud.
     pushed: int = 0
     pushed_removed: int = 0
-    #: Local items deleted because the person deleted them in Kiro Files.
-    removed_here: int = 0
+    #: Records the account removed that this pass noted. Their items stay here.
+    removed_in_account: int = 0
     #: Items that could not be sent as they are, by reason.
     held: dict[str, int] = field(default_factory=dict)
     #: Deletions a pass held back because they were most of what it had sent.
     deletions_held: int = 0
-    #: Removals the account names that are still pending here when the pass ends:
-    #: held for the owner, or waiting for a listing to be complete.
-    removals_held: int = 0
     #: The whole namespace was listed (first pass, or the cloud dropped the cursor).
     full_listing: bool = False
     #: Writes left for the next pass.
@@ -164,47 +131,6 @@ def over_brake(deletes: int, sent: int) -> bool:
     return deletes >= MASS_DELETE_MIN and deletes > sent * MASS_DELETE_SHARE
 
 
-class HeldRemovalsChanged(Exception):
-    """The held batch is not the one the owner was shown."""
-
-
-def _keeps_its_id(entry: LocalItem) -> bool:
-    """Whether a delete leaves the item's id in use: a document or a history day."""
-    return kinds.classify(entry.item.kind, entry.item.id) in kinds.MARKDOWN
-
-
-async def _delete_here(local: LocalMemory, state: SyncState, row: Row, entry: LocalItem) -> bool:
-    """Delete the item the pending removal *row* pairs and settle it; whether it was deleted.
-
-    The one place a removal taken down deletes anything, and only for a record the
-    account confirmed removed: an intended removal deletes nothing. A store that
-    refuses keeps the pairing. For an item that keeps its id, the digest about to be
-    cleared is on disk before the clear and the settled row right after it.
-    """
-    if not (row.pending_removal and row.confirmed):
-        return False
-    keeps_id = _keeps_its_id(entry)
-    if keeps_id:
-        digest = records.fingerprint(entry.item, entry.value)
-        if row.clearing and row.clearing != digest:
-            # Cleared before a stop; what is there now was saved since.
-            state.settle_removal(row.record_id)
-            await asyncio.to_thread(state.save)
-            return False
-        if not row.clearing:
-            row = replace(row, clearing=digest)
-            state.put(row)
-            await asyncio.to_thread(state.save)
-    if not await local.delete(entry):
-        if keeps_id:
-            state.put(replace(row, clearing=""))
-        return False
-    state.settle_removal(row.record_id)
-    if keeps_id:
-        await asyncio.to_thread(state.save)
-    return True
-
-
 class _Pass:
     def __init__(
         self,
@@ -224,10 +150,6 @@ class _Pass:
         self.entries: dict[str, LocalItem] = {}
         self.digests: dict[str, str] = {}
         self.tombstones: set[str] = set()
-        #: Documents and history days the stores hold with nothing saved in them.
-        self.vacant: set[str] = set()
-        #: An erase is between two of its steps: no member leaves the batch.
-        self.erasing = state.erase_in_progress(time.time())
         self._unsaved = 0
 
     async def _save(self, *, force: bool = False) -> None:
@@ -239,10 +161,6 @@ class _Pass:
     def hold(self, entry: LocalItem) -> None:
         self.entries[entry.local_id] = entry
         self.digests[entry.local_id] = records.fingerprint(entry.item, entry.value)
-
-    def _drop(self, local_id: str) -> None:
-        self.entries.pop(local_id, None)
-        self.digests.pop(local_id, None)
 
     # ── pull: removals only ──────────────────────────────────────────────────
 
@@ -259,16 +177,11 @@ class _Pass:
                 cursor = None
                 listing = await self.cloud.list_changes(None)
             for record_id in listing.removed:
-                self._defer_removal(record_id)
+                self._note_removed(record_id)
             if cursor is None:
                 listed = set(listing.written)
-                for row in self.state.pending_removals():
-                    if row.record_id in listed and not self.erasing:
-                        self.state.release_removal(row.record_id)
                 unlisted = (
-                    row.record_id
-                    for row in (*self.state.live_rows(), *self.state.pending_removals())
-                    if row.record_id not in listed
+                    row.record_id for row in self.state.live_rows() if row.record_id not in listed
                 )
                 check = ListingCheck(listing.cursor, sorted(unlisted, reverse=True))
                 self.state.listing_check = check
@@ -280,85 +193,32 @@ class _Pass:
             if not check.remaining:
                 self.state.cursor = check.cursor
                 self.state.listing_check = None
-        self._settle_gone()
-        complete = self.state.listing_check is None
-        if complete and not self.erasing:
-            # The account was asked for everything and did not say these are
-            # removed: what an erase that stopped intended is not a removal.
-            for row in self.state.pending_removals():
-                if not row.confirmed:
-                    self.state.release_removal(row.record_id)
-        pending = self.state.pending_removals()
-        sent = len(self.state.live_rows()) + len(pending)
-        # Every pending removal is judged, read this pass or not: a store left out
-        # of this pass does not make the rest of its batch a small one.
-        deletes = len(pending)
-        held = complete and over_brake(deletes, sent)
-        if held:
-            if self.state.held_batch is None:
-                self.state.hold(SOURCE_LISTING, time.time())
-            logger.warning(
-                "cloud sync %s: the account lists %d of %d sent items as removed; "
-                "they are kept on this instance",
-                self.cloud.namespace,
-                deletes,
-                sent,
-            )
-        # One write: the cursor, the removals it covers and whether they are held.
-        # Nothing is deleted before it, and a prefix of a listing deletes nothing.
+        # One write: the cursor and the removals it covers.
         await self._save(force=True)
-        if not complete or held:
-            return
-        # Below the brake as judged just now and as written: a batch held until
-        # this pass is applied as that write holds it, member by member. Only its
-        # confirmed members are deleted (:func:`_delete_here`).
-        for row in pending:
-            await self._apply_removal(row)
-
-    def _settle_gone(self) -> None:
-        """A pending removal whose item is gone here, or was cleared before a stop, is done."""
-        for row in self.state.pending_removals():
-            if row.local_id not in self.entries:
-                # Missing from a read does not prove it is gone; a tombstone does.
-                if row.local_id in self.tombstones or row.local_id in self.vacant:
-                    if row.confirmed:
-                        self.state.settle_removal(row.record_id)
-                    else:
-                        # The account still holds the record: it is a sent record
-                        # whose item is gone, and the push deletes it there.
-                        self.state.release_removal(row.record_id)
-            elif row.clearing and row.clearing != self.digests[row.local_id]:
-                self.state.settle_removal(row.record_id)
 
     async def _check_unlisted(self, check: ListingCheck) -> None:
         """Drain one bounded chunk. Never consume the ID of an unanswered request."""
         for _ in range(min(MAX_LIVE_CHECKS_PER_PASS, len(check.remaining))):
             record_id = check.remaining[-1]
             row = self.state.get(record_id)
-            if row is not None and (row.status == LIVE or row.pending_removal):
+            if row is not None and row.status == LIVE:
                 await self.sleep(WRITE_PAUSE_SECS)
                 if not await self.cloud.is_live(record_id):
-                    self._defer_removal(record_id)
-                elif not self.erasing:
-                    self.state.release_removal(record_id)
+                    self._note_removed(record_id)
             check.remaining.pop()
             await self._save()
 
-    def _defer_removal(self, record_id: str) -> None:
+    def _note_removed(self, record_id: str) -> None:
+        """The account says *record_id* is removed. Nothing here is deleted for it."""
         row = self.state.get(record_id)
-        if row is not None and row.reason == _OUTBOUND_DELETE:
-            self.state.settle_removal(record_id)
-        else:
-            self.state.defer_removal(record_id)
-
-    async def _apply_removal(self, row: Row) -> None:
-        entry = self.entries.get(row.local_id)
-        if entry is None:
-            return  # Not read this pass (its store is left out): the pairing waits.
-        if await _delete_here(self.local, self.state, row, entry):
-            self.result.removed_here += 1
-            self._drop(row.local_id)
-            await self._save()
+        if row is None:
+            return
+        if row.reason == _OUTBOUND_DELETE:
+            # The delete this instance sent landed: the item is gone here already.
+            self.state.put(Row(record_id, DEAD, origin_id=row.origin_id, generation=row.generation))
+        elif row.status == LIVE:
+            self.state.note_removed(record_id)
+            self.result.removed_in_account += 1
 
     # ── push ─────────────────────────────────────────────────────────────────
 
@@ -407,11 +267,11 @@ class _Pass:
     async def _push_item(self, local_id: str) -> None:
         entry = self.entries.get(local_id)
         if entry is None:
-            return  # deleted earlier in this push, for a record the person deleted
+            return
         digest = self.digests[local_id]
         row = self.state.for_local(local_id)
         if row is not None and (
-            row.reason in (_OUTBOUND_DELETE, PENDING_REMOVAL) or row.local_fp == digest
+            row.reason in (_OUTBOUND_DELETE, REMOVED_IN_ACCOUNT) or row.local_fp == digest
         ):
             return
         if self.writes_left <= 0:
@@ -446,10 +306,8 @@ class _Pass:
                     return  # another write of it landed just now; the next pass sends
                 if row is not None and row.status == LIVE:
                     # Sent before, and deleted in the cloud since: the person's delete.
-                    # The next pull applies it with every other removal, under the
-                    # hold; applied here one by one, no count could stop a wrong
-                    # answer to every put from emptying the stores.
-                    self._defer_removal(record_id)
+                    # The item stays here and is not sent again.
+                    self._note_removed(record_id)
                     return
                 if row is None and generation > 0:
                     # Saved again here after an earlier one was deleted, and that
@@ -514,15 +372,12 @@ async def sync_instance(
     """
     run = _Pass(local, cloud, state, sleep=sleep, max_writes=max_writes)
     for entry in await local.items():
-        if entry.vacant:
-            run.vacant.add(entry.local_id)
-        else:
-            run.hold(entry)
+        run.hold(entry)
     run.result.items = len(run.entries)
     missing = {
         row.local_id
         for row in state.rows.values()
-        if (row.status == LIVE or row.pending_removal) and row.local_id not in run.entries
+        if row.status == LIVE and row.local_id not in run.entries
     }
     run.tombstones = await local.confirmed_deletions(missing)
     try:
@@ -533,30 +388,4 @@ async def sync_instance(
         # so the next pass does not send or take it twice.
         await asyncio.shield(asyncio.to_thread(state.save))
         raise
-    run.result.removals_held = len(state.pending_removals())
     return run.result
-
-
-async def apply_held_removals(local: LocalMemory, state: SyncState, batch: str) -> int:
-    """Delete here the items of the held batch named *batch*; how many were deleted.
-
-    The owner's answer to a held batch. *batch*
-    is the id the owner was shown; when *state* holds another batch, or none,
-    nothing is deleted and :class:`HeldRemovalsChanged` is raised. It asks the cloud
-    nothing: the members' rows name the items. Only members the account confirmed
-    removed are deleted. A member an erase only intends to delete, one whose item is
-    not read (its store is left out) and one whose store refuses the delete stay
-    held.
-    """
-    if not batch or batch != state.held_id():
-        raise HeldRemovalsChanged
-    entries = {entry.local_id: entry for entry in await local.items() if not entry.vacant}
-    applied = 0
-    try:
-        for row in state.held_rows():
-            entry = entries.get(row.local_id)
-            if entry is not None and await _delete_here(local, state, row, entry):
-                applied += 1
-    finally:
-        await asyncio.shield(asyncio.to_thread(state.save))
-    return applied

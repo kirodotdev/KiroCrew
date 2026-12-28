@@ -3,7 +3,7 @@
 Four operations of the Kiro BFF, sent through its bounded CBOR transport as the
 one sign-in identity pinned for the round: ``PutMemory`` (an upsert by
 record id), ``DeleteMemory``, ``GetMemory`` (registry owner proof, or an item liveness check) and ``ListMemoryChanges`` (read for the ids it lists, never for content: a
-pass sends memory up and takes only removals down). The BFF decides whether the
+pass sends memory up and only notes which records were removed). The BFF decides whether the
 person's account and organization allow memory sync, and answers
 ``MemorySyncDisabledException`` when they do not.
 

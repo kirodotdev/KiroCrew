@@ -657,11 +657,11 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert {op for op, _ns, _key in items} == {"ListMemoryChanges", "PutMemory"}
     uploaded = sorted(key for op, _ns, key in items if op == "PutMemory")
     assert uploaded == sorted(sync["live"][own]) == sorted(r["id"] for r in ROWS)
-    assert first["pass"]["pushed"] == len(ROWS) and not first["pass"]["removed_here"]
+    assert first["pass"]["pushed"] == len(ROWS) and not first["pass"]["removed_in_account"]
     assert not second["stopped"] and not second["error"]
     assert {op for op, _ns, _key in second["sent"]} <= {"GetMemory", "ListMemoryChanges"}
     assert second["instance"] == new_id and not second["pass"]["pending"]
-    assert not any(second["pass"][k] for k in ("pushed", "pushed_removed", "removed_here"))
+    assert not any(second["pass"][k] for k in ("pushed", "pushed_removed", "removed_in_account"))
     everything = first["sent"] + second["sent"]
     assert not any(op == "DeleteMemory" for op, _ns, _key in everything)
     for foreign in (records.namespace_for_instance(SOURCE), records.namespace_for_instance(old_id)):

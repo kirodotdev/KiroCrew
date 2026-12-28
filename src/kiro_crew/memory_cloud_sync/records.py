@@ -19,7 +19,7 @@ generation. The cloud never takes a deleted id again, so an item saved again aft
 delete is sent under the next generation.
 
 **Which items.** :mod:`.kinds` says which kinds of item a record may carry: the ones
-a delete in Kiro Files can be applied to here and a restore can rebuild.
+a restore can rebuild.
 """
 
 from __future__ import annotations
@@ -223,8 +223,7 @@ def put_input(
     """
     kind = kinds.classify(item.kind, item_id)
     if kind is None or not kind.sent:
-        # Sent, it could not be deleted here from Kiro Files, or would make a restore
-        # refuse the whole snapshot.
+        # Sent, it would make a restore refuse the whole snapshot.
         raise Unsendable("unsupported_kind")
     if not kind.needs <= item.meta.keys():
         raise Unsendable("unrestorable")

@@ -242,8 +242,6 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     ("method", "path"),
     [
         ("GET", "/api/memory/cloud-restore/instances"),
-        ("GET", "/api/memory/cloud-sync/held"),
-        ("POST", "/api/memory/cloud-sync/held/apply"),
         ("POST", "/api/memory/cloud-sync/erase"),
         ("POST", "/api/instances/i1/memory-erase"),
     ],

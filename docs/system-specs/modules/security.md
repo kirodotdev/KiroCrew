@@ -8917,9 +8917,10 @@ withheld from a foreign harness): a rollback deletes every id its ledger marks i
 so a writable ledger would let an agent pick provider items for Crew to delete. Memory
 cloud sync keeps its state and the instance's id in `memory_cloud_sync/` on the same terms
 (READONLY in every sandbox mode, pre-created empty, withheld from a foreign harness): a row
-pairs a local item with a cloud record, a pass deletes the item of a record the owner
-deleted in Kiro Files and the record of an item with a confirmed local tombstone, so a writable state would let
-an agent pick memory for a pass to delete, on this machine or in the owner's account. What
+pairs a local item with a cloud record, and a pass deletes the record of an item with a
+confirmed local tombstone and sends no item whose record the owner deleted in Kiro Files, so a
+writable state would let an agent pick records for a pass to delete in the owner's account.
+No row makes a pass delete or change memory on this machine. What
 leaves the machine goes to the signed-in person's own Kiro account, redacted of credentials,
 and only when three controls allow it: the owner's setting `memory.cloud_sync_enabled` (off
 until the owner turns it on), the

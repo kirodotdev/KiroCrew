@@ -675,10 +675,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # The gateway's ``/api/memory/provider/migrations`` routes are the only writer.
     "memory_provider_migrations",
     # Memory cloud sync state (``memory_cloud_sync.state``): which local item holds
-    # which cloud record. A pass deletes the local item of a record the cloud lists
-    # as removed and the cloud record of a local item that is gone, so a writable
-    # state lets an agent have a pass delete memory of its choosing, here or in the
-    # owner's account. The gateway's sync pass is the only writer.
+    # which cloud record. A pass deletes the cloud record of a local item that is
+    # gone and sends no item whose record the account removed, so a writable state
+    # lets an agent have a pass delete records of its choosing in the owner's
+    # account. The gateway's sync pass is the only writer.
     "memory_cloud_sync",
     # Provider benchmark runs, their scratch-store ledgers and own-memory eval sets
     # (``eval.bench.provider_run``). A cleanup resets every store a ledger lists, so a

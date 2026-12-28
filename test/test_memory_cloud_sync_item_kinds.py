@@ -1,11 +1,11 @@
-"""Every kind of item Crew's own stores list, taken through all three paths of a sync.
+"""Every kind of item Crew's own stores list, taken through every path of a sync.
 
 One synthetic home holds an item of every kind its Global store and a crewmate's
 private store can list. A round sends it to a fake account. The tests then check the
-rule ``memory_cloud_sync.kinds`` states: a kind is sent only when a delete made in Kiro
-Files can be applied to it here and a restore can rebuild it. So every record the
-account holds is deleted there and must leave the store it came from, and every record
-is restored into a new home and must be read back there as the same item.
+rule ``memory_cloud_sync.kinds`` states: a kind is sent only when a restore can
+rebuild it. So every record is restored into a new home and must be read back there
+as the same item. And every record the account holds is deleted there, after which
+every store must hold exactly what it held, and no item is sent again.
 
 The home's items are listed by the stores themselves, not by this file: an item the
 stores list that no kind names fails the test, and so does a kind with no item here.
@@ -88,8 +88,7 @@ def _read_home() -> list:
                 opened.append(store)
                 assert asyncio.run(ContextBuilder.ensure_store(store)) is not None
             for entry in asyncio.run(StoreLocal(store, label, member_id).items()):
-                if not entry.vacant:
-                    found.append(_projection(entry))
+                found.append(_projection(entry))
     finally:
         for store in opened:
             release_cached_memory_store(store)
@@ -275,7 +274,7 @@ def _read(home) -> list:
             for label, store in _stores(home).items()
         ]
     )
-    return [_projection(entry) for entry in asyncio.run(local.items()) if not entry.vacant]
+    return [_projection(entry) for entry in asyncio.run(local.items())]
 
 
 def _sent(home) -> set[tuple[str, str]]:
@@ -345,7 +344,7 @@ def _snapshot(home) -> bytes:
     return ("\n".join(json.dumps(row) for row in [header, *rows]) + "\n").encode()
 
 
-def test_every_item_the_stores_list_is_of_a_known_kind_and_only_kinds_with_both_ways_back_are_sent(
+def test_every_item_the_stores_list_is_of_a_known_kind_and_only_kinds_a_restore_rebuilds_are_sent(
     home,
 ) -> None:
     from kiro_crew.memory_provider import builtin
@@ -360,7 +359,7 @@ def test_every_item_the_stores_list_is_of_a_known_kind_and_only_kinds_with_both_
     assert builtin._SECTIONS == ("lesson", "jsonl", "fact", "episode", "document")
     assert {kind.name for kind in known.values()} == {kind.name for kind in kinds.KINDS}
     for kind in kinds.KINDS:
-        assert kind.sent == (kind.delete is not None and kind.restore is not None)
+        assert kind.sent == (kind.restore is not None)
         assert kind.sent or kind.not_sent_because, f"{kind.name} is not sent and does not say why"
 
     expected = {key for key, kind in known.items() if kind.sent}
@@ -375,94 +374,59 @@ def test_every_item_the_stores_list_is_of_a_known_kind_and_only_kinds_with_both_
     assert home.first["pushed"] == len(expected) and home.first["held"] == {}
 
 
-def test_a_record_deleted_in_files_is_gone_from_the_store_it_came_from_whatever_its_kind(
-    home,
-) -> None:
+def _store_files(home) -> dict[str, bytes]:
+    """Every Markdown file of the home's stores, byte for byte."""
+    found: dict[str, bytes] = {}
+    for store, memory in home.memories.items():
+        for path in sorted(memory._memory_dir.rglob("*.md")):  # noqa: SLF001
+            found[f"{store}:{path.relative_to(memory._memory_dir)}"] = (
+                path.read_bytes()
+            )  # noqa: SLF001
+    return found
+
+
+def test_a_record_deleted_in_files_leaves_every_store_as_it_was_whatever_its_kind(home) -> None:
+    """The account's copy goes; no index row, document or history day changes here."""
     sent = _sent(home)
-    kept = {"global file lesson", "global custom fact"}
-    unsent = _not_sent(home)
     assert _recalled(home) == set(WORDS), "every item answers a read before anything is deleted"
     assert home.run()["pushed"] == 0
+    read, files = _read(home), _store_files(home)
     for record_id in list(home.bff.live(home.namespace)):
         home.bff.records[home.namespace][record_id]["retired"] = True
         home.bff.log[home.namespace].append(("remove", record_id))
 
-    applied = home.run()
+    noted = home.run()
 
-    assert applied["removed_here"] == len(sent) and applied["pushed"] == 0
-    assert _read(home) == [], "a pass reads nothing it could send"
-    assert _recalled(home) == kept, "no read path answers with a deleted item"
-    # What was never sent could not be deleted in Kiro Files, and is where it was.
-    assert _not_sent(home) == unsent and len(unsent) == len(kept)
+    assert noted["removed_in_account"] == len(sent) and noted["pushed"] == 0
+    assert noted["pushed_removed"] == 0
+    assert _read(home) == read, "a pass reads the same items with the same digests"
+    assert _store_files(home) == files and _recalled(home) == set(WORDS)
     again = home.run()
-    assert (again["pushed"], again["removed_here"], again["held"]) == (0, 0, {})
-    assert home.bff.live(home.namespace) == {}, "a deleted item is not sent back"
+    assert (again["pushed"], again["removed_in_account"], again["held"]) == (0, 0, {})
+    assert home.bff.live(home.namespace) == {}, "a deleted record is not sent back"
 
 
-def test_a_document_written_again_after_its_delete_is_a_new_memory(home) -> None:
-    home.run()
-    (record_id,) = [
-        rid
-        for rid, entry in home.bff.live(home.namespace).items()
-        if entry["metadata"]["crew.id"] == "doc:preferences"
-        and entry["metadata"]["crew.store"] == "global"
-    ]
-    home.bff.records[home.namespace][record_id]["retired"] = True
-    home.bff.log[home.namespace].append(("remove", record_id))
-    assert home.run()["removed_here"] == 1
-    assert home.memories[""].read_preferences() == kinds.blank_documents(False, "preferences")[0]
-
-    home.memories[""].write_preferences("# User Preferences\n\n- Prefers spaces.\n")
-    sent = home.run()
-
-    assert (sent["pushed"], sent["removed_here"]) == (1, 0)
-    assert "Prefers spaces" in home.memories[""].read_preferences()
-    (entry,) = [
-        e
-        for e in home.bff.live(home.namespace).values()
-        if e["metadata"]["crew.id"] == "doc:preferences" and e["metadata"]["crew.store"] == "global"
-    ]
-    assert records.generation_of(entry["memoryId"]) == 1 and "Prefers spaces" in entry["content"]
-
-
-def test_a_pass_killed_after_clearing_a_document_never_clears_text_saved_afterwards(
-    home, monkeypatch
+def test_an_item_edited_after_its_record_was_deleted_in_files_stays_here_and_is_not_sent(
+    home,
 ) -> None:
-    """The removal is on disk as applied before the pass goes on to send.
-
-    A pass killed while it sends leaves the state file as it was last saved. Were the
-    cleared document's removal still pending in it, the next pass would clear the
-    preferences the owner saved in between.
-    """
-    from kiro_crew.memory_cloud_sync import engine, service
-
     home.run()
-    (record_id,) = [
-        rid
-        for rid, entry in home.bff.live(home.namespace).items()
-        if entry["metadata"]["crew.id"] == "doc:preferences"
-        and entry["metadata"]["crew.store"] == "global"
-    ]
-    home.bff.records[home.namespace][record_id]["retired"] = True
-    home.bff.log[home.namespace].append(("remove", record_id))
-    state_file = service._dir() / f"{home.namespace}.json"  # noqa: SLF001
-    left_on_disk: list[bytes] = []
-    push = engine._Pass.push  # noqa: SLF001
+    for record_id in list(home.bff.live(home.namespace)):
+        home.bff.records[home.namespace][record_id]["retired"] = True
+        home.bff.log[home.namespace].append(("remove", record_id))
+    home.run()
+    alice = home.memories["member-alice"]
 
-    async def killed_here(self) -> None:
-        left_on_disk.append(state_file.read_bytes())
-        await push(self)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(engine._Pass, "push", killed_here)  # noqa: SLF001
-        assert home.run()["removed_here"] == 1
-
-    state_file.write_bytes(left_on_disk[0])
-    home.memories[""].write_preferences("# User Preferences\n\n- Prefers spaces.\n")
+    home.memories[""].write_preferences("# User Preferences\n\n- Prefers numbats.\n")
+    alice.write_private_profile_validated(
+        "projects.md", "# Active Projects\n\n- The numbats plan.\n", lambda _text: None
+    )
+    alice.append_history("Fed the numbats.")
     after = home.run()
 
-    assert after["removed_here"] == 0
-    assert "Prefers spaces" in home.memories[""].read_preferences()
+    assert (after["pushed"], after["removed_in_account"]) == (0, 0)
+    assert home.bff.live(home.namespace) == {}
+    assert "numbats" in home.memories[""].read_preferences()
+    assert "numbats" in alice.read_projects()
 
 
 def test_a_document_a_restore_would_refuse_is_held_and_the_snapshot_still_restores(
@@ -485,32 +449,6 @@ def test_a_document_a_restore_would_refuse_is_held_and_the_snapshot_still_restor
     stage.mkdir(mode=0o700)
     _version, revisions = materialize(BytesIO(_snapshot(home)), home.instance, stage)
     assert len(revisions) == len(_sent(home)) > 0
-
-
-def test_a_delete_of_a_document_the_owner_already_emptied_never_reaches_later_text(home) -> None:
-    home.run()
-    (record_id,) = [
-        rid
-        for rid, entry in home.bff.live(home.namespace).items()
-        if entry["metadata"]["crew.id"] == "doc:projects"
-        and entry["metadata"]["crew.store"] == "member:alice"
-    ]
-    alice = home.memories["member-alice"]
-    alice.write_private_profile_validated("projects.md", "# Active Projects\n", lambda _text: None)
-    # An emptied document is no proof of a deletion: its record stays in the account.
-    assert home.run()["pushed_removed"] == 0
-    home.bff.records[home.namespace][record_id]["retired"] = True
-    home.bff.log[home.namespace].append(("remove", record_id))
-    settled = home.run()
-    assert (settled["removed_here"], settled["pushed"]) == (0, 0)
-
-    alice.write_private_profile_validated(
-        "projects.md", "# Active Projects\n\n- A new plan.\n", lambda _text: None
-    )
-    sent = home.run()
-
-    assert (sent["pushed"], sent["removed_here"]) == (1, 0)
-    assert "A new plan" in alice.read_projects()
 
 
 def test_every_record_is_rebuilt_in_a_new_home_as_the_item_it_was_sent_from(home, tmp_path) -> None:
@@ -605,7 +543,7 @@ def test_an_edit_while_a_pass_reads_never_sends_a_record_a_restore_refuses(
     assert restored in (saved_before, saved_after), "one save, never a mix of the two"
 
 
-def test_an_episode_whose_recall_validity_is_unproven_is_held_and_can_still_be_deleted(
+def test_an_episode_whose_recall_validity_is_unproven_is_held_and_its_sent_record_can_be_deleted(
     home,
 ) -> None:
     from kiro_crew.memory_provider.builtin import BUILTIN
@@ -623,7 +561,8 @@ def test_an_episode_whose_recall_validity_is_unproven_is_held_and_can_still_be_d
 
     assert held["pushed"] == 0 and held["held"] == {"unrestorable": 2}
     assert _sent(home) == sent and ("global", added.id) not in sent
-    # The episode sent while it was proven is still paired: its delete is applied.
+    # The episode sent while it was proven is still paired: its delete in the account
+    # is noted, and the episode stays here.
     home.bff.user_deletes(
         home.namespace,
         next(
@@ -632,8 +571,8 @@ def test_an_episode_whose_recall_validity_is_unproven_is_held_and_can_still_be_d
             if WORDS["global episode"] in entry["content"]
         ),
     )
-    assert home.run()["removed_here"] == 1
-    assert not BUILTIN.blocking_search(home.scope(""), WORDS["global episode"], 10, None)
+    assert home.run()["removed_in_account"] == 1
+    assert BUILTIN.blocking_search(home.scope(""), WORDS["global episode"], 10, None)
 
 
 if __name__ == "__main__":

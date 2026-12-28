@@ -9112,7 +9112,7 @@
         "remove_memory_legend": "This crew’s memory in your Kiro account",
         "remove_memory_keep": "Keep its memory in my Kiro account",
         "remove_memory_delete": "Delete its memory from my Kiro account",
-        "remove_memory_delete_note": "Deletion is permanent. On its next sync, the crew deletes local copies. If at least 20 memories were deleted and they represent more than half the memories it sent, you must first confirm in the crew’s Settings → Memory.",
+        "remove_memory_delete_note": "Deletion is permanent. Only the copy in your Kiro account is deleted. The crew keeps its memory on its own machine and does not send those memories to the account again.",
         "remove_memory_deleting": "Deleting its memory from your Kiro account…",
         "remove_memory_failed_none": "No deletions were confirmed. Check Kiro Files for any memory you still want to delete.",
         "remove_memory_failed_partial": "Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.",

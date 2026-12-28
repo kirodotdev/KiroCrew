@@ -64,7 +64,7 @@ const KEEP = 'Keep its memory in my Kiro account'
 const DELETE = 'Delete its memory from my Kiro account'
 const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
-const DELETE_NOTE = 'Deletion is permanent. On its next sync, the crew deletes local copies. If at least 20 memories were deleted and they represent more than half the memories it sent, you must first confirm in the crew’s Settings → Memory.'
+const DELETE_NOTE = 'Deletion is permanent. Only the copy in your Kiro account is deleted. The crew keeps its memory on its own machine and does not send those memories to the account again.'
 
 beforeEach(() => {
   vi.resetAllMocks()

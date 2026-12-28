@@ -64,8 +64,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     UploadSession,
     stored_sign_in,
 )
-from kiro_crew.memory_cloud_sync.engine import HeldRemovalsChanged, PassResult
-from kiro_crew.memory_cloud_sync.engine import apply_held_removals as engine_apply_held_removals
+from kiro_crew.memory_cloud_sync.engine import PassResult
 from kiro_crew.memory_cloud_sync.engine import sync_instance
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
 from kiro_crew.memory_provider.contract import ProviderError
@@ -329,93 +328,8 @@ async def _open_stores() -> list[StoreLocal]:
     return stores
 
 
-def _instance_for_counts() -> sync_instance_id.Instance | None:
-    try:
-        return sync_instance_id.recorded(_dir())
-    except (CloudError, ValueError, OSError):
-        # A count without a verifiable local instance must not be displayed.
-        return None
-
-
 def _state_path(instance: sync_instance_id.Instance) -> Path:
     return _dir() / f"{records.namespace_for_instance(instance.id)}.json"
-
-
-def _deletions_held(instance: sync_instance_id.Instance) -> int:
-    """Deletions the last pass of *instance* kept from the account, as that pass reported."""
-    status = read_status()
-    owner, last = status.get("instance"), status.get("pass")
-    if not isinstance(owner, dict) or owner.get("id") != instance.id or not isinstance(last, dict):
-        return 0
-    value = last.get("deletions_held")
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
-
-
-def held() -> dict[str, Any]:
-    """The held batch of this instance, read from its sync state when asked.
-
-    ``removals`` is how many of its members the account confirmed removed, which is
-    what the owner's action deletes here; ``unconfirmed`` how many an erase only
-    intends to delete, which no action deletes; ``batch`` its id
-    (:meth:`.state.SyncState.held_id`), which the owner's action sends back, and
-    ``source`` what held it (``listing`` or ``erase``); zero and empty for none. No
-    round has to run or be allowed for this: the state is the only place a held
-    batch is kept. ``deletions`` is what the last pass kept from the account.
-    """
-    answer: dict[str, Any] = {
-        "removals": 0,
-        "unconfirmed": 0,
-        "deletions": 0,
-        "batch": "",
-        "source": "",
-    }
-    instance = _instance_for_counts()
-    if instance is None:
-        return answer
-    answer["deletions"] = _deletions_held(instance)
-    try:
-        state = sync_state.load(_state_path(instance))
-    except ValueError:
-        return answer
-    if state.held_batch is not None:
-        members = state.held_rows()
-        confirmed = sum(1 for row in members if row.confirmed)
-        answer.update(
-            removals=confirmed,
-            unconfirmed=len(members) - confirmed,
-            batch=state.held_id(),
-            source=state.held_batch.source,
-        )
-    return answer
-
-
-async def apply_held_removals(batch: str) -> int:
-    """Delete on this machine the memories of the held batch *batch*; how many.
-
-    The owner's one action on a held batch (:func:`.engine.apply_held_removals`). It
-    holds the lock rounds hold and asks the Kiro service nothing, so it needs no
-    sign-in and does not ask the owner's sync setting: this only finishes what the
-    owner confirmed. Only members the account confirmed removed are deleted; the
-    ones an erase only intends stay, and :func:`held` counts them afterwards. A
-    Shared Crew, whose stores hold several people's memory, is refused.
-
-    *batch* is the id :func:`held` gave the owner. When the state holds another
-    batch, or none, nothing is deleted and
-    :class:`.engine.HeldRemovalsChanged` is raised, so the owner is shown the count
-    again before anything is applied.
-    """
-    async with store_lock():
-        if await asyncio.to_thread(_shared_crew):
-            raise ValueError("shared_crew")
-        instance = await asyncio.to_thread(sync_instance_id.recorded, _dir())
-        if instance is None:
-            raise HeldRemovalsChanged
-        state = await asyncio.to_thread(sync_state.load, _state_path(instance))
-        applied = await engine_apply_held_removals(
-            InstanceLocal(await _open_stores()), state, batch
-        )
-        logger.info("cloud sync %s: the owner applied %d held removals", instance.id, applied)
-        return applied
 
 
 async def run_round() -> dict[str, Any]:
@@ -453,11 +367,11 @@ async def _run_round() -> dict[str, Any]:
             result = await _sync(instance, sign_in, session, status)
             status["pass"] = result.to_json()
             logger.info(
-                "cloud sync %s: sent %d, deleted %d there, deleted %d here for the person",
+                "cloud sync %s: sent %d, deleted %d there, %d removed in the account",
                 instance.id,
                 result.pushed,
                 result.pushed_removed,
-                result.removed_here,
+                result.removed_in_account,
             )
         except SyncRefused as exc:
             # The setting or the policy changed while the round ran. Nothing more was

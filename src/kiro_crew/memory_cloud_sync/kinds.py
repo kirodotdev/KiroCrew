@@ -1,33 +1,32 @@
 """The kinds of item a sync pass knows, defined once.
 
-An item of Crew's own memory takes part in three things: a pass sends it up, a pass
-applies here the delete the person made in Kiro Files, and a restore rebuilds it in a
-new home. The pass's reader (:meth:`.local.StoreLocal.items`), the record builder
-(:func:`.records.put_input`), the local delete (:meth:`.local.StoreLocal.delete`) and
-the restore decode (:mod:`.restore_stores`, :mod:`.restore_episode`) all ask this
-module what an item is, so none of them holds its own list of ids or kinds.
+An item of Crew's own memory takes part in two things: a pass sends it up, and a
+restore rebuilds it in a new home. Nothing comes down to an item: a record deleted
+in Kiro Files leaves the item here as it is (:mod:`.engine`). The pass's reader
+(:meth:`.local.StoreLocal.items`), the record builder (:func:`.records.put_input`)
+and the restore decode (:mod:`.restore_stores`, :mod:`.restore_episode`) all ask
+this module what an item is, so none of them holds its own list of ids or kinds.
 
-**A kind is sent only when both ways back exist** (:attr:`Kind.sent`): the delete and
-the restore. A kind with one of them missing is listed here with the reason and is
-never sent, so Kiro Files never shows a memory that cannot be deleted from Crew, and a
-snapshot never holds a record the restore refuses (it refuses the whole snapshot).
+**A kind is sent only when a restore can rebuild it** (:attr:`Kind.sent`). A kind
+without one is listed here with the reason and is never sent, so a snapshot never
+holds a record the restore refuses (it refuses the whole snapshot).
 
-=============  =========================  ===================  ======================  ===================
-Kind           Item ids                   The record carries   A cloud delete here     Restore
-=============  =========================  ===================  ======================  ===================
-lesson         ``lesson:lesson.<slug>``   text, stored value   the provider's delete   the semantic row
-fact           ``fact:<built-in key>``    text, stored value   the provider's delete   the semantic row
-episode        ``episode:<id>``           text, native fields  the provider's delete   the episodic row
-document       ``doc:preferences``,       text                 the store's writer      the Markdown file
-               ``doc:projects``                                writes the blank form
-history day    ``doc:history.<day>``      text                 the day is emptied      the day's file or
-                                                                                       history row
-file lesson    ``lesson:jsonl.<digest>``  not sent             the provider's delete   none
-custom fact    ``fact:<other key>``       not sent             the provider's delete   none
-=============  =========================  ===================  ======================  ===================
+=============  =========================  ===================  ===================
+Kind           Item ids                   The record carries   Restore
+=============  =========================  ===================  ===================
+lesson         ``lesson:lesson.<slug>``   text, stored value   the semantic row
+fact           ``fact:<built-in key>``    text, stored value   the semantic row
+episode        ``episode:<id>``           text, native fields  the episodic row
+document       ``doc:preferences``,       text                 the Markdown file
+               ``doc:projects``
+history day    ``doc:history.<day>``      text                 the day's file or
+                                                               history row
+file lesson    ``lesson:jsonl.<digest>``  not sent             none
+custom fact    ``fact:<other key>``       not sent             none
+=============  =========================  ===================  ===================
 
 An item that matches no kind is not sent either: a new kind of item is sent from the
-day it is listed here with both ways back, and not before.
+day it is listed here with its restore, and not before.
 """
 
 from __future__ import annotations
@@ -41,11 +40,6 @@ from typing import TypeVar
 CARRY_VALUE = "value"  # the text, and the value JSON the store holds for the row
 CARRY_EPISODE = "episode"  # the text, and the row's native fields and recall validity
 CARRY_TEXT = "text"  # the text alone: a Markdown document or history day
-
-#: How a delete made in Kiro Files is applied here (:attr:`Kind.delete`).
-DELETE_BY_ID = "by_id"  # the provider's own delete of the row or the file row
-DELETE_DOCUMENT = "document"  # the store's document writer writes the blank form
-DELETE_HISTORY_DAY = "history_day"  # the store's history writer empties the day
 
 #: How a restore rebuilds an item from its record (:attr:`Kind.restore`).
 RESTORE_SEMANTIC = "semantic"
@@ -67,7 +61,7 @@ _BUILT_IN_KEY = r"(?=.{1,100}$)(?!.*\.\.)(?:%s)\.[a-z0-9_.]*[a-z0-9]"
 
 @dataclass(frozen=True)
 class Kind:
-    """One kind of item: which items it is, and what each of the three paths does with it."""
+    """One kind of item: which items it is, and what each path does with it."""
 
     name: str
     #: The provider kinds its items have.
@@ -75,8 +69,6 @@ class Kind:
     #: The whole item id; group 1 is the item's key within the kind.
     ids: re.Pattern[str]
     carry: str
-    #: ``None`` when the store has no operation that applies a cloud delete.
-    delete: str | None
     #: ``None`` when a restored home has no form for the item.
     restore: str | None
     #: ``None`` for a file-backed item: its removal leaves nothing behind to read.
@@ -88,8 +80,8 @@ class Kind:
 
     @property
     def sent(self) -> bool:
-        """Whether a pass sends this kind: only with both ways back."""
-        return self.delete is not None and self.restore is not None
+        """Whether a pass sends this kind: only one a restore can rebuild."""
+        return self.restore is not None
 
     def key(self, item_id: str) -> str:
         """The part of *item_id* that names the item within this kind."""
@@ -104,7 +96,6 @@ LESSON = Kind(
     item_kinds=frozenset(("rule", "finding")),
     ids=re.compile("lesson:(" + _BUILT_IN_KEY % "lesson" + ")"),
     carry=CARRY_VALUE,
-    delete=DELETE_BY_ID,
     restore=RESTORE_SEMANTIC,
     tombstone=TOMBSTONE_SEMANTIC,
 )
@@ -113,7 +104,6 @@ FACT = Kind(
     item_kinds=frozenset(("fact", "preference")),
     ids=re.compile("fact:(" + _BUILT_IN_KEY % "user|pref|project" + ")"),
     carry=CARRY_VALUE,
-    delete=DELETE_BY_ID,
     restore=RESTORE_SEMANTIC,
     tombstone=TOMBSTONE_SEMANTIC,
 )
@@ -122,7 +112,6 @@ EPISODE = Kind(
     item_kinds=frozenset(("episode",)),
     ids=re.compile(r"episode:(\S+)"),
     carry=CARRY_EPISODE,
-    delete=DELETE_BY_ID,
     restore=RESTORE_EPISODE,
     tombstone=TOMBSTONE_EPISODIC,
     # "active" on the cloud record does not prove the episode is still recalled here.
@@ -133,7 +122,6 @@ DOCUMENT = Kind(
     item_kinds=frozenset(("document",)),
     ids=re.compile("doc:(" + "|".join(DOCUMENT_NAMES) + ")"),
     carry=CARRY_TEXT,
-    delete=DELETE_DOCUMENT,
     restore=RESTORE_DOCUMENT,
 )
 HISTORY_DAY = Kind(
@@ -141,7 +129,6 @@ HISTORY_DAY = Kind(
     item_kinds=frozenset(("summary",)),
     ids=re.compile(r"doc:history\.([0-9]{4}-[0-9]{2}-[0-9]{2})", re.ASCII),
     carry=CARRY_TEXT,
-    delete=DELETE_HISTORY_DAY,
     restore=RESTORE_HISTORY_DAY,
 )
 FILE_LESSON = Kind(
@@ -149,7 +136,6 @@ FILE_LESSON = Kind(
     item_kinds=frozenset(("rule", "finding")),
     ids=re.compile(r"lesson:(jsonl\..+)"),
     carry=CARRY_TEXT,
-    delete=DELETE_BY_ID,
     restore=None,
     not_sent_because=(
         "restore: a restored home keeps lessons in its index and has no lessons file. "
@@ -163,7 +149,6 @@ CUSTOM_FACT = Kind(
     item_kinds=frozenset(("fact", "preference")),
     ids=re.compile(r"fact:(.+)"),
     carry=CARRY_VALUE,
-    delete=DELETE_BY_ID,
     restore=None,
     not_sent_because=(
         "restore: the key's namespace comes from this home's own configuration, which "
@@ -201,7 +186,7 @@ _Handler = TypeVar("_Handler")
 def handlers(aspect: str, table: Mapping[str, _Handler]) -> Mapping[str, _Handler]:
     """*table*, once it implements exactly the operations the kinds name for *aspect*.
 
-    Each module that carries out one aspect (``delete``, ``restore``, ``tombstone``)
+    Each module that carries out one aspect (``restore``, ``tombstone``)
     builds its table through this, so a kind that names an operation nobody
     implements, or a handler no kind names, stops the import.
     """
@@ -217,8 +202,8 @@ def handlers(aspect: str, table: Mapping[str, _Handler]) -> Mapping[str, _Handle
 def blank_documents(private: bool, name: str) -> tuple[str, ...]:
     """The texts of the document *name* that hold nothing of the person's.
 
-    The first is the one a cloud delete writes. For the Global store both writers keep
-    the text a new home is seeded with. A crewmate's profile writer keeps a projects
+    The first is the one a new home is seeded with. For the Global store both writers
+    keep that text. A crewmate's profile writer keeps a projects
     profile under the ``# Active Projects`` heading, so that heading alone is the form
     it can write; a new member's own heading is the other form a pass meets.
     """

@@ -1,4 +1,4 @@
-"""An instance's own memory as a sync pass reads it, and the one write a pass makes.
+"""An instance's own memory as a sync pass reads it.
 
 A pass reads every saved item of every store the instance sends: the rows of the
 store's index through Crew's own memory provider
@@ -9,20 +9,16 @@ store's label and, for a lesson or a fact, the value the store holds for it, so 
 cloud record can carry what a reader needs to rebuild the row. :mod:`.kinds` decides
 which of the items a store lists are sent.
 
-A pass never adds memory. Its one write is a delete: an item the person deleted in
-Kiro Files is deleted here, the way its kind says (:attr:`.kinds.Kind.delete`). A row
-of the index is deleted by its id, as the owner's own delete route does it. A Markdown
-document has no row to delete, so the store's document writer leaves it blank; a
-history day is emptied.
+A pass only reads. It never adds, changes or deletes local memory, whatever the
+account holds or lacks: this module has no write.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
@@ -32,12 +28,9 @@ from kiro_crew.memory_cloud_sync import kinds
 from kiro_crew.memory_cloud_sync.records import GLOBAL_STORE
 from kiro_crew.memory_provider.contract import (
     MemoryItem,
-    ProviderError,
     ProviderScope,
     ProviderUnavailable,
 )
-
-logger = logging.getLogger("kiro_crew.memory_cloud_sync")
 
 # Where the index keeps the tombstone of a row Crew itself removed.
 _TOMBSTONES = kinds.handlers(
@@ -94,10 +87,6 @@ class LocalItem:
     item: MemoryItem
     #: The value JSON the store holds for a lesson or a fact; ``""`` for any other item.
     value: str = ""
-    #: The store was read and holds this document or history day with nothing saved in
-    #: it. A vacant item is never sent. It tells a pass that a removal the cloud lists
-    #: for it has nothing left to delete, so text saved there later is a new memory.
-    vacant: bool = False
 
     @property
     def local_id(self) -> str:
@@ -109,20 +98,12 @@ class LocalMemory(Protocol):
     """What a pass needs of the instance's memory."""
 
     async def items(self) -> list[LocalItem]:
-        """Every saved item of a sent kind, of every store, and each vacant one."""
+        """Every saved item of a sent kind, of every store."""
         ...
 
     async def confirmed_deletions(self, missing: set[str]) -> set[str]:
         """Local ids in *missing* with a tombstone in their own included store."""
         ...
-
-    async def delete(self, entry: LocalItem) -> bool:
-        """Delete the item; False when the store kept it or did not hold it."""
-        ...
-
-
-def _nothing_to_refuse(_text: str) -> None:
-    """The check a blank profile needs: it holds nothing the profile limits could refuse."""
 
 
 class StoreLocal:
@@ -246,121 +227,21 @@ class StoreLocal:
 
         The read is the owner dashboard's (no path outside the store). For a private
         store it includes the two profile documents the provider leaves out of its own
-        listing. A document or a day the store holds with nothing in it is returned
-        vacant.
+        listing. A document as a store with nothing saved holds it is no memory.
         """
         from kiro_crew.memory_provider.builtin import _document_items
 
-        snapshot = self._memory().markdown_snapshot()
-        found: dict[str, LocalItem] = {}
-        for item in _document_items(snapshot):
+        found: list[LocalItem] = []
+        for item in _document_items(self._memory().markdown_snapshot()):
             kind = kinds.classify(item.kind, item.id)
             if kind is None or not kind.sent or kind not in kinds.MARKDOWN:
                 continue
-            vacant = kind is kinds.DOCUMENT and kinds.is_blank_document(
+            if kind is kinds.DOCUMENT and kinds.is_blank_document(
                 self._private, kind.key(item.id), item.text
-            )
-            found[item.id] = LocalItem(self.label, item, vacant=vacant)
-        held = [f"doc:{name}" for name in kinds.DOCUMENT_NAMES]
-        held += [f"doc:history.{day.get('date')}" for day in snapshot.get("history") or []]
-        for item_id in held:
-            kind = kinds.of_id(item_id)
-            if kind is None or not kind.sent or kind not in kinds.MARKDOWN or item_id in found:
+            ):
                 continue
-            (item_kind,) = kind.item_kinds
-            empty = MemoryItem(id=item_id, kind=item_kind, text="")
-            found[item_id] = LocalItem(self.label, empty, vacant=True)
-        return list(found.values())
-
-    async def delete(self, item: MemoryItem) -> bool:
-        """Apply here a delete made in Kiro Files, the way the item's kind says."""
-        kind = kinds.classify(item.kind, item.id)
-        if kind is None or kind.delete is None or not kind.sent:
-            return False
-        return await _DELETES[kind.delete](self, item.id, kind.key(item.id))
-
-    async def _delete_by_id(self, item_id: str, _key: str) -> bool:
-        from kiro_crew.memory_provider.builtin import BUILTIN
-
-        try:
-            result = await BUILTIN.delete(self._scope, item_id)
-        except ProviderError:
-            # The store did not delete it: the item stays, and so does its record's pairing.
-            return False
-        return result.outcome == "deleted"
-
-    async def _delete_document(self, _item_id: str, name: str) -> bool:
-        return await asyncio.to_thread(self._kept_writing, self._write_blank_document, name)
-
-    async def _delete_history_day(self, _item_id: str, day: str) -> bool:
-        return await asyncio.to_thread(self._kept_writing, self._empty_history_day, day)
-
-    @staticmethod
-    def _kept_writing(write: Callable[[str], None], key: str) -> bool:
-        try:
-            write(key)
-        except OSError as exc:
-            # The store refused the write: the text stays, and so does its record's
-            # pairing. The type only: a message can carry a path.
-            logger.warning(
-                "cloud sync: a deleted memory could not be cleared here (%s)", type(exc).__name__
-            )
-            return False
-        return True
-
-    def _write_blank_document(self, name: str) -> None:
-        """Leave the document *name* as a store with nothing saved in it holds it.
-
-        The store's own document writers do the write, so the file, its search index
-        and its lock are handled as for the owner's own Save.
-        """
-        memory = self._memory()
-        blank = kinds.blank_documents(self._private, name)[0]
-        if self._private:
-            memory.write_private_profile_validated(f"{name}.md", blank, _nothing_to_refuse)
-        elif name == "preferences":
-            memory.write_preferences(blank)
-        else:
-            memory.write_projects(blank)
-
-    def _empty_history_day(self, day: str) -> None:
-        """Empty the history of *day*, keeping the day so a later entry starts it again.
-
-        The store has no single operation for a day that is not today, so this takes
-        the steps its own history writers take: the same admission and lock, the same
-        write, the same search index update.
-        """
-        memory = self._memory()
-        if self._private:
-            from kiro_crew.memory_stores import memory_store_namespace_lock
-
-            vectors = self._vectors()
-            with memory_store_namespace_lock(), vectors._db_lock:
-                vectors.db.execute("BEGIN IMMEDIATE")
-                try:
-                    vectors._write_history(day, "")
-                    vectors.db.commit()
-                except BaseException:
-                    vectors.db.rollback()
-                    raise
-            return
-        path = memory._history_dir / f"{day}.md"
-        with memory._files.lock(memory._history_dir):
-            if memory._files.exists(path):
-                memory._atomic_write_text(path, "")
-                memory._index_file(path, "")
-        memory._invalidate_history_cache()
-
-
-_Delete = Callable[[StoreLocal, str, str], Awaitable[bool]]
-_DELETES: Mapping[str, _Delete] = kinds.handlers(
-    "delete",
-    {
-        kinds.DELETE_BY_ID: StoreLocal._delete_by_id,
-        kinds.DELETE_DOCUMENT: StoreLocal._delete_document,
-        kinds.DELETE_HISTORY_DAY: StoreLocal._delete_history_day,
-    },
-)
+            found.append(LocalItem(self.label, item))
+        return found
 
 
 @contextmanager
@@ -401,8 +282,3 @@ class InstanceLocal:
                 confirmed = await asyncio.to_thread(self._stores[label].confirmed_deletions, ids)
                 deleted.update(f"{label}|{item_id}" for item_id in confirmed)
         return deleted
-
-    async def delete(self, entry: LocalItem) -> bool:
-        store = self._stores.get(entry.store)
-        with _index_access():
-            return False if store is None else await store.delete(entry.item)

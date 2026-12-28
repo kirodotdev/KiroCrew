@@ -1189,30 +1189,6 @@ def test_the_state_directory_is_one_the_sandbox_seals() -> None:
     assert "memory_cloud_sync" in sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES
 
 
-NOTHING_HELD = {"removals": 0, "unconfirmed": 0, "deletions": 0, "batch": "", "source": ""}
-
-
-def test_a_count_in_the_status_is_never_read_as_a_held_batch(rounds, home) -> None:
-    """The sync state alone says what is held; the status is the last pass's report."""
-    rounds.result = PassResult(pushed=5, removals_held=8, deletions_held=3)
-    asyncio.run(service.run_round())
-
-    assert service.held() == {**NOTHING_HELD, "deletions": 3}
-
-    turn_sync_setting(home, False)
-    refused = asyncio.run(service.run_round())
-    assert refused["stopped"] == control.OFF_SETTING and "pass" not in refused
-    assert service.held() == NOTHING_HELD
-
-
-def test_a_different_instances_report_is_not_displayed(rounds, home):
-    rounds.result = PassResult(removals_held=7, deletions_held=4)
-    status = asyncio.run(service.run_round())
-    status["instance"]["id"] = "not-the-current-instance"
-    service._write_status(status)
-    assert service.held() == NOTHING_HELD
-
-
 @pytest.mark.parametrize("body", [b"{", b"[]", b"\xff"])
 def test_unreadable_status_prevents_a_round_before_local_or_remote_work(rounds, body):
     asyncio.run(service.run_round())
@@ -1224,7 +1200,6 @@ def test_unreadable_status_prevents_a_round_before_local_or_remote_work(rounds, 
     with pytest.raises(ValueError):
         asyncio.run(service.run_round())
     assert path.read_bytes() == body and not rounds.bff.calls
-    assert service.held() == NOTHING_HELD
 
 
 def test_the_status_file_holds_counts_never_memory(rounds) -> None:

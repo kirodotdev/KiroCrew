@@ -59,14 +59,6 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
 /** One earlier Crew instance of the account. `name` is `''` when its label is not safe to show. */
 export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: number | null }
 export type MemoryCloudRestoreList = { instances: MemoryCloudRestoreInstance[]; reason: string }
-/** The held batch of this Crew, read from its sync state: `removals` memories the
- *  account confirmed deleted that are kept on this machine, which is what the
- *  apply deletes; `unconfirmed` more that an erase intends to delete and the
- *  account has not confirmed, which the apply never deletes; `batch` its id,
- *  which the apply sends back so a batch that changed since is not deleted, and
- *  `source` what held it. `deletions` is what the last pass kept in the account.
- *  Counts only. */
-export type MemoryCloudSyncHeld = { removals: number; unconfirmed: number; deletions: number; batch: string; source: '' | 'listing' | 'erase' }
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]
@@ -283,11 +275,6 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** List the signed-in owner's sources for a new Crew. Never alters the parent. */
     memoryCloudRestoreInstances: () =>
       fetch('/api/memory/cloud-restore/instances?for_launch=1').then(j) as Promise<MemoryCloudRestoreList>,
-    memoryCloudSyncHeld: () =>
-      fetch('/api/memory/cloud-sync/held').then(j) as Promise<MemoryCloudSyncHeld>,
-    /** The owner's answer to held removals: delete those memories on this machine. */
-    applyMemoryCloudSyncHeld: (batch: string) =>
-      post('/api/memory/cloud-sync/held/apply', { batch }).then(j) as Promise<MemoryCloudSyncHeld & { applied: number }>,
     memoryRetired: (store?: string, limit?: number, offset = 0) =>
       fetch('/api/memory/retired' + memoryQuery({ store, limit, ...(offset ? { offset } : {}) })).then(j) as Promise<{ retired: RetiredMemory[] }>,
     memoryRestoreRetired: (id: string, store?: string) =>

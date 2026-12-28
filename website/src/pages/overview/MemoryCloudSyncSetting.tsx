@@ -58,13 +58,6 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  * disabled with the policy line, as the tailnet card does: nothing is synced
  * then, whatever the config holds, and an enabling write would be refused.
  *
- * Below the switch, when this Crew holds a batch of removals (the account lists
- * memories as deleted and they were most of what this Crew synced), a line says
- * how many are kept here and one button deletes them on this machine
- * (`POST /api/memory/cloud-sync/held/apply`). The count and the batch id come from
- * the Crew's sync state on every read, so the line is there with sync off too.
- * Nothing is shown otherwise.
- *
  * Saved through the ordinary config PATCH. The switch moves only when the
  * re-read config says so, so a refused or failed save leaves it at the saved
  * value.
@@ -88,21 +81,6 @@ export default function MemoryCloudSyncSetting() {
       qc.invalidateQueries({ queryKey: ['dashboardConfig'] }),
     ]),
   })
-  // The held batch: removals kept here because they were most of what this Crew
-  // synced. A read that fails shows nothing: the count is not a setting.
-  const heldQ = useQuery<{ removals?: number; batch?: string }>({
-    queryKey: ['memoryCloudSyncHeld'],
-    queryFn: () => api.memoryCloudSyncHeld(),
-    retry: false,
-  })
-  const applyHeld = useMutation({
-    // The id of the batch the count on screen belongs to: when the batch changed
-    // since, the apply is refused (409) and the re-read shows the new count
-    // before anything is deleted.
-    mutationFn: (batch: string) => api.applyMemoryCloudSyncHeld(batch),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['memoryCloudSyncHeld'] }),
-  })
-  const heldRemovals = typeof heldQ.data?.removals === 'number' && heldQ.data.removals > 0 ? heldQ.data.removals : 0
   const policy = memoryCloudSyncPolicy(policyQ.data, policyQ.isSuccess || policyQ.isError)
   const forbidden = policy === 'forbidden'
   const usable = policy === 'permitted' && cfgQ.isSuccess
@@ -144,22 +122,6 @@ export default function MemoryCloudSyncSetting() {
         title={i18nT('pages.overview.memoryTab.settings_save_failed')}
         message={save.error ? saveFailureText(save.error, errorText(save.error)) : null}
         onDismiss={() => save.reset()}
-        askAgent={false}
-      />
-      {heldRemovals > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="memory-cloud-sync-held">
-          <p className="text-[13px] text-warn" role="status">
-            {i18nT('pages.overview.memoryTab.account_sync_held', { n: heldRemovals })}
-          </p>
-          <Btn type="button" danger busy={applyHeld.isPending} onClick={() => applyHeld.mutate(heldQ.data?.batch ?? '')}>
-            {i18nT('pages.overview.memoryTab.account_sync_held_apply')}
-          </Btn>
-        </div>
-      )}
-      <ErrorNotice
-        title={i18nT('pages.overview.memoryTab.account_sync_held_failed')}
-        message={applyHeld.error ? errorText(applyHeld.error) : null}
-        onDismiss={() => applyHeld.reset()}
         askAgent={false}
       />
     </div>

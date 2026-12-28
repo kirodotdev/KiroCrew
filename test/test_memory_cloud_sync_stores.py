@@ -163,12 +163,12 @@ def test_a_second_round_on_real_stores_sends_and_changes_nothing(home) -> None:
 
     again = home.run()
 
-    assert (again["pushed"], again["pushed_removed"], again["removed_here"]) == (0, 0, 0)
+    assert (again["pushed"], again["pushed_removed"], again["removed_in_account"]) == (0, 0, 0)
     assert again["held"] == {} and again["items"] == 3
     assert [c for c in home.bff.calls if c[0] in ("PutMemory", "DeleteMemory")] == []
 
 
-def test_a_memory_deleted_in_files_is_deleted_from_its_own_store_only(home) -> None:
+def test_a_memory_deleted_in_files_stays_in_every_store_and_only_its_record_is_gone(home) -> None:
     fact = NewItem(kind="fact", text="Pacific time", title="user.timezone")
     for store in ("default", "member-alice", "member-bob"):
         _put(store, fact)
@@ -182,27 +182,28 @@ def test_a_memory_deleted_in_files_is_deleted_from_its_own_store_only(home) -> N
     home.bff.records[home.namespace][alice_record]["retired"] = True
     home.bff.log[home.namespace].append(("remove", alice_record))
 
-    applied = home.run()
+    noted = home.run()
 
-    assert applied["removed_here"] == 1 and applied["pushed"] == 0
-    assert home.tiers["member-alice"].get_semantic("user.timezone") is None
+    assert noted["removed_in_account"] == 1 and noted["pushed"] == 0
+    assert home.tiers["member-alice"].get_semantic("user.timezone") is not None
     assert home.tiers["member-bob"].get_semantic("user.timezone") is not None
     assert home.tiers[""].get_semantic("user.timezone") is not None
     assert _by_store(home) == {"global": ["Pacific time"], "member:bob": ["Pacific time"]}
+    assert home.run()["pushed"] == 0, "alice's fact is not sent back"
 
 
 @pytest.mark.parametrize("kind", ["rule", "episode"])
-def test_a_deleted_lesson_or_episode_is_deleted_from_the_real_database(home, kind) -> None:
+def test_a_lesson_or_episode_deleted_in_files_stays_in_the_real_database(home, kind) -> None:
     text = LESSON if kind == "rule" else EPISODE
     item_id = _put("member-bob", NewItem(kind=kind, text=text))
     home.run()
     home.run()
     home.bff.user_deletes(home.namespace, text)
 
-    applied = home.run()
+    noted = home.run()
 
-    assert applied["removed_here"] == 1
-    assert asyncio.run(BUILTIN.get(_scope("member-bob"), item_id)) is None
+    assert noted["removed_in_account"] == 1
+    assert asyncio.run(BUILTIN.get(_scope("member-bob"), item_id)) is not None
     assert home.run()["pushed"] == 0, "it is not sent back"
 
 

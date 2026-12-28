@@ -1,10 +1,11 @@
-"""Memory cloud sync, one pass at a time: an instance's memory goes up, the person's deletions come down.
+"""Memory cloud sync, one pass at a time: an instance's memory goes up, and nothing comes down.
 
 Each test runs passes of ``memory_cloud_sync.engine.sync_instance`` for one instance
 against a fake account (``memory_cloud_sync_helpers.FakeBff``) and reads what the
 account and the instance hold afterwards. A pass must make the account hold what the
-instance holds, delete here only what the person deleted there, never bring anything
-else down, and never delete or bring back a memory on its own.
+instance holds, never change what the instance holds (the fake instance has no
+delete a pass could call), and never send again a record the person deleted in the
+account.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import CloudError, CloudMemory, Listing
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, LocalItem, StoreLocal
 from kiro_crew.memory_provider.contract import (
-    MemoryItem,
     NewItem,
     ProviderScope,
     ProviderUnavailable,
@@ -134,7 +134,8 @@ def test_a_second_pass_with_nothing_new_writes_nothing(a, bff) -> None:
 
     again = a.sync()
 
-    assert _writes(bff) == [] and again.pushed == again.pushed_removed == again.removed_here == 0
+    assert _writes(bff) == [] and again.pushed == again.pushed_removed == 0
+    assert again.removed_in_account == 0
 
 
 def test_a_local_change_updates_the_same_record(a, bff) -> None:
@@ -199,54 +200,6 @@ def test_an_excluded_stores_local_delete_waits_for_its_tombstone_to_be_read(a, b
     assert a.sync().pushed_removed == 1 and bff.contents(NAMESPACE) == []
 
 
-@pytest.mark.parametrize("prune_cursor", [False, True])
-def test_cloud_removal_waits_for_the_excluded_store_without_blocking_the_cursor(
-    a, bff, prune_cursor
-) -> None:
-    fact = a.memory.save(FACT, MEMBER)
-    a.sync()
-    a.sync()
-    cursor = a.state().cursor
-    if prune_cursor:
-        bff.pruned.add(cursor)
-    a.memory.excluded.add(MEMBER)
-    removed = bff.user_deletes(NAMESPACE, FACT.text)
-    a.memory.save(LESSON)
-    removal_cursor = f"v{len(bff.log[NAMESPACE])}"
-
-    held = a.sync()
-    assert held.full_listing == prune_cursor and held.pushed == 1 and held.removed_here == 0
-    assert a.state().cursor == removal_cursor
-    assert a.state().for_local(fact.local_id).record_id == removed
-    assert a.memory.texts(MEMBER) == [FACT.text]
-    bff.calls.clear()
-    a.sync()
-    assert ("GetMemory", removed) not in bff.calls and not _writes(bff)
-
-    a.memory.save(NewItem(kind="fact", title=FACT.title, text="Changed while hidden"), MEMBER)
-    a.memory.excluded.clear()
-    assert a.sync().removed_here == 1
-    assert a.sync().pushed == 0 and not _writes(bff)
-    assert a.memory.texts(MEMBER) == [] and bff.contents(NAMESPACE) == [LESSON.text]
-
-
-def test_deferred_removal_finishes_on_a_local_tombstone_without_an_outbound_delete(a, bff) -> None:
-    fact = a.memory.save(FACT, MEMBER)
-    a.sync()
-    a.memory.excluded.add(MEMBER)
-    bff.user_deletes(NAMESPACE, FACT.text)
-    a.sync()
-    a.memory.forget(fact)
-    a.memory.excluded.clear()
-    bff.calls.clear()
-
-    a.sync()
-    assert a.state().for_local(fact.local_id) is None and not _writes(bff)
-    # Now this is a new save, rather than a stale item returning from an excluded store.
-    a.memory.save(FACT, MEMBER)
-    assert a.sync().pushed == 1
-
-
 @pytest.mark.parametrize("failure", ["not_ready", "locked"])
 def test_an_unreadable_index_aborts_before_consuming_a_cloud_removal(
     a, bff, monkeypatch, failure
@@ -277,7 +230,7 @@ def test_an_unreadable_index_aborts_before_consuming_a_cloud_removal(
         with pytest.raises(ProviderUnavailable):
             a.sync()
     assert a.state().cursor == cursor and not bff.calls
-    assert a.sync().removed_here == 1 and not _writes(bff)
+    assert a.sync().removed_in_account == 1 and not _writes(bff)
 
 
 def test_real_tombstones_are_store_scoped(env, monkeypatch) -> None:  # noqa: F811
@@ -315,48 +268,6 @@ def test_real_tombstones_are_store_scoped(env, monkeypatch) -> None:  # noqa: F8
     assert asyncio.run(local.confirmed_deletions(missing)) == expected
 
 
-def test_a_memory_the_person_deletes_in_files_is_deleted_here(a, bff) -> None:
-    a.memory.save(LESSON)
-    a.memory.save(FACT)
-    a.sync()
-    bff.user_deletes(NAMESPACE, FACT.text)
-
-    result = a.sync()
-    after = a.sync()
-
-    assert result.removed_here == 1 and a.memory.texts() == [LESSON.text]
-    assert after.pushed == 0 and bff.contents(NAMESPACE) == [LESSON.text], "it is not sent back"
-
-
-def test_the_persons_delete_wins_over_a_local_change_made_meanwhile(a, bff) -> None:
-    a.memory.save(FACT)
-    a.sync()
-    bff.user_deletes(NAMESPACE, FACT.text)
-    a.memory.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
-
-    result = a.sync()
-
-    assert result.removed_here == 1 and result.pushed == 0
-    assert a.memory.texts() == [] and bff.contents(NAMESPACE) == []
-
-
-def test_a_delete_made_while_the_cursor_was_lost_is_still_applied(a, bff) -> None:
-    a.memory.save(LESSON)
-    a.memory.save(FACT)
-    a.sync()
-    a.sync()
-    bff.pruned.add(a.state().cursor)
-    bff.user_deletes(NAMESPACE, FACT.text)
-
-    result = a.sync()
-
-    # A listing from the start names no removal: the sent record it does not name is
-    # asked for by id, and the cloud answers it deleted.
-    assert result.full_listing and result.removed_here == 1
-    assert a.memory.texts() == [LESSON.text] and bff.contents(NAMESPACE) == [LESSON.text]
-    assert a.state().cursor is not None
-
-
 def test_a_record_a_listing_from_the_start_does_not_name_yet_is_not_read_as_deleted(
     a, bff, monkeypatch
 ) -> None:
@@ -376,7 +287,117 @@ def test_a_record_a_listing_from_the_start_does_not_name_yet_is_not_read_as_dele
         engine.sync_instance(a.memory, CloudMemory(NAMESPACE, call), state, sleep=_no_sleep)
     )
 
-    assert result.removed_here == 0 and a.memory.texts() == [LESSON.text]
+    assert result.removed_in_account == 0 and a.memory.texts() == [LESSON.text]
+    assert _removed(a) == 0
+
+
+# ── a record the account removed: the item stays here and is not sent again ─────────
+
+
+def _removed(a) -> int:
+    """Rows that say the account removed their record."""
+    return sum(1 for row in a.state().rows.values() if row.removed_in_account)
+
+
+def test_a_memory_the_person_deletes_in_files_stays_here_and_is_not_sent_again(a, bff) -> None:
+    a.memory.save(LESSON)
+    fact = a.memory.save(FACT)
+    a.sync()
+    removed = bff.user_deletes(NAMESPACE, FACT.text)
+
+    result = a.sync()
+    bff.calls.clear()
+    after = a.sync()
+
+    assert result.removed_in_account == 1 and result.pushed == result.pushed_removed == 0
+    assert a.memory.texts() == sorted([LESSON.text, FACT.text]), "the local copy is kept"
+    assert after.pushed == 0 and not _writes(bff) and after.removed_in_account == 0
+    assert bff.contents(NAMESPACE) == [LESSON.text], "it is not sent back"
+    row = a.state().for_local(fact.local_id)
+    assert row.record_id == removed and row.removed_in_account
+
+
+def test_an_item_edited_after_its_record_was_deleted_in_files_is_not_sent_again(a, bff) -> None:
+    a.memory.save(FACT)
+    a.sync()
+    bff.user_deletes(NAMESPACE, FACT.text)
+    a.sync()
+    a.memory.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
+    bff.calls.clear()
+
+    result = a.sync()
+
+    assert result.pushed == 0 and not _writes(bff)
+    assert a.memory.texts() == ["Eastern time"] and bff.contents(NAMESPACE) == []
+
+
+def test_an_edit_made_before_the_pass_learns_of_the_delete_is_kept_and_not_sent(a, bff) -> None:
+    a.memory.save(FACT)
+    a.sync()
+    bff.user_deletes(NAMESPACE, FACT.text)
+    a.memory.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
+
+    result = a.sync()
+
+    assert result.removed_in_account == 1 and result.pushed == 0
+    assert a.memory.texts() == ["Eastern time"] and bff.contents(NAMESPACE) == []
+
+
+def test_an_item_saved_again_under_the_id_of_a_record_deleted_in_files_is_not_sent(a, bff) -> None:
+    """Crew's own delete of the item sends no delete either: the record is gone already."""
+    fact = a.memory.save(FACT)
+    a.sync()
+    bff.user_deletes(NAMESPACE, FACT.text)
+    a.sync()
+    a.memory.forget(fact)
+    bff.calls.clear()
+
+    gone = a.sync()
+    a.memory.save(FACT)
+    again = a.sync()
+
+    assert gone.pushed_removed == 0 and again.pushed == 0 and not _writes(bff)
+    assert a.memory.texts() == [FACT.text] and bff.contents(NAMESPACE) == []
+
+
+@pytest.mark.parametrize("prune_cursor", [False, True])
+def test_a_removal_is_noted_for_a_store_the_pass_does_not_read(a, bff, prune_cursor) -> None:
+    fact = a.memory.save(FACT, MEMBER)
+    a.sync()
+    a.sync()
+    if prune_cursor:
+        bff.pruned.add(a.state().cursor)
+    a.memory.excluded.add(MEMBER)
+    removed = bff.user_deletes(NAMESPACE, FACT.text)
+    a.memory.save(LESSON)
+
+    noted = a.sync()
+
+    assert noted.full_listing == prune_cursor and noted.pushed == 1
+    assert noted.removed_in_account == 1
+    assert a.state().for_local(fact.local_id).record_id == removed
+    a.memory.excluded.clear()
+    bff.calls.clear()
+    assert a.sync().pushed == 0 and not _writes(bff)
+    assert a.memory.texts(MEMBER) == [FACT.text] and bff.contents(NAMESPACE) == [LESSON.text]
+
+
+def test_a_delete_made_while_the_cursor_was_lost_is_still_noted(a, bff) -> None:
+    a.memory.save(LESSON)
+    a.memory.save(FACT)
+    a.sync()
+    a.sync()
+    bff.pruned.add(a.state().cursor)
+    bff.user_deletes(NAMESPACE, FACT.text)
+
+    result = a.sync()
+
+    # A listing from the start names no removal: the sent record it does not name is
+    # asked for by id, and the cloud answers it deleted.
+    assert result.full_listing and result.removed_in_account == 1
+    assert a.memory.texts() == sorted([LESSON.text, FACT.text])
+    assert bff.contents(NAMESPACE) == [LESSON.text] and a.state().cursor is not None
+    assert a.sync().pushed == 0
 
 
 def test_the_cursor_waits_until_every_unlisted_record_was_asked_for(a, bff, monkeypatch) -> None:
@@ -388,14 +409,16 @@ def test_the_cursor_waits_until_every_unlisted_record_was_asked_for(a, bff, monk
     monkeypatch.setattr(engine, "MAX_LIVE_CHECKS_PER_PASS", 3)
 
     first = a.sync()
+    waiting = a.state().cursor
     second = a.sync()
 
-    assert (first.removed_here, second.removed_here) == (0, 5)
-    assert a.memory.texts() == [] and a.state().cursor is not None
+    assert (first.removed_in_account, second.removed_in_account) == (3, 2)
+    assert waiting is None and a.state().cursor is not None
+    assert len(a.memory.texts()) == 5 and (first.pushed, second.pushed) == (0, 0)
 
 
 @pytest.mark.parametrize("removed", [3, 7])
-def test_lagging_full_listing_checks_each_id_once_before_deciding(a, bff, monkeypatch, removed):
+def test_lagging_full_listing_checks_each_id_once(a, bff, monkeypatch, removed):
     saved = _facts(a, 12)
     a.sync()
     a.sync()
@@ -414,27 +437,24 @@ def test_lagging_full_listing_checks_each_id_once_before_deciding(a, bff, monkey
 
     monkeypatch.setattr(CloudMemory, "list_changes", lagging)
     monkeypatch.setattr(engine, "MAX_LIVE_CHECKS_PER_PASS", 2)
-    monkeypatch.setattr(engine, "MASS_DELETE_MIN", 4)
     checked = []
+    noted = 0
     for turn in range(6):
         if turn == 1:
             # A deletion after the saved listing must still reach the next delta.
             bff.user_deletes(NAMESPACE, ordered[0].item.text)
         bff.calls.clear()
         result = a.sync()  # reload state from disk every time
+        noted += result.removed_in_account
         chunk = [rid for op, rid in bff.calls if op == "GetMemory"]
         assert len(chunk) == 2 and not set(chunk).intersection(checked)
         checked.extend(chunk)
+        assert len(a.memory.held) == len(saved) and result.pushed == 0
         if turn < 5:
-            assert result.removed_here == 0 and len(a.memory.held) == len(saved)
             assert a.state().cursor == state.cursor
-    assert a.state().cursor == target_cursor
-    if removed == 7:
-        assert result.removed_here == 0 and result.removals_held == removed
-        assert a.sync().removals_held == removed + 1
-    else:
-        assert result.removed_here == removed and result.removals_held == 0
-        assert a.sync().removed_here == 1
+    assert a.state().cursor == target_cursor and noted == removed
+    assert a.sync().removed_in_account == 1
+    assert len(a.memory.held) == len(saved) and _removed(a) == removed + 1
 
 
 def test_interrupted_check_resumes_at_the_unanswered_id(a, bff, monkeypatch):
@@ -454,9 +474,74 @@ def test_interrupted_check_resumes_at_the_unanswered_id(a, bff, monkeypatch):
     monkeypatch.setattr(CloudMemory, "is_live", interrupted)
     with pytest.raises(CloudError):
         a.sync()
-    assert _pending_removals(a) == 2 and len(a.memory.held) == 4
-    assert a.sync().removed_here == 4
+    assert _removed(a) == 2 and len(a.memory.held) == 4
+    assert a.sync().removed_in_account == 2 and len(a.memory.held) == 4
     assert len(calls) == 5 and calls[2] == calls[3] and len(set(calls)) == 4
+
+
+def test_a_put_the_account_answers_as_deleted_notes_the_removal_and_mints_no_new_id(
+    a, bff, monkeypatch
+) -> None:
+    a.memory.save(FACT)
+    a.sync()
+    a.sync()
+    removed = bff.user_deletes(NAMESPACE, FACT.text)
+    a.memory.save(NewItem(kind="fact", title=FACT.title, text="Changed here"))
+
+    # The put sees the retired ID before the changes feed reports its removal.
+    async def lagging_listing(_self, cursor):
+        return Listing((), (), cursor)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CloudMemory, "list_changes", lagging_listing)
+        first = a.sync()
+        assert first.removed_in_account == 1 and ("GetMemory", removed) in bff.calls
+        bff.calls.clear()
+        assert a.sync().pushed == 0 and not _writes(bff)
+    assert a.sync().removed_in_account == 0 and not _writes(bff)
+    assert a.memory.texts() == ["Changed here"] and not bff.live(NAMESPACE)
+
+
+def test_an_account_that_lists_every_record_removed_changes_nothing_here(a, bff) -> None:
+    """No count holds anything back: a removal only stops the record being sent again."""
+    saved = _facts(a, engine.MASS_DELETE_MIN + 10)
+    a.sync()
+    before = dict(a.memory.held)
+    for entry in saved:
+        bff.user_deletes(NAMESPACE, entry.item.text)
+    bff.calls.clear()
+
+    result = a.sync()
+    again = a.sync()
+
+    assert result.removed_in_account == len(saved) and again.removed_in_account == 0
+    assert a.memory.held == before and not _writes(bff)
+    assert (result.pushed, again.pushed, result.pushed_removed) == (0, 0, 0)
+    assert bff.contents(NAMESPACE) == []
+
+
+def test_a_state_written_when_removals_deleted_here_is_read_under_the_rule_of_today(a, bff):
+    """A confirmed removal is a record the account removed; an intended one is still live."""
+    import json
+
+    kept, erased = _facts(a, 2)
+    a.sync()
+    raw = json.loads(a.path.read_text())
+    by_local = {row["local_id"]: row for row in raw["rows"]}
+    for entry, confirmed in ((kept, True), (erased, False)):
+        by_local[entry.local_id].update(
+            status="held", reason="pending_cloud_removal", confirmed=confirmed, clearing=""
+        )
+    raw["held_batch"] = {"id": "x", "record_ids": [], "created_at": 1.0, "source": "erase"}
+    raw["erase_more_at"] = 1.0
+    a.path.write_text(json.dumps(raw))
+
+    state = a.state()
+
+    assert state.for_local(kept.local_id).removed_in_account
+    assert state.for_local(erased.local_id).status == sync_state.LIVE
+    bff.calls.clear()
+    assert a.sync().pushed == 0 and not _writes(bff) and len(a.memory.held) == 2
 
 
 def test_nothing_the_account_holds_is_ever_brought_down(a, bff) -> None:
@@ -494,18 +579,6 @@ def test_an_item_saved_again_after_crew_removed_it_goes_out_as_the_next_generati
     assert [records.generation_of(rid) for rid in bff.live(NAMESPACE)] == [1]
 
 
-def test_a_memory_learned_again_after_the_person_deleted_it_is_sent_again(a, bff) -> None:
-    a.memory.save(FACT)
-    a.sync()
-    bff.user_deletes(NAMESPACE, FACT.text)
-    a.sync()
-    a.memory.save(FACT)
-
-    result = a.sync()
-
-    assert result.pushed == 1 and bff.contents(NAMESPACE) == a.memory.texts() == [FACT.text]
-
-
 def test_after_the_state_is_lost_the_same_records_are_written_not_new_ones(a, bff) -> None:
     for item in (LESSON, FACT, EPISODE):
         a.memory.save(item)
@@ -531,7 +604,7 @@ def test_a_deleted_record_the_lost_state_no_longer_explains_is_not_sent_or_delet
     # The person's delete or an old one of Crew's own: the pass cannot tell, so the
     # memory is neither brought back in the account nor deleted here.
     assert result.held == {"deleted_in_cloud": 1} and again.held == {}
-    assert result.pushed == again.pushed == 0 and result.removed_here == 0
+    assert result.pushed == again.pushed == 0 and result.removed_in_account == 0
     assert bff.contents(NAMESPACE) == [] and a.memory.texts() == [FACT.text]
 
 
@@ -547,82 +620,6 @@ def test_a_write_that_collides_with_another_is_sent_again_on_the_next_pass(a, bf
     assert collided.pushed == 0 and retried.pushed == 1
     assert a.memory.texts() == ["Eastern time"], "a live record is not read as deleted"
     assert bff.contents(NAMESPACE) == ["Eastern time"]
-
-
-def test_a_delete_the_store_refuses_keeps_the_item_and_does_not_send_it_again(a, bff) -> None:
-    a.memory.save(NewItem(kind="document", text="# Preferences\n", title="preferences"))
-    a.sync()
-    bff.user_deletes(NAMESPACE, "# Preferences\n")
-    a.memory.keep_all = True
-
-    refused = a.sync()
-    again = a.sync()
-
-    assert refused.removed_here == 0 and a.memory.texts() == ["# Preferences\n"]
-    assert refused.pushed == again.pushed == 0 and bff.contents(NAMESPACE) == []
-
-
-def _emptied(a, entry) -> None:
-    """The store still holds the document *entry* was, with nothing saved in it."""
-    blank = MemoryItem(id=entry.item.id, kind=entry.item.kind, text="")
-    a.memory.held[entry.local_id] = LocalItem(entry.store, blank, vacant=True)
-
-
-def test_a_vacant_document_is_never_sent_and_is_no_proof_of_a_deletion(a, bff) -> None:
-    document = NewItem(kind="document", text="# Preferences\n\n- Tabs.\n", title="preferences")
-    entry = a.memory.save(document)
-    a.sync()
-    _emptied(a, entry)
-    bff.calls.clear()
-
-    emptied = a.sync()
-
-    assert (emptied.items, emptied.pushed, emptied.pushed_removed) == (0, 0, 0)
-    assert _writes(bff) == [] and bff.contents(NAMESPACE) == [document.text]
-
-
-def test_a_removal_listed_for_a_vacant_document_is_settled_and_spares_text_saved_afterwards(
-    a, bff
-) -> None:
-    document = NewItem(kind="document", text="# Preferences\n\n- Tabs.\n", title="preferences")
-    entry = a.memory.save(document)
-    a.sync()
-    _emptied(a, entry)
-    removed = bff.user_deletes(NAMESPACE, document.text)
-
-    settled = a.sync()
-    rewritten = a.memory.save(NewItem(kind="document", text="# Spaces\n", title="preferences"))
-    sent = a.sync()
-
-    assert settled.removed_here == 0 and a.state().get(removed).status == sync_state.DEAD
-    assert (sent.removed_here, sent.pushed) == (0, 1)
-    assert a.memory.texts() == ["# Spaces\n"] == bff.contents(NAMESPACE)
-    assert a.state().for_local(rewritten.local_id).generation == 1
-
-
-def test_a_put_conflict_defers_a_refused_local_delete_instead_of_minting_a_new_id(
-    a, bff, monkeypatch
-) -> None:
-    a.memory.save(FACT)
-    a.sync()
-    a.sync()
-    removed = bff.user_deletes(NAMESPACE, FACT.text)
-    a.memory.save(NewItem(kind="fact", title=FACT.title, text="Changed here"))
-    a.memory.keep_all = True
-
-    # The put sees the retired ID before the changes feed reports its removal.
-    async def lagging_listing(_self, cursor):
-        return Listing((), (), cursor)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(CloudMemory, "list_changes", lagging_listing)
-        first = a.sync()
-        assert first.removed_here == 0 and ("GetMemory", removed) in bff.calls
-        bff.calls.clear()
-        assert a.sync().pushed == 0 and not _writes(bff)
-    a.memory.keep_all = False
-    assert a.sync().removed_here == 1 and not _writes(bff)
-    assert not a.memory.texts() and not bff.live(NAMESPACE)
 
 
 def test_an_instance_that_lost_most_of_its_items_does_not_delete_them_from_the_account(
@@ -661,261 +658,6 @@ def _facts(a, count: int) -> list[LocalItem]:
         a.memory.save(NewItem(kind="fact", text=f"value {n}", title=f"user.fact{n}"))
         for n in range(count)
     ]
-
-
-def _pending_removals(a) -> int:
-    return len(a.state().pending_removals())
-
-
-def test_a_few_removals_the_account_lists_among_many_items_are_applied_here(a, bff) -> None:
-    saved = _facts(a, engine.MASS_DELETE_MIN * 3)
-    a.sync()
-    for entry in saved[: engine.MASS_DELETE_MIN]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-
-    result = a.sync()
-
-    assert result.removed_here == engine.MASS_DELETE_MIN and result.removals_held == 0
-    assert len(a.memory.held) == engine.MASS_DELETE_MIN * 2 and _pending_removals(a) == 0
-
-
-def test_removals_that_are_most_of_what_was_sent_are_held_and_delete_nothing_here(a, bff) -> None:
-    """A wrong or hostile listing names nearly every record removed: the stores stay whole."""
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    bff.calls.clear()
-
-    first = a.sync()
-    second = a.sync()
-
-    for result in (first, second):
-        assert result.removals_held == total - 1 and result.removed_here == 0
-        assert result.pushed == 0 and result.pushed_removed == 0, "held items are not sent back"
-    assert len(a.memory.held) == total, "nothing is deleted on this instance"
-    assert _pending_removals(a) == total - 1, "each pairing is kept for a later pass"
-    assert not _writes(bff)
-
-
-def test_exactly_the_threshold_is_held_only_when_it_is_more_than_half(a, bff) -> None:
-    saved = _facts(a, engine.MASS_DELETE_MIN * 2)
-    a.sync()
-    for entry in saved[: engine.MASS_DELETE_MIN]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-
-    # Twenty of forty is not more than half: the person's deletes apply.
-    assert a.sync().removed_here == engine.MASS_DELETE_MIN
-    for entry in saved[engine.MASS_DELETE_MIN :]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-
-    # Twenty of the twenty that are left is.
-    held = a.sync()
-    assert held.removals_held == engine.MASS_DELETE_MIN and held.removed_here == 0
-    assert len(a.memory.held) == engine.MASS_DELETE_MIN
-
-
-def test_an_emptied_account_is_held_while_the_listing_from_the_start_is_still_asked_about(
-    a, bff, monkeypatch
-) -> None:
-    """A pass reports only confirmed removals and keeps the whole batch intact."""
-    total = engine.MASS_DELETE_MIN * 3
-    asked = engine.MASS_DELETE_MIN + 5
-    saved = _facts(a, total)
-    a.sync()
-    a.sync()
-    bff.pruned.add(a.state().cursor)
-    for entry in saved:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    monkeypatch.setattr(engine, "MAX_LIVE_CHECKS_PER_PASS", asked)
-
-    first = a.sync()
-
-    # The removals found so far are under half of what was sent, and the records not
-    # asked about yet may be removed as well: nothing is deleted on a partial answer.
-    assert first.full_listing and first.removed_here == 0 and first.removals_held == asked
-    assert len(a.memory.held) == total
-
-    second = a.sync()
-    third = a.sync()
-
-    assert (second.removals_held, third.removals_held) == (asked * 2, total)
-    assert second.removed_here == 0 and third.removed_here == 0
-    assert len(a.memory.held) == total and _pending_removals(a) == total
-
-
-def test_held_removals_apply_once_they_are_no_longer_most_of_what_was_sent(a, bff) -> None:
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total - 1
-
-    # The instance keeps learning: the held removals become the smaller part.
-    for n in range(total):
-        a.memory.save(NewItem(kind="fact", text=f"later {n}", title=f"user.later{n}"))
-    growing = a.sync()
-    assert growing.removals_held == total - 1 and growing.pushed == total
-    held = a.state()
-    members = {row.local_id for row in held.held_rows()}
-    assert len(members) == total - 1
-
-    released = a.sync()
-
-    assert released.removed_here == total - 1 and released.removals_held == 0
-    assert len(a.memory.held) == total + 1 and _pending_removals(a) == 0
-    assert a.state().held_batch is None
-    assert members.isdisjoint(a.memory.held), "exactly the batch that was held is applied"
-    assert sorted(bff.contents(NAMESPACE)) == a.memory.texts()
-
-
-def test_a_batch_that_grew_in_the_pass_that_would_release_it_is_judged_as_it_is_then(
-    a, bff
-) -> None:
-    """The release is a judgment of the batch as that pass leaves it, not as it was."""
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total - 1
-    later = [
-        a.memory.save(NewItem(kind="fact", text=f"later {n}", title=f"user.later{n}"))
-        for n in range(total)
-    ]
-    assert a.sync().pushed == total
-    # 21 held of 44 sent would be released by the next pass. That pass is also
-    # listed 3 more removals: 24 of 44 is over the brake again.
-    for entry in later[:3]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-
-    result = a.sync()
-
-    assert result.removed_here == 0 and result.removals_held == total + 2
-    assert len(a.memory.held) == total * 2 and len(a.state().held_rows()) == total + 2
-
-
-def test_records_a_listing_names_that_this_instance_never_sent_release_nothing(
-    a, bff, monkeypatch
-) -> None:
-    """What was sent is counted from this instance's own accepted writes, not a listing."""
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total - 1
-    rows = len(a.state().rows)
-    listed = CloudMemory.list_changes
-    invented = tuple(records.remote_id("global", f"fact:invented{n}", 0) for n in range(500))
-
-    async def inflated(client, cursor):
-        listing = await listed(client, cursor)
-        return Listing(listing.written + invented, listing.removed, listing.cursor)
-
-    monkeypatch.setattr(CloudMemory, "list_changes", inflated)
-    for _ in range(2):
-        result = a.sync()
-        assert result.removed_here == 0 and result.removals_held == total - 1
-    bff.pruned.add(a.state().cursor)
-    from_the_start = a.sync()
-
-    assert from_the_start.full_listing and from_the_start.removed_here == 0
-    assert len(a.state().rows) == rows and len(a.state().held_rows()) == total - 1
-    assert len(a.memory.held) == total
-
-
-def test_a_removal_listed_while_a_batch_is_held_joins_it_and_renames_it(a, bff) -> None:
-    """One delete in Kiro Files is not applied past a held batch: it is held with it."""
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    extra = a.memory.save(LESSON)
-    a.sync()
-    for entry in saved:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total
-    shown = a.state().held_id()
-    bff.user_deletes(NAMESPACE, extra.item.text)
-
-    result = a.sync()
-
-    assert result.removed_here == 0 and result.removals_held == total + 1
-    assert len(a.memory.held) == total + 1
-    state = a.state()
-    assert len(state.held_rows()) == total + 1 and state.held_id() not in ("", shown)
-    assert state.held_batch.source == sync_state.SOURCE_LISTING
-
-
-def test_a_held_record_a_listing_from_the_start_shows_live_leaves_the_batch(a, bff) -> None:
-    """A listing named records removed that the account still holds: they are let go."""
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    a.sync()
-    listed = CloudMemory.list_changes
-
-    async def wrong(client, cursor):
-        listing = await listed(client, cursor)
-        return Listing((), tuple(bff.live(NAMESPACE)), listing.cursor)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(CloudMemory, "list_changes", wrong)
-        assert a.sync().removals_held == total
-    assert len(a.memory.held) == total and len(a.state().held_rows()) == total
-    bff.pruned.add(a.state().cursor)
-
-    result = a.sync()
-
-    assert result.full_listing and result.removals_held == 0 and result.removed_here == 0
-    state = a.state()
-    assert state.held_batch is None and len(state.live_rows()) == total
-    assert len(a.memory.held) == total == len(saved)
-
-
-def test_a_held_removal_the_owner_deletes_here_is_settled_without_a_delete(a, bff) -> None:
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total - 1
-    for entry in saved[1:]:
-        a.memory.forget(entry)
-
-    result = a.sync()
-
-    assert result.removals_held == 0 and result.removed_here == 0
-    assert result.deletions_held == 0 and result.pushed_removed == 0
-    assert _pending_removals(a) == 0 and a.memory.texts() == [saved[0].item.text]
-
-
-def test_a_put_the_account_answers_as_deleted_is_applied_by_the_next_pull(a, bff, monkeypatch):
-    """The answer to a put deletes nothing by itself, however many puts get it."""
-    saved = _facts(a, engine.MASS_DELETE_MIN + 2)
-    a.sync()
-    for entry in saved:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-        a.memory.save(
-            NewItem(kind="fact", text="changed " + entry.item.text, title=entry.item.title)
-        )
-    listed = CloudMemory.list_changes
-
-    async def lagging_listing(self, cursor):
-        return Listing((), (), cursor)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(CloudMemory, "list_changes", lagging_listing)
-        first = a.sync()
-    assert first.removed_here == 0 and first.pushed == 0
-    assert len(a.memory.held) == len(saved) and _pending_removals(a) == len(saved)
-    assert CloudMemory.list_changes is listed
-
-    second = a.sync()
-
-    assert second.removals_held == len(saved) and second.removed_here == 0
-    assert len(a.memory.held) == len(saved)
 
 
 def test_a_pass_sends_at_most_its_allowance_and_the_next_sends_the_rest(a, bff) -> None:
@@ -1108,72 +850,3 @@ def test_delete_without_ack_preserves_same_key_replacement(a, bff, monkeypatch, 
     a.sync()
     assert a.memory.texts() == bff.contents(NAMESPACE) == ["Replacement"]
     assert old_id not in bff.live(NAMESPACE)
-
-
-def test_the_owner_applies_held_removals_without_a_request_to_the_account(a, bff) -> None:
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == total - 1
-    bff.calls.clear()
-
-    state = a.state()
-    applied = asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id()))
-
-    assert applied == total - 1 and bff.calls == []
-    assert a.memory.texts() == [saved[0].item.text] and _pending_removals(a) == 0
-    after = a.sync()
-    assert after.removals_held == 0 and after.removed_here == 0
-    assert after.pushed == 0 and after.pushed_removed == 0 and after.deletions_held == 0
-
-
-def test_applying_saves_a_cleared_document_before_the_next_delete(a, bff) -> None:
-    """A cleared document keeps its id, so its removal is on disk before the apply goes on."""
-    total = engine.MASS_DELETE_MIN + 2
-    document = a.memory.save(NewItem(kind="document", text="# Preferences\n", title="preferences"))
-    saved = [document, *_facts(a, total)]
-    a.sync()
-    for entry in saved:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    assert a.sync().removals_held == len(saved)
-    state = a.state()
-    record_id = state.for_local(document.local_id).record_id
-    on_disk_at_each_delete = []
-    delete = a.memory.delete
-
-    async def watched(entry) -> bool:
-        if document.local_id not in a.memory.held:
-            on_disk_at_each_delete.append(a.state().get(record_id).status)
-        return await delete(entry)
-
-    a.memory.delete = watched
-
-    assert asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id())) == len(saved)
-    assert on_disk_at_each_delete and set(on_disk_at_each_delete) == {sync_state.DEAD}
-
-
-def test_applying_keeps_the_pairing_of_an_item_the_store_refuses_to_delete(a, bff) -> None:
-    total = engine.MASS_DELETE_MIN + 2
-    saved = _facts(a, total)
-    a.sync()
-    for entry in saved[1:]:
-        bff.user_deletes(NAMESPACE, entry.item.text)
-    a.sync()
-    a.memory.keep_all = True
-    state = a.state()
-
-    assert asyncio.run(engine.apply_held_removals(a.memory, state, state.held_id())) == 0
-    assert len(a.memory.held) == total and _pending_removals(a) == total - 1
-    assert len(a.state().held_rows()) == total - 1, "what was not deleted is still held"
-
-
-def test_applying_with_nothing_held_deletes_nothing(a, bff) -> None:
-    saved = _facts(a, 3)
-    a.sync()
-
-    for named in ("", "0" * 32):
-        with pytest.raises(engine.HeldRemovalsChanged):
-            asyncio.run(engine.apply_held_removals(a.memory, a.state(), named))
-    assert len(a.memory.held) == len(saved)
