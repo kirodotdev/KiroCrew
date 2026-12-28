@@ -2513,6 +2513,7 @@
       "refusal_card_busy": "Bu kart zaten uygulanıyor.",
       "refusal_changed_since_apply": "Bu, uygulandıktan sonra değişti; bu yüzden geri alma reddedildi. Şimdi değiştirmek için kendi sayfasını kullanın.",
       "refusal_changed_since_preview": "Bu, kart gösterildikten sonra değişti. Önizlemeyi yenileyin ve yeniden kontrol edin.",
+      "refusal_goal_has_milestones": "Bu hedefe bağlı bir kilometre taşı var; bu yüzden geri alma reddedildi. Hedefi kaldırmak için bu Bot’un profilini açın ve Hedefler sekmesini kullanın.",
       "refusal_hook_bot_deleted": "Bu bot silindi, bu yüzden kanca oluşturulmadı.",
       "refusal_hook_bot_deleted_named": "{{name}} silindi, bu yüzden kanca oluşturulmadı.",
       "refusal_hook_folder_moved": "Bu klasör artık başka bir klasöre yönlendiriyor, bu yüzden kanca oluşturulmadı.",

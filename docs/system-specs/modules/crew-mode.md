@@ -3491,9 +3491,11 @@ view: a stage opened for another of its sessions closes the older one.
   change line), and flipping it re-previews the card. Checked, the apply plan is
   the goal write then the same schedules-route write a `crewmate.check_ins` card
   makes (`heartbeat: true`, `expected: {heartbeat: false, interval}`), so the
-  Heartbeat turns on through the same hooked route and governance; its Undo turns
-  the Heartbeat off first (`expected: {heartbeat: true}`), then takes the goal
-  back. A Heartbeat the user already turned off counts as that step done
+  Heartbeat turns on through the same hooked route and governance; its Undo takes
+  the goal back first, the one step an edit or a linked milestone can refuse, then
+  turns the Heartbeat off (`expected: {heartbeat: true}`), so a refused Undo leaves
+  both as they were. When that was the last goal the check-ins went off with it, and
+  the Undo ends there. A Heartbeat already off counts as that step done
   (`set_schedules(held_is_done=True)`, armed only on a goal card's Undo steps),
   so the goal still comes back; on Apply the same mismatch stays a 409, so a
   Heartbeat the user turned on by hand is never recorded as the card's and its
@@ -3552,11 +3554,17 @@ view: a stage opened for another of its sessions closes the older one.
   one that would remove a milestone the card added that has readings now
   (`changed_meanwhile`, in `member_goals.restore_key_results`). A goal card raised this way is proposed with its
   Heartbeat checkbox unticked (`heartbeat: false`), so its plan is the goal write
-  alone and no `heartbeat_offer` is stored; a card left to the owner can be ticked. An audit row that cannot be written, a
+  alone and no `heartbeat_offer` is stored; a card left to the owner can be ticked.
+  Its private context marks that box untouched (`catalog.HEARTBEAT_UNTOUCHED_KEY`):
+  applied as it stands, or after an edit of only the goal's text, it stores no
+  `heartbeat_offer` either, so the next goal card still offers the Heartbeat. A preview
+  that flips the box ends the mark for good, so a box the owner ticks and unticks again
+  is stored `declined`. An audit row that cannot be written, a
   busy card, a card the owner edited since it was raised, a list or policy
   that no longer allows it when read again just before the write, a check-in
-  mark (`slot._turn_goal_checkin`) other text or the turn's end cleared by then, a config
-  file that cannot be read, a change that would spoil the owner's Undo of a
+  mark (`slot._turn_goal_checkin`) other text or the turn's end cleared by then, a turn
+  outside text reached (`_turn_channel_narrowed`, `_turn_foreign_steered`), a config
+  file that cannot be read, also under the lock, a change that would spoil the owner's Undo of a
   removal (`owner_undo_pending`: a goal text equal to the removed goal's, any
   milestones write while a removed milestone can still be undone, or a milestones
   write that drops one the removed goal served), a write that would drop old
@@ -3567,7 +3575,18 @@ view: a stage opened for another of its sessions closes the older one.
   goal changes, and `change_cards._write_locked` never saves a store past the
   size it reads back), or a refused write puts the card back to `pending`
   (with a second, non-critical row naming why); `capabilities.bot_self_apply`
-  off has the same effect; a card that cannot be saved back answers 503
+  off has the same effect. So does a request cut off (a gateway stopping) or an
+  unexpected error, but only while the goal write is known not to have started:
+  `member_self_apply._WriteGate` is started under the record lock, once the new record
+  is made and checked and right before it is saved (`member_goals.BEFORE_WRITE`), where
+  the turn's marks are read once more without file IO. A
+  request that ends first closes it, so the worker thread can no longer write. Once
+  the write started its outcome is unknown, and the card says it may or may not have
+  taken effect (`interrupted`). Whether the admission reached disk is
+  decided under the store's write lock, after every save already running
+  (`CardStore.save_restored`): a card whose admission never did (a full disk) is
+  pending in memory at once, as disk still holds it; one whose saved admission,
+  written by its own or another card's save, cannot be saved back answers 503
   `card_not_returned` and stays as disk holds it. The propose answer tells the
   Bot the change is made; after a goal, when the Heartbeat is off and the owner
   never answered its offer, the same answer tells the Bot to ask about the
@@ -4579,6 +4598,25 @@ before it without that key (`first_greeting=False`). Unstarted, it runs
 the current plan; started, it keeps its plan and evidence indexes, and its Undo
 finds the schedule by the step-1 evidence `id` (`_create_schedule_index`), as
 does the after-read its Undo compares (`change_cards.read_state`).
+
+A `crewmate.goal` or `crewmate.key_results` card compares the raw record once more
+under the goal writer's lock, right before its Apply or Undo writes
+(`handlers/change_cards_goal_guard.check`, armed only on the owner-authed card step):
+the route's own `expected` also takes the scrubbed text a page shows, so it would pass
+an owner edit of only a hidden part. A difference answers `409 changed_meanwhile`. The
+Undo of a goal the card **added** deletes that goal, so it is refused
+(`409 goal_has_milestones`) while a milestone serves it, the one held for its own Undo
+included: the card has no record of links made since. It is asked before the Undo's
+first step, so the Heartbeat stays on, and again under the lock. The card keeps its
+Undo and sends the owner to the Goals tab, whose remove keeps the links for one Undo.
+
+What such a card's Undo compares with is the state its own Apply write left, read under
+the same goal writer's lock (`change_cards_goal_guard.left_state`) and kept in the card's
+private `after` from that step on, so an edit saved before a goal card's Heartbeat step
+or before the card completes, a hidden part included, refuses the Undo. A goal card takes
+only its own goal's text from there. A finished card cannot be hidden while its Undo runs
+or is between two of its steps (`409 card_busy`); an Undo that failed, was refused or
+withdrew its first step leaves it free to hide.
 
 A `crewmate.key_results` card snapshots the full records too
 (`key_results_records`; `change_cards.comparable_state` compares the

@@ -7255,6 +7255,7 @@
       "refusal_card_busy": "Questa scheda è già in fase di applicazione.",
       "refusal_changed_since_apply": "È cambiato dopo l’applicazione, quindi l’annullamento è stato rifiutato. Per cambiarlo ora, usa la sua pagina.",
       "refusal_changed_since_preview": "È cambiato dopo che la scheda è stata mostrata. Aggiorna l’anteprima e controllala di nuovo.",
+      "refusal_goal_has_milestones": "L’annullamento è stato rifiutato perché un traguardo è legato a questo obiettivo. Per rimuovere l’obiettivo, apri il profilo di questo Bot e usa la scheda Obiettivi.",
       "refusal_hook_bot_deleted": "Quel bot è stato eliminato, quindi non è stato creato alcun hook.",
       "refusal_hook_bot_deleted_named": "{{name}} è stato eliminato, quindi non è stato creato alcun hook.",
       "refusal_hook_folder_moved": "Quella cartella ora porta a un’altra cartella, quindi non è stato creato alcun hook.",

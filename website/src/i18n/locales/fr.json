@@ -7255,6 +7255,7 @@
       "refusal_card_busy": "Cette carte est déjà en cours d’application.",
       "refusal_changed_since_apply": "Ceci a changé après l’application, donc l’annulation a été refusée. Pour le modifier maintenant, utilise sa propre page.",
       "refusal_changed_since_preview": "Ceci a changé après l’affichage de la carte. Actualise l’aperçu et vérifie-le à nouveau.",
+      "refusal_goal_has_milestones": "L’annulation a été refusée, car un jalon est lié à cet objectif. Pour retirer l’objectif, ouvre le profil de ce Bot et utilise l’onglet Objectifs.",
       "refusal_hook_bot_deleted": "Ce bot a été supprimé, donc aucun hook n’a été créé.",
       "refusal_hook_bot_deleted_named": "{{name}} a été supprimé, donc aucun hook n’a été créé.",
       "refusal_hook_folder_moved": "Ce dossier mène maintenant à un autre dossier, donc aucun hook n’a été créé.",
