@@ -332,8 +332,14 @@ def main() -> None:
     # Resolve (and on an upgraded install, MIGRATE) the data home now, on the main
     # thread before any asyncio loop: the legacy→~/.kiro/crew migration blocks
     # (copytree under a file lock) and would stall the loop if a lazy first
-    # config_dir() ran it there. Process-cached, so later calls are cheap.
-    ensure_data_home()
+    # config_dir() ran it there. Process-cached, so later calls are cheap. A home
+    # that cannot be created (``HOME=/`` for a non-root user) ends in one line.
+    try:
+        ensure_data_home()
+    except OSError as exc:
+        from kiro_crew.cli_gateway_boot import _refuse_uncreatable_data_home
+
+        _refuse_uncreatable_data_home(exc)
     # Registry discovery reads installed app files and distribution metadata.
     # Prime it before the first config load. (Gateway startup keeps this growing
     # work off its socket-readiness path and refreshes apps on the dashboard

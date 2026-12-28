@@ -2375,7 +2375,13 @@ The preflight runs `probe_file_persistence` on the data home (created through
 `config_dir()` when missing) and, when the home cannot hold files, prints one
 `❌ Cannot persist state: …` line (then the ownership notice when another account
 owns files there) and exits 1, so a read-only home, a missing home
-under a read-only parent or a read-only mount never reaches a traceback. On
+under a read-only parent or a read-only mount never reaches a traceback. When
+no valid `KIROCREW_HOME` chose the home, the line ends with
+`(from HOME=<value>; set KIROCREW_HOME to use another folder)` (`USERPROFILE`
+on Windows), so `HOME=/` for a non-root container user is named as the cause.
+Every other command gets the same line and exit 1 from `main()`'s
+`ensure_data_home()` call when the home cannot be created
+(`_refuse_uncreatable_data_home`); it adds no probe to them. On
 Windows it then exits 1, before `maybe_reexec`, with one `❌ Kiro Crew will not
 start on …` line when the home is not the default `~/.kiro/crew`, sits on a local
 volume, and its folder is owned by neither this account nor the local

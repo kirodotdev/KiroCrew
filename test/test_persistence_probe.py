@@ -239,3 +239,48 @@ class TestGatewayCommandPreflight:
         err = capsys.readouterr().err
         assert f"❌ Cannot persist state: cannot create files in {home}: " in err
         assert "Traceback" not in err
+        assert "from HOME=" not in err
+
+
+class TestEveryCommandDataHomeRefusal:
+    """A default data home ``HOME`` leaves uncreatable ends ANY command in one line."""
+
+    @pytest.mark.parametrize("command", ["status", "doctor", "gateway"])
+    def test_uncreatable_default_home_names_home(
+        self,
+        command: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        if os.name != "posix" or os.geteuid() == 0:
+            pytest.skip("needs a POSIX non-root user for chmod-based denial")
+        from kiro_crew import cli
+        from kiro_crew.config import paths
+
+        sealed = (tmp_path / "sealed").resolve()
+        sealed.mkdir()
+        monkeypatch.delenv("KIROCREW_HOME", raising=False)
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setenv("HOME", str(sealed))
+        monkeypatch.setattr(paths, "_resolved_home", None, raising=False)
+        monkeypatch.setattr(paths, "_config_dir_memo", None, raising=False)
+        monkeypatch.setattr(Path, "cwd", classmethod(lambda cls: cls("/kc-no-markers/cwd")))
+        monkeypatch.setattr(cli.sys, "argv", ["kirocrew", command])
+        monkeypatch.setattr(
+            cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
+        )
+        monkeypatch.setattr(cli, "maybe_reexec", lambda argv: pytest.fail("reached maybe_reexec"))
+        sealed.chmod(0o500)
+        try:
+            with pytest.raises(SystemExit) as excinfo:
+                cli.main()
+        finally:
+            sealed.chmod(0o700)
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        home = sealed / ".kiro" / "crew"
+        assert f"❌ Cannot persist state: cannot create files in {home}: " in err
+        assert f"(from HOME={sealed}; set KIROCREW_HOME to use another folder)" in err
+        assert "Traceback" not in err
+        assert list(sealed.iterdir()) == []
