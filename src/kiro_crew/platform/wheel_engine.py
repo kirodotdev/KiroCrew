@@ -643,7 +643,7 @@ def _require_free_space(parent: Path) -> None:
     free = shutil.disk_usage(parent).free
     if free < _SHADOW_MIN_FREE_BYTES:
         raise WheelUpdateError(
-            f"not enough free disk space for a shadow install "
+            f"not enough free disk space for the update in {parent} "
             f"({free // (1024 * 1024)} MiB free, "
             f"{_SHADOW_MIN_FREE_BYTES // (1024 * 1024)} MiB required)"
         )
