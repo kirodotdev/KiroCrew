@@ -2,7 +2,8 @@
 
 The folder store lets two folders under one parent hold the same name. The rename, move and delete
 tools resolve a folder path by walking it name by name: a path whose walk reaches two folders is
-refused with both ids, and so is a path the walk misses that two listed paths match. Folders are
+refused with both ids, and so is a path the walk misses that two listed paths match. The
+save, artifact-move and folder-create tools refuse such a path before they send it. Folders are
 made by the real store and listed through the real route; the tools' writes are recorded, never
 sent.
 """
@@ -227,3 +228,69 @@ def test_control_a_path_no_folder_has_is_echoed_masked(stores) -> None:
     out, sent = _tool("artifact_folder_delete", {"folder": f"keys {typed}"}, _listing())
     assert sent == [] and typed not in out
     assert out.startswith("Error: folder not found: keys ")
+
+
+def _filing(name: str, args: dict, listing: dict) -> tuple[str, list[str]]:
+    """Run a tool that files into a folder path; return its reply and the paths it wrote to."""
+    sent: list[str] = []
+
+    def _write(path, body):
+        sent.append(path)
+        return {"slug": "note", "id": "new", "folder_id": "new"}
+
+    with (
+        patch("kiro_crew.mcp_core._get", return_value=listing),
+        patch("kiro_crew.mcp_core._post", side_effect=_write),
+        patch("kiro_crew.mcp_core._patch", side_effect=_write),
+    ):
+        return _call_tool_inner(name, args), sent
+
+
+#: Each tool that files into a folder path, with the argument that takes the path.
+_FILING = [
+    ("artifact_save", {"name": "note", "content": "# n", "kind": "markdown"}, "folder"),
+    ("artifact_move", {"slug": "note"}, "folder"),
+    ("artifact_folder_create", {"name": "2027"}, "parent"),
+]
+
+
+@pytest.mark.parametrize("tool, args, key", _FILING, ids=[row[0] for row in _FILING])
+class TestFilingIntoASharedName:
+    """The save, move and folder-create tools refuse a path two folders render, too."""
+
+    def test_a_shared_name_is_refused_with_both_ids_and_nothing_is_sent(
+        self, stores, tool, args, key
+    ):
+        _, fstore = stores
+        first, second = fstore.create("Reports")["id"], fstore.create("Reports")["id"]
+        reply, sent = _filing(tool, {**args, key: "Reports"}, _listing())
+        assert (reply, sent) == (_refusal("Reports", first, second), [])
+
+    def test_a_new_folder_under_a_shared_name_is_refused(self, stores, tool, args, key):
+        _, fstore = stores
+        first, second = fstore.create("Reports")["id"], fstore.create("Reports")["id"]
+        reply, sent = _filing(tool, {**args, key: "Reports/new"}, _listing())
+        # An id alone would file into "Reports" itself, so the reply says how to go on.
+        shared = _refusal("Reports", first, second).removesuffix(_TAIL)
+        assert reply.startswith(shared + " — create the rest of the path under the id")
+        assert sent == []
+
+    @pytest.mark.parametrize("name", ["L" * 120, "Cafe\u0301"], ids=["over-long", "decomposed"])
+    def test_a_name_the_store_keeps_in_another_form_is_refused(self, stores, tool, args, key, name):
+        _, fstore = stores
+        first, second = fstore.create(name)["id"], fstore.create(name)["id"]
+        reply, sent = _filing(tool, {**args, key: name}, _listing())
+        assert "2 folders render the same path" in reply and sent == []
+        assert first in reply and second in reply
+
+    def test_an_id_a_sole_path_and_a_new_path_are_sent(self, stores, tool, args, key):
+        _, fstore = stores
+        first, second = fstore.create("Reports")["id"], fstore.create("Reports")["id"]
+        fstore.create("2026", parent_id=second)
+        for ref in (first, "Reports/2026", "reports/2026/deep", "Elsewhere/new"):
+            reply, sent = _filing(tool, {**args, key: ref}, _listing())
+            assert len(sent) == 1, (ref, reply)
+
+    def test_a_folder_list_that_cannot_be_read_stops_nothing(self, stores, tool, args, key):
+        reply, sent = _filing(tool, {**args, key: "Reports"}, {"error": "gateway is busy"})
+        assert len(sent) == 1, reply

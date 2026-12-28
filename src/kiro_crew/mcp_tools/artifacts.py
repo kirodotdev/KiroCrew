@@ -123,6 +123,8 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
     for k in ("slug", "kind", "source", "description", "tags", "folder", "webapp_metadata"):
         if k in args and args[k] is not None:
             save_body[k] = args[k]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     # Attribute the save to the calling chat session. Without this the store
     # persists ``session_key=""`` for every agent-authored artifact, so the
     # in-session Artifacts tab — which scopes by session — could never show
@@ -708,6 +710,8 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_FOLDER_CREATE_SCHEMA)
     create_body = {"name": args["name"]}
     if args.get("parent"):
+        if parent_err := mcp_core._artifact_folder_path_error(args["parent"]):
+            return f"Error: {parent_err}"
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
@@ -783,6 +787,8 @@ def artifact_folder_delete(name: str, args: dict[str, Any]) -> str:
 def artifact_move(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_MOVE_SCHEMA)
     slug = args["slug"]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     d = mcp_core._patch(f"/api/artifacts/{slug}/folder", {"folder": args.get("folder") or ""})
     if d.get("error"):
         return f"Error: {d['error']}"
