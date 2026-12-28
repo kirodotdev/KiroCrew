@@ -576,8 +576,10 @@ until you stop it there.
 
 ### Manage connections over HTTP
 
-The Settings page makes these calls. They need your dashboard sign-in and
-are owner-only: any other session gets `403` with `code: "owner_only"`.
+The Settings page makes these calls. They need a dashboard sign-in, and the calls that
+change something are for the owner of this Kiro Crew alone. On a shared Crew a teammate
+can read the list (`GET /api/webhooks`), which never holds a whole token. Any other call
+gets `403` with `code: "owner_only"`.
 
 ```text
 GET    /api/webhooks                          switch, tokens, limits, recent calls
@@ -743,9 +745,10 @@ you chose for it.
   authentication but before the request body is read. Other sources and the
   global switch are unaffected.
 
-Management uses the dashboard-authenticated API. Every route below that changes
-something — and each `/api/hooks*` create, update, toggle and test route — is
-owner-only: any other dashboard session gets `403` with `code: "owner_only"`.
+Management uses the dashboard-authenticated API. Every route below, and each
+`/api/hooks*` create, update, toggle and test route, needs the owner's sign-in. On a
+shared Crew a teammate can use them too, except for the `/api/webhooks/tokens` calls and
+the switch. Any other dashboard session gets `403` with `code: "owner_only"`.
 The inbound `POST /api/hooks/agent` is not a management route and keeps its own
 bearer authentication.
 
