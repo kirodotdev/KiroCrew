@@ -734,7 +734,7 @@ def test_issue_56763_the_host_s_payer_resets_no_chat_that_a_turn_a_sub_agent_or_
     w = _payer_world(tmp_path, cfg, monkeypatch)
     mgr, reloads = w.mgr, w.reloads
     reached: list[tuple] = []  # each reset that got as far as its pop
-    monkeypatch.setattr(chat_handlers, "_unblock_pending_waits", lambda *a: reached.append(a))
+    monkeypatch.setattr(chat_handlers, "_unblock_pending_waits", lambda *a, **_k: reached.append(a))
 
     async def attached(*a, **k):
         return chat_handlers.web.json_response({"code": "slot_subagents_running"}, status=409)
