@@ -12,7 +12,9 @@ The desktop app now loads your chat list and your open chat first. In our test w
 
 ### The agent keeps working while you decide
 
-By default, if you do not answer an approval request in a dashboard chat within 30 seconds, the agent can now go on with other work. The request stays open, and the agent can try that step again when you approve it later. To wait two minutes in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
+When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. Some requests, such as those from a sub-agent, still expire.
+
+To wait two minutes in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
 
 ### Ask the agent to come back later
 
@@ -20,7 +22,7 @@ In a chat, ask "remind me here in 20 minutes" or "check this again here tomorrow
 
 ### Fewer pauses in long chats
 
-Kiro Crew can now summarize the older messages of a long Kiro Agent chat while you keep working, if the model can read at least 400,000 tokens (pieces of text). This is on by default, even if you turned off its preview before, and each summary uses credits. To turn it off, open Settings > Chat > Advanced and switch off Compact long chats in the background.
+Kiro Crew can now summarize the older messages of a long Kiro Agent chat in the dashboard while you keep working. The model must be able to read at least 400,000 tokens (pieces of text), and Auto-Compact Threshold must be 50% or more. This is on by default and uses credits, and you can switch off Compact long chats in the background under Settings > Chat > Advanced.
 
 ### A 2-hour limit for background jobs
 
