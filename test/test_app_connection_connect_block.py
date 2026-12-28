@@ -30,8 +30,13 @@ from kiro_crew.connections import crew_oauth
 
 _ = (held, home)
 
-HARNESS = "Your agent harness keeps its own sign-ins. Pick another in Settings → Agent Harness."
-NOT_OWNED = "Kiro Crew does not sign in for this server. Manage it in Customize → MCP Servers."
+HARNESS = "Apps can't use Atlassian with OpenCode yet."
+NOT_OWNED = "Remove your Atlassian server in MCP Servers, then connect."
+
+
+@pytest.fixture(autouse=True)
+def _chats_on_opencode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "opencode")
 
 
 @pytest.mark.parametrize(
@@ -60,9 +65,14 @@ def test_connect_block_follows_the_one_rule(
     assert grants.connect_block(SLUG) == block
 
 
-def test_each_step_is_two_short_sentences() -> None:
-    assert grants.CONNECT_BLOCKED["harness_sign_in"] == HARNESS
-    assert grants.CONNECT_BLOCKED["not_owned"] == NOT_OWNED
+def test_each_step_names_the_connection_and_the_harness() -> None:
+    assert grants.connect_blocked_words("harness_sign_in", [SLUG]) == HARNESS
+    assert grants.connect_blocked_words("not_owned", [SLUG]) == NOT_OWNED
+    assert grants.connect_blocked_words("sign_in_off", [SLUG]) == grants.SIGN_IN_OFF
+    assert (
+        grants.connect_blocked_words("not_owned", [SLUG, "notion"])
+        == "Remove your Atlassian and Notion servers in MCP Servers, then connect."
+    )
     for code in ("harness_sign_in", "not_owned"):
         assert grants.CONSENT_REFUSAL_STATUS[f"connection_{code}"] == 409
 
@@ -85,6 +95,7 @@ def test_the_page_and_the_approval_name_the_step_instead_of_connect(
     monkeypatch.setattr(grants, "_grant_refused", lambda _slug: True)
     row = _row()
     assert row["connectBlocked"] == {SLUG: block}
+    assert row.get("chatHarness") == ("opencode" if block == "harness_sign_in" else None)
     assert row["refused"] == ["notion"] and "crewSignInOff" not in row
     assert row["staged"] == [READ, NOTION]
     result = _approve([READ], {SLUG: "a" * 32})
@@ -234,4 +245,22 @@ def test_an_unread_server_list_keeps_connect(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: True)
     monkeypatch.setattr(crew_oauth, "manages", lambda _s: True)
     monkeypatch.setattr(crew_oauth, "owns", boom)
+    assert grants._owner_block(SLUG) is None
+
+
+def test_removing_the_owners_same_named_server_lets_connect_serve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The not_owned step says to remove that server: with it gone, Connect serves the slug.
+    from kiro_crew import mcp_discovery
+    from kiro_crew.mcp_discovery_server_info import McpServerInfo
+
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: True)
+    monkeypatch.setattr(crew_oauth, "manages", lambda _s: True)
+    own = McpServerInfo(
+        name=SLUG, url="https://mcp.atlassian.com/v2/mcp", headers={"Authorization": "x"}
+    )
+    monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [own])
+    assert grants._owner_block(SLUG) == "not_owned"
+    monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [])
     assert grants._owner_block(SLUG) is None

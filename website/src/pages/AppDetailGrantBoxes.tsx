@@ -1,8 +1,7 @@
 import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
 import { connectionCardHref, MCP_SERVERS_HREF } from './connections/connectionsLinks'
-import { AGENT_HARNESS_SETTINGS_TAB } from './developer/kiroSignInLink'
-import { settingsPath } from '../components/settingsPath'
+import { acpBackendName } from '../api/acpBackend'
 import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
 import { fmtList } from '../i18n/format'
 import { Link } from 'react-router-dom'
@@ -389,8 +388,9 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
 
 /** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
  *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it
- *  only where Connect gives Crew the sign-in, and otherwise to the one step that does: the preview switch,
- *  the harness switch, or MCP Servers for a server that keeps its own sign-in. */
+ *  only where Connect gives Crew the sign-in, and otherwise names the one step: the preview switch,
+ *  MCP Servers for a server of the owner's that keeps its own sign-in, or that the harness chats run on
+ *  cannot use it yet. */
 export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
   const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
   if (entries.length === 0) return null
@@ -401,7 +401,7 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
   const absent = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
   const blocked = grant?.connectBlocked || {}
   const signInOff = !!grant?.crewSignInOff && absent.length > 0
-  const harnessSignIn = !signInOff && absent.some(slug => blocked[slug] === 'harness_sign_in')
+  const harnessSignIn = signInOff ? [] : absent.filter(slug => blocked[slug] === 'harness_sign_in')
   const notOwned = signInOff ? [] : absent.filter(slug => blocked[slug] === 'not_owned')
   const notConnected = signInOff ? [] : absent.filter(slug => !blocked[slug])
   return (
@@ -429,11 +429,11 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
               <CrewSignInSettingLink />
             </span>
           )}
-          {harnessSignIn && (
+          {harnessSignIn.length > 0 && (
             <span data-testid="connection-calls-harness-sign-in" className="text-[11px] text-muted">
               <Trans
                 i18nKey="pages.appDetailPage.connection_calls_harness_sign_in"
-                components={{ agentLink: <Link to={settingsPath({ tab: AGENT_HARNESS_SETTINGS_TAB })} className="text-accent underline" /> }}
+                values={{ name: fmtList(harnessSignIn.map(connectionName)), harness: acpBackendName({ id: grant?.chatHarness || '' }) }}
               />
             </span>
           )}

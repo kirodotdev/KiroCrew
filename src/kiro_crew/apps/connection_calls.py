@@ -59,6 +59,7 @@ from kiro_crew.apps.connection_call_grants import (
     CONNECT_BLOCKED,
     app_connection_calls,
     connect_block,
+    connect_blocked_words,
     connection_call_bindings,
     declared_connection_calls,
     entry,
@@ -170,7 +171,9 @@ async def _sign_in_lost(slug: str, said: str) -> ConnectionCallError:
     """
     block = await asyncio.to_thread(connect_block, slug)
     if block is not None:
-        return ConnectionCallError(409, "connection_unavailable", CONNECT_BLOCKED[block])
+        return ConnectionCallError(
+            409, "connection_unavailable", connect_blocked_words(block, [slug])
+        )
     return ConnectionCallError(409, "connection_sign_in_required", f"{said} {SIGN_IN_HINT}")
 
 
@@ -936,7 +939,11 @@ async def _call(
             raise ConnectionCallError(
                 409,
                 "connection_unavailable",
-                CONNECT_BLOCKED.get(state, "Crew does not hold the sign-in for this Connection."),
+                (
+                    connect_blocked_words(state, [slug])
+                    if state in CONNECT_BLOCKED
+                    else "Crew does not hold the sign-in for this Connection."
+                ),
             )
         if state != "ok":
             raise ConnectionCallError(

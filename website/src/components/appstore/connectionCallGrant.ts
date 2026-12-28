@@ -23,6 +23,8 @@ export type ConnectionCallsGrant = {
   /** Connections Connect would not give Crew a sign-in for: `not_owned` (the configured
    *  server keeps its own sign-in) or `harness_sign_in` (the agent harness keeps its own). */
   connectBlocked?: Record<string, 'not_owned' | 'harness_sign_in'>
+  /** The id of the harness chats run on, sent with a `harness_sign_in` block so the card can name it. */
+  chatHarness?: string
 }
 
 /** Whether a held-back entry can be approved now: its Connection's sign-in is held and was read. */

@@ -97,14 +97,49 @@ def connect_block(slug: str) -> str | None:
     return "sign_in_off" if not _crew_sign_in_on() else _owner_block(slug)
 
 
-#: What the owner is told for each :func:`connect_block` answer: the one real step.
-CONNECT_BLOCKED = {
-    "sign_in_off": SIGN_IN_OFF,
-    "harness_sign_in": "Your agent harness keeps its own sign-ins. "
-    "Pick another in Settings → Agent Harness.",
-    "not_owned": "Kiro Crew does not sign in for this server. "
-    "Manage it in Customize → MCP Servers.",
-}
+#: Every :func:`connect_block` answer; :func:`connect_blocked_words` says each one.
+CONNECT_BLOCKED = frozenset({"sign_in_off", "harness_sign_in", "not_owned"})
+
+
+def connection_name(slug: str) -> str:
+    """A Connection's display name from the registry; the slug when it has none."""
+    from kiro_crew.connections.registry import get_provider  # noqa: PLC0415
+
+    provider = get_provider(slug)
+    return str(provider.get("name") or slug) if provider else slug
+
+
+def chat_harness() -> str:
+    """The runtime id of the harness ordinary chats run on, ``""`` when unread. Blocking."""
+    from kiro_crew.agent_sdk.backends import backend_from_stored  # noqa: PLC0415
+    from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+
+    runtime = backend_from_stored(crew_oauth._chat_backend())
+    return runtime if isinstance(runtime, str) else ""
+
+
+def _names(slugs: list[str]) -> str:
+    names = [connection_name(slug) for slug in slugs]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def connect_blocked_words(block: str, slugs: list[str]) -> str:
+    """What the owner is told for a :func:`connect_block` answer on *slugs*. Blocking.
+
+    ``not_owned``: removing the owner's server of that name lets Connect add Crew's
+    own (``crew_oauth.owns`` then finds no configured entry). ``harness_sign_in``:
+    the harness chats run on keeps its own sign-ins, and Crew cannot change that.
+    """
+    if block == "not_owned":
+        noun = "server" if len(slugs) == 1 else "servers"
+        return f"Remove your {_names(slugs)} {noun} in MCP Servers, then connect."
+    if block == "harness_sign_in":
+        from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+        from kiro_crew.crewmate_harness import harness_label  # noqa: PLC0415
+
+        harness = harness_label(crew_oauth._chat_backend() or "")
+        return f"Apps can't use {_names(slugs)} with {harness} yet."
+    return SIGN_IN_OFF
 
 
 def is_tool_name(value: Any) -> bool:
@@ -350,7 +385,9 @@ def connection_consent_bindings(entries: list[str], shown: Any) -> dict[str, str
             ) from None
         block = connect_block(slug) if current is None else None
         if block is not None:
-            raise ConnectionConsentRefused(409, f"connection_{block}", CONNECT_BLOCKED[block])
+            raise ConnectionConsentRefused(
+                409, f"connection_{block}", connect_blocked_words(block, [slug])
+            )
         if current is None:
             raise ConnectionConsentRefused(
                 409,
@@ -427,6 +464,9 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     owner = {slug: block for slug, block in blocked.items() if block != "sign_in_off"}
     if owner:
         row["connectBlocked"] = owner
+    if "harness_sign_in" in owner.values():
+        # The page names the harness chats run on, in the owner's language.
+        row["chatHarness"] = chat_harness()
     return {"connectionCallsGrant": row}
 
 
@@ -472,6 +512,8 @@ def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str
 
 __all__ = [
     "CONNECT_BLOCKED",
+    "connect_blocked_words",
+    "connection_name",
     "CONSENT_REFUSAL_STATUS",
     "ConnectionConsentRefused",
     "GRANT_FAMILY",

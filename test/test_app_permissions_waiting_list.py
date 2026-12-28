@@ -392,20 +392,17 @@ def test_an_update_says_to_turn_crew_sign_in_on_while_it_is_off(
 @pytest.mark.parametrize(
     ("block", "text"),
     [
-        (
-            "not_owned",
-            "Kiro Crew does not sign in for this server. Manage it in Customize → MCP Servers.",
-        ),
-        (
-            "harness_sign_in",
-            "Your agent harness keeps its own sign-ins. Pick another in Settings → Agent Harness.",
-        ),
+        ("not_owned", "Remove your Atlassian server in MCP Servers, then connect."),
+        ("harness_sign_in", "Apps can't use Atlassian with OpenCode yet."),
     ],
 )
 def test_an_update_names_the_step_where_connect_cannot_serve(
     tmp_path, app_home, held, monkeypatch, block, text
 ):
     from kiro_crew.apps import connection_call_grants as grants
+    from kiro_crew.connections import crew_oauth
+
+    monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "opencode")
 
     assert install_app(_jira_source(tmp_path, "v1", [READ])).ok
     assert enable_app(JIRA).ok

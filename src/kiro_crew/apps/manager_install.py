@@ -1412,6 +1412,8 @@ def update_app(
             # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
             from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
                 CONNECT_BLOCKED,
+                GRANT_FAMILY,
+                connect_blocked_words,
                 update_step,
             )
 
@@ -1420,8 +1422,8 @@ def update_app(
                 step = update_step(name, manifest, grant_widening)
             except Exception:  # noqa: BLE001 - the update is already installed
                 logger.warning("Could not read which Connections are connected", exc_info=True)
+            slugs = sorted({e.partition("/")[0] for e in grant_widening.get(GRANT_FAMILY, [])})
             asks = {
-                **CONNECT_BLOCKED,
                 "connect": "this version adds tools of a Connection that is not connected; they "
                 "stay off until you connect it in Settings → Connections and approve them on the "
                 "app page",
@@ -1430,6 +1432,8 @@ def update_app(
                 "this version requests new permissions, which stay off until you "
                 "approve them on the app page",
             )
+            if step in CONNECT_BLOCKED:
+                asks = connect_blocked_words(step, slugs)
             return AppResult(
                 ok=True,
                 name=name,
