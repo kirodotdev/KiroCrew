@@ -1086,6 +1086,13 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   and never present in list/status payloads. The mint's failure path carries a
   bounded stdout tail that is token-substituted and credential-redacted first,
   and the scan window is bounded because the redaction regexes hold the GIL.
+  Its stderr is redacted whole, off the event loop, and only then cut to the
+  same window size (the end for the mint, the start for a remote subcommand),
+  so no cut separates a secret from its label. Every one-shot ssh run
+  (mint, remote subcommand, diagnostic probe) reads its pipes through
+  `token_mint.communicate_capped`, which keeps each pipe's first and last
+  `_KEPT_PIPE_BYTES` (256 KiB) and drops the middle, along with the line each
+  cut splits, so a remote that prints without end costs bounded memory.
 - **postMessage relay.** The parent validates every embedded-frame
   `event.origin` against an exact loopback http origin (`127.0.0.1`, `localhost`,
   or a single-label `*.localhost`) **and** requires the port to belong to a

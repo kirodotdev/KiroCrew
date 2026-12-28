@@ -126,6 +126,21 @@ _CLIPPED_RUN_MIN = 16
 _CLIPPED_RUN_RE = re.compile(r"^[A-Za-z0-9_\-.=+/%%:?&]{%d,}" % _CLIPPED_RUN_MIN)
 _CLIPPED_MARKER = "<clipped>"
 
+# How much of each pipe of a one-shot ssh run is kept: this many bytes from the
+# start and this many from the end. The far side's output is unbounded, and the
+# middle is read and dropped, so a remote that prints 100 MB costs this much
+# memory, not 100 MB. ``kirocrew token`` prints its URL last, inside the end.
+_KEPT_PIPE_BYTES = 256 * 1024
+# The line put where the middle was dropped. Text that holds it is not shown:
+# the gap may have taken the context (a key block's BEGIN line, a label) that
+# makes what follows read as a secret (:func:`_redacted_stderr`).
+_MIDDLE_DROPPED = "<output middle dropped>"
+_LINE_ENDS = b"\r\n"
+# What ends a word: a cut drops only the word it splits, so a label such as
+# ``Bearer`` stays beside its value, as the stdout scan window keeps it.
+_WORD_ENDS = b" \t\r\n\x0b\x0c"
+_PIPE_CHUNK_BYTES = 64 * 1024
+
 # How long to wait for the remote `kirocrew token` to return before giving up.
 # Canonical default lives in instances.constants (user-tunable via
 # ``instances.mint_timeout_secs``); aliased here for the local call sites.
@@ -718,6 +733,83 @@ async def spawn_one_shot_ssh(
     )
 
 
+class _HeadAndTail:
+    """One pipe's first and last ``_KEPT_PIPE_BYTES``; the middle is dropped."""
+
+    def __init__(self) -> None:
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = False
+        # Whether each cut fell inside a word: the byte after the head, and the
+        # last byte dropped before the tail, are not whitespace.
+        self.head_split: bool | None = None
+        self.tail_split = False
+
+    def keep(self, chunk: bytes) -> None:
+        room = _KEPT_PIPE_BYTES - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk and self.head_split is None:
+            self.head_split = chunk[0] not in _WORD_ENDS
+        self.tail += chunk
+        over = len(self.tail) - _KEPT_PIPE_BYTES
+        if over > 0:
+            self.tail_split = self.tail[over - 1] not in _WORD_ENDS
+            del self.tail[:over]
+            self.dropped = True
+
+    def value(self) -> bytes:
+        if not self.dropped:
+            return bytes(self.head + self.tail)
+        # A cut can split a word, and a split ``?token=`` URL would parse as a
+        # wrong token, so the word a cut splits is dropped whole; a side with no
+        # whitespace is all one cut word.
+        head, tail = self.head, self.tail
+        if self.head_split:
+            head = head[: max(head.rfind(bytes([c])) for c in _WORD_ENDS) + 1]
+        if self.tail_split:
+            starts = [i for i in (tail.find(bytes([c])) for c in _WORD_ENDS) if i >= 0]
+            tail = tail[min(starts) + 1 :] if starts else bytearray()
+        # The marker goes on a line of its own, so no line-based reader (the
+        # token parser, the benign-noise filter) reads it as part of another.
+        sep = b"\n" if head and head[-1] not in _LINE_ENDS else b""
+        return bytes(head) + sep + _MIDDLE_DROPPED.encode() + b"\n" + bytes(tail)
+
+
+async def communicate_capped(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """``proc.communicate()`` for a one-shot ssh run, keeping a bounded part of each pipe.
+
+    Both pipes are drained at once, as ``communicate`` drains them, so a child
+    that fills one while the other is read cannot deadlock. Each keeps its first
+    and last ``_KEPT_PIPE_BYTES`` (:class:`_HeadAndTail`). A cancel (the caller's
+    ``wait_for`` timing out) stops the reads, so the caller's reap is the only
+    reader left on the pipes.
+    """
+    streams = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    if not any(isinstance(s, asyncio.StreamReader) for s in streams):
+        # No pipe reader to bound (a stand-in process): its own communicate.
+        return await proc.communicate()
+    kept = (_HeadAndTail(), _HeadAndTail())
+
+    async def drain(stream: Any, pipe: _HeadAndTail) -> None:
+        if not isinstance(stream, asyncio.StreamReader):
+            return
+        while chunk := await stream.read(_PIPE_CHUNK_BYTES):
+            pipe.keep(chunk)
+
+    tasks = [asyncio.ensure_future(drain(s, k)) for s, k in zip(streams, kept)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    await proc.wait()
+    return kept[0].value(), kept[1].value()
+
+
 def popen_one_shot_ssh(
     argv: list[str],
     env: dict[str, str],
@@ -985,6 +1077,25 @@ def with_proxy_output(cause: str, refused_plugin: str, output: str) -> str:
     return f"{cause}: {output}"
 
 
+async def _redacted_stderr(text: str, *, keep_end: bool) -> str:
+    """ssh's stderr, redacted whole, then cut to its last (*keep_end*) or first
+    ``_OUTPUT_SCAN_CHARS``.
+
+    Redacting first keeps every secret's label and context in view: a cut made
+    before redaction can fall between ``Bearer`` and its value, or inside a key
+    block, and what is left no longer looks like a secret. The text is at most
+    ``2 * _KEPT_PIPE_BYTES`` (:func:`communicate_capped`), and the scan runs off
+    the event loop: the redactors cost ~1s per MB and ``re`` holds the GIL. A
+    stderr whose middle was dropped is not shown at all (``_MIDDLE_DROPPED``).
+    """
+    if not text:
+        return ""
+    if _MIDDLE_DROPPED in text:
+        return "<stderr too long to show>"
+    safe = await asyncio.to_thread(redact, text)
+    return safe[-_OUTPUT_SCAN_CHARS:] if keep_end else safe[:_OUTPUT_SCAN_CHARS]
+
+
 def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     """Return a token-stripped, credential-redacted tail of *stdout*.
 
@@ -1091,7 +1202,7 @@ async def mint_remote_token(
         raise TokenMintError(f"failed to spawn ssh for {ssh_host}: {e}") from e
 
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        stdout_b, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError as e:
         await kill_and_reap(proc)
         raise TokenMintError(
@@ -1112,9 +1223,11 @@ async def mint_remote_token(
     # before surfacing it in an exception that may reach logs/status. The token
     # only ever appears on stdout, never stderr. ssh's benign advisory lines
     # (known-hosts, post-quantum KEX) go first, as on the tunnel's exit path, so
-    # they cannot stand in for the real reason.
+    # they cannot stand in for the real reason. Only its last _OUTPUT_SCAN_CHARS
+    # are shown, redacted whole first, and none when its middle was dropped
+    # (:func:`_redacted_stderr`).
     shown_stderr = _strip_benign_ssh_noise(stderr)
-    safe_stderr = redact(shown_stderr) if shown_stderr else ""
+    safe_stderr = await _redacted_stderr(shown_stderr, keep_end=True)
 
     if proc.returncode != 0:
         # stderr may carry the "binary not found" diagnostic — safe to log; it
@@ -1214,14 +1327,15 @@ async def run_remote_kirocrew(
     except OSError as e:
         return -1, f"failed to spawn ssh: {e}"
     try:
-        out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_secs)
+        out_b, err_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout_secs)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return -1, f"timed out after {timeout_secs}s"
     err = _strip_benign_ssh_noise(err_b.decode("utf-8", "replace"))
     # Proxy-controlled stderr (e.g. a WSSH banner) can carry credential-looking
     # text or exfil URLs; redact before returning since callers surface this tail.
-    safe_err = redact(err) if err else ""
+    # Redacted whole, then cut to its start: the 300 characters returned come from it.
+    safe_err = await _redacted_stderr(err, keep_end=False)
     rc = proc.returncode if proc.returncode is not None else -1
     if stdout_tail and rc != 0:
         safe_out = _redacted_output_tail(out_b.decode("utf-8", "replace"))
