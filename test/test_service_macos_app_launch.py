@@ -207,7 +207,9 @@ class TestAdoptAppLaunch:
     def _launchd_job(self, _floor_monkeypatch):
         from kiro_crew.service import gateway_identity
 
-        _floor_monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getpid()])
+        _floor_monkeypatch.setattr(
+            gateway_identity, "_launchd_pids", lambda selected: [os.getpid()]
+        )
 
     def _launcher(self, monkeypatch, tmp_path, contents: str) -> Path:
         launcher = tmp_path / "live-gateway"
@@ -278,7 +280,7 @@ class TestAdoptAppLaunch:
 
         _with_app(monkeypatch, tmp_path)
         other = max(os.getpid(), os.getppid()) + 1
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [other])
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [other])
         contents = svc.render_live_program("/opt/kirocrew")
         launcher = self._launcher(monkeypatch, tmp_path, contents)
 
@@ -289,7 +291,7 @@ class TestAdoptAppLaunch:
         from kiro_crew.service import gateway_identity
 
         _with_app(monkeypatch, tmp_path)
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
         contents = svc.render_live_program("/opt/kirocrew")
         launcher = self._launcher(monkeypatch, tmp_path, contents)
 
@@ -300,7 +302,7 @@ class TestAdoptAppLaunch:
         from kiro_crew.service import gateway_identity
 
         app = _with_app(monkeypatch, tmp_path)
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
         launcher = self._launcher(
             monkeypatch,
             tmp_path,
@@ -314,7 +316,7 @@ class TestAdoptAppLaunch:
         from kiro_crew.service import gateway_identity
 
         monkeypatch.setattr(svc, "APP_BUNDLES", (tmp_path / "Applications" / "KiroCrew.app",))
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
         other = "/Applications/KiroCrew Nightly.app/Contents/MacOS/KiroCrew Nightly"
         cutover = {"working_dir": "/w", "path_prefix": ["/w/.venv/bin", "/usr/bin"]}
         launcher = self._launcher(
@@ -331,7 +333,7 @@ class TestAdoptAppLaunch:
 
         app = _with_app(monkeypatch, tmp_path)
         (Path(app).parents[1] / "Info.plist").write_bytes(b"not a plist")
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda selected: [os.getppid()])
         contents = svc.render_live_program("/opt/kirocrew", app_executable=app)
         launcher = self._launcher(monkeypatch, tmp_path, contents)
 

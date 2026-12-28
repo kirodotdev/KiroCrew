@@ -403,7 +403,7 @@ def adopt_app_launch() -> bool:
 def _runs_as_launchd_job(*, via_app: bool) -> bool:
     from kiro_crew.service import gateway_identity
 
-    pids = gateway_identity._launchd_pids()
+    pids = gateway_identity._launchd_pids(selected=False)
     return os.getpid() in pids or (via_app and os.getppid() in pids)
 
 
