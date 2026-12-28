@@ -168,6 +168,10 @@ describe("the window an open goes to", () => {
     const main = readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
     assert.match(main, /createOpenInApp\(\{\s*getWindow: \(\) => dashboardWindowFor\(windows, BACKEND_URL\),/);
     assert.match(main, /openDashboardSession\(\s*dashboardWindowFor\(windows, BACKEND_URL\), BACKEND_URL,/);
+    assert.match(
+      main,
+      /openDashboardRoute\(\s*dashboardWindowFor\(windows, BACKEND_URL\), BACKEND_URL, route, \{ \.\.\.SURFACE_APP, takesRoute \},/,
+    );
   });
 });
 

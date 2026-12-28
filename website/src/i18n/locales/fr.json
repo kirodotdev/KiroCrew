@@ -2351,6 +2351,7 @@
       "discard_and_close_terminals_title": "Ignorer les modifications et fermer les terminaux ?",
       "fixed_views_stay_open": "Les vues Modifications, Artefacts et Fichiers restent ouvertes",
       "last_copy_files_lost": "Ces fichiers ne sont pas sur le disque ; les fermer supprime leur seule copie restante.",
+      "unsaved_comments_lost": "Ces fichiers ont des commentaires non enregistrés ; les fermer supprime ces commentaires.",
       "unread_files_error": "Impossible de lire ces fichiers sur le disque ; leurs onglets ouverts contiennent peut-être la seule copie.",
       "unsaved_files_lost": "Ces fichiers contiennent des modifications non enregistrées qui seront perdues."
     },

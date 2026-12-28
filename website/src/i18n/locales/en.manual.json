@@ -1265,6 +1265,7 @@
       "discard_and_close_terminals_title": "Discard edits and close terminals?",
       "fixed_views_stay_open": "The Changes, Artifacts and Files views stay open",
       "last_copy_files_lost": "These files are not on disk; closing them discards their only remaining copy.",
+      "unsaved_comments_lost": "These files have comments that are not saved; closing them discards those comments.",
       "unread_files_error": "Couldn't read these files from disk, so their open tabs may hold the only copy.",
       "unsaved_files_lost": "These files have unsaved edits that will be lost."
     },

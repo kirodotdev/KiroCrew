@@ -2351,6 +2351,7 @@
       "discard_and_close_terminals_title": "Descartar as alterações e fechar os terminais?",
       "fixed_views_stay_open": "As visualizações Alterações, Artefatos e Arquivos continuam abertas",
       "last_copy_files_lost": "Estes arquivos não estão no disco; fechá-los descarta sua única cópia restante.",
+      "unsaved_comments_lost": "Estes arquivos têm comentários não salvos; fechá-los descarta esses comentários.",
       "unread_files_error": "Não foi possível ler estes arquivos do disco, então as abas abertas podem ter a única cópia.",
       "unsaved_files_lost": "Estes arquivos têm alterações não salvas que serão perdidas."
     },

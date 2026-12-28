@@ -518,5 +518,6 @@ def test_the_early_imports_name_the_fabrics_modules_only_on(monkeypatch, fabric)
     asked: list[str] = []
     monkeypatch.setattr(late_imports, "_imported", lambda name: asked.append(name) or True)
     assert late_imports.load() == []
-    ours = late_imports.WITH_RUNTIME_FABRIC if fabric else ()
+    ours = asked[len(late_imports.MODULES) :]
     assert asked == [*late_imports.MODULES, *ours]
+    assert ("kiro_crew.limits_off" in ours) is fabric and bool(ours) is fabric

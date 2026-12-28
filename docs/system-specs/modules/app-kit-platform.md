@@ -12833,12 +12833,39 @@ dashboard gets the crew link's route (`/chat?crew=<id>&crewSid=<key>`, refused b
 window moves when the key or id fails the crew link's rules), so a crew's key never opens a
 same-named local session; true there means the dashboard has the link, which can still
 refuse it as a crew link is refused. `openExternal(url)` hands an `https:` link to the
-OS browser and nothing else. Both move the user's focus, so each is answered only while
+OS browser and nothing else. `openRoute` (below) is the third. All move the user's focus, so each is answered only while
 the user is acting in the sender: the shell saw a mouse or key press start in that window
 within the last 2 s (Electron's `input-event` `mouseDown` or `rawKeyDown`, not a release or
 a key repeat, which page script cannot synthesize; never the regions or focus a page can
-set), and one press answers one request. A background page may do neither, and a window
+set), and one press answers one request. A background page may do none of them, and a window
 it opens does not take focus and takes no anchor (its page is never on screen).
+
+**A dashboard link in a hosted window.** Nothing in the window renders a dashboard page, so
+`DesktopWindowRoot` (`DashboardLinks`) hands a followed link, a push of its in-memory
+router such as the chat panel's "Manage in Settings" or the SDK's `navigate()`, to the
+bridge's `openRoute(route)` and steps back, so the window's own location does not move. A
+plain left click on a link of this origin that nothing else handled (`<a href>`, a new-tab
+one too, not a download) goes the same way, since the shell refuses the document load. A
+replace, and the panel's own `/embed/` views, stay in the window. So does a chat launch
+that carries a message or asks for a new chat (`openChat`, a widget's Deploy): it is staged
+in this window's memory, so the dashboard would open without it. The host opens the page with
+`dashboard-session.js` `openDashboardRoute`, the desktop agent's own open: the window that
+shows this gateway comes forward and takes the route, and nothing moves when none can.
+`app-window-route.js` decides what is taken, again in the shell: a path on the gateway's
+origin (`isDashboardRoute`: one leading `/`, no scheme, host, backslash or control
+character, 512 characters at most) that is one of the listed addresses, with the query
+parameters listed for it and at most one plain fragment (`[A-Za-z0-9_-]`). An address is
+refused when it picks an act itself, creates something (`/chat?new=1`, `/members`) or runs
+another app's code (`/apps/<name>`). What an ordinary visit of a page does is no reason to
+refuse it, since the same press in the main window does it too. A short list of parameters
+that act or fill in a form (`autoRun`, `prefill`, `setup`) is left out and the page opens
+without them. Any other parameter refuses the address, and the log names it without its
+value, so a new link needs its row. A window a crew serves
+(`gatewayChoice`) opens nothing and logs it: its links mean that crew's settings and
+sessions, and this computer's page of the same address is another one. The call is for
+`DesktopWindowRoot` and grants an app nothing its SDK `navigate()` does not ask for, so it is
+not an app call and has no level. The shell denies `window.open` in a hosted window, so a
+chat panel there offers no pop-out (`isHostedDesktopWindow`).
 
 **The window.** Each window is created by the host with `contextIsolation`, `sandbox`,
 no Node, no webview, `app-window-preload.js` as its preload, window.open denied, and
@@ -17000,6 +17027,21 @@ or `kept`, and rejects with the gateway's refusal, `409 session_files_not_remove
 transcript that is still there included, so a page never reports a delete that did not
 happen. One exception: a chat whose record cannot be read answers as if there were none,
 and nothing is removed.
+
+**What such a chat is doing (level 125).** `useChatActivity(slotKey)`
+(`app-sdk/chatActivity.ts`, its rule in `chatActivityState.ts`) answers `idle`, `running`, `approval`, `question` or `failed`, with
+no text and no tool name. The rule is the session list's: `inferLane` on the chat's row, with
+the signals the list files it by (`laneExtrasFor`, the sub-agent, workflow and automation
+selectors, `crewLaneSets`). The hook reads `needs_full_chat` first, as
+`desktop_agent_sessions_state` does, so an MCP server's question, which holds an approval open
+too, is a `question`. It splits what the list files together: an interrupted turn that nothing
+newer overrides is `failed`, and a turn that waits in fair admission or an armed loop between its turns
+is `idle`. It asks the gateway nothing of its own: the socket's connect snapshot is the first
+read and the read after a reconnect, in a desktop window too, and a teammate's list has only the
+chats they may see. The page gets a state only for a chat its declaration covers (`coversChat`:
+the app is on in the shared `['apps']` list, no other installed app's prefix overlaps its own, and
+the key is under its prefix or, with `ownKey`, its own name) whose row is a plain chat no app owns. That is the scope of the call and not the
+gateway's admission of a create: a page's code runs in the dashboard's document.
 
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
