@@ -143,6 +143,7 @@ def _grant(per_chat: bool = False) -> http_front._Grant:
     if per_chat:
         keys = ("copy-of-drain", f"record-of-{os.environ['KIROCREW_HOME']}", object())
         grant.per_chat["kirocrew-core"] = keys
+        grant.ahead.pop("kirocrew-core").cancel()  # a per-chat server has none opened ahead
     return grant
 
 
@@ -281,9 +282,12 @@ async def test_an_initialize_waiting_for_its_backend_is_closed_unanswered(
         monkeypatch.setattr(gw, "_SHUTDOWN_DRAIN_SECS", 0.0)
     daemon.hold_starts = True
     async with aiohttp.ClientSession() as http:
-        _grant(per_chat)
+        grant = _grant(per_chat)
         call = asyncio.ensure_future(http.post(_url(daemon), json=_INIT, headers=_AUTH))
         await finished(daemon.held.wait(), "the start waiting for its backend")
+        # A shared server's start is opened ahead of the request, which takes it once it is
+        # in: one the front has not accepted yet waits for the next daemon, not for this stop.
+        await async_wait_until(lambda: not grant.ahead)
         await _stop_begun(daemon)
         if ended_by == "the_closed_gate":
             daemon.release.set()
