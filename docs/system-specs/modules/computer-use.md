@@ -573,7 +573,7 @@ neighbouring capture owned by another call or process.
 **`computer_list_apps` omits only what the target policy refuses and what it cannot
 name.** `policy.check_app` drops Kiro Crew, any window titled Kiro Crew (or titled
 like the dashboard tab of a renamed bot), the OS grant prompts and the terminals
-the built-in table names (a terminal `allowed_apps` admits is listed), and the apps
+the built-in table names (not a terminal `allowed_apps` admits), and the apps
 the operator's `extra_denied_apps` and `allowed_apps` exclude. There is no per-app
 governance axis, so `gate.app_is_disclosable` is a shape check: an app with neither a
 bundle id nor a display name is dropped because there is nothing to show. Password
