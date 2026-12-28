@@ -5,7 +5,7 @@ module whose body binds an owner gate by name, and the session floor imports the
 no such module is first imported while a test has replaced the gate on its source, and none
 keeps a stand-in after that test's patch is undone. That preimport is best effort, so the
 per-test floor ``_restore_owner_gate_bindings`` puts the real gate back on any binder that
-copied a stand-in anyway (#60396).
+copied a stand-in anyway.
 """
 
 from __future__ import annotations

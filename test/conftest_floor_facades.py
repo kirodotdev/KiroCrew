@@ -216,7 +216,7 @@ def _restore_owner_gate_bindings():
     that fails there. A binder it misses and a test then imports lazily under a patched
     gate keeps the stand-in after the patch is undone: MEASURED on Linux by forcing that
     miss for ``handlers.agent_capabilities``, ``test_mate_capabilities_field_types.py``
-    then got the stand-in's 45-byte ``owner_only`` 403 in place of its 409 (#60396).
+    then got the stand-in's 45-byte ``owner_only`` 403 in place of its 409.
 
     Restoring rather than failing: the capture is a side effect of an ordinary lazy
     import, and the damage is to LATER tests, so stopping it spreading is the whole job.
