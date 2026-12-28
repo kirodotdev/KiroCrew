@@ -12,6 +12,7 @@ import { SidePanelDockContext } from '../../components/SidePanelLayout'
 import { __setFeaturePreviewLockKnownForTests } from '../../utils/editionLocks'
 import SettingsSearch from './SettingsSearch'
 import { pressMouse } from '../../test/mousePress'
+import { i18next } from '../../i18n/all'
 
 /**
  * The in-page settings search: typing filters SETTINGS_REGISTRY, activation
@@ -188,6 +189,18 @@ describe('SettingsSearch', () => {
       expect(generalExplore()).toHaveLength(0)
     } finally {
       setPreviewFlag(PREVIEW_EXPLORE, false)
+    }
+  })
+
+  it('reruns an open search when the language switches', async () => {
+    try {
+      setup()
+      fireEvent.change(input(), { target: { value: 'ダークモード' } })
+      expect(screen.queryByRole('option')).not.toBeInTheDocument()
+      await act(async () => { await i18next.changeLanguage('ja') })
+      expect(screen.queryAllByRole('option').length).toBeGreaterThan(0)
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
     }
   })
 

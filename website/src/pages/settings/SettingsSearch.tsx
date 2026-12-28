@@ -17,6 +17,7 @@ import { useCrewMode, usePreviewFlagRevision } from '../../hooks/usePreviewFlag'
 import { SidePanelDockContext } from '../../components/SidePanelLayout'
 import { SearchInput } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
+import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 
 /**
  * SettingsSearch — in-page search over SETTINGS_REGISTRY. On desktop it is the
@@ -86,13 +87,16 @@ export default function SettingsSearch() {
   const previewRev = usePreviewFlagRevision()
   // And reads conductor mode, which turns on once the gateway's edition lock is known.
   const crewMode = useCrewMode()
+  // And reads the active locale's search words, so a language switch reruns it.
+  const languageGen = useLanguageGeneration()
 
   const q = query.trim()
   const results = useMemo(
     () => (q ? searchSettings(q, governance) : []),
-    // The revision is an invalidation token: the flags live in localStorage.
+    // The revisions are invalidation tokens: the flags live in localStorage and
+    // the locale lives in i18next.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [q, governance, previewRev, crewMode],
+    [q, governance, previewRev, crewMode, languageGen],
   )
   const open = q.length > 0 && !dismissed
 
