@@ -9,7 +9,7 @@ import { safeGetItem } from '../utils/safeStorage'
 import { useViewerIsNotOwner } from './sharedCrew/useSharedCrew'
 import { usePreviewFlag } from './usePreviewFlag'
 
-export type PageIntroPage = 'schedule' | 'discover'
+export type PageIntroPage = 'schedule' | 'artifacts' | 'discover'
 /** One key a page, and `all` for every page. Listed in `DURABLE_PREF_KEYS`, so the host backs them up. */
 const answerKey = (which: PageIntroPage | 'all') => `kirocrew:page-intro-dismissed:${which}`
 const closed = (which: PageIntroPage | 'all') => safeGetItem(answerKey(which)) === '1'
