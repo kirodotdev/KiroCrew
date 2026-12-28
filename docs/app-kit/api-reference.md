@@ -3181,7 +3181,9 @@ absent or unreadable), `"invalid_argument"` (a read with a body, or a write body
 is not text, among them), `"write_not_allowed"` (any method but exactly one of the six
 above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
-a stored credential or the config's env maps, which only the owner reaches, through
+a stored credential or the config's env maps, or lists or searches the files of the pod's
+computer, or reads the audit rows, the memory history, a chat's export, the knowledge
+export or a prompt as it was sent, which only the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
 `"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `mint_token` also
 `"no_request"`, `"app_token"` or `"not_owner"`. A call that was made but did not
