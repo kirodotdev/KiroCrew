@@ -16,11 +16,11 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.dashboard.handlers.automation import _when
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
-from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes, idle, wake_batch
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.wait import async_wait_until
@@ -478,7 +478,7 @@ async def test_a_quiet_time_under_a_minute_is_kept_as_asked(key: None, home: Pat
         await wakes.stop()
 
 
-# ── Review round 1 (#61004): what cancel, shutdown and outside events must not do ──
+# ── What cancel, shutdown and outside events must not do ──
 
 
 def _running(slot: Any) -> asyncio.Event:
@@ -593,3 +593,104 @@ def test_a_stored_end_that_is_no_epoch_in_seconds_is_no_row(tmp_path: Path) -> N
     rows = idle.IdleRows(tmp_path / idle.FILE_NAME)
     rows.load()
     assert list(rows.rows) == ["ok"]
+
+
+# ── A send's three outcomes, and outside ids ──
+
+
+async def _engine(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ChatWakes, Any, Any]:
+    """A started ChatWakes with one 20 s quiet-time job that woke its chat once. The
+    session and policy reads are stubbed; the engine, store and signatures are real."""
+    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    await wakes.start()
+
+    async def session_key(*_a: Any) -> str:
+        return "dashboard:tab-1"
+
+    monkeypatch.setattr(chat_wakes, "session_key_of", session_key)
+    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a: None)
+    monkeypatch.setattr("kiro_crew.cron_service.execution.effective_wake_budget", lambda _job: 36)
+    monkeypatch.setattr(idle, "backoff", lambda _n, _every: 1.0)
+    made = await wakes.schedule(CHAT, "check", {"every_secs": 20}, follows=True)
+    assert wakes.cron is not None and wakes.idle is not None
+    job = wakes.cron.get_job(made["id"])
+    assert job is not None
+    wakes.idle.ended(job.id, chat_wakes.time.time() - 30)
+    return wakes, job, wakes.cron
+
+
+def _expire(job: Any) -> None:
+    job.created_ts = chat_wakes.time.time() - idle.MAX_RUNTIME_SECS - 1
+
+
+@pytest.mark.asyncio
+async def test_a_send_refused_as_full_then_expired_frees_the_slot(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes, job, cron = await _engine(home, monkeypatch)
+    try:
+
+        async def full(_chat: Any, _event: Any) -> None:
+            raise Fault("full")
+
+        monkeypatch.setattr(wakes, "send", full)
+        await wakes._fire(job)
+        assert job.id not in wakes._pending  # surely not stored: no wake waits
+        _expire(job)
+        await wakes._fire(job)
+        await async_wait_until(lambda: cron.get_job(job.id) is None and not wakes._ends)
+        assert await wakes.list(CHAT) == []
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_then_expired_brings_no_second_wake_and_loses_none(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store kept the event but its answer was lost: it counts as sent. The expired
+    loop sends nothing more, and the reader drops the stored wake and ends the loop."""
+    wakes, job, cron = await _engine(home, monkeypatch)
+    try:
+        sends: list[str] = []
+
+        async def lost(_chat: Any, event: dict[str, Any]) -> None:
+            sends.append(event["id"])
+            raise Fault("unavailable")
+
+        monkeypatch.setattr(wakes, "send", lost)
+        await wakes._fire(job)
+        pending = wakes._pending[job.id]
+        tried = len(sends)
+        _expire(job)
+        await wakes._fire(job)
+        assert len(sends) == tried and cron.get_job(job.id) is not None
+        store, address = _store(home)
+        store.send(
+            address=address,
+            event=wake_rights.wake_event(CHAT.inbox, pending, NOW, "check", follows=True),
+        )
+        handed = Handed()
+        await wake_batch.Batcher(wakes, CHAT).dispatch(store, address, handed)
+        assert handed.ids == [] and _left(store, address) == (0, 0)
+        await async_wait_until(lambda: cron.get_job(job.id) is None and not wakes._ends)
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_outside_event_with_a_wakes_id_does_not_stop_that_wake(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+
+    async def taken(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(inbox_worker, "_receive", taken)
+    upcoming = "sch_j1_1800000060"
+    outside = Message("d-store-1", "someone", {"id": upcoming, "type": "other", "data": {}})
+    assert await wakes._receive(CHAT, outside, audited={}) is None
+    assert upcoming not in wakes._done and "d-store-1" in wakes._done

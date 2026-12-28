@@ -389,8 +389,9 @@ class ChatWakes:
             and idle_timing.spent(self.idle.wakes(job.id), job.created_ts, time.time())
         ):
             if self._pending.get(job.id):
-                # Its event still waits: the reader drops it and ends the job then
-                # (``wake_batch``), so no wake of an ended loop comes later.
+                # Its event was sent, or may have been (an answer lost): the reader drops
+                # it and ends the job then (``wake_batch``), so no wake of an ended loop
+                # comes later. One the store surely refused is not pending.
                 job.run_skipped = True
             else:
                 self._retire(chat, job.id)
@@ -405,6 +406,8 @@ class ChatWakes:
         # A fire whose event no turn took yet waits for that one; it sends no second. Once
         # the chat took it, the next fire stands for its own occurrence again.
         event_id = self._pending.get(job.id, "")
+        #: An earlier try of this occurrence may be stored already (its answer was lost).
+        tried_before = bool(event_id) and event_id not in self._done
         if not event_id or event_id in self._done:
             self._pending.pop(job.id, None)
             event_id = f"sch_{job.id}_{occurrence(job, time.time())}"
@@ -422,11 +425,17 @@ class ChatWakes:
         stop_at = time.monotonic() + budget
         try:
             await self._send_retried(chat, event, job.id if every is not None else None, stop_at)
-        except Fault:
+        except Fault as exc:
             # Maybe not stored: the fire never started, so a one-shot stays due and is tried
             # again. The store may have taken it all the same, so the next fire tries this
-            # occurrence again before it makes a new one.
-            self._pending[job.id] = event_id
+            # occurrence again before it makes a new one. A quiet-time job's send the store
+            # surely refused, with no earlier try of it, is no wake that waits: its loop may
+            # end at once (the limit check above).
+            if every is not None and refused_for_sure(exc) and not tried_before:
+                self._pending.pop(job.id, None)
+                self._waiters.pop(event_id, None)
+            else:
+                self._pending[job.id] = event_id
             job.run_never_started = True
             job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
             return None
@@ -465,7 +474,7 @@ class ChatWakes:
                     raise
             await asyncio.sleep(delay)
             if self.idle_every(job_id) is None:
-                raise Fault("unavailable")  # Cancelled while it waited.
+                raise Fault("cancelled")  # Cancelled while it waited: nothing was sent.
             tries += 1
 
     def _retire(self, chat: Conversation, job_id: str) -> None:
@@ -653,7 +662,9 @@ class ChatWakes:
             ),
         )
         if left is None:
-            self._taken(chat, str(message.event.get("id")), signed=signed is not None)
+            # The delivery id: a signed event's own id (set above), else the store's. An
+            # outside sender's id never reaches this gateway's bookkeeping.
+            self._taken(chat, message.delivery_id, signed=signed is not None)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
@@ -662,7 +673,7 @@ class ChatWakes:
         if await asyncio.to_thread(_is_gone, state, chat, late):
             logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
             await self._forget(chat, state, late)
-            self._end(str(message.event.get("id")), {"error": "the chat is gone"})
+            self._end(message.delivery_id, {"error": "the chat is gone"})
             return None
         if self._told.get(chat) != message.delivery_id:
             self._told[chat] = message.delivery_id
@@ -910,6 +921,18 @@ class ChatWakes:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+#: The faults of an inbox store that prove nothing of the event was stored. Any other, such
+#: as ``unavailable`` (a timeout, an answer lost), may have stored it.
+_SURELY_REFUSED = frozenset(
+    {"full", "invalid", "too_large", "forbidden", "incompatible_database", "cancelled"}
+)
+
+
+def refused_for_sure(exc: Fault) -> bool:
+    """Whether *exc* from a send proves the event was not stored."""
+    return exc.code in _SURELY_REFUSED
 
 
 def _when_of(job: CronJob, said: str) -> str:
