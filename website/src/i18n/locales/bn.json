@@ -15613,7 +15613,19 @@
       "graph_scale_network": "পূর্ণ স্কেল {{max}} · সর্বশেষ {{seconds}}",
       "graph_scale_percent": "পূর্ণ স্কেল 100% · সর্বশেষ {{seconds}}",
       "session_storage_detail_one": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য",
-      "session_storage_detail_other": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য"
+      "session_storage_detail_other": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য",
+      "net_limits_heading": "EC2 network limits ({{iface}})",
+      "net_limits_ok": "No throttling since {{time}}.",
+      "net_limits_hit_now": "Throttling now: this instance is over its EC2 limit for {{limits}}. Traffic is being dropped or delayed.",
+      "net_limits_hit_earlier": "Throttled earlier (not in the last {{secs}} s): {{limits}}.",
+      "net_limit_bw_in": "Inbound bandwidth",
+      "net_limit_bw_out": "Outbound bandwidth",
+      "net_limit_pps": "Packets per second",
+      "net_limit_conntrack": "Tracked connections",
+      "net_limit_linklocal": "Metadata / DNS / NTP",
+      "net_limit_conntrack_available": "Connections available",
+      "net_limit_now": "Last {{secs}} s",
+      "net_limit_total": "Since {{time}}"
     },
     "popoutFrame": {
       "session": "সেশন",

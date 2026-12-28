@@ -353,6 +353,18 @@ export interface UpdateCheckResult {
   version?: string
 }
 
+/** The EC2 limits the ENA driver counts throttled packets for. */
+export type NetLimitKey = 'bw_in' | 'bw_out' | 'pps' | 'conntrack' | 'linklocal'
+
+export type NetLimits = {
+  iface: string
+  /** Seconds the `_delta` values cover (about 10; shorter at first, longer after a quiet spell). */
+  window_s: number
+  /** Unix seconds of the first reading, which `_since_start` counts from. */
+  since_epoch: number
+  conntrack_available?: number
+} & Partial<Record<`${NetLimitKey}_delta` | `${NetLimitKey}_since_start`, number>>
+
 export interface SystemData {
   hostname: string; os: string; arch: string; cpu_count: number
   load_1m: number; load_5m: number; load_15m: number
@@ -368,6 +380,10 @@ export interface SystemData {
   mem_total_gb?: number; mem_used_gb?: number; mem_free_gb?: number
   ip: string; net_rx_mb: number; net_tx_mb: number
   net_rx_kbs: number; net_tx_kbs: number
+  /** EC2 network-limit (ENA allowance) counters; absent on non-ENA hosts.
+   *  `<limit>_delta` = packets throttled over the last `window_s` seconds,
+   *  `<limit>_since_start` = since the first reading (`since_epoch`). */
+  net_limits?: NetLimits
   disk_total_gb?: number; disk_free_gb?: number
   python: string; pid: number; cwd: string
   /** Live resident set size. `proc_mem_peak_mb` is the high-water mark since

@@ -15211,7 +15211,19 @@
       "working_directory_row": "작업 디렉터리: <value/>",
       "graph_scale_network": "전체 눈금 {{max}} · 최근 {{seconds}}",
       "graph_scale_percent": "전체 눈금 100% · 최근 {{seconds}}",
-      "session_storage_detail_other": "세션 {{sessions}}개 · {{reclaimable}} 회수 가능"
+      "session_storage_detail_other": "세션 {{sessions}}개 · {{reclaimable}} 회수 가능",
+      "net_limits_heading": "EC2 network limits ({{iface}})",
+      "net_limits_ok": "No throttling since {{time}}.",
+      "net_limits_hit_now": "Throttling now: this instance is over its EC2 limit for {{limits}}. Traffic is being dropped or delayed.",
+      "net_limits_hit_earlier": "Throttled earlier (not in the last {{secs}} s): {{limits}}.",
+      "net_limit_bw_in": "Inbound bandwidth",
+      "net_limit_bw_out": "Outbound bandwidth",
+      "net_limit_pps": "Packets per second",
+      "net_limit_conntrack": "Tracked connections",
+      "net_limit_linklocal": "Metadata / DNS / NTP",
+      "net_limit_conntrack_available": "Connections available",
+      "net_limit_now": "Last {{secs}} s",
+      "net_limit_total": "Since {{time}}"
     },
     "popoutFrame": {
       "session": "세션",

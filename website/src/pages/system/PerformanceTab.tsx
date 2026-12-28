@@ -11,11 +11,12 @@ import { useLocation, useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
+import { fmtSpeed } from '../../api/helpers'
 import { Card } from '../../components/ui'
-import { fmtBytes, fmtNumber, fmtPercent, fmtUnit } from '../../i18n/format'
+import { fmtBytes, fmtNumber, fmtPercent, fmtTime, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMetricNumber, metricNumber } from '../../utils/metrics'
-import type { SessionStorageReport, SystemData } from '../../types'
+import type { NetLimitKey, NetLimits, SessionStorageReport, SystemData } from '../../types'
 import type { PlaneState } from '../SystemPage'
 import SessionStorageScreen from './SessionStorageScreen'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -65,7 +66,7 @@ function headline(d: SystemData | null, resource: Resource): string {
       const used = d.disk_total_gb - d.disk_free_gb
       return fmtPercent(used / d.disk_total_gb)
     }
-    case 'network': return fmtUnit(d.net_rx_kbs + d.net_tx_kbs, 'kilobyte-per-second', { maximumFractionDigits: 0 })
+    case 'network': return fmtSpeed(d.net_rx_kbs + d.net_tx_kbs)
   }
 }
 
@@ -406,7 +407,7 @@ function LargeGraph({ history, resource }: { history: HistoryPoint[]; resource: 
   const caption =
     resource === 'network'
       ? i18nT('pages.performanceTab.graph_scale_network', {
-          max: fmtUnit(max, 'kilobyte-per-second', { maximumFractionDigits: 1 }),
+          max: fmtSpeed(max),
           seconds: fmtUnit(values.length * SAMPLE_INTERVAL_S, 'second'),
         })
       : i18nT('pages.performanceTab.graph_scale_percent', {
@@ -524,19 +525,96 @@ function ResourceStats({ d, resource }: { d: SystemData | null; resource: Resour
     case 'network':
       return (
         <>
-          <Stat label={i18nT('pages.performanceTab.ip_address')} value={d.ip} />
-          <Stat label={i18nT('pages.performanceTab.download')} value={fmtUnit(d.net_rx_kbs, 'kilobyte-per-second', { maximumFractionDigits: 0 })} />
-          <Stat label={i18nT('pages.performanceTab.upload')} value={fmtUnit(d.net_tx_kbs, 'kilobyte-per-second', { maximumFractionDigits: 0 })} />
+          {/* One wrapping row instead of three fixed grid cells: an IP plus a
+              four-digit MB/s rate overflowed their cells and ran together. */}
+          <div className="col-span-full flex flex-wrap gap-x-8 gap-y-1">
+            <Stat label={i18nT('pages.performanceTab.ip_address')} value={d.ip} />
+            <Stat label={i18nT('pages.performanceTab.download')} value={fmtSpeed(d.net_rx_kbs)} />
+            <Stat label={i18nT('pages.performanceTab.upload')} value={fmtSpeed(d.net_tx_kbs)} />
+          </div>
+          {d.net_limits && <NetLimitsStats limits={d.net_limits} />}
         </>
       )
   }
+}
+
+/* ── EC2 network limits (ENA allowance counters) ── */
+
+const NET_LIMIT_KEYS: NetLimitKey[] = ['bw_in', 'bw_out', 'pps', 'conntrack', 'linklocal']
+
+function netLimitLabel(key: NetLimitKey): string {
+  switch (key) {
+    case 'bw_in': return i18nT('pages.performanceTab.net_limit_bw_in')
+    case 'bw_out': return i18nT('pages.performanceTab.net_limit_bw_out')
+    case 'pps': return i18nT('pages.performanceTab.net_limit_pps')
+    case 'conntrack': return i18nT('pages.performanceTab.net_limit_conntrack')
+    case 'linklocal': return i18nT('pages.performanceTab.net_limit_linklocal')
+  }
+}
+
+/** Packets EC2 throttled per limit: over the last few seconds, and since the
+ *  first reading. Throughput alone cannot show this -- an instance can hit its
+ *  packets-per-second or connection limit at modest kB/s. */
+function NetLimitsStats({ limits }: { limits: NetLimits }) {
+  const secs = fmtNumber(Math.round(limits.window_s))
+  const since = fmtTime(limits.since_epoch * 1000)
+  const present = NET_LIMIT_KEYS.filter((k) => isMetricNumber(limits[`${k}_since_start`]))
+  if (present.length === 0) return null
+  const now = present.filter((k) => (limits[`${k}_delta`] ?? 0) > 0)
+  const earlier = present.filter((k) => (limits[`${k}_since_start`] ?? 0) > 0)
+  const status = now.length > 0
+    ? { cls: 'text-danger', text: i18nT('pages.performanceTab.net_limits_hit_now', { limits: now.map(netLimitLabel).join(', ') }) }
+    : earlier.length > 0
+      ? { cls: 'text-warn', text: i18nT('pages.performanceTab.net_limits_hit_earlier', { secs, limits: earlier.map(netLimitLabel).join(', ') }) }
+      : { cls: 'text-muted', text: i18nT('pages.performanceTab.net_limits_ok', { time: since }) }
+  // Own full-width table, not grid Stats: the 3-column stats grid squeezed
+  // "356,190 now · 8,891,189 total" onto two or three lines.
+  const num = 'py-1 pl-4 text-right font-mono tabular-nums whitespace-nowrap'
+  return (
+    <div className="col-span-full border-t border-border pt-2 mt-1" data-testid="net-limits">
+      <div className="text-[11.5px] font-medium text-text-strong">
+        {i18nT('pages.performanceTab.net_limits_heading', { iface: limits.iface })}
+      </div>
+      <div className={`text-[11.5px] mt-0.5 ${status.cls}`} data-testid="net-limits-status">{status.text}</div>
+      <table className="mt-1.5 w-full max-w-[520px] text-[12.5px]">
+        <thead>
+          <tr className="text-[11px] text-muted">
+            <th scope="col" className="py-1 text-left font-normal" />
+            <th scope="col" className="py-1 pl-4 text-right font-normal whitespace-nowrap">{i18nT('pages.performanceTab.net_limit_now', { secs })}</th>
+            <th scope="col" className="py-1 pl-4 text-right font-normal whitespace-nowrap">{i18nT('pages.performanceTab.net_limit_total', { time: since })}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {present.map((k) => {
+            const nowV = limits[`${k}_delta`] ?? 0
+            const totalV = limits[`${k}_since_start`] ?? 0
+            return (
+              <tr key={k} data-testid={`net-limit-${k}`}>
+                <th scope="row" className="py-1 text-left text-[11.5px] font-normal text-muted whitespace-nowrap">{netLimitLabel(k)}</th>
+                <td className={`${num} ${nowV > 0 ? 'text-danger' : 'text-text-strong'}`}>{fmtNumber(nowV)}</td>
+                <td className={`${num} ${totalV > 0 ? 'text-warn' : 'text-text-strong'}`}>{fmtNumber(totalV)}</td>
+              </tr>
+            )
+          })}
+          {isMetricNumber(limits.conntrack_available) && (
+            <tr data-testid="net-limit-conntrack-available">
+              <th scope="row" className="py-1 text-left text-[11.5px] font-normal text-muted whitespace-nowrap">
+                {i18nT('pages.performanceTab.net_limit_conntrack_available')}
+              </th>
+              <td colSpan={2} className={`${num} text-text-strong`}>{fmtNumber(limits.conntrack_available)}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2 py-1">
       <span className="text-[11.5px] text-muted whitespace-nowrap">{label}</span>
-      <span className="text-[12.5px] font-mono tabular-nums text-text-strong">{value}</span>
+      <span className="text-[12.5px] font-mono tabular-nums text-text-strong whitespace-nowrap">{value}</span>
     </div>
   )
 }
