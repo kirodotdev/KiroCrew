@@ -1008,7 +1008,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
-    turn._job_notice_after_terminal = False
+    turn._text_after_job_notice = None
     # A terminal directive the applier REFUSED this turn (a quiet end a person's
     # turn may not take). The empty-response continuation then names the
     # refusal, so the model replies in text instead of repeating the call.

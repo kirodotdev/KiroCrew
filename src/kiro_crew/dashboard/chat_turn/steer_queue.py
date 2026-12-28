@@ -1139,7 +1139,7 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
     if event.job_notice and turn._terminal_directive_applied:
-        turn._job_notice_after_terminal = True
+        turn._text_after_job_notice = ""
     if _consumed or (event.text and not event.runtime_global):
         # The text so far answers what came before the steer, whoever sent it: a person,
         # a hook's note, a job's notice. _on_text_chunk cuts it off at the next text,

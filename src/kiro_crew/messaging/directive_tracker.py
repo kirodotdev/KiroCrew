@@ -33,6 +33,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from kiro_crew import session_directive
+from kiro_crew.messaging.alternation_echo import reply_past_echo
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -59,8 +60,8 @@ class DirectiveTracker:
         self.consumer = consumer
         self.audit_caller = audit_caller
         self.terminal_applied = False
-        # A background job's notice was read after the terminal directive applied.
-        self._job_notice_after_terminal = False
+        # The text since a background job's notice read after the terminal directive.
+        self._text_after_job_notice: str | None = None
         # tool_call_id -> canonical directive-tool name, recorded at
         # EVENT_TOOL_CALL from the trusted ``_meta.kiro`` identity and consumed
         # at the matching EVENT_TOOL_RESULT.
@@ -102,14 +103,25 @@ class DirectiveTracker:
 
     def note_job_notice(self) -> None:
         """The turn read a background job's notice: new input for the model."""
-        self._job_notice_after_terminal = self.terminal_applied
+        if self.terminal_applied:
+            self._text_after_job_notice = ""
 
-    def note_output(self) -> None:
-        """The model wrote text or called a tool. After a job notice that is about the
-        notice, so the terminal directive applied before it does not end the turn."""
-        if self._job_notice_after_terminal:
-            self._job_notice_after_terminal = False
-            self.terminal_applied = False
+    def note_text(self, text: str) -> None:
+        """The model wrote *text*. After a job notice a reply is about the notice, so the
+        terminal directive applied before it does not end the turn."""
+        if self._text_after_job_notice is not None:
+            self._text_after_job_notice += text
+            if self.terminal_applied and reply_past_echo(self._text_after_job_notice):
+                self.terminal_applied = False
+
+    def reply(self, collected: str) -> str:
+        """The turn's reply, of the text a caller *collected* from the whole turn: none
+        after a terminal directive, and only the text since a job notice that reopened it."""
+        if self.terminal_applied:
+            return ""
+        if self._text_after_job_notice is None:
+            return collected
+        return reply_past_echo(self._text_after_job_notice)
 
     def record_tool_call(self, event: Any) -> None:
         """Forgery gate: record the directive-tool name ONLY from the trusted
@@ -121,6 +133,9 @@ class DirectiveTracker:
         "execute_bash") or a third-party server exposing a same-named tool can
         never register here.
         """
+        if self._text_after_job_notice is not None:
+            # Work on a job's notice read after the terminal directive: the turn goes on.
+            self.terminal_applied = False
         if not event.tool_call_id:
             return
         server = getattr(event, "mcp_server_name", "") or ""

@@ -117,6 +117,21 @@ async def test_the_quiet_end_stands_when_nothing_follows_the_notice(tmp_path, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "late", [[_FILLER], [_FILLER[:9], _FILLER[9:]], [_FILLER, _FILLER], ["  "]]
+)
+async def test_only_a_placeholder_after_the_notice_is_no_reply(tmp_path, monkeypatch, late):
+    events = [*_quiet(), _notice(), *map(_text, late), _END]
+    assert await _run(tmp_path, monkeypatch, events) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_report_keeps_its_leading_spaces(tmp_path, monkeypatch):
+    events = [*_quiet(), _notice(), _text("    "), _text("result = 47"), _END]
+    assert (await _run(tmp_path, monkeypatch, events))[0] == ["    result = 47"]
+
+
+@pytest.mark.asyncio
 async def test_work_on_the_notice_with_no_reply_is_recovered(tmp_path, monkeypatch):
     events = [*_quiet(), _notice(), _core_call("read", "r1"), _result("body", "r1"), _END]
     replies, queued = await _run(tmp_path, monkeypatch, events)
@@ -153,16 +168,30 @@ def test_a_channel_turn_sends_the_report_after_a_job_notice():
     assert "".join(renderer.text) == _REPORT
 
 
+_WORK = [_core_call("read", "r1"), _result("body", "r1")]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("report", [_REPORT, ""])
-async def test_a_slack_wake_posts_the_report_after_a_job_notice(tmp_path, monkeypatch, report):
+@pytest.mark.parametrize(
+    ("after", "posted"),
+    [
+        ([_text(_REPORT)], [_REPORT]),
+        ([_text(_FILLER), _text(_REPORT)], [_REPORT]),
+        ([*_WORK, _text(_REPORT)], [_REPORT]),
+        (_WORK, []),
+        ([_text(_FILLER)], []),
+        ([], []),
+    ],
+)
+async def test_a_slack_wake_posts_only_the_report_after_a_job_notice(
+    tmp_path, monkeypatch, after, posted
+):
     class _JobEndsProvider(_OneToolProvider):
         async def stream(self, message, **kwargs):
             async for event in super().stream(message, **kwargs):
                 if event.kind == EVENT_COMPLETE:
-                    yield _notice()
-                    if report:
-                        yield _text(report)
+                    for late in (_text("Still waiting."), _notice(), *after):
+                        yield late
                 yield event
 
     service, loop = await _armed(tmp_path, monkeypatch)
@@ -175,5 +204,4 @@ async def test_a_slack_wake_posts_the_report_after_a_job_notice(tmp_path, monkey
 
     assert await orch._fire_slack_nudge(loop) is True
 
-    posted = [call.args[1] for call in orch.slack.post_message.await_args_list]
-    assert posted == ([report] if report else [])
+    assert [call.args[1] for call in orch.slack.post_message.await_args_list] == posted
