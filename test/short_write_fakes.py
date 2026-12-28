@@ -13,6 +13,7 @@ writer must handle:
 Only a write to a file directly inside the given folder is faked, so every other
 writer in the worker keeps the real ``os.write``. The other fakes hold to the same rule:
 
+* :func:`install_open` cuts a write made through ``open``, which does not call ``os.write``;
 * :func:`install_late` takes the whole write and fails the sync or the close after it;
 * :func:`install_swap` adds a second writer: it takes the name of the file being written
   before the disk fills, so a cleanup that removes the name rather than its own file is seen.
@@ -20,7 +21,9 @@ writer in the worker keeps the real ``os.write``. The other fakes hold to the sa
 
 from __future__ import annotations
 
+import builtins
 import errno
+import io
 import os
 from pathlib import Path
 
@@ -65,6 +68,31 @@ def install(monkeypatch: pytest.MonkeyPatch, folder: Path, kind: str) -> None:
         return real_write(fd, bytes(data[: max(1, len(data) // 2)]))
 
     monkeypatch.setattr(os, "write", fake_write)
+
+
+def install_open(monkeypatch: pytest.MonkeyPatch, folder: Path, kept: float) -> None:
+    """Fake a disk that fills while a file made with ``open`` is written.
+
+    Such a file is written in C, past ``os.write``. A write to one directly inside *folder*
+    stores the first *kept* part of its data and raises ``ENOSPC``.
+    """
+    real_open = io.open
+
+    def fake_open(file, mode="r", *args, **kwargs):
+        handle = real_open(file, mode, *args, **kwargs)
+        if ("w" in mode or "x" in mode) and _in_folder(handle.fileno(), folder):
+            real_write = handle.write
+
+            def fake_write(data) -> None:
+                real_write(data[: int(len(data) * kept)])
+                handle.flush()
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+            handle.write = fake_write
+        return handle
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr(io, "open", fake_open)  # the name ``pathlib`` opens through
 
 
 def install_late(

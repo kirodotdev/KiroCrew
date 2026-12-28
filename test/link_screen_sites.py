@@ -114,6 +114,7 @@ DECLARED_SITES = frozenset(
         ("apps/registry_pipeline/install_rollback.py", "_layout_cleanup_escaped"),
         ("apps/registry_pipeline/install_rollback.py", "_set_aside_new_layout_files"),
         ("apps/registry_pipeline/store_art.py", "_open_pinned_asset_stat"),
+        ("autonudge_service/store.py", "_seed_store"),
         ("aws_vend/helper.py", "ensure_helper"),
         ("browser_harness/decide.py", "_read_png"),
         ("browser_harness/recording.py", "RecordingStore._remove_turn_dir"),
