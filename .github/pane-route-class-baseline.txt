@@ -63,6 +63,7 @@ GET /api/agents/{name}/capabilities
 GET /api/agents/{name}/worker-kit
 GET /api/app-store/search
 GET /api/app-tools/list
+GET /api/approvals/reading/{id}
 GET /api/apps/code-review-sage/chat
 GET /api/apps/code-review-sage/learnings
 GET /api/apps/code-review-sage/my-repos

@@ -1098,6 +1098,7 @@ def _in_walked_family(method: str, canonical: str) -> bool:
 #: Routes of the walked families that this file does not judge, with the control
 #: that governs each instead.
 ELSEWHERE: dict[tuple[str, str], str] = {
+    ("GET", "/api/approvals/reading/{id}"): "stricter owner check",
     # The stricter owner check (is_owner_dashboard_request, asked through
     # require_owner_dashboard_request or a module's own wrapper), which refuses
     # app tokens and internal callers too.

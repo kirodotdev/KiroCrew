@@ -296,7 +296,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-5 py-4">
-        <div className="msg-content bg-card border border-border rounded-lg px-5 py-4 text-sm leading-relaxed text-text shadow-[inset_0_1px_0_var(--card-hl)] max-w-[820px] overflow-x-auto break-words">
+        <div className={`msg-content bg-card border border-border rounded-lg px-5 py-4 text-sm leading-relaxed text-text shadow-[inset_0_1px_0_var(--card-hl)] max-w-[820px] ${n.kind === 'approval' && n.reading_id ? '' : 'overflow-x-auto'} break-words`}>
           {/* Per-item boundary: a body that crashes the markdown renderer
               degrades the body alone; the header and actions stay usable
               instead of the whole panel escalating to the app ErrorBoundary. */}

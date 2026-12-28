@@ -64,8 +64,8 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
-    # Owner dashboard only, teammates refused by their rules table: what a waiting card's
-    # command does, with the text of the scripts it runs.
+    # Owner dashboard only (no app, no internal caller): what a waiting card's command
+    # does, with the text of its scripts. A teammate gets the command-only reading.
     ("GET", "/api/approvals/reading/{id}"): RouteAccess("approvals.reading.read", UNSTABLE),
     # A script cron bound to a Bot, checked by the handler itself
     # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.

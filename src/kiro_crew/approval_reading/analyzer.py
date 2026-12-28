@@ -258,7 +258,7 @@ def _shown(word: ShellWord, reading: _Reading) -> str:
 
 
 def _is_python(name: str) -> bool:
-    return bool(_PYTHON.match(name))
+    return bool(_PYTHON.fullmatch(name))
 
 
 def _part(word: ShellWord, cls: str = "", tip: str = "", **args: str) -> Part:
@@ -391,7 +391,7 @@ class _Shell:
             step.say("s.control", _READ)
             argv = []
         assigned: list[tuple[str, ShellWord]] = []
-        while argv and (match := _ASSIGNMENT.match(argv[0].raw)):
+        while argv and (match := _ASSIGNMENT.fullmatch(argv[0].raw)):
             assigned.append((match.group(1), argv[0]))
             argv.pop(0)
         for name, word in assigned:
@@ -555,7 +555,7 @@ class _Shell:
             raw = args[index].raw
             if raw in takes:
                 index += 2
-            elif raw.startswith("-") or (wrapper == "env" and _ASSIGNMENT.match(raw)):
+            elif raw.startswith("-") or (wrapper == "env" and _ASSIGNMENT.fullmatch(raw)):
                 index += 1
             elif wrapper == "timeout" and re.fullmatch(r"[0-9.]+[smhd]?", raw):
                 index += 1
@@ -1058,6 +1058,7 @@ class _Shell:
                 {
                     "title": e["title"],
                     "lines": e["lines"],
+                    **({"notes": e["notes"]} if e.get("notes") else {}),
                     **({"bad": True} if e.get("bad") else {}),
                     **({"warn": True} if e.get("warn") else {}),
                 }
@@ -1107,6 +1108,8 @@ class _Shell:
                 "title": title,
                 "lines": lines_of(text, start, min(end, len(text)), [], comments, numbering),
             }
+            if len(notes) > 1:
+                block["notes"] = [n.msg | ({"tone": n.tone} if n.tone else {}) for n in notes[1:]]
             if inner.bad:
                 block["bad"] = True
             elif notes and notes[0].tone == "warn":

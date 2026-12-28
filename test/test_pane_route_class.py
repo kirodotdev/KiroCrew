@@ -51,6 +51,8 @@ Route = tuple[str, str]
 #: read the owner's sessions and raise that window, so they too stay deny-other.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
+        # A pane keeps the plain card: the reading carries script text from this host.
+        ("GET", "/api/approvals/reading/{id}"),
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),

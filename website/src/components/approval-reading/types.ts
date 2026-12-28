@@ -24,12 +24,12 @@ export interface ReadingLine {
 export interface ReadingBlock {
   title: ReadingMessage
   lines: ReadingLine[]
+  notes?: ReadingMessage[]
   bad?: boolean
   warn?: boolean
 }
 
 export interface ReadingStep extends ReadingBlock {
-  notes?: ReadingMessage[]
   scripts?: { name: string; reason?: string; blocks?: ReadingBlock[] }[]
   /** First and last line numbers that start folded. */
   fold?: [number, number]

@@ -15,12 +15,21 @@ export function say({ k, a }: Pick<ReadingMessage, 'k' | 'a'>): string {
   return key ? i18nT(key, shown(a)) : i18nT('components.approvalReading.u_line_unknown')
 }
 
+const KEEPS_VERB = new Set(['remote_history', 'local_changes'])
+
 function lossPhrase({ noun, count }: ReadingLoss): string {
   if (count > 0 && LOSS_KEYS[noun]) return i18nT(LOSS_KEYS[noun], { count })
   return i18nT(LOSS_ANY_KEYS[noun] ?? 'components.approvalReading.loss_any_cloud_resource')
 }
 
-export const lossList = (losses: ReadingLoss[]) => fmtList(losses.map(lossPhrase))
+/** One verb for the whole list: "Delete 1 server and 1 firewall group". A loss
+ *  that is not a deletion keeps the words it has. */
+export function lossList(losses: ReadingLoss[]): string {
+  const deleted = losses.filter(l => !KEEPS_VERB.has(l.noun))
+  const rest = losses.filter(l => KEEPS_VERB.has(l.noun)).map(lossPhrase)
+  if (!deleted.length) return fmtList(rest)
+  return fmtList([i18nT('components.approvalReading.delete_list', { items: fmtList(deleted.map(lossPhrase)) }), ...rest])
+}
 
 /** What the confirm button says when the command cannot be undone, or null.
  *  Past two kinds it gives a total, but only when every count is known. */

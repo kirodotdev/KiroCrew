@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     # ``sessions_parts.restart`` annotates with LLMProvider and reads it from here: this
     # file keeps the family's one provider-layer import, the edge the agent-sdk baseline counts.
     _RESTART_PROVIDER_TYPE = LLMProvider
+    from kiro_crew.approval_reading.gateway import kept_reading  # noqa: F401
+    from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate  # noqa: F401
     # What the mirror at the bottom of this module serves, for type checkers and IDEs:
     # every name an owner defines, then every project name an owner imports.
     from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (  # noqa: F401
@@ -341,6 +343,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers._shared import SESSION_SEARCH_TEXT_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import internal_memory_scope  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        require_owner_dashboard_request,
         require_owner_for_dashboard_caller,
     )
     from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS  # noqa: F401

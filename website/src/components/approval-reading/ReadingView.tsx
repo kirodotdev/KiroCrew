@@ -5,6 +5,7 @@ import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { Btn } from '../ui'
 import { Disclosure, Steps } from './Steps'
 import { useReading } from './useReading'
+import { MoreBelow } from './MoreBelow'
 import { headline, riskText, whyText } from './words'
 
 export interface ReadingViewProps {
@@ -16,11 +17,13 @@ export interface ReadingViewProps {
   foldSteps?: boolean
   /** The command as sent: shown while there is no reading to draw. */
   fallback: ReactNode
+  /** The host already says when there is more below. */
+  hostCues?: boolean
 }
 
 const RAW_CLASS = 'm-0 whitespace-pre-wrap break-words rounded-md border border-border bg-bg-elevated px-2.5 py-2 font-mono text-[12px] leading-5 text-text'
 
-function Loaded({ id, relayed = false, foldSteps = false, fallback }: ReadingViewProps & { id: string }) {
+function Loaded({ id, relayed = false, foldSteps = false, fallback, hostCues = false }: ReadingViewProps & { id: string }) {
   const reading = useReading(id)
   const [view, setView] = useState<'visual' | 'raw'>('visual')
   const touch = useIsTouchDevice()
@@ -44,7 +47,7 @@ function Loaded({ id, relayed = false, foldSteps = false, fallback }: ReadingVie
   ] as const
   const steps = <Steps steps={reading.steps} />
   return (
-    <div data-testid="approval-reading" className="flex flex-col gap-2 text-left">
+    <div data-testid="approval-reading" className="relative flex flex-col gap-2 text-left">
       <div data-testid="approval-headline" className={`font-body text-[16px] font-semibold leading-6 break-words ${reading.losses.length ? 'text-danger' : 'text-text'}`}>{headline(reading)}</div>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-body text-[12px] leading-5">
         {rows.map(([label, value]) => (
@@ -66,10 +69,12 @@ function Loaded({ id, relayed = false, foldSteps = false, fallback }: ReadingVie
           <p className="m-0 font-body text-[11px] leading-4 text-muted">
             {touch ? i18nT('components.approvalReading.hint_tap') : i18nT('components.approvalReading.hint_hover')}
           </p>
-          {foldSteps ? <Disclosure label={i18nT('components.approvalReading.steps_show')}>{steps}</Disclosure> : steps}
+          {/* A title that names a loss keeps its steps in view. */}
+          {foldSteps && !reading.losses.length ? <Disclosure label={i18nT('components.approvalReading.steps_show')}>{steps}</Disclosure> : steps}
           <p className="m-0 font-body text-[11px] leading-4 text-muted">{i18nT('components.approvalReading.path_note')}</p>
         </>
       )}
+      {!hostCues && <MoreBelow />}
     </div>
   )
 }

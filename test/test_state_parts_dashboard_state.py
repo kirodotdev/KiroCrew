@@ -693,7 +693,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'bool' = False, yolo_answers: 'bool' = False, aws_first_use: 'str' = '', "
         "soft_confirm: 'str' = '', soft_confirm_why: 'str' = '', session_allow: 'str' = '', "
         "deny_override: 'dict[str, str] | None' = None, "
-        "requester: 'str' = '') -> 'bool'",
+        "requester: 'str' = '', shell_command: 'str' = '', shell_cwd: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",

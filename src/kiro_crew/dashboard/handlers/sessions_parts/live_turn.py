@@ -25,6 +25,7 @@ from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     internal_memory_scope,
+    require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
@@ -69,7 +70,9 @@ async def api_approvals(request: web.Request) -> web.Response:
 async def api_approval_reading(request: web.Request) -> web.Response:
     """GET /api/approvals/reading/{id} — what a waiting card's command does.
 
-    Read by the card of a native or a state-level approval. A Shared Crew teammate
+    Read by the card of a native or a state-level approval, so only a dashboard
+    session answers: the gate refuses an internal caller as well as a stranger, so
+    nothing rests on the auth middleware alone. A Shared Crew teammate
     gets the reading made from the command alone, with nothing looked up on this host
     (``approval_readings.host_files`` in the teammate rules).
     """
@@ -77,7 +80,7 @@ async def api_approval_reading(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "not found", "code": "approval_reading_not_found"}, status=404
         )
-    denied = await require_owner_for_dashboard_caller(request, "approval_reading")
+    denied = await require_owner_dashboard_request(request, "approval_reading")
     if denied is not None:
         return denied
     reading = await kept_reading(request.match_info["id"])

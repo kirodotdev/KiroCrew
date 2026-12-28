@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import json
+import re
 import shlex
 import sys
 from types import SimpleNamespace
@@ -613,9 +614,20 @@ def test_only_a_read_states_a_command_of_its_own(command):
     assert _event(command).stated_command == (command if command in READS else "")
 
 
+def _without_reading_id(value: Any) -> Any:
+    """*value* without the random id a card keeps its command reading under."""
+    if isinstance(value, str):
+        return re.sub(r'(reading_id\\*": \\*")[A-Za-z0-9_-]+', r"\1*", value)
+    if isinstance(value, dict):
+        return {k: "*" if k == "reading_id" else _without_reading_id(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_without_reading_id(v) for v in value)
+    return value
+
+
 def _seen(record: Any) -> list[Any]:
     """What a person, the harness and the audit get from the turn, without its times
-    and the random ids of its messages."""
+    and the random ids of its messages and command readings."""
 
     def timeless(row: Any) -> dict[str, Any]:
         kept = {key: value for key, value in dict(row).items() if key not in ("ts", "at", "id")}
@@ -623,7 +635,7 @@ def _seen(record: Any) -> list[Any]:
             kept["meta"] = {key: value for key, value in kept["meta"].items() if key != "mid"}
         return kept
 
-    return [
+    seen = [
         [(call.name, call.args) for call in record.provider_calls],
         [timeless(card) for card in record.approval_cards],
         [
@@ -633,6 +645,7 @@ def _seen(record: Any) -> list[Any]:
         ],
         [timeless(row) for row in record.audits()],
     ]
+    return _without_reading_id(seen)
 
 
 @pytest.mark.asyncio
