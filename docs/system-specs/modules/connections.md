@@ -2061,7 +2061,10 @@ payload and the status feed's `mintFailurePort` pass on, so the Connections card
 the port. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
-(`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a
+(`crew_oauth_dcr.gateway_callback`). A `dashboard.url` with a sub-path (a proxy that
+publishes the dashboard at `https://<host>/<prefix>` and strips the prefix,
+`dashboard_path_prefix`) puts the prefix in front of that path, the same rule the refresh
+cookie's path follows. That route answers `GET` only, without a
 dashboard token (`token_auth_paths.CREW_OAUTH_CALLBACK_PATH`): a `state` matching
 a pending sign-in (constant-time) is the only admission, each `state` answers
 once and is gone after `SIGN_IN_TTL_SECS` (600 s), and the answer is a fixed
