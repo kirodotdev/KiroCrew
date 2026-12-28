@@ -16,6 +16,8 @@ import type { Slot } from './types'
 import type { QueryClient } from '@tanstack/react-query'
 import type { AppDispatch } from '../../store'
 import type { SidebarScope } from './scope'
+import { thrownNotice } from '../../utils/thrownNotice'
+import type { ErrorReport } from '../../utils/errorReport'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { jobsLine, reportingJobNames } from '../../lib/closeConfirmPrompt'
@@ -39,6 +41,7 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
   const [cleanupDays, setCleanupDays] = useState(3)
   const [cleanupExpanded, setCleanupExpanded] = useState(false)
   const [cleanupError, setCleanupError] = useState('')
+  const [cleanupErrorReport, setCleanupErrorReport] = useState<ErrorReport | undefined>()
   const { data: cleanupPreviewData, isLoading: cleanupPreviewLoading, isError: cleanupPreviewError } = useQuery({
     queryKey: ['cleanup-preview', cleanupDays, activeSlot],
     queryFn: () => api.cleanupSessions(cleanupDays, activeSlot || '', true),
@@ -49,6 +52,7 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
   const activeIsStale = cleanupPreviewData?.active_is_stale ?? false
   const cleanupMutation = useMutation({
     mutationFn: () => api.cleanupSessions(cleanupDays, activeSlot || ''),
+    onMutate: () => setCleanupErrorReport(undefined),
     onSuccess: (res) => {
       if (res.keys?.length) {
         for (const key of res.keys) dispatch(deleteSlot(key))
@@ -61,9 +65,12 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
       }
       queryClient.invalidateQueries({ queryKey: ['cleanup-preview'] })
     },
-    onError: (e) => setCleanupError(e instanceof Error ? e.message : i18nT('pages.chatSidebar.archive_failed')),
+    onError: (e) => {
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.archive_failed'))
+      setCleanupError(message); setCleanupErrorReport(report)
+    },
   })
-  return { cleanupDays, setCleanupDays, cleanupExpanded, setCleanupExpanded, cleanupError, setCleanupError, cleanupPreview, cleanupPreviewLoading, cleanupPreviewError, activeIsStale, cleanupMutation }
+  return { cleanupDays, setCleanupDays, cleanupExpanded, setCleanupExpanded, cleanupError, cleanupErrorReport, setCleanupError, cleanupPreview, cleanupPreviewLoading, cleanupPreviewError, activeIsStale, cleanupMutation }
 }
 
 /** The cleanup panel. */
@@ -71,7 +78,7 @@ export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode 
   // A panel left open as the pane went offline: Archive is held, Cancel stays.
   const heldOffline = readsOffline() && !shell.connected && !shell.gatewayConnecting
   const { localSlots, queryClient, setCleanupOpen } = shell
-  const { activeIsStale, cleanupDays, cleanupError, cleanupExpanded, cleanupMutation, cleanupPreview,
+  const { activeIsStale, cleanupDays, cleanupError, cleanupErrorReport, cleanupExpanded, cleanupMutation, cleanupPreview,
     cleanupPreviewError, cleanupPreviewLoading, setCleanupDays, setCleanupError, setCleanupExpanded } = shell.sessionCleanup
         const archivable = cleanupPreview ? cleanupPreview.map(k => localSlots.find(s => s.key === k)).filter(Boolean) as Slot[] : []
         const noStale = cleanupPreview != null && cleanupPreview.length === 0 && !activeIsStale
@@ -133,7 +140,7 @@ export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode 
                 pick, not a draft), so nothing is lost by handing off. Its own
                 line, above the Cancel/Archive pair: a third control in that row
                 would break max-two-buttons-per-row. */}
-            <ErrorNotice message={cleanupError} askAgent className="mb-2" testId="cleanup-error" />
+            <ErrorNotice message={cleanupError} report={cleanupErrorReport} askAgent className="mb-2" testId="cleanup-error" />
             <div className="flex items-center gap-2 justify-end">
               <Btn className="text-[12px] px-3 py-1" onClick={() => setCleanupOpen(false)}>{i18nT('pages.chatSidebar.cancel')}</Btn>
               <Btn primary className="text-[12px] px-3 py-1" disabled={archivable.length === 0 || cleanupMutation.isPending || cleanupPreviewLoading} {...(heldOffline ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})} onClick={() => {

@@ -455,6 +455,18 @@ describe('FolderCleanupPanel on one folder', () => {
       .toContain("Couldn't read how many workers close with it.")
   })
 
+  it('shows the translated failure, not the exception text, when the cleanup request throws (#60983)', async () => {
+    vi.spyOn(api, 'cleanupChatFolders').mockImplementation(async (opts) => {
+      if (!opts.dryRun) throw new Error('Unexpected token < in JSON at position 0')
+      return { ids: ['c'], archived: {} } as Cleanup
+    })
+    mount(vi.fn(), { root: FOLDERS[0] }, { slots: SLOTS })
+    fireEvent.click(await screen.findByTestId('folder-cleanup-confirm'))
+    const notice = await screen.findByTestId('folder-cleanup-error')
+    expect(notice.textContent).toContain('Something went wrong')
+    expect(notice.textContent).not.toContain('Unexpected token')
+  })
+
   it('on a root the server keeps, says why it stays and offers only Close sessions', async () => {
     const spy = vi.spyOn(api, 'cleanupChatFolders').mockImplementation(async (opts) => (
       opts.dryRun ? { ids: ['c'], archived: {}, root_kept: 'cron' } : { deleted: ['c'], closed: ['s1', 's2', 's3'], stayed_open: [] }
