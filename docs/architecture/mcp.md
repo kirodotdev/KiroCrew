@@ -366,6 +366,13 @@ PATH, even one that already lists it behind nvm's bin. The glibc-2.17 tree
 per-version dirs: it is an unsealed data-home dir, so it never outranks
 `~/.local/bin` or the toolbox. Each counts only when it holds an executable
 `node`, and a caller that pins another account's home gets neither.
+Where a PATH is passed, a Node unpacked by hand into `~/.local/node` or
+`~/.local/share/node` comes behind it, also only with an executable `node`: a coding
+agent installed with it is found, and nothing in it replaces a program that is found
+ahead of it. A gateway looks for the two at its start, which does not wait for it, and
+at **Check again**, each in a thread beside the event loop. A launch on the loop only
+reads the kept answer, as does any other caller while a look runs; before the first
+answer they get neither.
 `mcp_search_path`, `mcp_runtime_path` and the agent child's PATH all inherit
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
@@ -4438,7 +4445,8 @@ included), requires method, path and canonical body to equal the step (a
 equal what an earlier step's real response returned, and one marked `in: path`
 replaces its placeholder segment in the path only with a plain identifier,
 `change_card_catalog.PATH_FILL_VALUE`), re-reads the state before
-the first write (`409 changed_since_preview`; `changed_since_apply` for undo),
+the first write (`409 changed_since_preview`; `changed_since_apply` for undo;
+`goal_has_milestones` for the undo of an added goal a milestone serves now),
 runs the handler unchanged and records the step only from its own 2xx. A card
 applies once; undo restores the state before the change, and is refused once the
 thing the card made was edited afterwards: the post-apply snapshot carries a

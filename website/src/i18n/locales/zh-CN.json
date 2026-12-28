@@ -7016,6 +7016,7 @@
       "refusal_card_busy": "这张卡片正在应用中。",
       "refusal_changed_since_apply": "应用之后这一项又被改过，所以拒绝撤销。现在要改的话，请到它自己的页面去改。",
       "refusal_changed_since_preview": "卡片显示后这一项又变了。请刷新预览，重新确认。",
+      "refusal_goal_has_milestones": "有里程碑连着这个目标，所以拒绝撤销。要移除这个目标，请打开这个 Bot 的资料，用里面的“目标”标签页。",
       "refusal_hook_bot_deleted": "那个 bot 已被删除，所以没有创建 hook。",
       "refusal_hook_bot_deleted_named": "{{name}} 已被删除，所以没有创建 hook。",
       "refusal_hook_folder_moved": "那个文件夹现在指向另一个文件夹，所以没有创建 hook。",

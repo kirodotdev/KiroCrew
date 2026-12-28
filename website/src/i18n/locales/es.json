@@ -7272,6 +7272,7 @@
       "refusal_card_busy": "Esta tarjeta ya se está aplicando.",
       "refusal_changed_since_apply": "Esto cambió después de aplicarse, así que se rechazó deshacerlo. Para cambiarlo ahora, usa su propia página.",
       "refusal_changed_since_preview": "Esto cambió después de mostrar la tarjeta. Actualiza la vista previa y revísala otra vez.",
+      "refusal_goal_has_milestones": "Se rechazó deshacer porque hay un hito vinculado a este objetivo. Para quitar el objetivo, abre el perfil de este Bot y usa la pestaña Objetivos.",
       "refusal_hook_bot_deleted": "Ese bot se eliminó, así que no se creó ningún hook.",
       "refusal_hook_bot_deleted_named": "{{name}} se eliminó, así que no se creó ningún hook.",
       "refusal_hook_folder_moved": "Esa carpeta ahora lleva a otra carpeta, así que no se creó ningún hook.",

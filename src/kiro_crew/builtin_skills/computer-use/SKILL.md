@@ -60,12 +60,12 @@ differs:
 computer_list_apps()
 ```
 
-Returns the open applications with bundle ids (on Windows, image names), pids and
-window titles. One marked hidden or minimized (macOS) is used like any other: do not
-ask the user to open it. Skip this if the user named an app you can pass straight
-through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
-(`"notepad.exe"`) on Windows, matched case-insensitively.
+Returns the open apps with bundle ids (on Windows, image names), pids and window
+titles. One marked hidden or minimized (macOS) works like any other: do not ask the
+user to open it. `app="TextEdit#4312"` there is one window of several. Skip this if the
+user named an app you can pass straight through: `app` accepts a display name
+(`"Finder"`, `"Preview"`) or a bundle id (`"com.apple.finder"`) on macOS, and an app name
+(`"Notepad"`) or an image name (`"notepad.exe"`) on Windows, in any case.
 
 **If the app you need is not running, open it:**
 
@@ -73,10 +73,9 @@ through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle i
 computer_launch_app(app="Paint")
 ```
 
-Give the app's NAME as the OS knows it — the name in the Start menu or the
-Applications folder. **A filesystem path, a command line and a document are all
-refused**: it opens apps only. On macOS open a document or web page
-with the shell's `open -g`, else inside the app.
+Give the app's NAME, as in the Start menu or the Applications folder. **A filesystem
+path, a command line and a document are all refused**. On macOS open a document or web
+page with the shell's `open -g`, else inside the app.
 
 It returns the new window's element tree, so act without a `computer_get_state`:
 

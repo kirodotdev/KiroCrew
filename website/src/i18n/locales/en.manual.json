@@ -4159,6 +4159,7 @@
       "refusal_card_busy": "This card is already being applied.",
       "refusal_changed_since_apply": "This changed after it was applied, so undo was refused. To change it now, use its own page.",
       "refusal_changed_since_preview": "This changed after the card was shown. Refresh the preview and check it again.",
+      "refusal_goal_has_milestones": "Undo was refused because a milestone is linked to this goal. To remove the goal, open this Bot's profile and use its Goals tab.",
       "refusal_hook_bot_deleted": "That bot was deleted, so no hook was created.",
       "refusal_hook_bot_deleted_named": "{{name}} was deleted, so no hook was created.",
       "refusal_hook_folder_moved": "That folder now leads to another folder, so no hook was created.",
