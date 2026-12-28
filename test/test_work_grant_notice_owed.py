@@ -106,11 +106,11 @@ async def test_a_slot_that_is_gone_keeps_nothing(monkeypatch):
     assert "x" not in getattr(state, OWED)
 
 
-async def test_the_wire_reinject_branch_is_unchanged(monkeypatch):
-    state, slot = _world(monkeypatch)
+async def test_an_idle_wire_reinject_worker_is_told_at_once(monkeypatch):
+    state, slot = _world(monkeypatch, busy=False)
     out = await _give(state, slot, "Granted A", backend="kas")
 
-    assert out == grant.AT_TURN_END
+    assert out == grant.NOW
     assert slot.queued == ["[Automation notice] Granted A"]
     assert not hasattr(state, OWED)
 

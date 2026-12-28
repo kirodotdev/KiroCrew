@@ -27,7 +27,9 @@ The server reaches the running session at a turn boundary, never cutting a tool
 call, by the two mechanisms main already has: on KAS the wire re-injection
 (``mark_mcp_config_changed``, applied at the next turn by
 ``apply_pending_mcp_reinjection``), elsewhere the idle reload a Bot's worker uses
-(``crewmate_worker_reload.reload_if_idle``). Either way the worker is told by a
+(``crewmate_worker_reload.reload_if_idle``). The re-injection ends the session's
+background commands, so on KAS a grant waits for them (``acp.grant_reinject_fabric``)
+and the worker is told that it does. Either way the worker is told by a
 fixed automation notice built from the names, and an idle worker is woken by it,
 so the grant holds whether or not its conductor messages it. The conductor's
 ``reason`` is kept in the audit row and the reply, never in the worker's text.
@@ -79,7 +81,7 @@ ASKED_TEXT = (
 #: One lock per (conductor, item); weak values, so an idle key keeps nothing.
 _ITEM_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
-#: The attribute on the gateway state holding ``{slot key: [notices owed at the reload]}``.
+#: The attribute on the gateway state holding ``{slot key: [notices not told yet]}``.
 _OWED_NOTICES = "_work_grant_owed_notices"
 
 #: The row a reload host's session shows when a reload adds a grant, and when one
@@ -203,10 +205,12 @@ def _tell(state: Any, slot: Any, notice: str) -> None:
     _spawn(state, drain_if_idle(state, slot))
 
 
-def _take_back(slot: Any) -> None:
-    """Take the grant notices *slot*'s queue still holds out of it: their grant is gone."""
+def _take_back(state: Any, slot: Any) -> None:
+    """Take back the grant notices *slot* was not told yet, owed or queued: their grant is
+    gone."""
     from kiro_crew.dashboard.chat_utils import AUTOMATION_NOTICE_KIND
 
+    _owed_notices(state).pop(getattr(slot, "key", ""), None)
     head = f"[Automation notice] {_GRANTED_LEAD}"
     for entry in list(getattr(slot, "_queue", None) or ()):
         told = str(entry.get("content") or "").startswith(head)
@@ -233,35 +237,39 @@ async def deliver(
     """Bring the worker's running session onto its record at a turn boundary.
 
     *notice* (``""`` for none) is told once the session runs on the new set, or with
-    the turn that applies it on KAS. *reload_row* is the row a reload host's session
-    shows for the reload (:data:`GRANTED_ROW` or :data:`WITHDRAWN_ROW`). Returns when
-    it lands: :data:`NOW`,
+    the turn that applies it on KAS (:func:`_tell_when_free` while the worker is busy).
+    *reload_row* is the row a reload host's session shows for the reload
+    (:data:`GRANTED_ROW` or :data:`WITHDRAWN_ROW`). Returns when it lands: :data:`NOW`,
     :data:`AT_TURN_END`, :data:`AT_NEXT_START` or :data:`NOT_DELIVERED`.
     """
+    from kiro_crew.acp import grant_reinject_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MCP_WIRE_REINJECT
     from kiro_crew.dashboard import crewmate_worker_reload as reload_mod
 
+    key = getattr(slot, "key", "")
     if backend in ACP_BACKENDS_MCP_WIRE_REINJECT:
         provider = state.sessions.get_provider(session_key)
         if provider is None:
             delivery = AT_NEXT_START
             _spawn(state, _mark_once_started(state.sessions, session_key))
+        elif provider.has_active_turn() or grant_reinject_fabric.held(provider):
+            # The running turn may leave a command behind it, so it is asked again then.
+            grant_reinject_fabric.owe(provider)
+            if notice:
+                waiting = _owed_notices(state).setdefault(key, [])
+                waiting.append(notice)
+                if len(waiting) == 1:  # else the first one's follower tells this one too
+                    _spawn(state, _tell_when_free(state, slot, session_key, waiting))
+            return AT_TURN_END
         else:
             provider.mark_mcp_config_changed()
-            delivery = AT_TURN_END if provider.has_active_turn() else NOW
+            delivery = NOW
         if notice:
             _tell(state, slot, notice)
         return delivery
 
     # Owed notices live here (the reload holder keeps one callback per slot), told once.
-    key = getattr(slot, "key", "")
-    pending = getattr(state, _OWED_NOTICES, None)
-    if not isinstance(pending, dict):
-        pending = {}
-        setattr(state, _OWED_NOTICES, pending)
-    slots = getattr(state, "_slots", None)
-    for gone in [k for k in pending if isinstance(slots, dict) and k not in slots]:
-        del pending[gone]
+    pending = _owed_notices(state)
     owed = pending.pop(key, []) if not notice else pending.setdefault(key, [])
     added = bool(notice) and notice not in owed
     if added:
@@ -286,6 +294,59 @@ async def deliver(
     }.get(outcome, NOT_DELIVERED)
 
 
+#: How often a busy worker is looked at until it can take its grant, and what it is told
+#: while only a background command keeps the grant from it, and after that wait.
+_FREE_LOOK_SECS = 0.5
+WAITS_TEXT = (
+    " They load once your background command has ended and reported; stop it if you no "
+    "longer need it."
+)
+LOADED_TEXT = " They are loaded now."
+
+
+async def _tell_when_free(state: Any, slot: Any, session_key: str, owed: list[str]) -> None:
+    """Tell the worker on *slot* the notices *owed* once its next turn loads the servers.
+
+    Told sooner, a turn would look for servers it does not have. A worker left with only a
+    background command is told once that they wait for it: the command may be a server the
+    worker runs for as long as it works, and only the worker knows. Ends when the notices
+    are taken back (:func:`_take_back`) or the slot is gone.
+    """
+    from kiro_crew.acp import grant_reinject_fabric
+
+    key = getattr(slot, "key", "")
+    told_to_wait: set[str] = set()
+    try:
+        while _owed_notices(state).get(key) is owed and state._slots.get(key) is slot:
+            provider = state.sessions.get_provider(session_key)
+            if provider is None or not (
+                provider.has_active_turn() or grant_reinject_fabric.held(provider)
+            ):
+                for text in owed:
+                    _tell(state, slot, text + (LOADED_TEXT if text in told_to_wait else ""))
+                return
+            if not provider.has_active_turn() and grant_reinject_fabric.runs_command(provider):
+                for text in [t for t in owed if t not in told_to_wait]:
+                    told_to_wait.add(text)
+                    _tell(state, slot, text + WAITS_TEXT)
+            await asyncio.sleep(_FREE_LOOK_SECS)
+    finally:  # the next grant starts a follower of its own
+        if _owed_notices(state).get(key) is owed:
+            del _owed_notices(state)[key]
+
+
+def _owed_notices(state: Any) -> dict[str, list[str]]:
+    """``{slot key: [notices]}`` not told yet, for the slots still open on *state*."""
+    pending = getattr(state, _OWED_NOTICES, None)
+    if not isinstance(pending, dict):
+        pending = {}
+        setattr(state, _OWED_NOTICES, pending)
+    slots = getattr(state, "_slots", None)
+    for gone in [k for k in pending if isinstance(slots, dict) and k not in slots]:
+        del pending[gone]
+    return pending
+
+
 #: How long a start under way is followed to its session, and how often it is looked at.
 START_FOLLOW_SECS = 600.0
 _START_LOOK_SECS = 0.2
@@ -295,6 +356,8 @@ async def _mark_once_started(sessions: Any, session_key: str) -> None:
     """Mark the session a start under way registers: that start may have read the record
     before it changed. A start is over in the step that shows its session, so each look
     asks for the session after the start: none then means the start left none."""
+    from kiro_crew.acp import grant_reinject_fabric
+
     loop = asyncio.get_running_loop()
     end = loop.time() + START_FOLLOW_SECS
     starting = True
@@ -302,7 +365,7 @@ async def _mark_once_started(sessions: Any, session_key: str) -> None:
         starting = sessions._has_allocation_reservation(session_key) is True and loop.time() < end
         provider = sessions.get_provider(session_key)
         if provider is not None:
-            provider.mark_mcp_config_changed()
+            grant_reinject_fabric.owe(provider)
             return
         if starting:
             await asyncio.sleep(_START_LOOK_SECS)
@@ -546,7 +609,7 @@ async def drop_grants(state: Any, worker_key: str) -> None:
         slot, session_key = _live_worker(state, worker_key)
         if slot is not None:  # a failed delivery was of this item's grant
             _undelivered(state).pop(slot.key, None)
-            _take_back(slot)
+            _take_back(state, slot)
         if slot is None:
             # Archived before its item closed: its record keeps the grant for a revive
             # to restore, so it is cleared all the same; there is no slot to tell.

@@ -18,7 +18,7 @@ ROUTE = "/api/work-ledger/grant-mcp"
 
 _WHEN = {
     "now": "it reaches the worker now",
-    "at_turn_end": "it reaches the worker when its running turn ends",
+    "at_turn_end": "it reaches the worker when its running turn and background commands end",
     "at_next_start": "it reaches the worker when its session next starts",
 }
 

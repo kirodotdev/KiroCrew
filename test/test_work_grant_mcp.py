@@ -715,8 +715,7 @@ def _queued_slot() -> Any:
     return slot
 
 
-@pytest.mark.parametrize(("busy", "when"), [(False, grant.NOW), (True, grant.AT_TURN_END)])
-async def test_kas_marks_the_reinjection_and_tells_the_worker(busy, when, monkeypatch):
+async def test_kas_marks_the_reinjection_and_tells_the_worker(monkeypatch):
     from kiro_crew.dashboard import queue_edit_hold
 
     drained: list[Any] = []
@@ -726,14 +725,14 @@ async def test_kas_marks_the_reinjection_and_tells_the_worker(busy, when, monkey
 
     monkeypatch.setattr(queue_edit_hold, "drain_if_idle", drain)
     provider = MagicMock()
-    provider.has_active_turn = MagicMock(return_value=busy)
+    provider.has_active_turn = MagicMock(return_value=False)
     slot = _queued_slot()
 
     out = await grant.deliver(
         _state_with(provider), slot, WORKER_KEY, "kas", "Granted: x", reload_row=grant.GRANTED_ROW
     )
 
-    assert out == when
+    assert out == grant.NOW
     provider.mark_mcp_config_changed.assert_called_once_with()
     assert slot.queued == [("[Automation notice] Granted: x", "automation_notice")]
 

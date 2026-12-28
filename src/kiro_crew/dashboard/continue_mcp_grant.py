@@ -228,15 +228,20 @@ def _mark_live(state: Any, conv_key: str, backend: str) -> bool:
 
     A session that is not loaded reads the new record at its ``session/load``; a kept
     session still loaded re-projects at its next turn on a backend with wire
-    re-injection (KAS), and is marked for it. One still loaded anywhere else keeps
-    the servers it loaded with until it next loads: no reload is built for it.
+    re-injection (KAS), and is marked for it. One whose background command still runs
+    is not re-projected under it, and does so at a later turn. One still loaded anywhere
+    else keeps the servers it loaded with until it next loads: no reload is built for it.
     """
+    from kiro_crew.acp import grant_reinject_fabric
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MCP_WIRE_REINJECT
 
     provider = state.sessions.get_provider(conv_key)
     if provider is None:
         return True
     if backend not in ACP_BACKENDS_MCP_WIRE_REINJECT:
+        return False
+    if grant_reinject_fabric.held(provider):
+        grant_reinject_fabric.owe(provider)
         return False
     provider.mark_mcp_config_changed()
     return True

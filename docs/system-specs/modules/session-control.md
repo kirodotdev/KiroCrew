@@ -1391,7 +1391,16 @@ or prune ends it (`continue_mcp_grant` module doc), and every name is one the pa
 own set gives.
 Delivery is at a turn boundary: KAS marks the provider
 (`mark_mcp_config_changed`, applied by `apply_pending_mcp_reinjection` at the next
-turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. A
+turn), claude, codex and pi go through `crewmate_worker_reload.reload_if_idle`. The
+re-injection closes the session, which ends every command it runs in the background, so
+on KAS a grant, or its withdrawal, to a busy worker is owed instead
+(`acp/grant_reinject_fabric.py`): it becomes main's mark at the first turn that finds no
+background command running and no turn that reports one still to come. A settings change
+in between is applied as main does it and pays the grant too. The worker's notice waits
+with it (`_tell_when_free`), so no turn is told of servers it does not have; a worker
+left with only a background command is told once that the servers wait for it, since that
+command may be one it runs for as long as it works. `spawn_continue(mcp_servers=)` waits
+the same way, and its `mcp_note` says this run continues without the servers. A
 fixed automation notice built from the names is queued and an idle worker is
 drained (on those three the holder keeps one callback per slot, so `deliver` keeps the
 notices still owed per slot on the state, `_work_grant_owed_notices`, told once by

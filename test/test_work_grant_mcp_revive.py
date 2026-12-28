@@ -193,6 +193,10 @@ async def test_a_grant_during_a_start_marks_the_session_that_start_registers(mon
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    from kiro_crew.acp import grant_reinject_fabric
+
+    owed: list[object] = []
+    monkeypatch.setattr(grant_reinject_fabric, "owe", owed.append)
     marked = MagicMock()
     looks = iter([None, None, marked])
     sessions = SimpleNamespace(
@@ -200,7 +204,7 @@ async def test_a_grant_during_a_start_marks_the_session_that_start_registers(mon
     )
     monkeypatch.setattr(grant, "_START_LOOK_SECS", 0)
     await grant._mark_once_started(sessions, "k")
-    marked.mark_mcp_config_changed.assert_called_once_with()
+    assert owed == [marked]
 
     sessions._has_allocation_reservation = lambda _key: False
     sessions.get_provider = lambda _key: None
@@ -211,6 +215,10 @@ async def test_a_start_that_ends_between_two_looks_is_marked_too(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    from kiro_crew.acp import grant_reinject_fabric
+
+    owed: list[object] = []
+    monkeypatch.setattr(grant_reinject_fabric, "owe", owed.append)
     session = MagicMock()
     looks = [True]  # the start is under way at the first look alone
 
@@ -223,4 +231,4 @@ async def test_a_start_that_ends_between_two_looks_is_marked_too(monkeypatch):
     )
     monkeypatch.setattr(grant, "_START_LOOK_SECS", 0)
     await grant._mark_once_started(sessions, "k")
-    session.mark_mcp_config_changed.assert_called_once_with()
+    assert owed == [session]

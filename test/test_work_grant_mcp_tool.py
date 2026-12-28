@@ -30,7 +30,7 @@ async def test_the_tool_forwards_and_says_when():
         ToolContext(dash, Caller.strict("dashboard:chat-1-100")),
     )
 
-    assert "Granted slack" in out and "when its running turn ends" in out
+    assert "Granted slack" in out and "when its running turn and background commands end" in out
     assert [r.body for r in dash.requests] == [{"item_id": "it_0000abcd", "servers": ["slack"]}]
 
 
