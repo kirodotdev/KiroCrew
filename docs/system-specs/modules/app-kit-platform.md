@@ -1729,6 +1729,8 @@ Writer: `apps/bridges_agents.py::_apply_agent_mcp_policy`, `apps/bridges_mcp_con
 `dashboard/agent_admin/app_mcp_ownership.py::_merge_unowned_servers` and
 `_drop_unbacked_app_entries` for the PUT side.
 
+Both files can hold MCP credentials and sit outside the data home, where `atomic_write`'s default is the umask mode, so the app writers pass a mode. `_write_mcp_json_unlocked` and `kirocrew doctor`'s MCP Tools auto-fix (`cli_doctor_parts/mcp_sections.py`) write `kirocrew.json` through `bridges_mcp_config.write_owner_only`, which takes the spec rebuild's mode rule (an existing file keeps its owner bits only, a new one is 0600, Windows gets an owner-only DACL). `_scrub_legacy_shared_mcp` rewrites the shared `~/.kiro/settings/mcp.json` through `mcp_cleanup._replace_mcp_json`, which keeps the mode and POSIX ACL it had, replaces a symlink's target and refuses a file another user owns. `test/test_mcp_config_writer_modes.py` pins all three under umask 022 and 002.
+
 App agent registration materializes a host-managed server for both a whole-server
 reference (`@kirocrew-core`) and a specific tool reference
 (`@kirocrew-core/memory_recall`). It resolves the server portion for its launch
