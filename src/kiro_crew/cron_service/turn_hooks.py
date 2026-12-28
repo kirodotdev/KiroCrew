@@ -8,13 +8,22 @@ nobody watches:
 
 * ``AgentSpawn`` on a new session, then ``UserPromptSubmit`` with the job's own
   prompt, into the prompt's ``[Hook context]`` block;
-* the spec's ``PreToolUse`` on each permission request, first, on a turn whose
-  backend never receives the spec (``TurnSpecHooks.gated``) and whose spec has
-  one, with no Hooks-page hook beside it;
+* ``PreToolUse`` on each permission request, first: the Hooks page's saved
+  hooks on every backend, as a channel turn's gate runs them, and the spec's own
+  on a turn whose backend never receives the spec (``TurnSpecHooks.gated``). A
+  delivered deny (exit 2) refuses the call with its reason, and so does any other
+  nonzero exit of a Hooks-page hook (a gate with no verdict), as on a channel
+  turn; no approval is asked;
 * ``Stop`` with the reply once the turn landed.
 
-The Hooks page's hooks keep the role they have on a cron turn: none of them
-runs here, and their PreToolUse stays the informational fire on each tool call. A cron claim re-projects a stale KAS
+The Hooks page's hooks on the events that cannot refuse a call do not run here.
+This turn owns the Hooks page's PreToolUse fire on a tool-call frame
+(:attr:`CronTurnHooks.owns_pre_tool_fire`), so each hook runs once per call.
+Where the spec is gated (KAS) every call a PreToolUse hook covers reaches the
+gate, so the frame fires nothing. Elsewhere (claude, codex) the harness approves
+some calls itself, so the frame fires them and keeps their verdict: a call that
+then asks is refused when the frame's fire blocked it, and is judged again only
+when its request tells the hooks more than the frame did. A cron claim re-projects a stale KAS
 batch (:func:`kiro_crew.agent_sdk.spec_hooks.reproject_unattended_claim`). When
 the session is still stale for the agent it runs (a PreToolUse hook added since
 covers a call it auto-approves, a registered sub-agent target keeps a hook the
@@ -38,6 +47,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.cron")
 
 
+def _hook_facts(event: Any) -> tuple[Any, ...]:
+    """What a PreToolUse hook is told about *event*'s call: its title, input and tool."""
+    return (
+        str(getattr(event, "title", "") or ""),
+        getattr(event, "tool_input", None),
+        getattr(event, "raw_tool_params", None),
+        str(getattr(event, "tool_name", "") or ""),
+        str(getattr(event, "mcp_server_name", "") or ""),
+    )
+
+
 class CronTurnHooks:
     """One cron turn's agent spec hooks, as ``stream_and_collect(spec_hooks=...)`` asks them."""
 
@@ -46,6 +66,9 @@ class CronTurnHooks:
         self._hooks = hooks
         self.agent = agent
         self._fresh = fresh
+        # tool_call_id -> what the frame told the Hooks page's PreToolUse hooks, and
+        # their verdict (None: allowed).
+        self._frame_verdicts: dict[str, tuple[tuple[Any, ...], str | None]] = {}
 
     @classmethod
     async def prepare(
@@ -83,7 +106,9 @@ class CronTurnHooks:
             provider,
             agent,
             hooks.spec,
-            functools.partial(hook_projection_stale, project_hooks=False, store_hooks=False),
+            # The Hooks page's PreToolUse hooks gate here too, so a batch that
+            # auto-approves what only one of them covers is stale for this turn.
+            functools.partial(hook_projection_stale, project_hooks=False),
         )
         return cls(provider, hooks, agent, fresh=fresh_session), stale
 
@@ -104,26 +129,60 @@ class CronTurnHooks:
         )
         return True
 
-    @property
-    def gated(self) -> bool:
-        """Whether the spec's PreToolUse hooks gate this turn's permission requests."""
-        from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE
+    #: The PreToolUse hooks gate every permission request: the Hooks page's on
+    #: every backend, as on a channel turn, so :meth:`refusal` is always asked.
+    gated = True
+    #: This turn fires the Hooks page's PreToolUse on a tool-call frame itself
+    #: (:meth:`observe`), so ``stream_and_collect`` skips its own fire there.
+    owns_pre_tool_fire = True
 
-        spec = self._hooks.spec
-        return spec.gated and (
-            spec.unreadable or any(h.event == HOOK_EVENT_PRE_TOOL_USE for h in spec.hooks)
+    async def _fire_on_frame(self, event: Any) -> None:
+        """Run the Hooks page's PreToolUse on *event*'s tool-call frame, and keep its verdict.
+
+        Only where the harness runs the spec's hooks (claude, codex): it approves
+        some calls itself, so the frame is the only fire such a call gets. A call
+        that then asks keeps this verdict at :meth:`refusal`: a deny here refuses it
+        whatever its request says, and an allow stands only for a request that
+        names the call as the frame did (title, input, tool); one that tells the
+        hooks more (claude's ``Read File`` frame, then ``Read .env``) runs them again
+        on what it says. On KAS every call a PreToolUse hook covers reaches the
+        gate, so the gate alone runs them.
+        """
+        from kiro_crew.hooks import get_global_hook_store, permission_pre_tool_block
+
+        call_id = str(getattr(event, "tool_call_id", "") or "")
+        reason = await permission_pre_tool_block(
+            get_global_hook_store(),
+            [],
+            None,
+            str(getattr(event, "title", "") or ""),
+            getattr(event, "tool_input", None),
+            tool_identity=str(getattr(event, "tool_name", "") or ""),
+            mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
+            session_key=self._hooks.turn.session_key,
+            raw_tool_params=getattr(event, "raw_tool_params", None),
         )
+        if reason is not None:
+            logger.info("cron PreToolUse hook blocked a call on its tool-call frame: %s", reason)
+        if call_id:
+            # Turn-local, bounded by the turn's tool calls; a call that asks pops it.
+            self._frame_verdicts[call_id] = (_hook_facts(event), reason)
 
     async def refusal(self, event: Any) -> tuple[str, bool] | None:
         """Why the spec's PreToolUse hooks refuse *event*'s permission request, or ``None``.
 
         Returns ``(reason, policy_refused)``: *policy_refused* is True when a
-        policy refused to run the hook that blocks, so it never ran. The spec's
-        hooks alone, through an empty store, so a Hooks-page hook keeps the
-        informational role it has on a cron turn. Governed under the turn's own
-        session key.
+        policy refused to run the hook that blocks, so it never ran. The Hooks
+        page's saved hooks and the spec's run together, as on a channel turn
+        (``ChannelTurnHooks.pre_tool_refusal``); with no store registered in this
+        process the saved hooks are read from disk, and unreadable ones block.
+        Governed under the turn's own session key.
         """
-        from kiro_crew.hooks import ScriptHookStore, permission_pre_tool_block
+        from kiro_crew.hooks import (
+            ScriptHookStore,
+            get_global_hook_store,
+            permission_pre_tool_block,
+        )
 
         spec = self._hooks.spec
         if spec.unreadable:
@@ -133,9 +192,23 @@ class CronTurnHooks:
             return spec.unreadable_reason or SPEC_HOOKS_UNREADABLE, False
         sid = getattr(self._provider, "session_id", "")
         refused: list[bool] = []
+        # The spec's own gate only where Crew fires them; elsewhere the harness does.
+        gate_hooks = spec.hooks if spec.gated else []
+        call_id = str(getattr(event, "tool_call_id", "") or "")
+        store: Any = get_global_hook_store()
+        if call_id in self._frame_verdicts:
+            # The Hooks page's hooks already ran on this call's frame (``_fire_on_frame``).
+            facts, framed = self._frame_verdicts.pop(call_id)
+            if framed is not None:
+                return framed, False
+            if facts == _hook_facts(event):
+                # Nothing new to judge: they allowed this very call.
+                if not gate_hooks:
+                    return None
+                store = ScriptHookStore(load=False)
         reason = await permission_pre_tool_block(
-            ScriptHookStore(load=False),
-            spec.hooks,
+            store,
+            gate_hooks,
             spec.cwd,
             str(getattr(event, "title", "") or ""),
             getattr(event, "tool_input", None),
@@ -143,17 +216,24 @@ class CronTurnHooks:
             mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
             harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
             session_key=self._hooks.turn.session_key,
-            acp_session_id=sid if isinstance(sid, str) and sid else None,
+            acp_session_id=sid if gate_hooks and isinstance(sid, str) and sid else None,
             raw_tool_params=getattr(event, "raw_tool_params", None),
             on_policy_refused=lambda: refused.append(True),
         )
         return None if reason is None else (reason, bool(refused))
 
     async def observe(self, event: Any) -> None:
-        """Re-read the spec after a mid-turn agent switch; a stale one ends the turn."""
+        """Fire a tool-call frame's PreToolUse where the gate does not run it, and
+        re-read the spec after a mid-turn agent switch; a stale one ends the turn."""
         from kiro_crew.agent_sdk import CONTEXT_EVENT_AGENT_CHANGED
+        from kiro_crew.agent_sdk import CONTEXT_EVENT_TOOL as EVENT_TOOL_CALL
 
-        if getattr(event, "kind", "") != CONTEXT_EVENT_AGENT_CHANGED:
+        kind = getattr(event, "kind", "")
+        if kind == EVENT_TOOL_CALL:
+            if not self._hooks.spec.gated:
+                await self._fire_on_frame(event)
+            return
+        if kind != CONTEXT_EVENT_AGENT_CHANGED:
             return
         from kiro_crew.agent_sdk.spec_hooks import session_agent, stop_stale_switch
 
