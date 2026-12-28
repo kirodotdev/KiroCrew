@@ -138,6 +138,13 @@ _SECTION_KEYS_EMITTED_ELSEWHERE: dict = {
     ),
 }
 
+# Keys this version reads from the raw ``config.json`` and no section field declares, so
+# the loaded config carries them only as preserved extra keys. ``config set`` refuses them
+# like any undeclared key and says to edit the file, instead of that nothing reads them.
+_SECTION_KEYS_READ_FROM_THE_FILE: dict = {
+    "agent": frozenset({"kiro_hooks", "kiro_hooks_autoimport", "kiro_hooks_dir"}),
+}
+
 # Section keys this build deliberately does NOT round-trip. Capture must skip
 # them, because preserving them defeats the decision that removed them.
 #

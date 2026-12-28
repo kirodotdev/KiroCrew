@@ -542,13 +542,21 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
     queryFn: () => provider.fetchUnsentProviderHooks?.() ?? Promise.resolve([]),
     enabled: provider.capabilities.hooks && !!provider.fetchUnsentProviderHooks,
   })
+  // A failed read is reported by the two above: all three read the same endpoint, so
+  // Retry and Rescan read all three again.
+  const { data: rejectedDir, refetch: refetchRejectedDir } = useQuery({
+    queryKey: ['provider-hooks-rejected-dir', provider.id],
+    queryFn: () => provider.fetchRejectedHooksDir?.() ?? Promise.resolve(null),
+    enabled: provider.capabilities.hooks && !!provider.fetchRejectedHooksDir,
+  })
+  const refetchProviderCard = () => Promise.all([refetchProviderHooks(), refetchUnsentHooks(), refetchRejectedDir()])
   // The refetch is awaited so the "rescanned" line appears with the list it describes.
   // Claimed synchronously on press: `isPending` only flips on the next render,
   // so two quick presses could both read it as false.
   const rescanClaim = useRef(false)
   const rescanMut = useMutation({
     mutationFn: () => provider.rescanProviderHooks!(),
-    onSuccess: async () => { await Promise.all([refetchProviderHooks(), refetchUnsentHooks()]) },
+    onSuccess: refetchProviderCard,
     onSettled: () => { rescanClaim.current = false },
   })
   // Failure notices and the rescan result line close for this page view only: each is
@@ -1195,6 +1203,17 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
           )}
           {rescanMut.data === false && open('rescan', rescanMut.submittedAt) && <ErrorNotice variant="inline" message={i18nT('pages.hooksPage.rescan_not_applied')} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-not-applied" />}
           {rescanMut.error && open('rescan', rescanMut.submittedAt) && <ErrorNotice title={i18nT('pages.hooksPage.rescan_failed')} message={rescanMut.error.message} askAgent={handoffSafe} onDismiss={closer('rescan', rescanMut.submittedAt)} className="mb-3" testId="rescan-failed" />}
+          {rejectedDir && (
+            <ErrorNotice
+              title={i18nT('pages.hooksPage.hooks_folder_not_used', { path: rejectedDir.path })}
+              message={rejectedDir.code === 'parent_segment'
+                ? i18nT('pages.hooksPage.hooks_folder_parent_segment', { folder: rejectedDir.readFrom })
+                : i18nT('pages.hooksPage.hooks_folder_other_reason', { folder: rejectedDir.readFrom, reason: rejectedDir.reason })}
+              askAgent={handoffSafe}
+              className="mb-3"
+              testId="hooks-folder-not-used"
+            />
+          )}
           {/* The unsent-hooks read is its own request. When only it fails, the
               sent hooks below still render, so its notice sits above them rather
               than replacing the table; an empty list would read as "everything
@@ -1209,7 +1228,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('unsent', unsentHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load_unsent'), 'partial')}
-              <HiddenWhileWaiting message={unsentNotice}><Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
+              <HiddenWhileWaiting message={unsentNotice}><Btn onClick={() => { void refetchProviderCard() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           )}
           {providerHookErr ? (
@@ -1225,7 +1244,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('provider', providerHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection }), 'partial')}
-              <HiddenWhileWaiting message={providerNotice}><Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
+              <HiddenWhileWaiting message={providerNotice}><Btn onClick={() => { void refetchProviderCard() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></HiddenWhileWaiting>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
             // On a phone the read-only table's 700px of columns become one stacked block

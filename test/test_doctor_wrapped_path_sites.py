@@ -52,6 +52,12 @@ _KEPT_WHOLE = {
     ("doctor_checks/agents.py", "_doctor_agent_auth", "signed_out"): (
         "the kiro-cli sign-in command, which names a bundled copy's path"
     ),
+    ("doctor_checks/agents.py", "_doctor_rejected_hooks_dir", "rejected['reason']"): (
+        "why the hooks folder is rejected, which can name the home folder"
+    ),
+    ("doctor_checks/agents.py", "_doctor_rejected_hooks_dir", "rejected['read_from']"): (
+        "the default hooks folder"
+    ),
     ("doctor_checks/confinement.py", "_doctor_ssh_agent_forward", "withheld[0][1]"): (
         "the ssh-agent consent file, in the data home"
     ),

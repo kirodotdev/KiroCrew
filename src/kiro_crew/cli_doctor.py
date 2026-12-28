@@ -988,6 +988,7 @@ def _doctor(
     agents._doctor_unreadable_allowed_commands(cfg, proj or None, issues)
     # The same specs' shell and write allowlists, which a Codex session does not apply.
     agents._doctor_codex_unenforced_allowlists(cfg, proj or None, issues)
+    agents._doctor_rejected_hooks_dir(issues)
 
     # ── Config ──
     dashboard = services._doctor_configuration(

@@ -29,6 +29,7 @@ from kiro_crew.agent import (
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.dashboard.handlers.hooks_webhook_intake import _json_object
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.kiro_hooks_dir_report import rejected_kiro_hooks_dir
 from kiro_crew.shell_audit_log import platform_spec_hooks
 from kiro_crew.validation import sanitize_string
 
@@ -556,4 +557,8 @@ async def api_kiro_hooks(request: web.Request) -> web.Response:
             result[event] = tagged
     unsent = await asyncio.to_thread(unsent_kiro_hook_rows)  # off-loop: reads config.json
     unsent = [{k: redact(v) if k in _UNSENT_AUTHORED else v for k, v in r.items()} for r in unsent]
-    return web.json_response({"hooks": result, "unsent": unsent})
+    payload: dict[str, object] = {"hooks": result, "unsent": unsent}
+    rejected_dir = await asyncio.to_thread(rejected_kiro_hooks_dir)  # off-loop, as above
+    if rejected_dir is not None:
+        payload["rejected_dir"] = {k: redact(v) for k, v in rejected_dir.items()}
+    return web.json_response(payload)

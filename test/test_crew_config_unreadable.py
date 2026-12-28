@@ -53,6 +53,7 @@ READERS = {
     ("agent.py", "resolved_kiro_hooks_dir"): "default",
     ("auth/bridge.py", "container_api_key_verdict"): "default",
     ("agent_materialization/kiro_hooks.py", "unsent_kiro_hook_rows"): "default",
+    ("kiro_hooks_dir_report.py", "rejected_kiro_hooks_dir"): "default",
     ("agent_materialization/managed_mcp.py", "_read_mcp_registry_mode"): "default",
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",

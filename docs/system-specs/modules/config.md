@@ -1831,7 +1831,11 @@ kirocrew config set agent.log_level debug
 
 Both forms check the dotted key (`_refuse_unknown_key`): a key the
 loaded config does not hold and the schema does not declare exits 1 with
-`Unknown key` before anything is written. The check matters most for `--local`:
+`Unknown key` before anything is written. The keys code reads from the raw `config.json`
+and no section declares (`_SECTION_KEYS_READ_FROM_THE_FILE`: `agent.kiro_hooks`,
+`agent.kiro_hooks_autoimport`, `agent.kiro_hooks_dir`) exit 1 too, naming
+`kirocrew config edit`, which also endorses the saved file where hand edits wait for review.
+The check matters most for `--local`:
 `config.local.json` outranks `config.json`, so a key nothing reads stored there
 (`memory.enabled`) would look pinned while doing nothing. A key plain
 `config set` refuses is refused on `--local` too, such as a field of a map member

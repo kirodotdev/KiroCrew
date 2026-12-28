@@ -372,6 +372,30 @@ def _doctor_unreadable_allowed_commands(
     issues.append("an agent spec has allowedCommands entries Kiro Crew cannot read")
 
 
+def _doctor_rejected_hooks_dir(issues: list[str]) -> None:
+    """Name an ``agent.kiro_hooks_dir`` Kiro Crew does not read hooks from, and why.
+
+    Silent when the setting is unset or its folder is used.
+    """
+    from kiro_crew.kiro_hooks_dir_report import rejected_kiro_hooks_dir
+
+    try:
+        rejected = rejected_kiro_hooks_dir()
+    except Exception:  # noqa: BLE001 -- doctor must survive a broken setup
+        cli_doctor.logger.debug("doctor: hooks folder check failed", exc_info=True)
+        return
+    if rejected is None:
+        return
+    print(f"  hooks folder: ❌ {render._safe_display(rejected['path'])} is not used")
+    render._print_wrapped(
+        f"agent.kiro_hooks_dir in config.json is rejected: {rejected['reason']}. Hooks are "
+        f"read from {rejected['read_from']} instead. Change the setting "
+        "with kirocrew config edit.",
+        keep=(rejected["reason"], rejected["read_from"]),
+    )
+    issues.append("agent.kiro_hooks_dir is not used")
+
+
 def _spec_tools_settings(project_dir: str | None) -> Iterator[tuple[str, Any]]:
     """Each agent spec's name and ``toolsSettings``: the user-level specs, then the project's.
 
