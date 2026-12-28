@@ -11,6 +11,7 @@ request.
 - The image is the frame the `Screenshot:` line describes, so that line's size, scale
   and canvas conversion apply to it.
 - When the reply ends ``Warning: `inline` left out: <reason>``, no image came (always
-  on Windows and Linux). Read the path with the file-read tool if you still need the
-  pixels, and do not ask with `inline=True` again for the same reason.
+  on Windows and Linux). If the reply names a screenshot path and you still need the
+  pixels, read it with the file-read tool, and do not ask with `inline=True` again for
+  the same reason.
 - Both lines are in `references/refusals.md`.

@@ -148,7 +148,7 @@ COMPUTER = (
     "attached you get a **file path** — look at it only when the outline genuinely "
     "cannot answer the question: an image adds about 1,000 to 2,000 tokens to every "
     "later request, because it stays in the history. `inline: true` on "
-    "`computer_get_state` returns the image; if left out, read the file. "
+    "`computer_get_state` adds the image; if left out, read the file, if any. "
     "Password fields render as `<secure>` and their window is never captured. Kiro "
     "Crew's own dashboard is refused, for reading as well as typing, because driving it "
     "would let you change your own security settings.\n"

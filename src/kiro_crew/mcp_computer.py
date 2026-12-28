@@ -434,7 +434,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "every later turn. Takes a screenshot; do not combine "
                             "with screenshot: false. The reply says whether the "
                             "image is attached, and if not, why; then read the "
-                            "file instead."
+                            "file the reply names, if it names one."
                         ),
                     },
                 },
