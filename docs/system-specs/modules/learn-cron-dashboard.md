@@ -4596,7 +4596,9 @@ slot card mark. The gateway keeps the reading in memory (newest 200) and serves 
 at `GET /api/approvals/reading/{id}`, to the owner's dashboard; app callers get
 404. A Shared Crew teammate gets a second reading made from the command alone, with
 nothing looked up on this host. A reading is display only: it never affects allow or
-deny, and on any failure the card shows the command as before.
+deny, and on any failure the card shows the command as before. The card registers
+without waiting for the reading; the GET waits for it, so an answer arriving as the
+card is raised is not lost.
 
 `analyzer.py` is pure: command, script texts and a program lookup in; steps,
 irreversible losses and an "unchecked" flag out, as message ids plus arguments that

@@ -46,7 +46,9 @@ TIMEOUT_SECS = 3.0
 #: The folder of a command that runs on another machine: this host's files are not its.
 REMOTE_CWD = "\0remote"
 
-_kept: "collections.OrderedDict[str, dict[str, Any]]" = collections.OrderedDict()
+_kept: "collections.OrderedDict[str, asyncio.Task[dict[str, Any] | None]]" = (
+    collections.OrderedDict()
+)
 
 
 def _redact(text: str) -> str:
@@ -119,22 +121,30 @@ def build(command: str, cwd: str) -> dict[str, Any]:
     return reading
 
 
-async def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:
-    """Read *command* and keep the reading for its card; its id, or "" when there is
-    none. Never raises: the card is raised whether or not it can be read."""
+def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:
+    """Start reading *command* for its card; the reading's id, or "" for no command.
+
+    Returns at once: a card registers with no wait in front of it, so that a yes, a
+    Trust or a YOLO switch arriving right then finds it. Call on the event loop.
+    """
     if not command or len(command) > MAX_COMMAND:
         return ""
+    ident = secrets.token_urlsafe(12)
+    _kept[ident] = asyncio.ensure_future(_read(command, cwd, why or "unknown"))
+    while len(_kept) > MAX_KEPT:
+        _kept.popitem(last=False)
+    return ident
+
+
+async def _read(command: str, cwd: str, why: str) -> dict[str, Any] | None:
+    """The reading, or ``None``. Never raises: a card never depends on its reading."""
     try:
         reading = await asyncio.wait_for(asyncio.to_thread(build, command, cwd), TIMEOUT_SECS)
     except Exception:  # noqa: BLE001 -- a reading aid never stands in the way of a card
         logger.warning("approval reading: a command could not be read", exc_info=True)
-        return ""
-    reading["why"] = why or "unknown"
-    ident = secrets.token_urlsafe(12)
-    _kept[ident] = reading
-    while len(_kept) > MAX_KEPT:
-        _kept.popitem(last=False)
-    return ident
+        return None
+    reading["why"] = why
+    return reading
 
 
 class ReadingArgs(TypedDict, total=False):
@@ -163,5 +173,10 @@ def reading_args(event: Any) -> ReadingArgs:
     return {"shell_command": command, "shell_cwd": cwd if isinstance(cwd, str) else ""}
 
 
-def kept_reading(ident: str) -> dict[str, Any] | None:
-    return _kept.get(ident)
+async def kept_reading(ident: str) -> dict[str, Any] | None:
+    """The reading kept as *ident*, waited for while it is still being made."""
+    task = _kept.get(ident)
+    if task is None:
+        return None
+    # One reader going away leaves the reading for the others.
+    return await asyncio.shield(task)

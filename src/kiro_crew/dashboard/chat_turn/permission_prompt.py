@@ -530,7 +530,7 @@ async def _on_permission_prompt(
                 )
             )
         )
-        if reading_id := await keep_reading(
+        if reading_id := keep_reading(
             reading_call["shell_command"], cwd=reading_call["shell_cwd"], why=_why
         ):
             perm_meta["reading_id"] = reading_id

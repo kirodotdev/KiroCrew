@@ -5,7 +5,6 @@ Every command here is text handed to a pure function or a file reader; nothing i
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -132,7 +131,7 @@ def test_a_network_share_is_refused_without_touching_it(tmp_path, monkeypatch) -
 
 def test_a_remote_folders_script_is_not_read_from_this_host(tmp_path) -> None:
     script = tmp_path / "x.sh"
-    script.write_text("echo local\n")
+    script.write_bytes(b"echo local\n")
 
     assert gateway.read_script(str(script), gateway.REMOTE_CWD).text is None
 
@@ -152,7 +151,7 @@ def test_a_remote_workspace_command_carries_no_local_folder() -> None:
 def test_an_oversize_command_is_not_kept(monkeypatch) -> None:
     monkeypatch.setattr(gateway, "_kept", type(gateway._kept)())
 
-    assert asyncio.run(gateway.keep_reading("x" * (analyzer.MAX_COMMAND + 1))) == ""
+    assert gateway.keep_reading("x" * (analyzer.MAX_COMMAND + 1)) == ""
     assert not gateway._kept
 
 
@@ -224,7 +223,7 @@ def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
 
 
 def test_a_teammates_copy_holds_nothing_read_from_this_host(tmp_path) -> None:
-    (tmp_path / "task.sh").write_text("echo host-only-text\n")
+    (tmp_path / "task.sh").write_bytes(b"echo host-only-text\n")
 
     reading = gateway.build("bash task.sh", str(tmp_path))
 

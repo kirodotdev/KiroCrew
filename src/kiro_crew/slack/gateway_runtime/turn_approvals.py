@@ -15,8 +15,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.approval_reading.gateway import reading_args
-
 if TYPE_CHECKING:
     import asyncio
     import re
@@ -42,6 +40,7 @@ if TYPE_CHECKING:
         is_read_only_bash,
         logger,
         name_grant,
+        reading_args,
         reads_unfamiliar_share,
         redact,
         redact_credentials,

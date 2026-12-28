@@ -80,7 +80,7 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     denied = await require_owner_for_dashboard_caller(request, "approval_reading")
     if denied is not None:
         return denied
-    reading = kept_reading(request.match_info["id"])
+    reading = await kept_reading(request.match_info["id"])
     if reading is None:
         return web.json_response(
             {"error": "not found", "code": "approval_reading_not_found"}, status=404

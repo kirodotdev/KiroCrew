@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
+from unittest.mock import MagicMock
 
 import pytest
 
 from kiro_crew.approval_reading import gateway
+from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.history import ConversationLog
 
 
 def test_a_plain_script_is_read(tmp_path):
-    (tmp_path / "go.sh").write_text("echo hi\n", encoding="utf-8")
+    (tmp_path / "go.sh").write_bytes(b"echo hi\n")
     assert gateway.read_script("go.sh", str(tmp_path)) == gateway.Script("echo hi\n", "")
 
 
@@ -51,20 +55,28 @@ def test_a_binary_file_is_not_shown(tmp_path):
     assert gateway.read_script("bin.sh", str(tmp_path)).reason == "not_regular"
 
 
+async def _read(command: str, why: str = "") -> dict | None:
+    return await gateway.kept_reading(gateway.keep_reading(command, why=why))
+
+
 def test_a_reading_is_kept_with_why_it_asked(monkeypatch):
     monkeypatch.setattr(gateway, "_kept", type(gateway._kept)())
-    ident = asyncio.run(gateway.keep_reading("echo hi", why="yolo_off"))
-    kept = gateway.kept_reading(ident)
+    kept = asyncio.run(_read("echo hi", "yolo_off"))
     assert kept is not None and kept["why"] == "yolo_off" and kept["ok"]
 
 
 def test_only_the_newest_readings_are_kept(monkeypatch):
     monkeypatch.setattr(gateway, "_kept", type(gateway._kept)())
     monkeypatch.setattr(gateway, "MAX_KEPT", 1)
-    first = asyncio.run(gateway.keep_reading("echo one"))
-    second = asyncio.run(gateway.keep_reading("echo two"))
-    assert gateway.kept_reading(first) is None
-    assert gateway.kept_reading(second) is not None
+
+    async def two():
+        first = gateway.keep_reading("echo one")
+        second = gateway.keep_reading("echo two")
+        return await gateway.kept_reading(first), await gateway.kept_reading(second)
+
+    first, second = asyncio.run(two())
+    assert first is None
+    assert second is not None
 
 
 def test_a_failure_leaves_the_card_without_a_reading(monkeypatch):
@@ -72,4 +84,44 @@ def test_a_failure_leaves_the_card_without_a_reading(monkeypatch):
         raise RuntimeError("no")
 
     monkeypatch.setattr(gateway, "build", boom)
-    assert asyncio.run(gateway.keep_reading("echo hi")) == ""
+    assert asyncio.run(_read("echo hi")) is None
+
+
+@pytest.mark.asyncio
+async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_path, monkeypatch):
+    # A yes, a Trust or a YOLO switch arriving as the card is raised must find it.
+    release = threading.Event()
+    build = gateway.build
+
+    def held(command, cwd):
+        assert release.wait(30)
+        return build(command, cwd)
+
+    monkeypatch.setattr(gateway, "build", held)
+    monkeypatch.setattr(gateway, "TIMEOUT_SECS", 30.0)
+    sessions = MagicMock(count=0)
+    sessions.get_pid = MagicMock(return_value=None)
+    state = DashboardState(
+        sessions=sessions,
+        crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),
+        lessons=MagicMock(load_all=MagicMock(return_value=[])),
+        start_time=0.0,
+        conversation_log=ConversationLog(base_dir=tmp_path),
+    )
+    state.broadcast_ws = MagicMock()
+    state.push_slots_update = MagicMock()
+
+    task = asyncio.create_task(
+        state.request_approval("spawn:r1", "subagent", "shell", shell_command="echo hi")
+    )
+    await asyncio.sleep(0)  # one turn of the loop: what a queued answer gets
+    try:
+        future = state._approval_futures["spawn:r1"]
+        ident = state._pending_approvals["spawn:r1"]["reading_id"]
+        future.set_result(True)
+    finally:
+        release.set()
+
+    assert await asyncio.wait_for(task, 30) is True
+    kept = await asyncio.wait_for(gateway.kept_reading(ident), 30)
+    assert kept is not None and kept["ok"]

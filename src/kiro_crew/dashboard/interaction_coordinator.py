@@ -199,13 +199,12 @@ class ApprovalCoordinator:
         """
         reading_id = ""
         if shell_command:
-            # Before the future exists, so a cancelled read leaves nothing pending.
             why = (
                 "deny_override"
                 if deny_override is not None
                 else "soft_confirm" if soft_confirm else "unknown"
             )
-            reading_id = await keep_reading(shell_command, cwd=shell_cwd, why=why)
+            reading_id = keep_reading(shell_command, cwd=shell_cwd, why=why)
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
         state._approval_futures[approval_id] = future
