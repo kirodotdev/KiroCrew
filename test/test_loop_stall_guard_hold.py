@@ -774,10 +774,9 @@ def test_boot_tells_the_reasons_only_after_the_chats_are_restored() -> None:
 
     from kiro_crew.dashboard import server
 
-    source = inspect.getsource(server.start_dashboard)
-    restore = source.index("await _restore_dashboard_sessions(state, cfg)")
-    assert source.count("_spawn_watchdog_reasons(state)") == 1
-    assert source.index("_spawn_watchdog_reasons(state)") > restore
+    # ``tab_restore`` calls it once the last chat is back (test_ready_before_every_chat).
+    assert inspect.getsource(server._start_after_tabs).count("_spawn_watchdog_reasons(state)") == 1
+    assert "_spawn_watchdog_reasons" not in inspect.getsource(server.start_dashboard)
 
 
 def test_free_memory_is_the_notifiers_clamped_reading(monkeypatch: pytest.MonkeyPatch) -> None:

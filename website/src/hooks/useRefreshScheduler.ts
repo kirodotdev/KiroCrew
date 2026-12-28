@@ -42,6 +42,7 @@ import { useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
 import { signInOrElse } from '../api/desktopSignIn'
+import { asFrontRead, gatedRead } from '../api/readGate'
 import { withBase } from '@/lib/basePath'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 
@@ -65,6 +66,11 @@ interface AuthMeResponse {
   session_exp: number  // epoch seconds
   refresh_exp: number  // epoch seconds (0 if no refresh cookie present)
 }
+
+/** The session read, in its turn among the reads that are out (`api/readGate`), and at the
+ *  front of them: an expired cookie is refreshed before the page's other reads need it. */
+const readAuthMe = (): Promise<Response> =>
+  asFrontRead(() => gatedRead('/api/auth/me', undefined, () => fetch('/api/auth/me', { credentials: 'include' })))
 
 interface RefreshError extends Error {
   status?: number
@@ -162,7 +168,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   const meQuery = useQuery({
     queryKey: ['auth-me'],
     queryFn: async (): Promise<AuthMeResponse | null> => {
-      const resp = await fetch('/api/auth/me', { credentials: 'include' })
+      const resp = await readAuthMe()
       if (resp.status === 404) {
         // Older server; no refresh-token support. Mark stopped, surface
         // null so the scheduling effect bails.
@@ -191,7 +197,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
           return null
         }
         // Cookies rotated; retry /api/auth/me ONCE.
-        const retry = await fetch('/api/auth/me', { credentials: 'include' })
+        const retry = await readAuthMe()
         if (retry.ok) return retry.json() as Promise<AuthMeResponse>
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn(`[refresh] re-auth retry still unauthenticated (${retry.status})`)

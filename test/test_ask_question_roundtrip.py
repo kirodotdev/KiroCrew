@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -638,7 +639,7 @@ async def test_unblock_pending_waits_releases_both_waits() -> None:
     resolutions = getattr(st, "_recent_question_resolutions", {})
     assert {k: v[0] for k, v in resolutions.items()} == {"ask-u": "withdrawn"}
     assert await task is None
-    rejected.assert_called_once_with(slot)
+    rejected.assert_called_once_with(slot, keep_open_cards=False)
 
 
 def _chat_handler_source() -> str:
@@ -667,7 +668,8 @@ def test_every_stop_path_uses_the_combined_chokepoint() -> None:
     before, after = body
     # Its definition and docstring reference are fine; count real call sites in
     # the rest of the module (after the helper).
-    stray = [ln for ln in after.splitlines() if "_reject_pending_approvals(slot)" in ln]
+    # One limited to the cards no turn waits on (``open_cards_only``) unblocks nothing.
+    stray = re.findall(r"_reject_pending_approvals\(slot(?!, open_cards_only=True\)).*", after)
     assert len(stray) == 1, (
         "every stop/interrupt/delete path must call _unblock_pending_waits, not "
         f"_reject_pending_approvals directly; stray call sites: {stray}"

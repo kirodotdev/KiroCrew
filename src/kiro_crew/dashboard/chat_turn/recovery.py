@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _COMPACTION_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
@@ -763,12 +764,11 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
         _rearm_allowances(
             slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
         )
-        slot.append(
-            "notice",
-            cancel_notice(family, revocation),
-            "msg msg-info",
-            meta=cancel_notice_meta(family, revocation),
-        )
+        notice = cancel_notice(family, revocation)
+        if notice:
+            slot.append(
+                "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+            )
         logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
         if not slot._queue:
             return True
@@ -811,12 +811,11 @@ async def _replay_vetoed_at_consume(
             _rearm_allowances(
                 slot, policy.consume_refunds, discard_one_shot=policy.refunds_discard_one_shot
             )
-            slot.append(
-                "notice",
-                cancel_notice(family, revocation),
-                "msg msg-info",
-                meta=cancel_notice_meta(family, revocation),
-            )
+            notice = cancel_notice(family, revocation)
+            if notice:
+                slot.append(
+                    "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+                )
             logger.info(policy.consume_log, slot.key, *log_args(family, revocation))
             return True
     return False
@@ -1155,7 +1154,11 @@ async def _requeue_after_prompt_busy(
 
     if _should_suppress_requeue(slot) or _stop_pressed():
         pass
-    elif _prompt_depth == 0 and slot._prompt_busy_retries <= 3:
+    elif (
+        _prompt_depth == 0
+        and slot._prompt_busy_retries <= 3
+        and not turn_credit_cap.ends_on_error(turn)
+    ):
         # Single emit: slot.append persists + broadcasts one chat_message
         # via _on_message (see the note in ``_on_process_died``); no explicit
         # broadcast_ws or the UI shows a duplicate card.

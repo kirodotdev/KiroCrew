@@ -9,6 +9,7 @@ import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { readQueryAfterRenewal } from '../../api/readAfterRenewal'
+import { asFrontRead } from '../../api/readGate'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
@@ -17,11 +18,13 @@ import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPr
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
 
-/** The Crew's capabilities; all unavailable until the gateway says otherwise. */
+/** The Crew's capabilities; all unavailable until the gateway says otherwise. This read and
+ *  the mode go ahead of the other reads: a page that remembers no chat opens its first one,
+ *  and so its composer, only when both have answered (pages/chat/sharedCrewLanding). */
 export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   const query = useQuery({
     queryKey: sharedCrewKeys.capabilities,
-    queryFn: () => api.sharedCrewCapabilities(),
+    queryFn: () => asFrontRead(() => api.sharedCrewCapabilities()),
     staleTime: 60_000,
     retry: false,
     refetchOnMount: fetchOnMount,
@@ -49,7 +52,7 @@ export function useViewerIds(enabled = true): readonly string[] {
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: sharedCrewKeys.mode,
-    queryFn: () => api.sharedCrewMode(),
+    queryFn: () => asFrontRead(() => api.sharedCrewMode()),
     enabled,
     staleTime: 60_000,
     retry: false,
@@ -88,6 +91,7 @@ const authRefusalOf = (error: unknown): 'sign-in' | 'proxy' | null => {
  *  never waits on it; a failed read is returned as `error`, not discarded.
  *  `owner` is the fail-closed reading for a surface that writes owner-only
  *  state: true only once the gateway said this tab clears the owner gate.
+ *  `unsaid` is a read that finished on a gateway that does not say who owns it.
  *  `failed` is a read that failed with no answer yet: a refetch that fails after
  *  one answered keeps that answer (react-query holds `data`), so it is not.
  *  `refusal` names who refused a `failed` read for sign-in: the gateway
@@ -111,10 +115,31 @@ export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
   return {
     notOwner: query.data === false,
     owner: query.data === true,
+    unsaid: query.data === null,
     failed,
     refusal: failed ? authRefusalOf(query.error) : null,
     fetching: query.isFetching,
     error: query.error,
+    retry: query.refetch,
+  }
+}
+
+/** Whether the gateway admits this tab's viewer as a Shared Crew teammate now
+ *  (`/api/auth/me`'s `teammate_admitted`). False until the gateway says so, and on a
+ *  failed read; `failed` is a read that failed with no answer yet. */
+export function useViewerIsAdmittedTeammate(client?: QueryClient, enabled = true) {
+  const query = useQuery({
+    queryKey: [...sharedCrewKeys.viewer, 'teammate-admitted'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerTeammateAdmitted()),
+    staleTime: 60_000,
+    retry: false,
+    // `false` reads only the cached answer and sends no request.
+    enabled,
+  }, client)
+  return {
+    admitted: query.data === true,
+    // Held through a re-read that is still running, so a notice does not flicker off.
+    failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
     retry: query.refetch,
   }
 }

@@ -295,7 +295,7 @@ def _conflicting_preference(new: Lesson, stored: Lesson, new_scope: str | None) 
 
     Both rows are ``preference`` lessons in the same scope, and they share at
     least half of the larger keyword set: the vector store's topic-overlap
-    rule (``vector_memory_runtime.lessons.lesson_keywords``), so both stores
+    rule (``memory_lesson_words.topic_overlap``), so both stores
     call the same pair a conflict. A standing (``always``) row is never
     replaced by a finding (``on_topic``), matching the vector store's tier rule.
     """
@@ -305,13 +305,13 @@ def _conflicting_preference(new: Lesson, stored: Lesson, new_scope: str | None) 
         return False
     if new.applies == LESSON_APPLIES_ON_TOPIC and stored.applies != LESSON_APPLIES_ON_TOPIC:
         return False
-    from kiro_crew.vector_memory_runtime.lessons import lesson_keywords
+    from kiro_crew.memory_lesson_words import TOPIC_OVERLAP, topic_keywords, topic_overlap
 
-    new_words = lesson_keywords(new.rule.lower())
-    old_words = lesson_keywords(stored.rule.lower())
-    if not new_words or not old_words:
-        return False
-    return len(new_words & old_words) / max(len(new_words), len(old_words)) >= 0.5
+    new_lower, old_lower = new.rule.lower(), stored.rule.lower()
+    ratio = topic_overlap(
+        new_lower, topic_keywords(new_lower), old_lower, topic_keywords(old_lower)
+    )
+    return ratio >= TOPIC_OVERLAP
 
 
 def _keep_one_identity(lesson: Lesson) -> str:
@@ -500,6 +500,7 @@ class LessonStore:
         *,
         superseded_out: list[str] | None = None,
         kept_out: list[Lesson] | None = None,
+        evicted_out: list[str] | None = None,
     ) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
@@ -521,9 +522,17 @@ class LessonStore:
         row still replaces it. This store keeps no source, so every stored row
         with a clause that can reach a prompt counts, wherever it came from; one
         with volatile text or a present but inadmissible scope is replaced.
+
+        An insert into a full store drops older rows to ``_MAX_LESSONS_TOTAL``
+        (:func:`_prune_to_total`); the rule text of each is appended to
+        *evicted_out* when given.
         """
         return self._insert_or_enrich(
-            lesson, enrich=True, superseded_out=superseded_out, kept_out=kept_out
+            lesson,
+            enrich=True,
+            superseded_out=superseded_out,
+            kept_out=kept_out,
+            evicted_out=evicted_out,
         )
 
     @named_store_operation
@@ -593,6 +602,7 @@ class LessonStore:
         enrich: bool,
         superseded_out: list[str] | None = None,
         kept_out: list[Lesson] | None = None,
+        evicted_out: list[str] | None = None,
         new_lesson: bool = True,
     ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
@@ -704,6 +714,7 @@ class LessonStore:
             if outcome == "unchanged":
                 return outcome  # nothing to write; leave the file untouched
             replaced: list[str] = []
+            evicted: list[str] = []
             if not matched and enrich:
                 # Newest wins: an explicit preference replaces the stored
                 # preferences it conflicts with, so two contradicting rules are
@@ -742,7 +753,10 @@ class LessonStore:
                 submitted = replace(lesson, negative=wanted_negative, repo_scope=wanted_scope)
                 updated.append(submitted)
                 if len(updated) > _MAX_LESSONS_TOTAL:
+                    before_prune = updated
                     updated = _prune_to_total(updated)
+                    kept_ids = {id(row) for row in updated}
+                    evicted = [row.rule for row in before_prune if id(row) not in kept_ids]
                     # The submission is itself prunable, and at the cap it is the
                     # FIRST candidate when it is the oldest row of the lowest
                     # surviving class -- an `on_topic` write against a full store
@@ -763,6 +777,12 @@ class LessonStore:
             self._write_all(updated)
         if superseded_out is not None:
             superseded_out.extend(replaced)
+        # A cap eviction is a delete the caller did not ask for, so it is named
+        # apart from ``replaced``: the new row did not conflict with these.
+        if evicted_out is not None:
+            evicted_out.extend(evicted)
+        for rule in evicted:
+            logger.info("Evicted lesson at the row cap: %s", _log_rule(rule))
         logger.info("%s lesson: %s", outcome.capitalize(), _log_rule(lesson.rule))
         return outcome
 
@@ -1058,11 +1078,17 @@ class LessonStore:
             else:
                 unclassified.append(lesson)
 
+        from kiro_crew.vector_memory_runtime.lessons import _LESSON_NEGATIVE_SEP
+
         def entries(rows: list[Lesson]) -> list[tuple[object, str]]:
             return [
                 (
                     lesson,
-                    f"{lesson.rule} — {lesson.negative}" if lesson.negative else lesson.rule,
+                    (
+                        f"{lesson.rule}{_LESSON_NEGATIVE_SEP}{lesson.negative}"
+                        if lesson.negative
+                        else lesson.rule
+                    ),
                 )
                 for lesson in rows
             ]

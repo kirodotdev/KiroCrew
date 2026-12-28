@@ -31,6 +31,7 @@ from kiro_crew.dashboard.chat_utils import (
     mint_options_token,
     remember_slack_options,
 )
+from kiro_crew.dashboard.host_sandbox_refusal import channel_text
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -182,8 +183,12 @@ def _transport_error_text(exc: BaseException) -> str:
     message can still quote a host path or a credential from the backend, so it
     goes through the same redaction and length cap as the ``UnknownMemoryStore``
     refusal. Every other failure, including an unclassified ``AcpError``, keeps
-    the generic retry text, because its message is internal detail.
+    the generic retry text, because its message is internal detail. A host that
+    can start no agent gets its fixed text (``channel_text``).
     """
+    host_text = channel_text(exc)
+    if host_text is not None:
+        return host_text
     if isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout)):
         return _redacted_error_detail(exc)
     if is_user_worded_failure(exc):
@@ -1321,6 +1326,7 @@ async def handle_message_transport(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a

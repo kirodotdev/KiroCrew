@@ -301,3 +301,10 @@ test("setAvatarBaseUrl lets a user open load the right origin with no window yet
   ipcHandlers["mochi-avatar:open"]();
   assert.match(created[0].loadedUrl, /^http:\/\/127\.0\.0\.1:6777\/app-windows\/mochi\/avatar\.html$/);
 });
+
+test("the avatar picker is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, created } = loadModule();
+  mod.openAvatarWindow("http://127.0.0.1:5476");
+
+  assert.strictEqual(created[0].opts.fullscreenable, false);
+});

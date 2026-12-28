@@ -307,6 +307,22 @@ class TestStartAndStop:
         h.source.step()
         assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
 
+    def test_the_end_of_a_run_drops_its_panels_and_leaves_the_others(self, h):
+        h.drive()
+        h.source.set_visible("chat-1", True, "tab-1", "r1")
+        h.source.set_visible("chat-1", True, "tab-2", "r2")
+        h.frame(h.tick())
+        h.source.run_over("chat-1", "r1")
+        assert h.sink.last_state("chat-1") == (ls.STATE_LIVE, "")
+        assert not h.source.idle()
+        h.source.run_over("chat-1", "r2")
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_WATCHED)
+        assert h.source.idle()
+        # A session nobody watched, and the end told twice, change nothing.
+        h.source.run_over("chat-1", "r2")
+        h.source.run_over("never", "r2")
+        assert h.source.idle()
+
     def test_closing_the_panel_ends_the_stream_at_once(self, h):
         h.drive()
         h.watch()
@@ -862,6 +878,38 @@ class TestPauseAndStall:
         h.frame(slow, elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
         assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_NOT_DRIVING)
         assert ls.REASON_STALLED not in [state[-1] for state in h.sink.states]
+
+    def test_a_late_leave_of_the_run_before_keeps_the_watch_of_its_follow_up(self, h):
+        h.drive()
+        h.source.set_visible("chat-1", True, "tab-1", "f1")
+        h.source.set_visible("chat-1", False, "tab-1", "d1")
+        assert not h.source.idle() and isinstance(h.source.step(), ls.Tick)
+        h.source.set_visible("chat-1", False, "tab-1", "f1")
+        assert h.source.idle()
+
+    def test_a_call_that_comes_back_to_the_slow_window_during_the_step_waits_too(self, h):
+        """The gateway's threads feed the registry between the step's check and its tick."""
+        h.drive()
+        h.watch()
+        h.frame(h.tick(), elapsed=ls.LIVE_SLOW_CALL_SECS + 0.1)
+        h.clock.advance(ls.LIVE_SLOW_CALL_SECS / ls.LIVE_TARGET_DUTY)
+        h.drive(app=OTHER)
+        h.watch()
+        h.frame(h.tick())
+        h.acked()
+        h.clock.advance(1)
+        in_turn = h.registry.in_turn
+
+        def then_the_slow_window(session: str, turn: int) -> bool:
+            h.registry.in_turn = in_turn
+            answer = in_turn(session, turn)
+            h.registry.target_published("chat-1", APP, BUDGET, had_image=False)
+            return answer
+
+        h.registry.in_turn = then_the_slow_window
+        assert isinstance(h.source.step(), ls.Wait)
+        assert isinstance(h.source.step(), ls.Wait)
+        assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_STALLED)
 
     def test_a_held_tick_answers_only_its_own_chat_stalled(self, h):
         h.drive("chat-1")

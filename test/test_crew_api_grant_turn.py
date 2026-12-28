@@ -68,7 +68,7 @@ def _credential(grant_id: str, scopes: str) -> LocalCredential:
     )
 
 
-def _verify(token: str) -> LocalCredential:
+def _verify(token: str, **_expired_ok: bool) -> LocalCredential:
     """The credential of an :func:`_as_grant` token, as local authorization reads one."""
     _test, grant_id, scopes = token.split(".")
     return _credential(grant_id, scopes.replace("+", " "))
@@ -92,9 +92,12 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"]
+    store = Mock(spec=[*names, "_working_grant"])
+    store._working_grant.return_value = {"kind": "local", "status": "active"}
     store.verify.side_effect = _verify
     store.holds_scope.return_value = True
+    store.grant.return_value = {"status": "active"}
     store.bots_a_turn_may_run.side_effect = lambda grant_id, now_is: (
         [BOT] if grant_id in (GRANT, OTHER_GRANT) else []
     )
@@ -163,7 +166,9 @@ async def test_an_app_runs_a_turn_with_a_bot_of_its_grant(client) -> None:
     assert slot.key == "resp-g-" + body["id"].removeprefix("resp_")
     assert (slot._app, slot.agent, slot.memory_mode) == (f"local-grant:{GRANT}", BOT, "incognito")
     assert [key for key in client.state._slots if key.startswith("resp-")] == []
-    client.grants.bots_a_turn_may_run.assert_called_once_with(GRANT, ROSTER)
+    # At its admission, at its lease's first check and before its answer: one same question.
+    asked = [call.args for call in client.grants.bots_a_turn_may_run.call_args_list]
+    assert asked and all(args == (GRANT, ROSTER) for args in asked)
     # The turn's record and its conversation are the grant's, and nobody else's.
     record = await asyncio.to_thread(client.app[STORE_KEY].load, body["id"])
     assert record["created_by_grant"] == GRANT
@@ -420,11 +425,11 @@ async def test_a_running_turn_is_named_only_by_the_caller_that_started_it(
     conversations = SimpleNamespace(kept_turn=lambda _store, _id, _caller: None)
 
     if found:
-        named = await responses._conversation_of(store, conversations, response_id, caller)
+        named = await responses._conversation_of({}, store, conversations, response_id, caller)
         assert named == "conv_" + "1" * 32
     else:
         with pytest.raises(responses.Refusal) as refused:
-            await responses._conversation_of(store, conversations, response_id, caller)
+            await responses._conversation_of({}, store, conversations, response_id, caller)
         assert (refused.value.status, refused.value.code) == (404, "not_found")
 
 

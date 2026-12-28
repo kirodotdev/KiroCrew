@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -397,4 +398,6 @@ class TestChannelHistoryContext:
         builder = ContextBuilder()
         msg, _ = builder.build_message("hello", False, channel_id="C123")
 
-        assert msg.startswith("hello")
+        # The rules follow the date line at once: no channel text stands between them.
+        assert re.match(r"\[CURRENT DATE\] [^\n]+\n\n\[REPLY FORMAT RULES\]\n", msg)
+        assert msg.endswith("[CURRENT USER REQUEST -- respond to this]\nhello")

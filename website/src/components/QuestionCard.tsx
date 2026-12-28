@@ -1,7 +1,9 @@
 import { memo } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react'
 import { Glass } from './Glass'
+import { Badge } from './ui'
 
 import { i18nT } from '../i18n/t'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
@@ -119,7 +121,9 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                 next to "1/1", which says nothing and takes the header's width. */}
             {paged && (
               <div className="w-full md:w-auto shrink-0 flex items-center justify-end gap-0.5 -mt-0.5 -mr-1">
+                {/* Paging is local: it stays usable while the pane is offline. */}
                 <button
+                  data-offline-local=""
                   ref={prevArrowRef}
                   type="button"
                   onClick={card.previous}
@@ -144,6 +148,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   <span aria-hidden="true">{page + 1}/{questions.length}</span>
                 </span>
                 <button
+                  data-offline-local=""
                   ref={nextArrowRef}
                   type="button"
                   onClick={card.forward}
@@ -185,11 +190,19 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                     ? i18nT('components.questionCard.select_many_rule')
                     : i18nT('components.questionCard.select_one_rule')}
                 </span>
-                {q.options.map(opt => {
+                {q.options.map((opt, optIndex) => {
                   const isSelected = !!selections[page]?.has(opt.label)
+                  // The asker's recommendation, only when it names this option, and
+                  // what the option leads to later: read out with the option, and
+                  // the badge is a word, so neither rests on colour.
+                  const recommended = !!q.recommended && q.recommended === opt.label
+                  const reason = recommended ? q.recommended_reason?.trim() : ''
+                  const consequence = opt.consequence?.trim()
+                  const detailId = reason || consequence ? `${questionTextId}-q${page}-o${optIndex}-detail` : undefined
                   return (
                     <button
                       key={opt.label}
+                      aria-describedby={detailId}
                       onClick={() => toggleOption(page, opt.label, q.multiSelect ?? false)}
                       /* WCAG 4.1.2: the selected state must be programmatic, not
                          CSS-only. aria-pressed (toggle button) in BOTH modes: it
@@ -228,8 +241,16 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                       )}
                       <span className="min-w-0">
                         <span className="font-medium">{opt.label}</span>
+                        {recommended && <Badge variant="ok" className="ml-2 align-middle text-[11px] px-1.5 py-0 font-body">{i18nT('components.questionCard.recommended')}</Badge>}
                         {opt.description && <span className="text-muted text-[12px] ml-2">{opt.description}</span>}
+                        {/* Seen here; heard as the option's description (the copy below), so
+                            the option's name stays its label and the badge. */}
+                        {detailId && <span aria-hidden="true" className="block mt-1 space-y-0.5">
+                          {reason && <span className="block text-[12px] text-ok-text break-words" data-testid="question-option-reason">{reason}</span>}
+                          {consequence && <span className="block text-[12px] text-muted break-words" data-testid="question-option-consequence">{consequence}</span>}
+                        </span>}
                       </span>
+                      {detailId && <span id={detailId} hidden>{[reason, consequence].filter(Boolean).join(' ')}</span>}
                     </button>
                   )
                 })}
@@ -283,6 +304,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                    it, as they do, to the arrow pointing back the way the user
                    came: the jump never lands on the page it left, so a forward
                    jump has `‹` enabled and a backward one has `›`. */
+                data-offline-local=""
                 onClick={card.jumpToUnanswered}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all bg-transparent text-muted underline decoration-dotted underline-offset-2 hover:text-text hover:decoration-solid border-none"
               >
@@ -353,4 +375,6 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   )
 }
 
-export default memo(QuestionCard)
+export default memo(function OfflineAwareQuestionCard(props: QuestionCardProps) {
+  return <OfflineInert><QuestionCard {...props} /></OfflineInert>
+})

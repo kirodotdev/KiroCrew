@@ -716,9 +716,10 @@ def _kept_scope_lines() -> list[str]:
         f"  kept scopes: ⚠️  {len(kept)} runtime scope(s) no session tracks; "
         "the gateway does not stop them"
     ]
-    for unit, category, age in kept:
-        memory = cli_doctor.sandbox.read_cgroup_int(slice_dir / unit / "memory.current")
-        tasks = cli_doctor.sandbox.read_cgroup_int(slice_dir / unit / "pids.current")
+    for scope_dir, category, age in kept:
+        unit = scope_dir.name
+        memory = cli_doctor.sandbox.read_cgroup_int(scope_dir / "memory.current")
+        tasks = cli_doctor.sandbox.read_cgroup_int(scope_dir / "pids.current")
         what = (
             "no agent runtime left in it"
             if category == "no-runtime-anchor"
@@ -751,11 +752,15 @@ class _ScopeTasks(NamedTuple):
 
 
 def _read_scope_tasks(slice_dir: Path, tight_ratio: float) -> _ScopeTasks:
-    """Every ``*.scope`` up to two levels below *slice_dir*, bounded and non-raising.
+    """Every ``*.scope`` in *slice_dir* and in each install's slice below it, bounded.
 
-    A scope counts as near its limit at *tight_ratio* of its ``pids.max``, the
-    band ``resource_status`` applies to the slice.
+    An install's slice is read with ``session_scope_reap.agent_scope_dirs``, so its
+    per-principal slices count too. Never raises. A scope counts as near its limit
+    at *tight_ratio* of its ``pids.max``, the band ``resource_status`` applies to
+    the slice.
     """
+    from kiro_crew.session_scope_reap import agent_scope_dirs
+
     count = total = largest = near = 0
     candidates: list[Path] = []
     try:
@@ -763,7 +768,7 @@ def _read_scope_tasks(slice_dir: Path, tight_ratio: float) -> _ScopeTasks:
             if child.name.endswith(".scope"):
                 candidates.append(child)
             elif child.name.endswith(".slice") and child.is_dir():
-                candidates.extend(p for p in child.iterdir() if p.name.endswith(".scope"))
+                candidates.extend(agent_scope_dirs(child))
             if len(candidates) >= _TASK_SCOPE_SCAN_CAP:
                 break
     except OSError:

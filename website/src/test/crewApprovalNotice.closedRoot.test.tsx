@@ -36,14 +36,14 @@ function Where() {
   return <span data-testid="where">{loc.pathname + loc.search}</span>
 }
 
-async function renderNotice(slots: unknown[], onOpenSession?: (slot: string) => void) {
+async function renderNotice(slots: unknown[], onOpenSession?: (slot: string) => void, bare = false) {
   const store = createTestStore({ dashboard: { slots } } as never)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let view: ReturnType<typeof render> | undefined
   await act(async () => {
     view = render(<QueryClientProvider client={qc}><Provider store={store}><MemoryRouter initialEntries={['/dashboards']}>
       <Routes>
-        <Route path="/dashboards" element={<AttentionCard item={item} title="Worker B" onOpenSession={onOpenSession} />} />
+        <Route path="/dashboards" element={<AttentionCard item={item} title="Worker B" onOpenSession={onOpenSession} bare={bare} />} />
         <Route path="/chat" element={<Where />} />
       </Routes>
     </MemoryRouter></Provider></QueryClientProvider>)
@@ -117,6 +117,25 @@ describe('the crew approval notice when the conductor is closed', () => {
     // Reopened as a tab, but the newer pick wins: no navigation, and no error.
     expect(screen.queryByTestId('where')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('in the bell, leads to the card with one button, open or closed', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', root_closed: true, root_title: 'Paper Flags', workers: [] })
+    const worker = { key: 'w1', title: 'Worker B', crew_root: 'root', pending_approval: true }
+    const onOpenSession = vi.fn()
+    const live = await renderNotice([{ key: 'root', title: 'Paper Flags', crew_mode_root: true }, worker], onOpenSession, true)
+    fireEvent.click(screen.getByRole('button', { name: /Open the approval card/ }))
+    expect(onOpenSession).toHaveBeenCalledWith('root')
+    expect(reopenCrewSession).not.toHaveBeenCalled()
+    live.unmount()
+
+    reopenCrewSession.mockResolvedValueOnce(failed)
+    await renderNotice([worker], onOpenSession, true)
+    const open = screen.getByTestId('crew-approval-reopen-root')
+    expect(open).toBe(screen.getByRole('button', { name: /Open the approval card/ }))
+    await act(async () => { fireEvent.click(open) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reopen that session. Try again.')
+    expect(onOpenSession).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the plain link while the conductor is open', async () => {

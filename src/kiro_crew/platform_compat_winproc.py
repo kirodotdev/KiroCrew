@@ -729,10 +729,15 @@ def apply_job_limits(
     cgroup v2                       Job object
     ==============================  ====================================
     ``TasksMax`` (fork bomb)        ``ActiveProcessLimit``
-    ``MemoryMax`` (RSS balloon)     ``JobMemoryLimit``
+    ``MemoryMax`` (RSS balloon)     ``JobMemoryLimit`` (commit charge)
     ==============================  ====================================
 
-    The memory row is a true equivalent; the process row is NOT one-for-one.
+    Neither row is one-for-one. ``MemoryMax`` charges pages the tree has
+    touched, while ``JobMemoryLimit`` counts memory the tree has COMMITTED,
+    touched or not, so the same ``max_memory_mb`` refuses an allocation
+    sooner here for a process that commits more than it uses (a reserve-only
+    allocation is not charged). It still bounds a memory balloon, which is
+    the control's purpose. For the process row,
     ``TasksMax`` counts tasks — every thread — while ``ActiveProcessLimit``
     counts processes, so the same numeric budget is a LOOSER bound here: a
     tree of N processes holds at least N tasks and usually many more. It still

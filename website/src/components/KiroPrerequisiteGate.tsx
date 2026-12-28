@@ -22,6 +22,7 @@ import {
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { SETUP_COMPLETE_KEY, rememberedSetupComplete } from '../utils/setupComplete'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -34,6 +35,7 @@ import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice
 import RemoteCrewSetupSkip from './RemoteCrewSetupSkip'
 import { AgentSpecsMissing, AgentSpecsRejected } from './KiroPrerequisiteAgentSpecs'
 import { LtsSignInRequired, SessionSignInRequired, SetupScreenUnlessOffline, SetupShell } from './KiroPrerequisiteSetupShell'
+import { LeftForSettingsContext, SettingsExitContext } from './KiroPrerequisiteSettingsExit'
 import { KasBundleSetup } from './KiroPrerequisiteKasSetup'
 import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
 import { KIRO_PREREQUISITE_KEY, kiroPrerequisiteIsBlocking, useKiroPrerequisite } from '../hooks/useKiroPrerequisite'
@@ -185,15 +187,10 @@ function PolicyDeniedSetup({ refusal, retrying, onRetry }: {
 // without — a successful status response. The gateway remains the authority:
 // this only ever suppresses first-run setup chrome for someone the gateway
 // already confirmed had completed setup, and it never grants session
-// readiness (that stays server-driven via `ready`).
-const SETUP_COMPLETE_KEY = 'kirocrew:kiro-setup-complete'
+// readiness (that stays server-driven via `ready`). See `utils/setupComplete`.
 // Set once a status names an LTS build, so a later load whose status read fails
 // still offers no Kiro CLI: the edition is known only from a status.
 const LTS_EDITION_KEY = 'kirocrew:lts-edition'
-
-function rememberedSetupComplete(): boolean {
-  return safeGetItem(SETUP_COMPLETE_KEY) === '1'
-}
 
 // The status read was refused for a lapsed dashboard sign-in, not by a proxy.
 // `isAuthExpiredError` inline: the gate's suites mock api/client wholesale.
@@ -809,8 +806,6 @@ export function otherCodingAgents(backends: AcpBackendProbe[]): AcpBackendProbe[
   )
 }
 
-
-
 /**
  * "Use other coding agents": a collapsed alternative to Kiro CLI, modelled on
  * Settings → Agent Harness (same probe, same config key, same install commands).
@@ -995,7 +990,7 @@ function OtherCodingAgents({
                     reason={configuredReason}
                     name={acpBackendName(configuredProbe)}
                     probe={configuredProbe}
-                    sandboxRemedy={status.sandbox_remedy}
+                    sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command}
                   />
                   {configuredRecheckable && (
                     <>
@@ -1107,7 +1102,7 @@ function OtherCodingAgents({
                       {selected && shown && (
                         <>
                           {shownReason ? (
-                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} />
+                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
@@ -1259,7 +1254,8 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // Set once the app has rendered after a status answer. An LTS relock
   // then keeps the app mounted and adds RelockNotice beside it.
   const appShown = useRef(false)
-  const { statusQuery, checkAgain } = useKiroPrerequisite({ kiroGated: () => kiroGatedRef.current })
+  const [leftSetup, setLeftSetup] = useState(false) // for Settings; lasts for this page load
+  const { statusQuery, checkAgain } = useKiroPrerequisite({ kiroGated: () => kiroGatedRef.current, leftSetup })
   const updateStatus = (status: KiroPrerequisiteStatus) => {
     queryClient.setQueryData(QUERY_KEY, status)
   }
@@ -1314,7 +1310,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     enabled: kiroNotReady && (otherBackendConfigured || kiroBlocking),
     retry: false,
     staleTime: 0,
-    refetchInterval: (query) => acpBackendsRefetchInterval(
+    refetchInterval: (query) => !leftSetup && acpBackendsRefetchInterval(
       statusQuery.data,
       otherBackendConfigured,
       query.state.data?.backends.find(b => b.id === configuredBackend),
@@ -1424,7 +1420,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         resolved={!statusQuery.isPending && !unresolved}
         undecided={(statusQuery.isPending || unresolved) && !rememberedSetupComplete()}
       >
-        {children}{extra}
+        <LeftForSettingsContext.Provider value={leftSetup}>{children}</LeftForSettingsContext.Provider>{extra}
       </FirstRunSignInHold>
     )
   }
@@ -1444,16 +1440,18 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   // tells the user to sign in again beside it.
   const relockStatus = ltsLocked && appShown.current ? statusQuery.data : undefined
   // Through `app`, so the app keeps the tree position it had before the relock.
-  const unlessRelocked = (screen: ReactNode) => (relockStatus
+  // The owner may leave an unlocked setup screen for Settings; the app then stays open.
+  const leaveSetup = ltsLocked || statusQuery.data?.setup_allowed === false ? null : () => { signInHold.admit(); setLeftSetup(true) }
+  const unlessRelocked = (screen: ReactNode) => (relockStatus || leftSetup
     ? app(
-      <RelockNotice
+      relockStatus && <RelockNotice
         owner={relockStatus.setup_allowed !== false}
         command={relockStatus.lts_sign_in_command}
         exactCommandElsewhere={relockStatus.bundled_cli === true
           || (!!relockStatus.login_command && relockStatus.login_command !== BARE_LOGIN_COMMAND)}
       />,
     )
-    : <SetupScreenUnlessOffline statusError={statusQuery.error}>{screen}</SetupScreenUnlessOffline>)
+    : <SetupScreenUnlessOffline statusError={statusQuery.error}><SettingsExitContext.Provider value={leaveSetup}>{screen}</SettingsExitContext.Provider></SetupScreenUnlessOffline>)
   const prerequisite = statusQuery.data
 
   // An older gateway has no prerequisite API and must retain its existing
@@ -1766,7 +1764,6 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   const updateError = updateCliMutation.data?.cli_update_error
     || (updateCliMutation.error ? asSentence(updateCliMutation.error.message) : '')
     || (status.cli_update_error ?? '')
-  // On Crew's own engine an old kiro-cli is not what runs, so it is no reason to stop.
   // On Crew's own engine the old kiro-cli is not what runs, so it is no reason to
   // stop. On kiro-cli's relay it is, and updating it is the fix.
   if (status.acp_supported === false && !kiroCliUnused) {

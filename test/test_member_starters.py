@@ -193,7 +193,7 @@ class TestCleanStarters:
     def test_without_the_credential_check_it_never_asks_the_redactor(self):
         """The config load runs before boot, where the platform redactor refuses."""
         with patch(
-            "kiro_crew.member_starters.external_text_requires_redaction",
+            "kiro_crew.external_text.external_text_requires_redaction",
             side_effect=AssertionError("the redactor was asked"),
         ):
             assert clean_starters(["Hi", "Hi", ""], check_credentials=False) == (

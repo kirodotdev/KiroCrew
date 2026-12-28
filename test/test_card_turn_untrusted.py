@@ -71,8 +71,8 @@ async def _run(tmp_path, state, client, slot, *, card: bool) -> SecurityEventLog
         patch.object(chat_runner, "sel", return_value=audit),
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
     ):
-        # Both arms call ``_run_chat`` here, not ``_drive``, whose quiet log would
-        # take the rows this log is read for.
+        # Both arms call ``_run_chat`` here, not ``_drive``, whose stub audit logger
+        # (``_quiet_sel``) would take the rows this log is read for.
         slot._empty_response_retries = 2
         if card:
             await chat_runner._run_chat(state, slot, _CARD_TEXT, _card_origin=True)

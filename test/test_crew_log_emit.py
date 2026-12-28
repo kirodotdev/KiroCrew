@@ -561,6 +561,179 @@ def test_a_reattach_recovers_the_durable_edge_after_a_crash_lost_the_repair():
     assert closers[0]["data"] == {"turn": 1, "stop_reason": "interrupted"}
 
 
+def _count_repairs(monkeypatch) -> "list[str]":
+    """Record every superseded-log repair that runs, then run the real one."""
+    repaired: "list[str]" = []
+    real_repair = emit._repair_superseded
+
+    def _spy(previous_sid: str, slot: str, **kwargs) -> None:
+        repaired.append(previous_sid)
+        real_repair(previous_sid, slot, **kwargs)
+
+    monkeypatch.setattr(emit, "_repair_superseded", _spy)
+    return repaired
+
+
+def _recovery_lines(caplog) -> "list[str]":
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.crew_log.emit"
+        and "recovered the superseded crew log" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["warm-turn", "in-process-load"])
+def test_a_reattach_after_this_process_repaired_the_predecessor_recovers_nothing(
+    resumed, monkeypatch, caplog
+):
+    """Every turn re-attaches its crew log, and the predecessor is already repaired.
+
+    The supersede repaired it in this process, so no repair was lost and a re-attach
+    has nothing to recover: no repeated whole-file scan, and no line saying so.
+    """
+    _dangling_predecessor()
+    emit.reset_caches()
+    _open_successor(previous_sid=SESSION)
+    assert_drained()
+    assert len(_closers(SESSION)) == 1, "the supersede did not repair the predecessor"
+    repaired = _count_repairs(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.crew_log.emit"):
+        for _ in range(3):
+            _open_successor(resumed=resumed)
+            assert_drained()
+
+    assert repaired == [], f"an already repaired log was repaired again: {repaired}"
+    assert _recovery_lines(caplog) == []
+    assert len(_closers(SESSION)) == 1
+
+
+def test_a_warm_turn_queues_no_recovery_so_it_logs_none(monkeypatch, caplog):
+    """A warm turn (``resumed=False``) owes no opening entry and queues no repair.
+
+    A line saying the tail "is repaired" would then be false, so none is logged.
+    The repair was lost here, so only the gate, not the per-process memory, applies.
+    """
+    _dangling_predecessor()
+    emit.reset_caches()
+    with _lose_the_repair():
+        _open_successor(previous_sid=SESSION)
+        assert_drained()
+    repaired = _count_repairs(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.crew_log.emit"):
+        _open_successor()
+        assert_drained()
+
+    assert repaired == []
+    assert _recovery_lines(caplog) == []
+
+
+def test_a_lost_repair_is_recovered_by_an_in_process_reattach(monkeypatch, caplog):
+    """The repair job was lost while this process kept running.
+
+    Nothing marks the predecessor repaired, so the next resumed re-attach queues
+    the repair, logs it once, and a later re-attach finds nothing left to do.
+    """
+    _dangling_predecessor()
+    emit.reset_caches()
+    with _lose_the_repair():
+        _open_successor(previous_sid=SESSION)
+        assert_drained()
+    assert _closers(SESSION) == [], "the repair was not actually lost, so this proves nothing"
+    repaired = _count_repairs(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.crew_log.emit"):
+        _open_successor(resumed=True)
+        assert_drained()
+        _open_successor(resumed=True)
+        assert_drained()
+
+    assert repaired == [SESSION], f"the lost repair was not recovered exactly once: {repaired}"
+    assert len(_recovery_lines(caplog)) == 1
+    closers = _closers(SESSION)
+    assert [c["data"] for c in closers] == [{"turn": 1, "stop_reason": "interrupted"}]
+
+
+def test_a_refused_repair_is_retried_by_the_next_resumed_reattach():
+    """A repair that cannot trust an interior record does not suppress its retry.
+
+    Once the record is readable again, a same-process re-attach closes the open turn.
+    """
+    _dangling_predecessor()
+    emit.reset_caches()
+    path = _log_path(SESSION)
+    lines = path.read_bytes().splitlines(keepends=True)
+    original = lines[2]
+    lines[2] = b"{ damaged turn/started\n"
+    path.write_bytes(b"".join(lines))
+
+    _open_successor(previous_sid=SESSION)
+    assert_drained()
+
+    lines = path.read_bytes().splitlines(keepends=True)
+    lines[2] = original
+    path.write_bytes(b"".join(lines))
+    assert _closers(SESSION) == [], "the refused repair wrote a closer"
+    _open_successor(resumed=True)
+    assert_drained()
+
+    assert [closer["data"] for closer in _closers(SESSION)] == [
+        {"turn": 1, "stop_reason": "interrupted"}
+    ]
+
+
+def test_a_hop_dropped_for_good_is_retried_by_the_next_resumed_reattach(monkeypatch):
+    """A to B to C: C's re-attach repairs B, then A's repair fails until it is dropped.
+
+    B was marked repaired before A's hop ran, so the next re-attach must still walk on
+    from B, or A's tail would stay open until a restart.
+    """
+    chain = ["acp-sess-0001", "acp-sess-0002", "acp-sess-0003"]
+    _chain_of_open_tails(chain)
+    failing = {chain[0]}
+    real_repair = emit._repair_superseded
+
+    def _flaky(previous_sid: str, slot: str, **kwargs) -> None:
+        if previous_sid in failing:
+            raise OSError("the filesystem stopped answering")
+        real_repair(previous_sid, slot, **kwargs)
+
+    monkeypatch.setattr(emit, "_repair_superseded", _flaky)
+    _open_on_chat_7(chain[2], resumed=True)
+    assert_drained()
+    assert len(_closers(chain[1])) == 1, "the recovered hop was not closed"
+    assert _closers(chain[0]) == [], "the failing hop was not actually lost"
+
+    failing.clear()
+    _open_on_chat_7(chain[2], resumed=True)
+    assert_drained()
+
+    assert len(_closers(chain[0])) == 1, "the dropped hop was not retried by the re-attach"
+    assert len(_closers(chain[1])) == 1, "the retry added a second outcome for one turn"
+
+
+def test_a_restart_recovers_again_even_after_the_old_process_repaired(monkeypatch):
+    """A new process has repaired nothing yet, so its first re-attach recovers.
+
+    The memory of repaired logs is per process: ``reset_caches`` is the restart.
+    The predecessor's tail is already closed, so the recovery closes nothing more.
+    """
+    _dangling_predecessor()
+    emit.reset_caches()
+    _open_successor(previous_sid=SESSION)
+    assert_drained()
+    emit.reset_caches()
+    repaired = _count_repairs(monkeypatch)
+
+    _open_successor(resumed=True)
+    assert_drained()
+
+    assert repaired == [SESSION], "the first re-attach after a restart skipped recovery"
+    assert len(_closers(SESSION)) == 1, "the recovery added a second outcome for one turn"
+
+
 def test_the_recovery_reads_this_logs_own_edge_not_the_callers(caplog):
     """A re-attach must not repair the unit the CALLER names: it may still be live.
 

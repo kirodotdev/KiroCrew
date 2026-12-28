@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.channel_host.mcp_http import ChannelServerError
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,7 @@ def _open_log(path: Path) -> Any:
     """Open *path* for appending without following a link: the gateway runs outside
     the agents' sandbox and an agent can write in the data home, so a link planted at
     the log path must not hand the child a descriptor to another file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory(path.parent)
     if path.parent.is_symlink():
         raise ChannelServerError("log folder is a link")
     if os.name == "nt":

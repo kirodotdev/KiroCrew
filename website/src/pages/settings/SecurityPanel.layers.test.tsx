@@ -7,14 +7,84 @@
  * in any test locale. Each waits for the section heading first: the providers'
  * theme settles after the first render, and the asserts read the settled tree.
  */
-import { describe, expect, it } from 'vitest'
-import { screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
 
+import { api, type PostureControl } from '../../api/client'
 import { renderWithProviders } from '../../test/helpers'
 import { i18nT } from '../../i18n/t'
 import { FEATURES, FEATURE_DESCRIPTION_KEY, FEATURE_LABEL_KEY, LayersSection } from './SecurityPanelLayers'
+import { PostureSection } from './SecurityPanelPosture'
 
 const HEADING = () => i18nT('pages.settings.securityPanel.defense_in_depth_architecture')
+
+const audit = (over: Partial<PostureControl> = {}) => ({
+  controls: [{
+    key: 'audit_surfaces', label: 'SEL audit logging', unit: 'session-key surfaces', summary: '', source: '',
+    count: 1, items: [{ label: 'cli', detail: '' }], unavailable: false, recording_problem: '', ...over,
+  }],
+  counts: {},
+})
+
+/** The SEL row's outer element: its label sits three levels down. */
+const selRow = () => screen.getByText(i18nT(FEATURE_LABEL_KEY.sel_audit)).closest('.group') as HTMLElement
+const checks = (el: HTMLElement) => el.querySelectorAll('svg.text-ok')
+
+beforeEach(() => { vi.spyOn(api, 'securityPosture').mockResolvedValue(audit()) })
+afterEach(() => { vi.restoreAllMocks() })
+
+describe('SecurityPanel defense-in-depth: the SEL row follows the live log', () => {
+  it('shows the check while the log records', async () => {
+    renderWithProviders(<LayersSection />)
+    await waitFor(() => expect(checks(selRow())).toHaveLength(1))
+    expect(within(selRow()).queryByText('Not recording')).not.toBeInTheDocument()
+  })
+
+  it('warns with the reason, and no check, while the log drops events', async () => {
+    vi.spyOn(api, 'securityPosture').mockResolvedValue(audit({ recording_problem: 'The key is too short.' }))
+    const { container } = renderWithProviders(<LayersSection />)
+    expect(await screen.findByText('Not recording')).toHaveClass('text-warn-text')
+    expect(within(selRow()).getByText('The key is too short.')).toBeInTheDocument()
+    expect(checks(selRow())).toHaveLength(0)
+    expect(checks(container)).toHaveLength(FEATURES.length - 1)
+  })
+
+  it.each([
+    ['the read fails', () => vi.spyOn(api, 'securityPosture').mockRejectedValue(new Error('down')), 'down'],
+    ['the control is unavailable', () => vi.spyOn(api, 'securityPosture').mockResolvedValue(audit({ unavailable: true, count: null })),
+      'The live count for this control is currently unavailable.'],
+  ])('says unavailable and why, with no check, when %s', async (_name, arrange, message) => {
+    arrange()
+    renderWithProviders(<LayersSection />)
+    expect(await screen.findByText('unavailable')).toHaveClass('text-warn-text')
+    expect(within(selRow()).getByText(message)).toBeInTheDocument()
+    expect(within(selRow()).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
+    expect(checks(selRow())).toHaveLength(0)
+  })
+
+  it.each([['Defense-in-Depth', LayersSection], ['posture', PostureSection]])(
+    'reads the log state again when %s opens and while it stays open', async (_name, Section) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      onTestFinished(() => { vi.useRealTimers() })
+      const read = vi.spyOn(api, 'securityPosture').mockResolvedValue(audit({ recording_problem: 'The disk is full.' }))
+      const { queryClient, rerender } = renderWithProviders(<div />, { queryDefaults: { staleTime: Infinity } })
+      queryClient.setQueryData(['security-posture'], audit())
+      rerender(<Section />)
+      expect(await screen.findByText('Not recording')).toBeInTheDocument()
+
+      read.mockResolvedValue(audit())
+      await act(() => vi.advanceTimersByTimeAsync(30_000))
+      await waitFor(() => expect(screen.queryByText('Not recording')).not.toBeInTheDocument())
+    })
+
+  it('claims nothing while the read is in flight', async () => {
+    vi.spyOn(api, 'securityPosture').mockReturnValue(new Promise(() => {}))
+    renderWithProviders(<LayersSection />)
+    await screen.findByText(HEADING())
+    expect(checks(selRow())).toHaveLength(0)
+    expect(screen.queryByText('unavailable')).not.toBeInTheDocument()
+  })
+})
 
 describe('SecurityPanel defense-in-depth layers', () => {
   it('renders one row per feature with its label and description', async () => {

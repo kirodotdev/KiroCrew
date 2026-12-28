@@ -52,13 +52,22 @@ from sandbox_absent_ceiling_seal_helpers import (  # noqa: F401 -- fixtures are 
 )
 from test_sandbox_launcher_program import RecordingLibc, identity, launch, payload
 
-from kiro_crew import sandbox
+from kiro_crew import platform_compat, sandbox
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, ConfinementPlan
 
 #: The ``mount(2)`` flag values a seal must pass, as the kernel defines them.
 _MS_RDONLY = 1
 _MS_REMOUNT = 32
 _MS_BIND = 4096
+
+
+def _no_atomic_rename(monkeypatch) -> None:
+    """A host without the no-replace rename, so the publish falls back to ``os.link``."""
+
+    def _unavailable(*args, **kwargs):
+        raise NotImplementedError("filesystem lacks atomic no-replace rename")
+
+    monkeypatch.setattr(platform_compat, "rename_noreplace", _unavailable)
 
 
 class _SealRecorder(RecordingLibc):
@@ -412,7 +421,10 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
         One that cannot be created would stay writable inside the sandbox, so the spawn
         is refused; one this spawn created is required, so the launcher refuses it gone.
         """
-        (ledger,) = sandbox._resolved_mate_ledger_targets()
+        ledger, revoked, journal = sandbox._resolved_mate_ledger_targets()
+        assert os.path.basename(ledger) == "migrated.json"
+        assert os.path.basename(revoked) == "revoked-approvals.json"
+        assert os.path.basename(journal) == "revoked-approvals.next.json"
         assert ledger.startswith(str(tmp_path) + os.sep)
         assert os.path.isdir(os.path.dirname(os.path.dirname(ledger)))
         assert not os.path.lexists(ledger)
@@ -483,6 +495,7 @@ class TestPublishIsAllOrNothing:
         def _boom(src, dst):
             raise OSError("cross-device link")
 
+        _no_atomic_rename(monkeypatch)
         monkeypatch.setattr(os, "link", _boom)
 
         with pytest.raises(sandbox.SandboxCeilingUnsealable):
@@ -491,7 +504,7 @@ class TestPublishIsAllOrNothing:
         assert [p.name for p in crew_home.iterdir() if p.name.startswith(".kirocrew-ceiling")] == []
 
     def test_publish_never_clobbers_a_racing_writer(self, crew_home):
-        """``os.link`` fails with EEXIST rather than overwriting.
+        """The publish fails with EEXIST rather than overwriting.
 
         The upstream ``os.path.exists`` check is an optimisation, not the guard — a
         second spawn, or an operator writing the real document, can land between it and
@@ -502,6 +515,7 @@ class TestPublishIsAllOrNothing:
 
         assert sandbox._publish_empty_ceiling(str(target), str(crew_home)) is False
         assert target.read_text(encoding="utf-8") == '{"enabled": true}'
+        assert not list(crew_home.glob(sandbox._CEILING_TEMP_PREFIX + "*"))
 
     def test_existing_ceiling_is_left_byte_for_byte_alone(self, crew_home):
         """Never a truncate: an operator's document outranks the absent default."""
@@ -569,6 +583,7 @@ class TestAnUnsealedCeilingIsNeverSilent:
         assert sandbox._CREW_PRECREATE_READONLY_DIR_LEAVES[0] in caplog.text
 
     def test_failed_publish_warns(self, crew_home, monkeypatch, caplog):
+        _no_atomic_rename(monkeypatch)
         monkeypatch.setattr(
             os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError("no hardlinks"))
         )
@@ -611,6 +626,7 @@ class TestACreationFailureRefusesTheSpawn:
             sandbox._materialize_sealable_ceilings()
 
     def test_a_failed_publish_refuses(self, crew_home, monkeypatch):
+        _no_atomic_rename(monkeypatch)
         monkeypatch.setattr(
             os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError("no hardlinks"))
         )
@@ -629,6 +645,7 @@ class TestACreationFailureRefusesTheSpawn:
             Path(os.fsdecode(dst)).write_text('{"enabled": false}', encoding="utf-8")
             raise FileExistsError("raced")
 
+        _no_atomic_rename(monkeypatch)
         monkeypatch.setattr(os, "link", _link_but_someone_won)
 
         created = sandbox._materialize_sealable_ceilings()

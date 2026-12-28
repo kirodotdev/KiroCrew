@@ -632,6 +632,10 @@ class MonitorUpdateConflict(ValueError):
     """A structured mutation would break active action correlation."""
 
 
+#: The refusal of a create-only add on an occupied slot.
+SLOT_TAKEN = "session already has an automation"
+
+
 class MonitorCredentialFollowUpFailed(RuntimeError):
     """A committed monitor update's credential follow-up failed."""
 

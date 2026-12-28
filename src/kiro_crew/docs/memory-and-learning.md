@@ -282,7 +282,10 @@ sessions. `enforce` shows it; `off` turns it off again.
 To see which stored lessons no recorded prompt has carried, run
 `kirocrew memory shown`: per group it counts them stored, shown and never
 shown, and lists up to `--limit N` (default 20) of the never-shown ones.
-`--since`, `--store` and `--json` work as above. Receipts: dashboard turns only.
+It also counts, per stored lesson, how often a newly taught lesson came
+close to it (in any scope), and lists up to `--limit N` of them.
+`--since`, `--store` and `--json` work as above. Prompt receipts: dashboard
+turns only; a re-teach is also recorded for a lesson saved outside a chat turn.
 
 ## Memory Modes
 
@@ -441,7 +444,10 @@ model's context instead of failing it.
 - **Your text goes to the server.** A loopback URL keeps it on this machine. To
   use another host, set `memory.ollama_allow_remote` to `true` and give an
   `https://` URL; a plain `http://` remote host is refused. An SSH tunnel to a
-  loopback port is the simplest way to reach a server elsewhere.
+  loopback port is the simplest way to reach a server elsewhere. A WSL gateway
+  on the default NAT network cannot use a plain `http://` host address for the
+  Windows host; set `networkingMode=mirrored` in the Windows `.wslconfig`, so
+  Windows Ollama answers on the distro's `127.0.0.1`.
 - **Switching re-embeds everything.** The vector space is `ollama:<model>` at
   `memory.embedding_dim`, so switching provider or model regenerates every
   stored embedding in the background, the same as a model change in Settings.

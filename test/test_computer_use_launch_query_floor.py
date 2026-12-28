@@ -3,12 +3,11 @@
 ``floors.check_launch_query`` runs in ``service.launch_app``, ahead of every backend.
 A native resolver refuses a path only because no catalog name matches one, and a
 driver that reads its catalog another way would have no floor at all. The refusal is
-the floor's own text, the one the upstream driver's users read.
+the floor's own text, the same on every OS.
 
 Shell syntax is not a path: a native driver only compares the query with its
 catalog's names, and an installed app's name can hold ``&``, so such a query reaches
-the native backend. The downloaded driver's backend refuses it itself
-(``test_computer_use_cua_backend.py``).
+the native backend.
 """
 
 from __future__ import annotations
@@ -116,10 +115,8 @@ def test_the_dispatcher_refuses_a_path_before_the_driver_is_called(
     assert fake_backend.calls == []
 
 
-def test_both_floors_keep_a_caller_outside_the_downloaded_driver() -> None:
-    """A floor whose only caller lived in ``driver_runtime`` would be lost with that
-    package, which the downloaded driver's retirement removes. Each helper is called
-    from a module outside it."""
+def test_both_floors_keep_a_caller() -> None:
+    """Each floor helper is called from another computer-use module, so neither is dead."""
     package = Path(floors.__file__).resolve().parent
     sources = {
         path.name: path.read_text(encoding="utf-8")
@@ -128,4 +125,4 @@ def test_both_floors_keep_a_caller_outside_the_downloaded_driver() -> None:
     }
     for helper in ("check_launch_query", "representative_window"):
         callers = sorted(name for name, text in sources.items() if f"floors.{helper}(" in text)
-        assert callers, f"floors.{helper} has no caller outside driver_runtime"
+        assert callers, f"floors.{helper} has no caller"

@@ -1124,7 +1124,8 @@ class TestMerge:
         monkeypatch.setattr(chat_runner, "save_slot_off_loop", capture_turn_save)
         await _run_turn(state, chats.parent, "continue")
 
-        assert saved_holds and saved_holds[0] == []
+        # The save that starts the turn still holds it; the one that keeps the reply does not.
+        assert [len(holds) for holds in saved_holds[:2]] == [1, 0]
         assert state._consumed_merge_cards[held["id"]] == (key, True)
         del state._slots["parent"]
         restored = _rehydrate_slot_from_history(state, "parent")

@@ -254,6 +254,8 @@ class DrivingView:
     scope_key: str
     #: Whether the transport attested that key for the last dispatch.
     attested: bool
+    #: The sub-agent's run that made that dispatch, ``""`` for a chat's own.
+    run: str
 
     def driving(self, now: float) -> bool:
         """True while a dispatch runs, or the last one returned under LIVE_IDLE_STOP_SECS ago."""
@@ -275,6 +277,7 @@ class _Driving:
     scope_app: str = ""
     scope_key: str = ""
     attested: bool = True
+    run: str = ""
 
 
 class DrivingRegistry:
@@ -354,6 +357,7 @@ class DrivingRegistry:
         attested: bool = True,
         withheld: bool = False,
         turn: int | None = None,
+        run: str = "",
     ) -> int:
         """A dispatch for *session_key* began; a new dispatch also reopens its turn.
 
@@ -373,7 +377,7 @@ class DrivingRegistry:
             entry.started_at = self._clock()
             entry.turn_open = True
             entry.agent, entry.scope_app, entry.scope_key = agent, scope_app, session_key
-            entry.attested = attested
+            entry.attested, entry.run = attested, run
             if withheld:
                 entry.target = None
             turn = entry.turn
@@ -721,6 +725,8 @@ class OutFrame:
     height: int
     app_name: str
     jpeg: bytes
+    #: The sub-agent's run it shows, ``""`` for a chat's own window.
+    run: str = ""
 
 
 class LiveSink(Protocol):
@@ -740,6 +746,8 @@ class _Stream:
     started_at: float
     #: The turn it shows. A later one has a stream of its own.
     turn: int = 0
+    #: The sub-agent's run it shows: the turn's own.
+    run: str = ""
     frames: int = 0
     seq: int = 0
     rung: int = 0
@@ -762,6 +770,8 @@ class _Watch:
     changed_at: float
     #: client id -> that panel's last visible post.
     beats: dict[str, float] = field(default_factory=dict)
+    #: client id -> the sub-agent run that panel shows, "" for a chat's own.
+    runs: dict[str, str] = field(default_factory=dict)
 
     def prune(self, now: float) -> None:
         self.beats = {
@@ -769,11 +779,12 @@ class _Watch:
             for client, beat in self.beats.items()
             if now - beat <= LIVE_WATCH_TIMEOUT_SECS
         }
+        self.runs = {client: run for client, run in self.runs.items() if client in self.beats}
 
 
 @dataclass
 class _Sticky:
-    """An end reason that holds until something clears it."""
+    """An end reason that holds until the session's next dispatch clears it."""
 
     reason: str
     at: float
@@ -847,7 +858,7 @@ class LiveSource:
 
     # ── the routes' side ──
 
-    def set_visible(self, session_key: str, visible: bool, client: str = "") -> None:
+    def set_visible(self, session_key: str, visible: bool, client: str = "", run: str = "") -> None:
         """The owner's panel *client* for *session_key* opened or beat (visible), or closed.
 
         A visible post is also that panel's heartbeat. Each panel (a card in a tab) watches
@@ -856,7 +867,8 @@ class LiveSource:
         floors reaches it even when the window has not changed. A beat while a tick has
         been held past LIVE_SLOW_CALL_SECS tells the watching panels so (:meth:`held_check`).
         The route lets a visible post through only while Computer Use and the live view are
-        on, so an end that named either as off is over.
+        on, so an end that named either as off is over. *run* is the sub-agent run the
+        panel shows: a session outlives its run, and the watch does not (:meth:`run_over`).
         """
         try:
             with self._lock:
@@ -876,18 +888,37 @@ class LiveSource:
                             # This panel holds no frame of the window: send the next one.
                             stream.digest = ""
                     watch.beats[client] = now
+                    watch.runs[client] = run
                     self._tell_held(now)
                 else:
-                    if watch is not None:
+                    # A late leave of the run before must not end the watch of this one.
+                    if watch is not None and watch.runs.get(client, "") == run:
                         watch.beats.pop(client, None)
-                    if not self._is_watched(session_key, now):
-                        self._watch.pop(session_key, None)
-                        if stream is not None:
-                            self._end(stream, REASON_NOT_WATCHED, now)
-                        self._forget_report(session_key)
+                    self._leave(session_key, now)
             self.woken.set()
         except Exception:
             logger.debug("live visibility could not be recorded", exc_info=True)
+        self._flush()
+
+    def run_over(self, session_key: str, run: str) -> None:
+        """*run*, which drove *session_key*, is over: its panels watch no more. Never raises.
+
+        A follow-up runs on the same session. A panel that went away without saying so
+        would keep watching until its last beat lapses, and the follow-up's window would be
+        captured with nobody there. A panel of the follow-up's own keeps its watch.
+        """
+        try:
+            with self._lock:
+                watch = self._watch.get(session_key)
+                if watch is None:
+                    return
+                for client in [c for c, r in watch.runs.items() if r == run]:
+                    watch.beats.pop(client, None)
+                    watch.runs.pop(client, None)
+                self._leave(session_key, self._clock())
+            self.woken.set()
+        except Exception:
+            logger.debug("a run's watches could not be dropped", exc_info=True)
         self._flush()
 
     def ack(self, session_key: str, stream: str, seq: int) -> bool:
@@ -1045,6 +1076,11 @@ class LiveSource:
             # A turn that starts on another thread since the check above has its own stream.
             if view is None or target is None or view.turn != stream.turn:
                 continue
+            if self._stalled(stream.session_key, view):
+                # A call came back to a window that stalled since that check: the next step
+                # ends the stream.
+                soonest = 0.0
+                continue
             if view.in_flight > 0:
                 # A model walk or capture of this window may be running: skip, never queue.
                 if held is None or _ticked_before(stream, held):
@@ -1152,8 +1188,19 @@ class LiveSource:
             height=frame.height,
             app_name=tick.app.name,
             jpeg=frame.jpeg,
+            run=stream.run,
         )
         self._outbox.append(lambda: self._sink.frame(out))
+
+    def _leave(self, session_key: str, now: float) -> None:
+        """Drop all of *session_key* once no panel watches it: its stream, and what it said."""
+        if self._is_watched(session_key, now):
+            return
+        self._watch.pop(session_key, None)
+        stream = self._streams.get(session_key)
+        if stream is not None:
+            self._end(stream, REASON_NOT_WATCHED, now)
+        self._forget_report(session_key)
 
     def _is_watched(self, session_key: str, now: float) -> bool:
         watch = self._watch.get(session_key)
@@ -1180,13 +1227,14 @@ class LiveSource:
             return REASON_CONSENT_PENDING
         return ""
 
-    def _stalled(self, session_key: str) -> bool:
-        """Whether the window *session_key* drives now is the one a slow tick stalled.
+    def _stalled(self, session_key: str, view: "DrivingView | None" = None) -> bool:
+        """Whether the window *session_key* drives now, or in *view*, is the one a slow tick
+        stalled.
 
         Another window of the session streams meanwhile. The stall is over once a model
         capture of its own window returned an image.
         """
-        view = self._registry.view(session_key)
+        view = view or self._registry.view(session_key)
         if view is None or view.target is None:
             return False
         stall = (session_key, view.target.window_key)
@@ -1248,6 +1296,7 @@ class LiveSource:
                 session_key=session_key,
                 started_at=now,
                 turn=view.turn,
+                run=view.run,
                 fingerprint_changed_at=now,
             )
             self._streams[session_key] = stream

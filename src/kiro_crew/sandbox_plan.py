@@ -230,11 +230,11 @@ class PlanHost:
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
     #: The project MCP files of :attr:`SandboxRequest.project_folder`, the files and
-    #: folders a hook link reaches outside the hooks folder and the policy files the
-    #: governance variables name, sealed read-only. Names in the person's own folders,
-    #: so unlike the other seals they never refuse a writable exception, window or
-    #: carve-out that holds the folder: the seal is applied after those and lands on
-    #: top of them.
+    #: folders a hook link reaches outside the hooks folder, the configured
+    #: ``agent.kiro_hooks_dir`` folder and the policy files the governance variables
+    #: name, sealed read-only. Names in the person's own folders, so unlike the other
+    #: seals they never refuse a writable exception, window or carve-out that holds
+    #: the folder: the seal is applied after those and lands on top of them.
     project_mcp_targets: tuple[str, ...] = ()
     #: Namespace-only candidates for sealing a broken hook link's first absent name.
     #: Each pair is ``(absent_name, holding_folder)``. The namespace plan decides the
@@ -249,7 +249,8 @@ class PlanHost:
     #: Emitted only, never checked against an exception, window or carve-out, for the
     #: same reason as the targets: the person's project folder must stay writable.
     project_ancestor_guards: tuple[str, ...] = ()
-    #: The resolved Bot-move ledger (a moved Bot's held limits), sealed read-only.
+    #: The resolved Bot records that gate an approval (the Bot-move ledger and the
+    #: revoked-approvals record), sealed read-only.
     mate_ledger_targets: tuple[str, ...] = ()
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
@@ -288,6 +289,8 @@ class PlanHost:
     operator_readonly_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_exceptions``, probed the same way.
     operator_exception_probes: tuple[CarveoutProbe, ...] = ()
+    #: The installed apps' ``data/`` folders (canonical); see :attr:`ConfinementPlan.app_data_open`.
+    app_data_dirs: tuple[str, ...] = ()
     #: Namespace only: for each operator read-only entry, by its canonical spelling, the
     #: parents this uid could rename. The plan pins those of the entries it ACCEPTS, so
     #: an entry it refuses pins nothing.
@@ -493,11 +496,11 @@ class ConfinementPlan:
     exec_cwd: str = ""
     #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
     config_file_display: str = ""
-    #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
-    #: ``network-outbound`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.denied_socket_patterns` plus, on ``strict`` with no ssh forward,
+    #: :data:`LAUNCHD_SSH_AGENT`: Seatbelt ``network-outbound`` denies. Empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
-    #: :attr:`PlanHost.sealed_socket_patterns`, which Seatbelt renders as
-    #: ``file-write*`` and ``file-link`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.sealed_socket_patterns` plus the same entry: Seatbelt ``file-write*``
+    #: and ``file-link`` denies. Always empty on the namespace plan.
     sealed_socket_patterns: tuple[str, ...] = ()
     #: The operator's read-only directories (:func:`operator_readonly_layer`). Both
     #: renderers apply this layer BEFORE every crew rule, so a crew mask, seal or
@@ -505,6 +508,8 @@ class ConfinementPlan:
     operator_readonly: tuple[str, ...] = ()
     #: The operator's write exceptions, each inside one of :attr:`operator_readonly`.
     operator_writable: tuple[str, ...] = ()
+    #: The :attr:`operator_writable` app ``data/`` folders, whose sub-mounts stay as they were.
+    app_data_open: tuple[str, ...] = ()
     #: Seatbelt only: each operator read-only directory and its ancestors, denied as
     #: literal writes so a rename of a parent cannot move the tree out from under its
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
@@ -636,6 +641,8 @@ MCS_SOCKETS_BUT_SSH_AGENT = (
     r"^/(private/)?tmp/mcs-([^a/][^/]*|a([^g/][^/]*)?|ag([^e/][^/]*)?"
     r"|age([^n/][^/]*)?|agen([^t/][^/]*)?|agent[^/]+)?\.sock$"
 )
+#: The launchd ssh agent's socket and its folder: denied and sealed on ``strict`` with no forward.
+LAUNCHD_SSH_AGENT = r"^/(private/)?(tmp|var/run)/com\.apple\.launchd\.[^/]*(/Listeners)?$"
 _TUNNEL_SIDECAR_SOCKET_LEAF = r"/tunnel-sidecar-[^/]*\.sock$"
 _ERE_SPECIALS = frozenset(".[]()*+?{}|^$\\")
 
@@ -1032,6 +1039,43 @@ def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
     return list(guards)
 
 
+def _outside_app_data(paths: Iterable[str], app_data_dirs: tuple[str, ...]) -> list[str]:
+    """*paths* less those strictly inside an app's ``data/``: only that app's own leaf sits
+    there (``app_tree_layer``), and both renderers apply it after the operator layer.
+    """
+    return [p for p in paths if not any(p != d and path_within(p, d) for d in app_data_dirs)]
+
+
+def accepted_readonly_probes(
+    readonly_probes: Iterable[CarveoutProbe], protected_roots: Iterable[str]
+) -> tuple[list[CarveoutProbe], list[Refusal]]:
+    """The read-only entries :func:`operator_readonly_layer` applies, and its refusals."""
+    accepted: list[CarveoutProbe] = []
+    refusals: list[Refusal] = []
+    roots = [os.path.normpath(root) for root in protected_roots]
+    for probe in readonly_probes:
+        if not probe.raw or not os.path.isabs(probe.lexical):
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
+            continue
+        if not probe.is_dir:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
+            continue
+        refusal: str | None = None
+        for spelling in dict.fromkeys((probe.lexical, probe.canonical)):
+            if spelling == os.sep:
+                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
+                break
+            held = next((root for root in roots if path_within(root, spelling)), None)
+            if held is not None:
+                refusal = f"it holds {held!r}, where the sandbox places its masks"
+                break
+        if refusal:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
+            continue
+        accepted.append(probe)
+    return accepted, refusals
+
+
 def operator_readonly_layer(
     readonly_probes: tuple[CarveoutProbe, ...],
     exception_probes: tuple[CarveoutProbe, ...],
@@ -1069,34 +1113,13 @@ def operator_readonly_layer(
     matches paths, so it keeps both spellings. Returns ``(readonly, writable,
     refusals)``.
     """
+    accepted, refusals = accepted_readonly_probes(readonly_probes, protected_roots)
     readonly: list[str] = []
     validated: list[str] = []
-    accepted: list[CarveoutProbe] = []
-    refusals: list[Refusal] = []
-    roots = [os.path.normpath(root) for root in protected_roots]
-    for probe in readonly_probes:
-        if not probe.raw or not os.path.isabs(probe.lexical):
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
-            continue
-        if not probe.is_dir:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
-            continue
+    for probe in accepted:
         spellings = list(dict.fromkeys((probe.lexical, probe.canonical)))
-        refusal: str | None = None
-        for spelling in spellings:
-            if spelling == os.sep:
-                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
-                break
-            held = next((root for root in roots if path_within(root, spelling)), None)
-            if held is not None:
-                refusal = f"it holds {held!r}, where the sandbox places its masks"
-                break
-        if refusal:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
-            continue
         readonly.extend([probe.canonical] if canonical_only else spellings)
         validated.extend(spellings)
-        accepted.append(probe)
     readonly = list(dict.fromkeys(readonly))
     guards = {os.path.normpath(path) for path in crew_subtree_guards}
     carveable = [path for path in dict.fromkeys(validated) if path not in guards]
@@ -1105,20 +1128,24 @@ def operator_readonly_layer(
     # agent can write the exception's own name, so it can swap the directory for a link
     # to a read-only sibling, and the next plan would then re-open that sibling. Only
     # the part BELOW the entry is judged, so an entry under a symlinked root (``/tmp``
-    # on macOS) still accepts the exceptions inside it.
+    # on macOS) still accepts the exceptions inside it. Pick the deepest entry holding
+    # it, through either spelling, so an entry named through a link still judges an
+    # exception named by its real path.
     linked: list[Refusal] = []
     for raw, probe in list(probes.items()):
-        holder = next(
+        holder, spelled = max(
             (
-                entry
+                (entry, spelling)
                 for entry in accepted
-                if path_within(probe.lexical, entry.lexical) and entry.lexical != probe.lexical
+                for spelling in dict.fromkeys((entry.lexical, entry.canonical))
+                if path_within(probe.lexical, spelling) and spelling != probe.lexical
             ),
-            None,
+            key=lambda pair: len(pair[1]),
+            default=(None, ""),
         )
         if holder is None:
             continue
-        below = os.path.relpath(probe.lexical, holder.lexical)
+        below = os.path.relpath(probe.lexical, spelled)
         if os.path.normpath(os.path.join(holder.canonical, below)) != probe.canonical:
             del probes[raw]
             linked.append(
@@ -1373,7 +1400,7 @@ def _namespace_plan(
     readonly.extend(path for path in host.relocated_crew_readonly if path not in kept)
     # Same relocation hole for the kiro agents tree (fork governance's specs).
     readonly.extend(path for path in host.kiro_agents_targets if path not in kept)
-    # The Bot-move ledger: the held limits the gateway's approval gates read.
+    # The Bot records the gateway's approval gates read: held limits, revoked approvals.
     readonly.extend(path for path in host.mate_ledger_targets if path not in kept)
     # The gateway's own packaged install tree: what it executes on its next start. Not
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
@@ -1429,8 +1456,10 @@ def _namespace_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[path for path in kept + unhidden if path not in unguarded]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [path for path in kept + unhidden if path not in unguarded] + exception_guards,
+            host.app_data_dirs,
+        )
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
@@ -1573,6 +1602,7 @@ def _namespace_plan(
         config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
@@ -1737,6 +1767,7 @@ def _seatbelt_plan(
             Mask(path=target, origin="caller", exposed=carved, exposed_ancestors=carved_ancestors)
         )
     hide_ssh = tier == "strict"
+    launchd = (LAUNCHD_SSH_AGENT,) if hide_ssh and not request.forward_ssh_auth_sock else ()
     ssh_dir = os.path.join(home, ".ssh")
     runtime_parents = list(host.voice_runtime_parents)
     # A caller mask is a path rule here, so renaming a directory above it would reach the
@@ -1791,12 +1822,19 @@ def _seatbelt_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[t for t in masked_targets if t not in host.moved_store_dirs]
-        + exception_guards
+        crew_subtree_guards=_outside_app_data(
+            [t for t in masked_targets if t not in host.moved_store_dirs] + exception_guards,
+            host.app_data_dirs,
+        )
         + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=operator_ancestor_guards + home_files,
+        # A mask's ancestor at or inside an app's ``data/`` is rendered after the layer too.
+        crew_literal_guards=[
+            g
+            for g in operator_ancestor_guards + home_files
+            if not any(path_within(g, d) for d in host.app_data_dirs)
+        ],
         protected_roots=[],
         canonical_only=False,
     )
@@ -1829,10 +1867,11 @@ def _seatbelt_plan(
         refusals=tuple(
             window_refusals + caller_window_refusals + carveout_refusals + operator_refusals
         ),
-        denied_socket_patterns=host.denied_socket_patterns,
-        sealed_socket_patterns=host.sealed_socket_patterns,
+        denied_socket_patterns=host.denied_socket_patterns + launchd,
+        sealed_socket_patterns=host.sealed_socket_patterns + launchd,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         operator_ancestor_guards=tuple(path_ancestor_guards(operator_readonly)),
     )
 
@@ -1947,6 +1986,8 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    if plan.app_data_open:
+        payload["app_data_open"] = list(plan.app_data_open)
     # Only on a host with a session bus to hide, so a host without one renders the
     # launcher it rendered before, byte for byte.
     if plan.bus_sockets:

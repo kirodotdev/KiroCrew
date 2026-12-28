@@ -892,7 +892,7 @@ Examples:
         default="knowledge",
         help="Lesson category (default: knowledge)",
     )
-    learn_add.add_argument("--negative", help="What NOT to do (optional)")
+    learn_add.add_argument("--negative", help="The thing to avoid, without 'do not' (optional)")
     learn_add.add_argument(
         "--applies",
         choices=list(LESSON_APPLIES_VALUES),
@@ -1325,7 +1325,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
     mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
     mem_shown.add_argument(
-        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+        "--limit", type=positive_int, default=20, help="Lessons each list shows (default 20)"
     )
     mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -1541,6 +1541,9 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
         formatter_class=_examples_formatter,
     )
@@ -1602,6 +1605,11 @@ Examples:
             "App directory to update from; it becomes the app's recorded source "
             "(default: the recorded source, where it was installed or last updated from)"
         ),
+    )
+    app_update.add_argument(
+        "--approve-permissions",
+        action="store_true",
+        help="Allow what the new version adds without being asked (it is still listed)",
     )
     app_config = app_sub.add_parser(
         "config",

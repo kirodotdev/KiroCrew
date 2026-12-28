@@ -412,7 +412,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             "   so a system unit could never start here. This is typical of a container\n"
             "   whose PID 1 is something else, or of WSL without systemd. Nothing was\n"
             "   written. Run `kirocrew gateway` under this host's own supervisor or boot\n"
-            "   script instead."
+            "   script instead, with KIROCREW_SUPERVISED=1 in its environment for the\n"
+            "   automatic loop-stall budget of a managed service."
         )
 
     # Fail early and cleanly if we cannot escalate: without this the first
@@ -512,12 +513,19 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             raise ServiceInstallError("Cancelled: nothing was installed or changed.") from None
         raise
     if write_res.returncode != 0:
+        # Only where should_install() says yes: on any other answer, a kernel list that cannot
+        # be read included, the normal install would add no profile either.
+        uid = _current_uid(user) if needs_profile else None
+        advice = uid and apparmor.without_sudo_advice(service_attach_path(bin_path), uid)
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "
             f"{UNIT_PATH} is owned by root.\n"
             f"   sudo install said: {(write_res.stderr or write_res.stdout).strip()}\n"
-            "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
-            "   screen instead, or ask an administrator for sudo access."
+            + (
+                advice
+                or "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
+                "   screen instead, or ask an administrator for sudo access."
+            )
         )
 
     # Seed the operator-editable overrides file (create-if-absent), so a later

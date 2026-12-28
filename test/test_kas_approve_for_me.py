@@ -961,6 +961,8 @@ def test_an_engine_seen_approving_on_its_own_is_marked_and_the_turn_cancelled(mo
         afm.audit_classifier_approved(handle, marked)
         while handle._audit_tasks:
             await asyncio.gather(*list(handle._audit_tasks))
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     asyncio.run(run())
     assert cancels == [1]

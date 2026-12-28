@@ -106,6 +106,9 @@ async def test_only_a_relaunch_stop_is_recorded_as_a_planned_restart(
                 json=body,
             )
             assert resp.status == 200
+            # With the answer, not with the event a moment later: a restart about to exec
+            # reads it (``test_restart_yields_to_a_stop.py``).
+            assert state._shutdown_accepted is True
     assert state._shutdown_is_restart is restart
 
 

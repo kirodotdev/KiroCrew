@@ -1,14 +1,15 @@
 """The session verbs only Kiro Agent (KAS) answers, forwarded to the session handle.
 
 An observed turn (one the engine started on a chat's session by itself), the rewind
-of an unanswered prompt, and a person's ``/context``, ``/knowledge`` and ``/code``.
+of an unanswered prompt, a person's ``/context``, ``/knowledge`` and ``/code``, and the
+job calls with what a steer's move does.
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionProvider``
 method: the class binds it by name, so it reads and writes the provider's own
 state on the instance, and a patch of the method on the class or on an instance
 reaches every caller.
 
-Instance fields read: ``_handle``.
+Instance fields read: ``_handle``, ``essential_delivery``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import kas_steer_move
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRuntimeDead, AcpRuntimeError
 
@@ -37,8 +39,8 @@ async def stream_observe(
     :meth:`AcpSessionHandle.observe_turn` behind the same claim and the same
     exception translation as :meth:`AcpSessionProvider.stream`, so the chat turn
     that reads it handles approvals, failures and a dead runtime as it does for a
-    prompt. Nothing is sent, so the context-delivery receipt is neither consulted
-    nor advanced.
+    prompt. Nothing is sent, so no context-delivery receipt is consulted or
+    advanced; a compaction in the turn voids them all.
     """
     try:
         self.reclaim()
@@ -48,6 +50,7 @@ async def stream_observe(
     try:
         async with aclosing(self._handle.observe_turn(timeout)) as events:
             async for event in events:
+                self.essential_delivery.note_event(event)
                 yield event
     except AcpRuntimeDead as exc:
         raise self._translate_dead(exc) from exc
@@ -84,3 +87,12 @@ async def kas_job_call(
     if call is None:
         return None
     return await self._guarded(call(method, params, timeout))
+
+
+def steer_moving_command(self: AcpSessionProvider) -> bool:
+    """Whether a command is on its way to the background, out of an unread steer's way.
+
+    A caller must not cancel the turn over that steer then (the Bot chat's steer grace);
+    see :func:`~kiro_crew.acp.kas_steer_move.steer_moving_command`.
+    """
+    return kas_steer_move.steer_moving_command(self._handle)

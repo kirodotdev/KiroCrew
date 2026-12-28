@@ -48,6 +48,13 @@ export function appActionNotice(name: string, result: unknown, action: 'enable' 
   return joinSentences([refused, warned])
 }
 
+/** The gateway's words when it stored an approval that may not be in effect, else ''. */
+export function approvalNotInEffect(result: unknown): string {
+  const body = result && typeof result === 'object' ? (result as { notice?: unknown; warnings?: unknown }) : undefined
+  if (body?.notice !== 'approval_not_in_effect' || !Array.isArray(body.warnings)) return ''
+  return joinSentences(body.warnings.filter((w): w is string => typeof w === 'string'))
+}
+
 /** The Bot slugs whose chat a stop could not end, from a response's `bot_chat_stop_failed`. */
 export function botChatStopFailedSlugs(result: unknown): string[] {
   const raw = result && typeof result === 'object' ? (result as { bot_chat_stop_failed?: unknown }).bot_chat_stop_failed : undefined

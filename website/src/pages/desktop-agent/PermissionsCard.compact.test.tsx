@@ -117,24 +117,30 @@ describe('PermissionsCard: compact', () => {
 
 describe('useGrantsNeedPerson', () => {
   it.each([
-    ['a grant is missing', { accessibility: 'granted', screen_recording: 'missing' }, true],
-    ['both grants are on', { accessibility: 'granted', screen_recording: 'granted' }, false],
+    ['a grant is missing', { accessibility: 'granted', screen_recording: 'missing' }, 'Needs permission'],
+    ['a grant waits for a restart', { accessibility: 'granted', screen_recording: 'restart' }, 'Restart Kiro Crew'],
+    ['both grants are on', { accessibility: 'granted', screen_recording: 'granted' }, ''],
   ])('while %s it reads %s', async (_, readings, needed) => {
     withBridge(readings)
     const { result } = renderHookWithProviders(() => useGrantsNeedPerson())
     await waitFor(() => expect(result.current).toBe(needed))
   })
 
-  it('reads true when the read fails, as the card then shows its error', async () => {
-    withBridge(async () => { throw new Error('gate') })
+  it('says that the read failed, as the card then does, also while it reads again', async () => {
+    let answer: () => Promise<Record<string, string>> = async () => { throw new Error('gate') }
+    const { state } = withBridge(() => answer())
     const { result } = renderHookWithProviders(() => useGrantsNeedPerson())
-    await waitFor(() => expect(result.current).toBe(true))
+    await waitFor(() => expect(result.current).toBe('Could not check permissions'))
+    answer = () => new Promise(() => {})
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(state).toHaveBeenCalledTimes(2))
+    expect(result.current).toBe('Could not check permissions')
   })
 
-  it('reads false with no bridge, and reads nothing', async () => {
+  it('says nothing with no bridge, and reads nothing', async () => {
     const { result } = renderHookWithProviders(() => useGrantsNeedPerson())
     await act(async () => {})
-    expect(result.current).toBe(false)
+    expect(result.current).toBe('')
   })
 
   it('reads again on a focus with no card on screen, as the orb shows none', async () => {
@@ -142,11 +148,11 @@ describe('useGrantsNeedPerson', () => {
     const { state, onChanged } = withBridge(async () => readings)
     const { result } = renderHookWithProviders(() => useGrantsNeedPerson())
     await waitFor(() => expect(state).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(result.current).toBe(false))
+    await waitFor(() => expect(result.current).toBe(''))
     expect(onChanged).toHaveBeenCalledTimes(1)
     readings = { accessibility: 'missing', screen_recording: 'granted' }
     act(() => { window.dispatchEvent(new Event('focus')) })
-    await waitFor(() => expect(result.current).toBe(true))
+    await waitFor(() => expect(result.current).toBe('Needs permission'))
     expect(state).toHaveBeenCalledTimes(2)
   })
 })

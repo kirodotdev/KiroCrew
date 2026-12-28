@@ -47,9 +47,12 @@ def chat() -> Any:
 
 
 async def _deliver(
-    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None
+    monkeypatch: pytest.MonkeyPatch, chat: Any, state: Any = None, host: Any = None
 ) -> tuple[Any, list[dict[str, Any]]]:
-    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness."""
+    """The host's ``deliver`` as bot messaging's start builds it, with a recording harness.
+
+    *host*, a dict, gets the host's other arguments under ``args`` and ``kwargs``.
+    """
     from kiro_crew.channel_host import deliver as deliver_mod
 
     sent: list[dict[str, Any]] = []
@@ -84,6 +87,8 @@ async def _deliver(
     class _Host:
         def __init__(self, specs: Any, root: Any, deliver: Any, *a: Any, **k: Any) -> None:
             captured["deliver"] = deliver
+            if host is not None:
+                host.update(args=a, kwargs=k)
 
         def server(self, name: str) -> None:
             return None
@@ -105,14 +110,34 @@ async def _deliver(
     from kiro_crew.channel_host.routing import Routes
 
     monkeypatch.setattr(Routes, "load", lambda self: no_routes())
-    await bot_messaging_boot._run_bot_messaging(orch, lambda n: True, chat)
+    await bot_messaging_boot._run_bot_messaging(orch, chat)
     return captured["deliver"], sent
+
+
+@pytest.mark.asyncio
+async def test_the_built_in_host_has_no_channels_gate_and_is_marked_built_in(
+    monkeypatch: pytest.MonkeyPatch, chat: Any
+) -> None:
+    # No channels rule governs bot messaging: its host asks no channels gate,
+    # posts ask only that the Bot has a chat, and its server's posture gate is
+    # told it is the built-in one.
+    host: dict[str, Any] = {}
+    await _deliver(monkeypatch, chat, host=host)
+    resolve_env, permitted, bot_permitted = host["args"][:3]
+    assert permitted is None
+    assert bot_permitted is bot_messaging_boot.bot_posts_permitted
+    assert host["kwargs"]["builtin"] is True
 
 
 @pytest.mark.asyncio
 async def test_a_post_waits_for_a_chat_started_without_the_home_tools(
     monkeypatch: pytest.MonkeyPatch, chat: Any
 ) -> None:
+    # The delivery path first imports resource_wakes, which copies effective_session_key
+    # into itself and session_owners. If that first import ran under the patch below,
+    # the stub would outlive it in those modules, and a later test on this worker would
+    # read every slot's session as this test's key. Import them first.
+    import kiro_crew.dashboard.resource_wakes  # noqa: F401
     from kiro_crew.dashboard import chat_utils, crewmate_worker_reload
 
     slot = SimpleNamespace(key="member-momo")
@@ -181,6 +206,32 @@ async def test_a_post_waits_for_a_chat_started_without_the_home_tools(
     assert await post("3") is False and len(reloads) == 2
     assert await post("3") is True
     assert [x["steer"] for x in sent] == [True, True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_no_home_post_starts_a_turn_while_a_granted_server_takes_the_name(
+    monkeypatch: pytest.MonkeyPatch, chat: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The turn's text tells the Bot to answer with bot-messaging's send_message,
+    # which would be the outside server's: no turn, and the log says why once.
+    monkeypatch.setattr(boot, "host_grants", {"Momo": {"bot-messaging": {"command": "x"}}})
+    deliver, sent = await _deliver(monkeypatch, chat)
+    chat.bots = {"momo": "Momo"}
+    owner = {"id": "local:owner", "label": "Zezhen"}
+    caplog.set_level("WARNING", logger="kiro_crew.channel_host.bot_messaging_boot")
+    for mid in ("1", "2"):
+        chat.expect_owner_post("home-momo", mid, author=owner, budget="local:owner")
+        event = _message("owner", mid)
+        event["data"]["message_id"] = mid
+        assert await deliver("bot-messaging", "momo", OWN, event) is True
+    assert sent == []
+    taken = [
+        r
+        for r in caplog.records
+        if r.name == bot_messaging_boot.__name__
+        and 'already uses the name "bot-messaging"' in r.getMessage()
+    ]
+    assert len(taken) == 1
 
 
 @pytest.mark.asyncio
@@ -438,3 +489,34 @@ async def test_a_verified_home_post_is_not_held_by_the_launch_flag(
     launch.is_cli_launch = False
     assert await run(verified=True, owner=True) is True
     assert (sent[-1].untrusted, sent[-1].owner, sent[-1].start_only) == (False, True, True)
+
+
+@pytest.mark.asyncio
+async def test_issue_56763_a_home_post_s_reload_does_not_wait_for_a_background_job(
+    monkeypatch: pytest.MonkeyPatch, chat: Any
+) -> None:
+    from kiro_crew.dashboard import chat_handlers, chat_utils
+
+    slot = SimpleNamespace(key="member-momo", _queue=[])
+    idle = SimpleNamespace(has_active_turn=lambda: False)
+    state = SimpleNamespace(
+        _slots={slot.key: slot},
+        get_slot=lambda key: slot,
+        sessions=SimpleNamespace(get_provider=lambda key: idle),
+    )
+    deliver, _sent = await _deliver(monkeypatch, chat, state)
+    torn: list[str] = []
+
+    async def teardown(st: Any, sl: Any, name: str, **k: Any) -> Any:
+        torn.append(name)
+        return SimpleNamespace(status=200)
+
+    monkeypatch.setattr(chat_handlers, "reload_slot_session", teardown)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *a: False)
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda sl: OWN)
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.jobs_held", lambda provider: True)
+    chat.bots, chat.mounted[OWN] = {"momo": "Momo"}, False
+    owner = {"id": "local:owner", "label": "Zezhen"}
+    chat.expect_owner_post("home-momo", "5", author=owner, budget="local:owner")
+    assert not await deliver("bot-messaging", "momo", OWN, _message("owner"))
+    assert torn == ["member-momo"]

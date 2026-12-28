@@ -47,6 +47,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
+    kas_background_jobs,
     kas_profile,
     kas_wire,
     mcp_block_refresh,
@@ -342,6 +343,13 @@ async def prompt(
         # that connected since must not be named as still starting. Last, so
         # the servers are read as close to the write as the build allows.
         await mcp_block_refresh.refresh(self, prompt_blocks)
+        kas = getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS
+        if kas and isinstance(self._queue, KasJobsFrameQueue):
+            # What a failed turn left unread rides this prompt (``kas_background_jobs``).
+            # Only a jobs queue's reader sees the turn start that lets it go.
+            kas_background_jobs.carry_owed_notices(
+                self._session_id, prompt_blocks, message, self.advertised_commands()
+            )
         batch_guard.note_prompt(getattr(self, "_batch_window", None), prompt_blocks)
         params: dict[str, Any] = {
             "sessionId": self._session_id,
@@ -353,7 +361,7 @@ async def prompt(
             # tool-openable reference rather than being dropped.
             "prompt": prompt_blocks,
         }
-        if getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS:
+        if kas:
             # The engine's per-turn context breakdown and time to first token
             # (see ``kas_profile``). Positive KAS gate: no other harness is sent a
             # ``_meta`` it never defined.
@@ -1111,8 +1119,8 @@ async def _run_turn(
         # An accepted start leaves the wanted set; the prompt built below is
         # told of it (see ``_tell_sign_in_started``).
         _wanted_before = self._mcp_sign_in_wanted & self._mcp_sign_in_needed
+        _asked_before = set(self._mcp_sign_in_asked)
         self._offer_mcp_sign_in()
-        _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
         # A server that failed for want of a credential, or lost its
         # connection, is connected again here, after the sign-in offer: the
         # offer takes the runtime's one consent-URL slot first, and a
@@ -1140,6 +1148,11 @@ async def _run_turn(
             req_id = AGENT_STARTED_REQUEST_ID
         else:
             _method, _params = await build_request()
+            # Read after the build: one put off for a re-attempt, or asked for by a
+            # probe or a saved sign-in's try, may have started since the offer above.
+            # No status is read meanwhile, so only a start leaves the wanted set.
+            _wanted_before |= self._mcp_sign_in_asked - _asked_before
+            _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
             _tell_sign_in_started(_method, _params, _sign_in_started)
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
@@ -1205,7 +1218,7 @@ async def _run_turn(
     )
     if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
         # A failed request's text must not mark a steer read.
-        _turn_events = hold_read_receipts(_turn_events, claude_steer_runs(self))
+        _turn_events = hold_read_receipts(_turn_events, self)
     _dispatch = drop_end_token(_turn_events)
     workflow_steer.start_turn(self, prompted=not agent_started)
     try:
@@ -1424,6 +1437,10 @@ async def _run_turn(
             )
         raise
     finally:
+        # A consumer that stopped reading leaves the dispatch chain paused; close it
+        # now, as a clean end would have, so what it holds is settled before the
+        # turn's end is noted (``hold_read_receipts``).
+        await _dispatch.aclose()
         # The ask ends with its turn: a later cron or sub-agent turn never
         # matches an old message.
         self._mcp_sign_in_ask = ""

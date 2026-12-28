@@ -497,8 +497,14 @@ class _ScriptTurn:
 
     def __init__(self, *steps: tuple[Any, ...]) -> None:
         self.steps = steps
+        #: The turn's own task, once it runs.
+        self.task: asyncio.Task[Any] | None = None
+
+    async def ended(self) -> None:
+        await async_wait_until(lambda: self.task is not None and self.task.done())
 
     async def __call__(self, state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        self.task = slot.task
         live.open_turn(state, slot, 1)
         for n, step in enumerate(self.steps):
             if step[0] == "text":
@@ -1406,15 +1412,16 @@ async def test_a_reader_gone_during_a_call_keeps_the_text_it_was_sent(client, mo
     assert "".join(_texts(read["output"])) == _received(frames)
 
 
-def _fails_at(monkeypatch, fails: Any) -> list[bytes]:
+def _fails_at(monkeypatch, fails: Any, turn: _ScriptTurn) -> list[bytes]:
     """The frames the route wrote before the first event *fails* picks, whose write
-    raises as a reader that left makes it raise."""
+    raises as a reader that left makes it raise. No frame is written before *turn* ended."""
     from kiro_crew.dashboard import crew_api_responses as responses
 
     frames: list[bytes] = []
     real = responses.write_sse_or_abort
 
     async def _write(request: Any, resp: Any, data: bytes) -> None:
+        await turn.ended()
         if any(fails(event) for event in _events(data.decode())):
             raise ConnectionResetError("the reader left")
         await real(request, resp, data)
@@ -1440,8 +1447,9 @@ async def test_a_stream_cut_short_keeps_only_the_text_it_wrote(client, monkeypat
     from kiro_crew.dashboard import crew_api_responses as responses
 
     steps = (("text", "Let me look. "), ("call", "the notes"), ("text", "Found it in the notes."))
-    monkeypatch.setattr(responses, "_run_chat", _ScriptTurn(*steps))
-    frames = _fails_at(monkeypatch, fails)
+    turn = _ScriptTurn(*steps)
+    monkeypatch.setattr(responses, "_run_chat", turn)
+    frames = _fails_at(monkeypatch, fails, turn)
     await (await client.post(PATH, json={**ASK, "stream": True}, headers=AS_OWNER)).read()
     response_id = _events(b"".join(frames).decode())[0]["response"]["id"]
     written = _received(frames)

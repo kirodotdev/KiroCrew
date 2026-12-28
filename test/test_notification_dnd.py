@@ -201,6 +201,19 @@ class TestExemptNotes:
         assert "dnd_exempt" not in note
         stored = dashboard_state._notifications_path().read_text(encoding="utf-8")
         assert "dnd_exempt" not in stored
+        # What stays is the inbox's own mark, for a hub that lists this crew.
+        assert note.get("asks_now") is True
+
+    def test_an_urgent_note_is_marked_whatever_priority_its_channel_was_given(self, home):
+        """A hub showing this crew reads the mark, as the delivered priority hides the urgency."""
+        state = _state(_Clock())
+        state.notification_dnd.set_manual()
+        state.notification_channel_settings.update("system.agent", priority="default")
+        note = _publish(state, priority="critical")
+        assert note["priority"] == "default"
+        assert "silenced" not in note
+        assert note.get("asks_now") is True
+        assert "asks_now" not in _publish(state)
 
     @pytest.mark.parametrize("dnd_on", [False, True], ids=["dnd-off", "dnd-on"])
     def test_an_exempt_note_from_a_muted_session_is_still_silenced(self, home, dnd_on):
@@ -215,9 +228,10 @@ class TestExemptNotes:
     def test_meta_cannot_forge_the_exemption(self, home):
         state = _state(_Clock())
         state.notification_dnd.set_manual()
-        note = _publish(state, meta={"dnd_exempt": True})
+        note = _publish(state, meta={"dnd_exempt": True, "asks_now": True})
         assert note["silenced"] is True
         assert "dnd_exempt" not in note
+        assert "asks_now" not in note
 
     @pytest.mark.parametrize("bad", ["yes", 1, None])
     def test_a_non_boolean_exemption_is_refused(self, bad):
