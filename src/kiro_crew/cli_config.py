@@ -1894,8 +1894,7 @@ def _model_pin_error(key: str, value: object) -> str | None:
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
         if not isinstance(leaf, str):
             continue
-        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+        from kiro_crew.config_editable_rules import _EDITABLE_CONFIG
 
         spec = _EDITABLE_CONFIG[pin]
         if len(leaf) > spec["max_len"]:

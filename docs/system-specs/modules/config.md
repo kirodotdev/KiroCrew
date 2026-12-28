@@ -6578,7 +6578,7 @@ records below and the generic PATCH rule stay in place. A key with a
 control of its own elsewhere in Settings is a row with a link to it, never a second
 control. The frontend holds no list of keys. `GET /api/config/schema` adds an
 `allSettings` record to each entry the page lists, built by
-`dashboard/handlers/config_all_settings.py`:
+`config_all_settings.py`:
 
 | Record | Meaning |
 |---|---|

@@ -19879,7 +19879,7 @@ spelling of either reads as `off` or as follow, so a hand edit can never opt an 
 into an install; an `ask` an earlier build wrote reads as `off`. Settings → About →
 Installed app updates writes the global mode and the app page's Updates card writes
 the override, both through the generic config PATCH
-(`core_config_schema._editable_config_spec`).
+(`config_editable_rules._editable_config_spec`).
 
 `apps.auto_update.run_forever` is started by `service_boot` beside the gateway's own
 update coordinator and stopped first in `exit_path` (cancelled while idle, drained but

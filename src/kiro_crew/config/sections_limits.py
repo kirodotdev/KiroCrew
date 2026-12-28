@@ -113,7 +113,7 @@ MAX_SUBAGENTS_FIXED_FLOOR = 3
 
 # session.autocompact_pct — context-usage percentage at which the backend
 # autocompactor fires. SINGLE SOURCE OF TRUTH for the documented 5-90 range:
-# the dashboard config API (``dashboard/handlers/core_config_schema.py``) validates writes
+# the dashboard config API (``config_editable_rules.py``) validates writes
 # against these same constants, and the load read clamps a hand-edited
 # config.json value into them, so the two ranges cannot drift as separate
 # literals. The autocompactor is the backstop that keeps a session's context

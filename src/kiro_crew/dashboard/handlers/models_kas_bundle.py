@@ -125,7 +125,7 @@ def _picker_row(
     picker (``acp.kas_shared_model_picker``). The row stays in the list: the chat
     picker leaves such a model out, the Bot and role pickers keep it, and a slot
     already on it keeps naming it. ``judge_pinnable: false`` marks an id the wake
-    judge's pin refuses (``core_config_schema.judge_pin_takes``), as every model list
+    judge's pin refuses (``config_editable_rules.judge_pin_takes``), as every model list
     does.
     """
     # circular import: handlers.agents loads this module (see agents._model_pin_rejected).

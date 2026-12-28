@@ -1,8 +1,9 @@
 """The core dashboard handlers' facade keeps the patch seams the one module had.
 
 ``kiro_crew.dashboard.handlers.core`` is a mirror facade (:mod:`kiro_crew._facade_mirror`)
-over the ``kiro_crew.dashboard.handlers.core_<role>`` owners and three outside that package,
-``dashboard.liveness``, ``dashboard.page_files`` and ``dashboard.local_secret_routes``. It
+over the ``kiro_crew.dashboard.handlers.core_<role>`` owners and five outside that package,
+``dashboard.liveness``, ``dashboard.page_files``, ``dashboard.local_secret_routes``,
+``config_model_pins`` and ``config_editable_rules``. It
 keeps the branding, version and theme settings routes, the session sub-agent routes, logout
 and the app token, and its import header. Callers, tests and documents still reach every name as
 ``kiro_crew.dashboard.handlers.core.<name>``, and the moved code reads its names as plain
@@ -13,7 +14,7 @@ writes it into every module holding the name.
 object per name, the manifest, owners never importing their facade, no shared global
 rebound). These tests pin what is particular to this facade: every name the test trees
 patch through it reaches every module holding it; the owners are exactly the ``core_*.py``
-siblings and those three, loaded lowest layer first, and those three load no handler; the routes it keeps and what they read from an owner;
+siblings and those five, loaded lowest layer first, and those five load no handler; the routes it keeps and what they read from an owner;
 the global its page route rebinds; the family logs under the facade's name; the import
 inventory that stands in for the F401 check ``setup.cfg`` switches off for it; the
 model-pin validator still reads the ACP client's entitlement helpers at call time; and
@@ -78,6 +79,8 @@ _OUTSIDE_OWNERS = (
     "kiro_crew.dashboard.liveness",
     "kiro_crew.dashboard.page_files",
     "kiro_crew.dashboard.local_secret_routes",
+    "kiro_crew.config_model_pins",
+    "kiro_crew.config_editable_rules",
 )
 
 #: Every owner, lowest layer first: the order the facade imports them and a read resolves in.
@@ -90,8 +93,6 @@ _OWNERS = _OUTSIDE_OWNERS + tuple(
         "stt_status",
         "stt_speech",
         "config_view",
-        "config_models",
-        "config_schema",
         "config_patch",
     )
 )
@@ -165,9 +166,13 @@ def _index() -> _facade_mirror.MirrorIndex:
 
 
 def _owner_paths() -> dict[str, Path]:
-    return {
+    """Every ``core_*.py`` sibling, less an alias of a module outside the package."""
+    found = {
         f"{OWNER_PREFIX}{path.stem[len('core_'):]}": path
         for path in sorted(HANDLERS_DIR.glob("core_*.py"))
+    }
+    return {
+        name: path for name, path in found.items() if importlib.import_module(name).__name__ == name
     }
 
 
@@ -498,7 +503,7 @@ def test_the_driver_delegations_read_the_acp_client_at_call_time() -> None:
             ]
     assert delegations == {name: [(name, "_impl")] for name in names}
     assert not module_scope & {"_impl", *names}
-    validator = _tree("kiro_crew.dashboard.handlers.core_config_models")
+    validator = _tree("kiro_crew.config_model_pins")
     local = {
         alias.name
         for fn in validator.body
