@@ -922,20 +922,37 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # SIGTERM goes through it to its whole group, and only that group is
         # waited out below.
         root_held = self._root_identity() == "holds"
+
+        async def escalate_spawn_group() -> None:
+            if instance:
+                await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(),
+                    functools.partial(
+                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                    ),
+                )
+
         grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
         escalated = False
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
-        except asyncio.TimeoutError:
-            escalated = True
-            await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
-            # Reap the child so a delivered SIGKILL doesn't leave a zombie
-            # that the liveness probe below would misread as a survivor.
             try:
-                await asyncio.wait_for(self._process.wait(), timeout=self._KILL_REAP_TIMEOUT)
+                await asyncio.wait_for(self._process.wait(), timeout=self._KILL_TERM_TIMEOUT)
             except asyncio.TimeoutError:
-                pass
+                escalated = True
+                await self._signal_tree(pid, platform_compat.SIGKILL, instance=instance)
+                # Reap the child so a delivered SIGKILL doesn't leave a zombie
+                # that the liveness probe below would misread as a survivor.
+                try:
+                    await asyncio.wait_for(self._process.wait(), timeout=self._KILL_REAP_TIMEOUT)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            # A replacement can hold the pipes open after the root exits. Neither
+            # root wait may let shutdown cancellation skip its group's escalation.
+            if root_held:
+                await asyncio.shield(escalate_spawn_group())
+            raise
         # Only when the wait did NOT time out. The block below exists because
         # a root that was already gone makes wait() return at once, so the
         # escalation never ran; if it DID run, repeating it here would pay a
@@ -971,15 +988,6 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # or outlive a root whose wait() returns inside the grace. Both paths
             # owe that member an instance-verified signal without the runtime argv
             # gate: a user's MCP server need not have runtime argv.
-            async def escalate_spawn_group() -> None:
-                if instance:
-                    await asyncio.get_running_loop().run_in_executor(
-                        subprocess_executor(),
-                        functools.partial(
-                            signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
-                        ),
-                    )
-
             try:
                 group_empty = await _wait_for_group_exit(pid, grace_ends)
             except asyncio.CancelledError:

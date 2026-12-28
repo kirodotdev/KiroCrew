@@ -418,6 +418,44 @@ async def test_kill_ends_late_members_before_group_wait_cancellation_propagates(
     spawn_group.assert_called_once_with(54321, rt.platform_compat.SIGKILL, "inst-abc")
 
 
+@pytest.mark.parametrize("during_reap", [False, True])
+@pytest.mark.asyncio
+async def test_root_wait_cancellation_ends_late_members(monkeypatch, during_reap):
+    """An outer cancellation during either root wait still ends the spawn's members."""
+    r = _bare_runtime()
+    monkeypatch.setattr(
+        rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0 if during_reap else FALLBACK_TIMEOUT_SECS
+    )
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_REAP_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(r, "_root_identity", lambda: "holds")
+    waiting = asyncio.Event()
+
+    async def _wait():
+        r._process.returncode = -15
+        waiting.set()
+        await asyncio.wait_for(asyncio.Event().wait(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    async def _signal_tree(*args, **kwargs):
+        return {}
+
+    r._process.wait = _wait
+    monkeypatch.setattr(r, "_signal_tree", _signal_tree)
+    spawn_group = MagicMock(return_value=({}, {}))
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", spawn_group, raising=False)
+    task = asyncio.create_task(r.kill())
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=FALLBACK_TIMEOUT_SECS)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=FALLBACK_TIMEOUT_SECS)
+        spawn_group.assert_called_once_with(54321, rt.platform_compat.SIGKILL, "inst-abc")
+    finally:
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=FALLBACK_TIMEOUT_SECS)
+
+
 @pytest.mark.asyncio
 async def test_kill_does_not_trust_an_unset_returncode(monkeypatch):
     """asyncio reaps in the background and propagates returncode a callback
