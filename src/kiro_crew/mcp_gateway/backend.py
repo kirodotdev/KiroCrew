@@ -1399,6 +1399,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_heartbeat_id,
         _kill_exited_group,
         _wait_root_exit,
+        _warn_wsl_survivor,
+        _wsl_distribution,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401

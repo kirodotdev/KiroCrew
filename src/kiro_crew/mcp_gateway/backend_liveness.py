@@ -16,7 +16,8 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
+``launch_argv``, ``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``,
+``stdin``.
 """
 
 from __future__ import annotations
@@ -741,7 +742,7 @@ async def recycle_if_idle(self: Backend) -> bool:
                     pid,
                     kill_failed,
                 )
-            _warn_wsl_survivor(self)
+            _warn_wsl_survivor(self.process.pid, self.launch_argv)
             # SEL audit: SIGKILLing a pooled backend is a security-relevant
             # action — record it in the HMAC-chained event log regardless
             # of which path (abort frame or plain disconnect) got us here.
@@ -781,7 +782,7 @@ def _wsl_distribution(argv: tuple[str, ...]) -> str:
     return ""
 
 
-def _warn_wsl_survivor(self: Backend) -> None:
+def _warn_wsl_survivor(pid: int, argv: tuple[str, ...]) -> None:
     """Say that a stop aimed at a ``wsl.exe`` backend may have left its Linux server running.
 
     The Linux server runs under the distribution's init, so ``taskkill /T`` and
@@ -791,14 +792,13 @@ def _warn_wsl_survivor(self: Backend) -> None:
     """
     from kiro_crew.doctor_deadpath import _runs_in_wsl
 
-    argv = self.launch_argv
     if not argv or not _runs_in_wsl(argv[0]):
         return
     logger.warning(
         "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
         "Windows launcher, so a Linux server that ignores stdin EOF and SIGHUP may "
         "still be running inside the distribution",
-        self.process.pid,
+        pid,
         _wsl_distribution(argv) or "default",
     )
 
@@ -904,7 +904,7 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     self.process.kill()
                 except ProcessLookupError:
                     pass
-            _warn_wsl_survivor(self)
+            _warn_wsl_survivor(self.process.pid, self.launch_argv)
             try:
                 await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:
