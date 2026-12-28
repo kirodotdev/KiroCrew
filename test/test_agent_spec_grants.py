@@ -149,8 +149,9 @@ def test_a_card_added_server_under_the_same_launch_keeps_every_tool_on_ask() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("server", ["team:notes", "notes@latest"])
 @pytest.mark.parametrize("path", ["/api/mcp/toggle", "/api/mcp/toggle-all"])
-async def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypatch, path):
+async def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypatch, path, server):
     """The page's switches edit the spec with no rebuild of their own after them."""
     from kiro_crew.dashboard.handlers import agents, mcp_config_files
 
@@ -160,18 +161,37 @@ async def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypat
     monkeypatch.setattr(mcp, "_mcp_lock_path", lambda: env["home"] / "mcp.lock")
     monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", kiro_global)
     monkeypatch.setattr(agents, "_installed_agent_config", lambda: env["spec"])
-    # A name with a colon is a legal one on the page.
+    # A name with a colon or an at sign is a legal one on the page.
     entry = {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}
-    env["store"].write_text(json.dumps({"mcpServers": {"team:notes": entry}}), encoding="utf-8")
-    kiro_global.write_text(json.dumps({"mcpServers": {"team:notes": {}}}), encoding="utf-8")
+    env["store"].write_text(json.dumps({"mcpServers": {server: entry}}), encoding="utf-8")
+    kiro_global.write_text(json.dumps({"mcpServers": {server: {}}}), encoding="utf-8")
     agent_mod.rebuild_agent_config()
-    others = ["@team:notes/read", "@team:notes/word"]
-    assert _allowed(env, "team") == others
+    others = [f"@{server}/read", f"@{server}/word"]
+    assert _allowed(env, server) == others
     async with _client() as client:
         for enabled, granted in ((False, []), (True, others)):
-            resp = await client.post(path, json={"name": "team:notes", "enabled": enabled})
+            resp = await client.post(path, json={"name": server, "enabled": enabled})
             assert resp.status == 200, await resp.text()
-            assert _allowed(env, "team") == granted
+            assert _allowed(env, server) == granted
+
+
+def test_a_grant_of_a_server_with_an_at_sign_is_read_as_that_server_and_tool_alone() -> None:
+    """The sign that opens a reference is also a part of the name here."""
+    from kiro_crew.agent_sdk import mcp_grant_pattern
+    from kiro_crew.dashboard import agent_spec_grants
+
+    ref = "@playwright@latest/click"
+    assert mcp_grant_pattern(ref) == "playwright@latest/click"
+    read_as = {
+        server: agent_spec_grants._tool_part(ref, server)
+        for server in ("playwright@latest", "playwright", "latest", "@playwright@latest")
+    }
+    assert read_as == {
+        "playwright@latest": "click",
+        "playwright": "",
+        "latest": "",
+        "@playwright@latest": "",
+    }
 
 
 @pytest.mark.asyncio

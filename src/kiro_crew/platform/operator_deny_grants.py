@@ -26,8 +26,9 @@ from types import MappingProxyType
 #: name a tool other than the one listed, a denied one included, so it gets none.
 _EXACT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
-#: The same for a server's name, which may also hold a colon (``team:notes``).
-_EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+#: The same for a server's name, which may also hold a colon (``team:notes``) or an at sign
+#: (``notes@latest``): every name the MCP Servers page takes, less the slash an alias drops.
+_EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
 
 #: Servers a grant writer found withheld by a deny while the probe cache held no
 #: tool list for them (a spec built at boot, before the first probe). The spec
