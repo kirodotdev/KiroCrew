@@ -49,6 +49,13 @@ def _enospc(reason: str = "cannot write files: [Errno 28] No space left") -> pw.
     return pw.ProbeResult(reason, restartable=False)
 
 
+def _not_saving_cause() -> str | None | object:
+    """What the page is told, read defensively so a watchdog without it fails an
+    assertion rather than raising."""
+    read = getattr(pw, "not_saving_cause", None)
+    return read() if read is not None else "<no not_saving_cause>"
+
+
 def _probe_sequence(values: list[pw.ProbeResult | None]):
     """An async probe that yields ``values`` in order, then repeats the last."""
     calls = {"n": 0}
@@ -326,18 +333,32 @@ async def test_real_probe_enosys_message_is_classified_restartable(
 
 
 @pytest.mark.asyncio
-async def test_a_confirmed_disk_full_tells_the_page_until_a_probe_passes() -> None:
+async def test_a_confirmed_disk_full_tells_the_page_until_a_probe_passes(
+    tmp_path: Path, monkeypatch
+) -> None:
     """The page is told only once a failure is re-confirmed, keeps being told while
-    it lasts, and stops being told on the next probe that passes."""
+    it lasts, and stops being told on the next probe that passes. The failure is
+    the one the REAL probe reports for a full disk."""
+    import errno
+    import os
+
+    from kiro_crew import platform_lock_compat
+
+    def _full_disk_mkstemp(*_a, **_k):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(platform_lock_compat.tempfile, "mkstemp", _full_disk_mkstemp)
+        full = await pw.probe_data_home(tmp_path)()
+    assert full is not None
     shutdown = _Event()
-    full = pw.ProbeResult("[Errno 28] No space left", restartable=False, cause="disk_full")
     seen: list[str | None] = []
     # Tick 1: fail + confirm. Tick 2: fail + confirm. Tick 3: pass. Tick 4: pass, stop.
     values = [full, full, full, full, _ok(), _ok()]
     calls = {"n": 0}
 
     async def _probe() -> pw.ProbeResult | None:
-        seen.append(pw.not_saving_cause())
+        seen.append(_not_saving_cause())
         i = calls["n"]
         calls["n"] += 1
         if i >= len(values) - 1:
@@ -354,7 +375,7 @@ async def test_a_confirmed_disk_full_tells_the_page_until_a_probe_passes() -> No
     # Before each probe: nothing on the first fail and its confirm, the cause from
     # then on while the disk stays full, and nothing after the passing probe.
     assert seen == [None, None, "disk_full", "disk_full", "disk_full", None]
-    assert pw.not_saving_cause() is None  # a stopped watchdog claims nothing
+    assert _not_saving_cause() is None  # a stopped watchdog claims nothing
 
 
 @pytest.mark.asyncio
@@ -366,7 +387,7 @@ async def test_a_failure_with_no_named_cause_does_not_tell_the_page() -> None:
     calls = {"n": 0}
 
     async def _probe() -> pw.ProbeResult | None:
-        seen.append(pw.not_saving_cause())
+        seen.append(_not_saving_cause())
         calls["n"] += 1
         if calls["n"] >= 4:
             shutdown.set()
@@ -410,4 +431,4 @@ async def test_real_probe_names_the_cause_from_the_errno(
     result = await pw.probe_data_home(tmp_path)()
     assert result is not None
     assert result.restartable is False
-    assert result.cause == cause
+    assert getattr(result, "cause", "<no cause field>") == cause

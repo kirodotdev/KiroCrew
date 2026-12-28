@@ -674,6 +674,6 @@ def test_the_snapshot_says_why_the_data_home_is_not_saving(
     new messages are not being saved; None while saving works."""
     from kiro_crew.dashboard import persistence_watchdog as pw
 
-    assert state.status_snapshot()["data_home_not_saving"] is None
-    monkeypatch.setattr(pw, "_not_saving", "disk_full")
-    assert state.status_snapshot()["data_home_not_saving"] == "disk_full"
+    assert state.status_snapshot().get("data_home_not_saving", "<absent>") is None
+    monkeypatch.setattr(pw, "_not_saving", "disk_full", raising=False)
+    assert state.status_snapshot().get("data_home_not_saving") == "disk_full"
