@@ -266,6 +266,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _boot_pacer_reads_an_ample_host,
     _cold_source_link_settings,
     _cold_vault_read_audit,
+    _data_home_saving,
     _disarm_agent_slice_memory_high,
     _drop_live_config_snapshot,
     _ensure_event_loop,

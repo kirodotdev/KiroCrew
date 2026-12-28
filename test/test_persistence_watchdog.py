@@ -432,3 +432,55 @@ async def test_real_probe_names_the_cause_from_the_errno(
     assert result is not None
     assert result.restartable is False
     assert getattr(result, "cause", "<no cause field>") == cause
+
+
+@pytest.mark.parametrize(
+    ("winerror", "cause"),
+    [(112, "disk_full"), (39, "disk_full"), (1295, "quota"), (19, "read_only"), (5, None)],
+)
+@pytest.mark.asyncio
+async def test_probe_data_home_names_the_cause_from_a_windows_error(
+    monkeypatch, winerror: int, cause: str | None
+) -> None:
+    """Windows formats the probe's ``OSError`` with its native code, so a full disk
+    there reads ``[WinError 112]``, not ``[Errno 28]``."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(
+        platform_compat,
+        "probe_file_persistence",
+        lambda _d: f"cannot atomically replace files in C:\\x: [WinError {winerror}] failed",
+    )
+    result = await pw.probe_data_home(Path("/x"))()
+    assert result is not None
+    assert getattr(result, "cause", "<no cause field>") == cause
+
+
+@pytest.mark.asyncio
+async def test_a_failure_with_no_cause_keeps_a_confirmed_disk_full() -> None:
+    """Only a passing probe proves saving works again: a probe that could not run
+    while the disk is full leaves the page told the disk is full."""
+    shutdown = _Event()
+    full = pw.ProbeResult("[Errno 28] No space left", restartable=False)
+    object.__setattr__(full, "cause", "disk_full")
+    unknown = pw.ProbeResult("cannot run the persistence probe: no threads", restartable=False)
+    seen: list[object] = []
+    # Tick 1: full, confirmed. Tick 2: could not run, confirmed. Tick 3: stop.
+    values = [full, full, unknown, unknown, _ok()]
+    calls = {"n": 0}
+
+    async def _probe() -> pw.ProbeResult | None:
+        seen.append(_not_saving_cause())
+        i = calls["n"]
+        calls["n"] += 1
+        if i >= len(values) - 1:
+            shutdown.set()
+        return values[min(i, len(values) - 1)]
+
+    await await_until(
+        asyncio.ensure_future(
+            pw.run_persistence_watchdog(shutdown, _probe, interval=0.0, confirm_delay=0.0)
+        ),
+        what="watchdog to exit after the scripted probes",
+    )
+    assert seen == [None, None, "disk_full", "disk_full", "disk_full"]

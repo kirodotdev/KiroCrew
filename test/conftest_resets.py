@@ -1992,3 +1992,16 @@ def _published_redaction_verdict_on():
     seams = sys.modules.get("kiro_crew.redaction_seams")
     if seams is not None:
         seams.publish(False)
+
+
+@per_test_guard
+def _data_home_saving(_floor_monkeypatch):
+    """Start every test with no data-home failure on the status frame.
+
+    A test that runs the persistence watchdog into a full disk sets the cause the
+    page reads; left in place, a later test's status snapshot would name it.
+    Patched only when the module is already imported.
+    """
+    watchdog = sys.modules.get("kiro_crew.dashboard.persistence_watchdog")
+    if watchdog is not None:
+        _floor_monkeypatch.setattr(watchdog, "_not_saving", None)

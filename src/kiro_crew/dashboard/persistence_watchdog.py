@@ -270,8 +270,11 @@ async def _watch(
             # A full disk / read-only mount / quota: a restart cannot cure it
             # and would crash-loop the identical boot preflight. Say so once
             # per distinct reason, keep serving, and let the next tick re-check.
-            # The page says so too while the cause is one a person can fix.
-            _not_saving = confirmed.cause
+            # The page says so too while the cause is one a person can fix. A
+            # failure that names no cause (the probe could not run) keeps the
+            # last named one: only a passing probe proves saving works again.
+            if confirmed.cause is not None:
+                _not_saving = confirmed.cause
             if confirmed.reason != announced_reason:
                 _announce_unrecoverable(confirmed.reason)
                 announced_reason = confirmed.reason
@@ -352,7 +355,8 @@ def probe_data_home(data_home: Path) -> Callable[[], Awaitable[ProbeResult | Non
     ``ENOSYS`` signal is read from that message -- it embeds the ``OSError``'s
     ``repr`` (``[Errno 38]`` / ``Function not implemented``), which is the same
     text the boot preflight prints. ``cause`` is read from the same text: the
-    ``[Errno N]`` of ``ENOSPC``, ``EDQUOT`` or ``EROFS``.
+    ``[Errno N]`` of ``ENOSPC``, ``EDQUOT`` or ``EROFS``, or on Windows the
+    ``[WinError N]`` of the matching native code.
     """
     from kiro_crew import platform_compat
 
@@ -364,6 +368,9 @@ def probe_data_home(data_home: Path) -> Callable[[], Awaitable[ProbeResult | Non
     def _cause(message: str) -> str | None:
         for code, cause in _CAUSES:
             if code is not None and f"[Errno {code}]" in message:
+                return cause
+        for winerror, cause in _WINDOWS_CAUSES:
+            if f"[WinError {winerror}]" in message:
                 return cause
         return None
 
@@ -389,4 +396,15 @@ _CAUSES: tuple[tuple[int | None, str], ...] = (
     (errno.ENOSPC, "disk_full"),
     (getattr(errno, "EDQUOT", None), "quota"),
     (errno.EROFS, "read_only"),
+)
+
+#: The same failures as Windows reports them: ``str(OSError)`` shows the native
+#: code (``[WinError 112]``) there, not the ``errno`` it maps to.
+#: ERROR_HANDLE_DISK_FULL (39), ERROR_DISK_FULL (112), ERROR_DISK_QUOTA_EXCEEDED
+#: (1295) and ERROR_WRITE_PROTECT (19).
+_WINDOWS_CAUSES: tuple[tuple[int, str], ...] = (
+    (39, "disk_full"),
+    (112, "disk_full"),
+    (1295, "quota"),
+    (19, "read_only"),
 )

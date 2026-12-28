@@ -536,6 +536,8 @@ export default function App() {
         of them it is the only surface: the picker closes on failure, and the
         auto-compact flush fires from an unmount. */}
     {(isPopout || isEmbed) && agentSwitchNotice && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
+    {/* These frames skip the shell's <main>, which holds the same notice. */}
+    {(isPopout || isEmbed) && <DataHomeNotSavingNotice />}
     {appPopoutRoute ? (
       /* An app pop-out window. Its router is mounted at `/popout/app`
          (main.tsx, via appPopoutRouterBasename), so the paths here are the
