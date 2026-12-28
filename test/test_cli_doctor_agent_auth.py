@@ -792,7 +792,7 @@ class TestDoctorKasBundle:
         cli_doctor._doctor_kas([])
         out = capsys.readouterr().out
         assert "auth owner:  Kiro Crew vault" in out
-        assert "cannot read its settings (config.json)" in out
+        assert "cannot read its settings (config.json or config.local.json)" in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:

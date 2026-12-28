@@ -73,7 +73,7 @@ def _read(path: Path) -> frozenset[str] | None:
         logger.warning("%s cannot be read; no agent file keeps mcp.json servers", path)
         return frozenset()
     try:
-        names = json.loads(raw).get("agents")
+        names = json.loads(raw.decode("utf-8")).get("agents")
     except (ValueError, AttributeError):
         names = None
     if not isinstance(names, list):

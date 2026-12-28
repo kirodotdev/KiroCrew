@@ -1171,8 +1171,9 @@ def kas_config_unread_note(*, quoted: bool) -> str:
     doctor = "`kirocrew doctor`" if quoted else "kirocrew doctor"
     return (
         "KIRO_API_KEY is set, but Kiro Crew does not use it while it cannot read its "
-        "settings (config.json), which may say to keep the key off. Fix that file, or "
-        f"review a held change in Settings > Security; {doctor} says what is wrong."
+        "settings (config.json or config.local.json), which may say to keep the key off. "
+        "Fix the damaged file, or review a held change in Settings > Security; "
+        f"{doctor} says what is wrong."
     )
 
 

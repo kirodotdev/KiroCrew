@@ -52,7 +52,9 @@ def test_a_bad_file_is_skipped_and_the_rest_recorded(agents):
     assert not legacy.legacy_mcp_json("broken", agents, {})
 
 
-@pytest.mark.parametrize("damaged", [b"[]", b"\xff\x00\x81", b"", b"{"])
+@pytest.mark.parametrize(
+    "damaged", [b"[]", b"\xff\x00\x81", b"", b"{", b'\xef\xbb\xbf{"agents": ["old"]}']
+)
 def test_a_malformed_list_keeps_nobody_and_is_not_rebuilt(agents, damaged):
     _write(agents / "old.json", {"name": "old"})
     legacy.list_path().parent.mkdir(parents=True, exist_ok=True)
