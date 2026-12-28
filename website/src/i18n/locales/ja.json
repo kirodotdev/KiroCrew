@@ -5728,7 +5728,8 @@
       "update_available": "アップデートあり",
       "update_ready": "アップデート準備完了",
       "update_when_i_restart": "再起動したときに更新",
-      "installing": "アップデートをインストールしています…"
+      "installing": "アップデートをインストールしています…",
+      "did_not_install": "アップデートはインストールされませんでした"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Escキーでキャンセル、マイクをクリックして終了",

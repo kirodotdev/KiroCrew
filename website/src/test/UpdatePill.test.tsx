@@ -38,6 +38,18 @@ describe('UpdatePill', () => {
     expect(pill()).not.toBeInTheDocument()
   })
 
+  it('says an install that did not land, over a ready update and with the reminders off', async () => {
+    const { queryClient } = await mount({ state: { state: 'downloaded', version: '2.0.0' } })
+    await act(async () => {
+      queryClient.setQueryData(['kirocrewConfig'], { dashboard: { update_reminders: false } })
+      queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' })
+    })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+    // Trying again shows its own progress.
+    await act(async () => { queryClient.setQueryData(['update-state'], { state: 'downloading', percent: 40 }) })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.downloading_percent', { percent: 40 })))
+  })
+
   it('a null gateway verdict never shows it', async () => {
     await mount({ status: { update_available: null } })
     expect(pill()).not.toBeInTheDocument()

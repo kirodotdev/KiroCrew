@@ -5833,7 +5833,8 @@
       "update_available": "আপডেট উপলব্ধ",
       "update_ready": "আপডেট প্রস্তুত",
       "update_when_i_restart": "আমি রিস্টার্ট করলে আপডেট করো",
-      "installing": "আপডেট ইনস্টল হচ্ছে…"
+      "installing": "আপডেট ইনস্টল হচ্ছে…",
+      "did_not_install": "আপডেট ইনস্টল হয়নি"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "বাতিল করতে Esc, শেষ করতে মাইকে ক্লিক করুন",

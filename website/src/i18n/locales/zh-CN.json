@@ -5728,7 +5728,8 @@
       "update_available": "有可用更新",
       "update_ready": "更新已就绪",
       "update_when_i_restart": "重启时更新",
-      "installing": "正在安装更新…"
+      "installing": "正在安装更新…",
+      "did_not_install": "更新没有装上"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc 取消，点击麦克风完成",

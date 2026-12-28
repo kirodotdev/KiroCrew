@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Download, RefreshCw } from 'lucide-react'
+import { CircleAlert, Download, RefreshCw } from 'lucide-react'
 
 import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { setActiveId } from '../store/instancesSlice'
 import { i18nT } from '../i18n/t'
 import { settingsPath } from './settingsPath'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
-import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
+import { useFailedInstall, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import HoverTip from './HoverTip'
@@ -22,7 +22,9 @@ import { containerImageUpdateDue } from '../utils/releaseVersion'
  * carries the lifecycle:
  * "Update" while one is available, live percent while the desktop build
  * downloads, "Preparing the update." while Windows unpacks it, "Restart to update"
- * once it is staged.
+ * once it is staged. After an install that did not land, "Update did not
+ * install": the app opens again on the old version, and nothing else on the
+ * screen says so.
  *
  * Clicking always deep-links to Settings → About — the one surface with every
  * update action — rather than performing anything itself: a top-bar control
@@ -94,10 +96,13 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     staleTime: Infinity,
   })
 
-  // Read only while there is a pill to hide.
-  const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable })
+  const installFailed = useFailedInstall() !== ''
 
-  if (!updateAvailable || !remindersShown) return null
+  // Read only while there is a pill to hide.
+  const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable && !installFailed })
+
+  // An install that failed is not a reminder: the person asked for it.
+  if (!installFailed && (!updateAvailable || !remindersShown)) return null
 
   // Status labels, not action labels: the pill only NAVIGATES (to Settings ›
   // About), so a label like "Restart to update" would promise an action the
@@ -118,6 +123,9 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     // The desktop app's quit-time install: the app is about to quit for it.
     label = i18nT('components.updatePill.installing')
     Icon = RefreshCw
+  } else if (installFailed) {
+    label = i18nT('components.updatePill.did_not_install')
+    Icon = CircleAlert
   } else if (desktop?.state === 'downloaded' || restartReady) {
     label = i18nT('components.updatePill.update_ready')
     Icon = RefreshCw

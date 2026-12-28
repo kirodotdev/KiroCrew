@@ -5938,7 +5938,8 @@
       "update_available": "Mise à jour disponible",
       "update_ready": "Mise à jour prête",
       "update_when_i_restart": "Mettre à jour au redémarrage",
-      "installing": "Installation de la mise à jour…"
+      "installing": "Installation de la mise à jour…",
+      "did_not_install": "La mise à jour ne s'est pas installée"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Échap pour annuler, cliquez sur le micro pour terminer",

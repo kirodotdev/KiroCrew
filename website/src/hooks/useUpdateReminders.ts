@@ -18,6 +18,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { failedWithNoData } from '../api/queryState'
+import { updateInfoQuery } from '../api/updateInfoQuery'
 import { useAppSelector } from '../store'
 
 export const UPDATE_REMINDERS_PATH = 'dashboard.update_reminders'
@@ -56,4 +57,14 @@ export function useUpdateReminders({ enabled = true }: { enabled?: boolean } = {
 export function useUpdateRemindersShown(opts: { enabled?: boolean } = {}): boolean {
   const required = useAppSelector(s => s.dashboard.status?.update_required === true)
   return useUpdateReminders(opts).on || required
+}
+
+/**
+ * The version whose install did not land while the app still runs the one it
+ * left, or ''. Desktop only. A cache-only read: `useUpdateSubscription` seeds
+ * the shared query at boot, and the next install clears it.
+ */
+export function useFailedInstall(): string {
+  const { data } = useQuery({ ...updateInfoQuery, enabled: false })
+  return data?.installRetryFailed ?? ''
 }

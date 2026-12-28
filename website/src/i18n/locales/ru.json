@@ -6043,7 +6043,8 @@
       "update_available": "Доступно обновление",
       "update_ready": "Обновление готово",
       "update_when_i_restart": "Обновить при перезапуске",
-      "installing": "Устанавливается обновление..."
+      "installing": "Устанавливается обновление...",
+      "did_not_install": "Обновление не установилось"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc — отмена, нажмите микрофон, чтобы закончить",

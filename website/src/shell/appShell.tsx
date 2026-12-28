@@ -79,7 +79,7 @@ import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
-import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
+import { useFailedInstall, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
@@ -1070,9 +1070,10 @@ export function useAppShell() {
   // shell's own switch reads, so they join that `['kirocrewConfig']` request
   // and the boot order keeps its place for it.
   // Whether the top bar draws the update pill, and so makes room for it: an
-  // update exists and the switch has not hidden it. The nav dot keeps reading
+  // update exists and the switch has not hidden it, or the last install failed. The nav dot keeps reading
   // `updateAvailable`.
-  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  const remindersShown = useUpdateRemindersShown()
+  const updatePillShown = useFailedInstall() !== '' || (remindersShown && updateAvailable)
   const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
   const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })

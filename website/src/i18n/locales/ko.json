@@ -5728,7 +5728,8 @@
       "update_available": "업데이트 있음",
       "update_ready": "업데이트 준비됨",
       "update_when_i_restart": "다시 시작할 때 업데이트",
-      "installing": "업데이트 설치 중…"
+      "installing": "업데이트 설치 중…",
+      "did_not_install": "업데이트가 설치되지 않음"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc로 취소, 마이크를 클릭하면 완료",

@@ -5833,7 +5833,8 @@
       "update_available": "Update verfügbar",
       "update_ready": "Update bereit",
       "update_when_i_restart": "Beim Neustart aktualisieren",
-      "installing": "Update wird installiert…"
+      "installing": "Update wird installiert…",
+      "did_not_install": "Update wurde nicht installiert"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc zum Abbrechen, Mikrofon klicken zum Beenden",

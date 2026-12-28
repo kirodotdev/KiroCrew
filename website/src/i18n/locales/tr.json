@@ -7701,6 +7701,7 @@
     },
     "updatePill": {
       "downloading": "İndiriliyor…",
+      "did_not_install": "Güncelleme yüklenmedi",
       "downloading_percent": "İndiriliyor: %{{percent}}",
       "installing": "Güncelleme yükleniyor…",
       "open_update_settings": "Güncelleme ayarlarını aç",

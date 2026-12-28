@@ -5938,7 +5938,8 @@
       "update_available": "Atualização disponível",
       "update_ready": "Atualização pronta",
       "update_when_i_restart": "Atualizar quando eu reiniciar",
-      "installing": "Instalando a atualização…"
+      "installing": "Instalando a atualização…",
+      "did_not_install": "A atualização não foi instalada"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc para cancelar, clique no microfone para terminar",
