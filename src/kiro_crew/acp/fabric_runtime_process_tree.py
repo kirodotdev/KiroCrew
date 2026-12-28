@@ -122,7 +122,7 @@ async def guarded_tree_pass_on(
         # Add-only mode compares each recorded child's start id with what reads back
         # now; the reads ride the walk's own executor call, after the walk, so a pass
         # makes no per-child /proc read on the event loop. ``root_holds`` reads /proc
-        # too and rides it as well: None says the root is no longer ours.
+        # too and rides it as well: None says the root is not ours.
         if not root_holds():
             return None
         found = probes.walk(pid)
