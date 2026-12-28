@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1115,6 +1116,20 @@ def _keep_the_stage(text: str) -> str:
     return text.replace(_STAGE_DETACH, "detached = False")
 
 
+#: The rendered launcher's stage-parent line (the test floor rewrites its value).
+_STAGE_PARENTS = re.compile(r"^_STAGE_PARENT_DIRS = .*$", re.MULTILINE)
+
+
+def _stage_parent_is(temp: Path) -> Callable[[str], str]:
+    """An edit that makes *temp* the only directory the rendered launcher makes a stage in."""
+
+    def edit(text: str) -> str:
+        assert len(_STAGE_PARENTS.findall(text)) == 1
+        return _STAGE_PARENTS.sub(lambda _m: "_STAGE_PARENT_DIRS = (%r,)" % str(temp), text)
+
+    return edit
+
+
 def test_the_stage_edits_apply_to_the_rendered_launcher(home, stand_ins):
     """No namespace needed: each edit the real tests below make changes exactly one line."""
     root, tree, own_a, _own_b = _scratch(home)
@@ -1124,6 +1139,9 @@ def test_the_stage_edits_apply_to_the_rendered_launcher(home, stand_ins):
     assert _STAGE_MOUNT not in _refuse_the_stage(text)
     assert _STAGE_DETACH not in _keep_the_stage(text)
     assert _STAGE_DETACH not in _keep_the_stage(_only_the_temp_variables(text))
+    assert _STAGE_PARENTS.findall(_stage_parent_is(stand_ins.temp)(text)) == [
+        "_STAGE_PARENT_DIRS = (%r,)" % str(stand_ins.temp)
+    ]
     assert str(root) in rendered_payload(text)["seal_windowed_masks"]
 
 
@@ -1155,12 +1173,14 @@ def test_without_the_private_stage_the_stand_ins_own_entry_is_read_only(home, st
 
 @_REAL_KERNEL
 def test_a_private_stage_that_does_not_detach_leaves_its_sealed_entry_read_only(home, stand_ins):
-    """The stage stays mounted in the launcher's temp directory, so the agent can reach it.
+    """The stage stays mounted in its parent temp directory, so the agent can reach it.
 
     The spawn runs, as on main; the sealed root's stand-in, found on the stage by its
     identity, takes a write with EROFS, as the root does, and the window stays writable.
+    The stage parent is the test's temp directory, so the writer looks where the stage is.
     """
     root, tree, own_a, _own_b = _scratch(home)
+    in_temp = _stage_parent_is(stand_ins.temp)
     report = _run(
         _SOURCE_WRITER,
         [str(root), str(own_a), str(stand_ins.temp)],
@@ -1168,7 +1188,7 @@ def test_a_private_stage_that_does_not_detach_leaves_its_sealed_entry_read_only(
         "standard",
         (str(own_a), str(tree)),
         _launch_env(stand_ins.temp),
-        edit_launcher=_keep_the_stage,
+        edit_launcher=lambda text: _keep_the_stage(in_temp(text)),
     )
     print("\nkept stage:", json.dumps(report))
     assert report["stage_refused"] is False, "this proof needs the stage mounted"

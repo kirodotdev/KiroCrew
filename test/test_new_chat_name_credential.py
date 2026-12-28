@@ -82,14 +82,17 @@ class _App:
         self.client, self.state = client, state
         self.rows: list[dict] = []
         self.lines: list[str] = []
-        log = sel_module.sel()
-        real = log.log
+        log_class = type(sel_module.sel())
+        real = log_class.log
 
-        def seen(event, **kwargs):
+        def seen(log, event, **kwargs):
             self.rows.append(dataclasses.asdict(event))
-            return real(event, **kwargs)
+            return real(log, event, **kwargs)
 
-        monkeypatch.setattr(log, "log", seen)
+        # Patched on the class: a patch on the singleton instance is undone by setting
+        # the bound method back on the instance, which then hides every later class
+        # patch of this method for the rest of the worker.
+        monkeypatch.setattr(log_class, "log", seen)
 
     async def post(self, path: str, body: dict, **headers: str) -> tuple[int, dict]:
         origin = {"Origin": str(self.client.make_url("/")).rstrip("/")}

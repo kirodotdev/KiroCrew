@@ -2875,7 +2875,8 @@ against sweep completeness, and are torn down at `close_all`.
   call is spent. The one-shot re-injection flag is not set for a rotation (the
   successor gets full startup context), and `CompactionState.rotating` marks
   the key from the held permit through the cotenant wait and the restart, so the
-  `context_compactions` counter counts an intentional rotation as the success
+  `kirocrew.context.compactions` counter (`metrics.events.CONTEXT_COMPACTIONS`)
+  counts an intentional rotation as the success
   it is while a failed `/compact` that had to recycle still counts as a
   failure. The counter keeps its `success` and `trigger` labels and adds none,
   so a default config's series is unchanged by the key. The compact
@@ -3907,7 +3908,11 @@ document validates. Otherwise it does three things, in order:
   not on this path. Its `defer_busy` form, which the dashboard's
   reset-all-sessions route (`_reset_all_sessions`) uses, leaves a session a turn
   holds (a cron run, a chat reply) on its old provider and resets it when that
-  turn ends. Repeated reloads share one pending reset per session instance;
+  turn ends. An idle session whose KAS background job still runs, or whose
+  job's wake turn may still come or is unread (`provider_jobs_held`), is held the
+  same way and reset once neither holds (polled every `_JOB_POLL_SECS`), since its
+  reset would stop the job or drop the turn that reports it; `reset_after_turns` (an MCP launch swap) uses the
+  same rule (`fleet._turn_holds`). Repeated reloads share one pending reset per session instance;
   completion removes only that task's record, and `close_all` cancels it with
   the other background tasks. The route's following
   `drain_all_providers(keep_busy=True)` skips the same sessions. A channel

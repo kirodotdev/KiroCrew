@@ -117,5 +117,60 @@ async def test_cmd_on_a_unc_dir_starts_in_a_drive_letter_mapped_to_a_folder_hold
 
     spawn, _ws = await _spawn_on_unc(monkeypatch, shell)
 
-    assert spawn.call_args.args[0] == argv
+    got = spawn.call_args.args[0]
+    if shell == PS:
+        assert got[:3] == [PS, "-NoLogo", "-NoExit"]
+    else:
+        assert got == argv
     assert spawn.call_args.kwargs["cwd"] == cwd
+
+
+@pytest.mark.parametrize(
+    "shell, head",
+    [(PS, [PS, "-NoLogo"]), ("C:\\tools\\pwsh.exe", ["C:\\tools\\pwsh.exe"])],
+)
+def test_powershell_argv_with_token_writes_the_marker_after_the_profile(shell, head):
+    argv = terminal._windows_shell_argv(shell, "C:\\work", "abc123")
+    tail = ["-NoExit", "-Command", "Microsoft.PowerShell.Utility\\Write-Host", "-NoNewline"]
+    assert argv == [*head, *tail, argv[-1]]
+    assert "-NoProfile" not in argv
+    assert "KiroCrewReady;abc123" in argv[-1]
+    # No argument holds a space, so the ConPTY command line quotes none of them.
+    assert all(" " not in a for a in argv[len(head) :])
+
+
+@pytest.mark.parametrize(
+    "shell, is_ps",
+    [
+        ("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", True),
+        ("C:\\Program Files\\PowerShell\\7\\pwsh.exe", True),
+        ("C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh-preview.exe", True),
+        ("C:\\tools\\PowerShell\\cmd.exe", False),
+        ("C:\\Windows\\System32\\cmd.exe", False),
+    ],
+)
+def test_powershell_is_matched_by_executable_name_not_folder(shell, is_ps):
+    assert terminal_shell._is_powershell(shell) is is_ps
+
+
+@pytest.mark.asyncio
+async def test_first_conpty_byte_does_not_ready_a_powershell_session_with_a_marker():
+    """ConPTY's start-up bytes arrive before the profile runs."""
+    from kiro_crew.dashboard.handlers.terminal_transport import (
+        _record_and_forward_terminal_output,
+    )
+
+    marker = b"\x1b]697;KiroCrewReady;abc123\x07"
+    sess = terminal._TerminalSession(
+        session_id="ps-ready",
+        master_fd=-1,  # wokeignore:rule=master
+        proc=None,
+        winpty=MagicMock(),
+        ws=MagicMock(),
+        shell=PS,
+    )
+    sess.ready_marker = marker
+    await _record_and_forward_terminal_output(sess, b"\x1b[?9001h")
+    assert sess.shell_ready is False
+    await _record_and_forward_terminal_output(sess, b"profile\r\n" + marker)
+    assert sess.shell_ready is True

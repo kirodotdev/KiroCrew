@@ -2304,9 +2304,15 @@ no longer destroy older turns.
   trim at the cap moves the count of file lines. `row_digest` feeds its hash at most
   2,047 bytes at once, because `hashlib` lets go of the GIL for more and the save,
   which holds the transcript lock, would wait for it behind every busy thread after
-  each long row. Every other save
-  **re-serializes it in full**. Re-serializing the whole
-  window is what makes in-place edits (stop-event resolution `stopping→stopped`,
+  each long row. A write of the first line alone by
+  this process (a memory pass claiming or renewing its lease, or its last write, which
+  marks how far it read and drops the lease) replaces the file but keeps its rows, so
+  `history_line_writes` notes it and the next save still appends. The note holds no
+  text: the save reads the line from the file. Such a write may be put in place
+  unsynced, so a save that has no new row to append still syncs the file. A line write that
+  rebuilds the file from text, or under the lock because the file changed while the
+  write was staged, is not noted. Every other save **re-serializes it in full**.
+  Re-serializing the whole window is what makes in-place edits (stop-event resolution `stopping→stopped`,
   file-change chips, mcp_oauth banner completion) and any reordering done by
   `_flush_segment` (which moves a trailing `stop_event` to land AFTER the
   finalized assistant reply) persist correctly — there is no fragile position
