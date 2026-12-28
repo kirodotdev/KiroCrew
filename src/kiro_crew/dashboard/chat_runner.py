@@ -745,9 +745,10 @@ _MAX_TURN_FULL_CONTENT_CHARS = 2 * _MAX_RECONSTRUCT_BYTES
 # BEFORE its tool_use blocks, so neither of these events ever falls between two
 # members of one group, while a revised retry necessarily follows fresh model
 # output. A steer the backend reports READ is the same boundary: it enters at the
-# next inference, after the whole group settled. The model can answer it with a
-# tool call and no text first, so without it the call a person corrected by typing
-# over the card is refused with no card. Deliberately NOT included is
+# next inference, after the whole group settled, so it counts only once no call is
+# open (a sub-agent reads steers too, while the group still runs). The model can
+# answer it with a tool call and no text first, so without it the call a person
+# corrected by typing over the card is refused with no card. Deliberately NOT included is
 # ``EVENT_TOOL_RESULT`` — the denied call's own result can arrive as one, which
 # would end the group the user just refused.
 #
@@ -1587,8 +1588,11 @@ async def _run_chat(
             # denied is over: end the batch-rejection suppression instead of letting it run
             # to the end of the turn and swallow a revised call the user never
             # saw. See _BATCH_REJECT_CLEARED_BY.
-            # An event that names no session may be another chat's on the same engine.
-            group_over = event.kind in _BATCH_REJECT_CLEARED_BY and not event.runtime_global
+            group_over = event.kind in _BATCH_REJECT_CLEARED_BY
+            if event.kind == EVENT_STEER_CONSUMED:
+                # Not while a call is open: a sub-agent of the group can be who read it. Nor
+                # when it names no session: it may be another chat's on the same engine.
+                group_over = not (turn._pending_tools or event.runtime_global)
             if group_over:
                 turn._tool_group = object()
             if group_over and getattr(slot, "_batch_rejected", False):

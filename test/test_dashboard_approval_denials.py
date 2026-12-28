@@ -28,7 +28,7 @@ from dashboard_approval_helpers import (
     _set_stream,
 )
 
-from kiro_crew.acp.types import EVENT_STEER_CONSUMED
+from kiro_crew.acp.types import EVENT_STEER_CONSUMED, EVENT_TOOL_CALL
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.handlers.sessions import api_approval_resolve
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
@@ -172,13 +172,14 @@ class TestDenialCascadeLifetime:
         assert ("req-2",) not in [c.args for c in client.reject_tool.call_args_list]
         assert _card_outcomes(slot) == {"req-1": "rejected", "req-2": "approved"}
 
-    @pytest.mark.parametrize("others_steer", [False, True])
+    @pytest.mark.parametrize("steer_read", ["none", "another-chats", "a-sub-agents"])
     @pytest.mark.asyncio
-    async def test_same_group_still_cascades_after_the_fix(self, tmp_path, others_steer):
+    async def test_same_group_still_cascades_after_the_fix(self, tmp_path, steer_read):
         """No model output between the calls → the remaining member stays denied.
 
-        *others_steer*: a steer receipt that names no session reaches every chat on the
-        engine, and is no sign that this chat's agent went on.
+        *steer_read*: a receipt that waited behind the card. One that names no session
+        reaches every chat on the engine, and one that comes while a call of the group is
+        open is a sub-agent's: neither says that the agent that made the group went on.
 
         Pins the blast-radius reduction as a LIFETIME change only: suppression
         of the group the user actually refused is preserved.
@@ -191,9 +192,13 @@ class TestDenialCascadeLifetime:
         evt2 = _permission_event(title="tool_b")
         evt2.request_id = "req-2"
         evt2.tool_call_id = "tc-2"
-        receipt = LLMEvent(kind=EVENT_STEER_CONSUMED, text="", runtime_global=True)
-        between = [receipt] if others_steer else []
-        _set_stream(client, [evt1, *between, evt2, _complete_event()])
+        receipt = LLMEvent(
+            kind=EVENT_STEER_CONSUMED, text="", runtime_global=steer_read == "another-chats"
+        )
+        between = [] if steer_read == "none" else [receipt]
+        opened = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="tc-2", title="tool_b")
+        before = [opened] if steer_read == "a-sub-agents" else []
+        _set_stream(client, [*before, evt1, *between, evt2, _complete_event()])
 
         async def _reject_first() -> None:
             await _answer_approval(slot, "req-1", "rejected")
