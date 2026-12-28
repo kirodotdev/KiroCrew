@@ -3827,10 +3827,11 @@ and a caller deleting "the session" removes one half and leaves the other behind
 
 ### A chat stored only under an old file name
 
-An earlier version could store a dashboard chat as `dashboard_dashboard_<name>.jsonl`.
-The chat is read from that file, but every save goes to `dashboard_<name>.jsonl`.
-`write_guards.delete_won` finds no file there, takes the chat for a deleted one and
-drops the rows. **Such a chat says so when it opens**: `dashboard/unsaved_notice.py` adds
+A tab saves to `dashboard_<tab name>.jsonl`. An earlier version could store a chat as
+`dashboard_dashboard_<name>.jsonl`, or under letters a tab name does not keep
+(`dashboard_café.jsonl` opens as the tab `caf-`). The chat is read from its file, but
+`write_guards.delete_won` finds no file at the tab's own name, takes the chat for a deleted one
+and drops the rows. **Such a chat says so when it opens**: `dashboard/unsaved_notice.py` adds
 a `notice` row after the owner's reopen and after the start has built the tab. The dashboard
 draws it from its token `chat_not_saved` in the reader's language (`gatewayNotice.ts`).
 
@@ -3846,14 +3847,23 @@ and a bounded open of such a tab loads its window. The row carries the time of t
 it, or none, is not sent live and is skipped by the sidebar's activity and unread scans
 (`slot_row_memo`), so it moves no sidebar time and marks nothing unread. It does not count as a row that waits to be
 saved, so a close that a new message interrupts does not fail over it, and a clear leaves it in
-the window (`unsaved_notice.row_index`). Only a stacked name is asked about, so any
-other chat costs one string test. No file of the chat is changed. The row points to a new chat, because a fork of such a chat is refused too.
+the window (`unsaved_notice.row_index`). Only a tab that saves to another file than the
+one it was opened from is asked about (`unsaved_notice.saves_elsewhere`), so any
+other chat costs one string test. A task run's transcript that names no session is such a tab too.
+A read-only chat (`relay_archive.py`) takes no message and gets no row. No file of the chat is changed. The row points to a new chat, because a fork of such a chat is refused too.
 
-The start can also replay a stacked copy onto a tab that is already open, and that tab's
-saves then stop. The row shows there too, once. In a Bot's thread its token is
-`bot_chat_not_saved`, because a Bot has no second chat. The Bot's own chat page draws no notice
+**The start adds no row of such a file to a tab that is already open.**
+`_recent_session_slot_name` gives each file the name of the tab it opens as, so the second pass
+finds the open tab and leaves it alone. With no tab open, the session listing names only the
+newer of a plain file and its stacked copy, and the start builds that one. It names both
+`dashboard_caf-` and `dashboard_café`, and when the start is to build both, it builds the one the
+tab saves to. No file is changed: the other of these two stays in history, and the older of a
+plain file and its stacked copy stays on disk unlisted. In a Bot's thread the row's token is
+`bot_chat_not_saved`, because a Bot has no second chat; neither door gives a Bot's thread the row
+now. The Bot's own chat page draws no notice
 rows (`isCrewmateChatRow`, decision 2026-10-09), so that row shows where Sessions draws the
-thread. A stacked copy alone never opens as a Bot's thread.
+thread. A stacked copy never opens as a Bot's thread, and the start does not count it as a chat it
+could not bring back.
 
 - `set_title(key, title)` — persists a title into the session's metadata line (first line of JSONL)
 
