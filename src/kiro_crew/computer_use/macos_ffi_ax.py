@@ -45,8 +45,10 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     AX_ERR_CANNOT_COMPLETE,
     AX_ERR_SUCCESS,
     AX_MESSAGING_TIMEOUT_SECS,
+    K_AX_VALUE_CF_RANGE,
     K_AX_VALUE_CG_POINT,
     K_AX_VALUE_CG_SIZE,
+    CFRange,
     CGPoint,
     CGSize,
     _frameworks,
@@ -356,6 +358,14 @@ def ax_str(elem: Any, name: str) -> str:
         return cf_string_value(value)
 
 
+def ax_url(elem: Any, name: str) -> str:
+    """Read an AX attribute that is a ``CFURL`` (``AXURL``) as its text, or ``""``."""
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or not cf_is(value, type_ids().url):
+            return ""
+        return cf_string_value(_frameworks().cf.CFURLGetString(value))
+
+
 def ax_bool(elem: Any, name: str, *, default: bool = True) -> bool:
     """Read an AX attribute as ``bool``, falling back to *default*.
 
@@ -544,6 +554,12 @@ def _ax_value_size(elem: Any, name: str) -> "tuple[float, float] | None":
     if not _unbox_ax_value(elem, name, K_AX_VALUE_CG_SIZE, out):
         return None
     return (float(out.width), float(out.height))
+
+
+def ax_range_length(elem: Any, name: str) -> "int | None":
+    """The length of a ``CFRange``-typed ``AXValue`` attribute, or ``None``."""
+    out = CFRange()
+    return int(out.length) if _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out) else None
 
 
 def _unbox_ax_value(elem: Any, name: str, want_type: int, out: Any) -> bool:

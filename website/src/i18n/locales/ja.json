@@ -23066,7 +23066,12 @@
       "live_voice_stopped": "ライブ会話が停止しました。聞き取りをもう一度始めると、「設定 → 音声」の音声テキスト変換を使います。",
       "listening_ended": "聞き取りを停止しました",
       "status_speaking": "読み上げ中",
-      "voice_failed": "音声入力に失敗しました"
+      "voice_failed": "音声入力に失敗しました",
+      "context": "リクエストに添付",
+      "context_selection": "選択したテキスト",
+      "context_selection_cut": "選択したテキストの先頭",
+      "context_selection_too_long": "テキストが多く、選択は含めません",
+      "context_leave_out": "{{name}} を含めない"
     },
     "step": {
       "an_app": "アプリ",
@@ -23080,7 +23085,20 @@
       "press_a_key": "{{app}} でキーを押す",
       "set_value": "{{app}} で項目に入力",
       "scroll": "{{app}} でスクロール",
-      "perform_action": "{{app}} でコントロールを操作"
+      "perform_action": "{{app}} でコントロールを操作",
+      "read_file": "ファイルを読む",
+      "edit_file": "ファイルを変更",
+      "run_command": "コマンドを実行",
+      "search_web": "ウェブを検索",
+      "read_page": "ウェブページを読む",
+      "browser": "ブラウザーを使用",
+      "helper": "ヘルパーと作業",
+      "reminder": "リマインダーを使用",
+      "memory": "メモリーを使用",
+      "draw": "画面に描画",
+      "own": "{{productName}} を使用",
+      "connector": "{{app}} を使用",
+      "tool": "ツールを使用"
     },
     "shortcut": {
       "error_reserved": "このショートカットは別の操作で使われています",

@@ -421,6 +421,9 @@ AX_FOCUSED_UI_ELEMENT = "AXFocusedUIElement"
 # The user's current text selection inside the focused element. Read once per
 # walk, and NEVER for a secure element (a selected password is still a password).
 AX_SELECTED_TEXT = "AXSelectedText"
+AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
+#: A window's document, as a URL string: the file, a Finder folder, or a page's address.
+AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is

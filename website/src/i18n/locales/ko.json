@@ -23066,7 +23066,12 @@
       "live_voice_stopped": "실시간 대화가 중지되었습니다. 듣기를 다시 시작하면 설정 → 음성의 음성 텍스트 변환을 사용합니다.",
       "listening_ended": "듣기가 중지됨",
       "status_speaking": "읽어 주는 중",
-      "voice_failed": "음성 입력 실패"
+      "voice_failed": "음성 입력 실패",
+      "context": "요청과 함께 전송",
+      "context_selection": "선택한 텍스트",
+      "context_selection_cut": "선택한 텍스트의 시작 부분",
+      "context_selection_too_long": "선택 영역 제외: 텍스트가 너무 많음",
+      "context_leave_out": "{{name}} 제외"
     },
     "step": {
       "an_app": "앱",
@@ -23080,7 +23085,20 @@
       "press_a_key": "{{app}}에서 키 누르기",
       "set_value": "{{app}}에서 필드 채우기",
       "scroll": "{{app}}에서 스크롤",
-      "perform_action": "{{app}}에서 컨트롤 사용"
+      "perform_action": "{{app}}에서 컨트롤 사용",
+      "read_file": "파일 읽기",
+      "edit_file": "파일 변경",
+      "run_command": "명령 실행",
+      "search_web": "웹 검색",
+      "read_page": "웹 페이지 읽기",
+      "browser": "브라우저 사용",
+      "helper": "도우미와 작업",
+      "reminder": "미리 알림 사용",
+      "memory": "메모리 사용",
+      "draw": "화면에 그리기",
+      "own": "{{productName}} 사용",
+      "connector": "{{app}} 사용",
+      "tool": "도구 사용"
     },
     "shortcut": {
       "error_reserved": "다른 단축키가 이미 사용 중입니다",

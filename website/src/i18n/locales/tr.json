@@ -23596,7 +23596,12 @@
       "live_voice_stopped": "Canlı konuşma durdu. Ayarlar → Ses bölümündeki konuşmadan metne özelliğini kullanmak için dinlemeyi yeniden başlatın.",
       "listening_ended": "Dinleme durdu",
       "status_speaking": "Sesli okunuyor",
-      "voice_failed": "Sesli giriş başarısız oldu"
+      "voice_failed": "Sesli giriş başarısız oldu",
+      "context": "İsteğinle birlikte gider",
+      "context_selection": "Seçili metin",
+      "context_selection_cut": "Seçili metnin başı",
+      "context_selection_too_long": "Seçim eklenmedi: metin çok büyük",
+      "context_leave_out": "{{name}} eklenmesin"
     },
     "step": {
       "an_app": "bir uygulama",
@@ -23610,7 +23615,20 @@
       "press_a_key": "{{app}}: bir tuşa bas",
       "set_value": "{{app}}: bir alanı doldur",
       "scroll": "{{app}}: kaydır",
-      "perform_action": "{{app}}: bir denetimi kullan"
+      "perform_action": "{{app}}: bir denetimi kullan",
+      "read_file": "Bir dosya oku",
+      "edit_file": "Bir dosyayı değiştir",
+      "run_command": "Bir komut çalıştır",
+      "search_web": "Web’de ara",
+      "read_page": "Bir web sayfası oku",
+      "browser": "Tarayıcıyı kullan",
+      "helper": "Bir yardımcıyla çalış",
+      "reminder": "Anımsatıcıları kullan",
+      "memory": "Belleği kullan",
+      "draw": "Ekrana çiz",
+      "own": "{{productName}} kullan",
+      "connector": "{{app}} kullan",
+      "tool": "Bir araç kullan"
     },
     "shortcut": {
       "error_reserved": "Bu kısayolu başka bir kısayol zaten kullanıyor",
