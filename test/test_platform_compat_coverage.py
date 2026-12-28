@@ -1138,7 +1138,7 @@ class TestProcessCommandLine:
         assert pc.process_command_line(5) == ""
 
     def test_windows_reads_natively_where_wmi_answers_empty(self, monkeypatch):
-        """#61198: a standard user's SSH logon gets ``""`` from WMI for its own gateway."""
+        """A standard user's SSH logon gets ``""`` from WMI for its own gateway."""
         from kiro_crew import windows_command_line
 
         monkeypatch.setattr(pc, "IS_WINDOWS", True)

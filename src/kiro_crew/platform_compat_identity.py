@@ -1178,7 +1178,7 @@ def process_command_line(pid: int) -> str:
     (:mod:`kiro_crew.windows_command_line`), then ``Win32_Process.CommandLine`` via
     WMI (PowerShell ``Get-CimInstance``) when that read fails. WMI answers an empty
     string for the user's own processes in a standard user's network logon (an SSH
-    session, #61198), which ``kirocrew stop`` would take as "not a gateway".
+    session), which ``kirocrew stop`` would take as "not a gateway".
     It confirms a listener PID is actually a Kiro Crew gateway when the image
     name alone is ambiguous (the venv ``kirocrew.exe`` re-execs ``python.exe``).
     """
