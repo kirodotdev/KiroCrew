@@ -191,7 +191,10 @@ def _value(word: ShellWord) -> str | None:
     if len(tokens) != 1:
         return "" if not tokens else None
     # A substituted value is never worked out: the card names only what is written.
-    return None if "$" in tokens[0] and "'" not in raw else tokens[0]
+    # ``$'...'`` is one too: its escapes are not decoded here.
+    if "$'" in raw or ("$" in tokens[0] and "'" not in raw):
+        return None
+    return tokens[0]
 
 
 def _glued_backtick(source: str) -> bool:
@@ -232,8 +235,11 @@ def _names(targets: list[str]) -> str:
     return ", ".join(targets)
 
 
-def _as_written(body: Any) -> bool:
-    """Whether a heredoc body reaches its reader unchanged."""
+def _as_written(command: ShellCommand) -> bool:
+    """Whether the first heredoc body of *command* reaches its reader unchanged."""
+    if any("<<-" in operator.raw for operator, _ in command.redirects):
+        return False
+    body = command.heredocs[0]
     return body.quoted or not any(c in body.body for c in "$`\\")
 
 
@@ -399,7 +405,7 @@ class _Shell:
                     _part(target, "", "w.append_to" if append else "w.write_to", path=path)
                 )
             body = command.heredocs[0] if command.heredocs else None
-            if body is not None and path.endswith((".sh", ".py")) and _as_written(body):
+            if body is not None and path.endswith((".sh", ".py")) and _as_written(command):
                 # Written text that is code: its comments go, as in any other code.
                 find = python_comments if path.endswith(".py") else shell_comments
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
@@ -413,10 +419,10 @@ class _Shell:
                     body is not None
                     and program == "cat"
                     and [w.raw for w in argv[1:]] in ([], ["-"])
-                    and _as_written(body)
+                    and _as_written(command)
                     # Only this shape: the heredoc feeds stdin and stdout goes to this file.
                     and re.fullmatch(
-                        r"0?<<(?![<-])[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?![<-])[^ ]*",
+                        r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
                         " ".join(w.raw for w, _ in command.redirects),
                     )
                 )
@@ -630,7 +636,8 @@ class _Shell:
             reading.lose(step, noun)
         elif base == "tee":
             for path in targets:
-                step.say("s.append" if "-a" in values else "s.write_output", _WRITE, path=path)
+                key_ = "s.append" if "-a" in values else "s.write_output"
+                step.say(key_, _WRITE, path=_names([path]))
                 joined = reading.join(path)
                 if joined:
                     reading.written[joined] = None
@@ -935,7 +942,7 @@ class _Shell:
             body = command.heredocs[0]
             step.say("s.inline", _PROGRAM)
             step.fold = (body.start, body.end)
-            if not _as_written(body):
+            if not _as_written(command):
                 reading.unread(step, "u.expanded")
             else:
                 find = python_comments if language == "python" else shell_comments

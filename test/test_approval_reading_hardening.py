@@ -497,3 +497,23 @@ def test_a_comment_in_a_rewritten_heredoc_stays_on_the_card() -> None:
 def test_a_substituted_command_is_never_shown_as_a_target(command: str) -> None:
     title = analyzer.analyze(command)["steps"][0]["title"]
     assert title == {"k": "s.delete_files"}
+
+
+def test_a_tab_stripped_heredoc_is_not_previewed() -> None:
+    step = analyzer.analyze("cat <<-EOF >s.sh\necho hi\nEOF\nbash s.sh")["steps"][-1]
+    assert step["scripts"] == [{"name": "s.sh", "reason": "written_unknown"}]
+
+
+@pytest.mark.parametrize("body", ["echo a\\\n\t# b; rm -rf ~", "cat <<X\n\tX\nrm -rf ~\nX"])
+def test_a_tab_stripped_heredoc_fed_to_a_shell_hides_nothing(body: str) -> None:
+    reading = analyzer.analyze(f"bash <<-'EOF'\n{body}\nEOF")
+    assert reading["unchecked"] and "rm -rf ~" in str(reading["steps"])
+
+
+def test_a_substitution_is_not_named_as_the_file_tee_writes() -> None:
+    assert "'$'" not in str(analyzer.analyze("tee $(pwd)")["steps"][0]["title"])
+
+
+def test_an_escaped_quoted_target_shows_as_written() -> None:
+    title = analyzer.analyze("rm -rf $'\\x2f'")["steps"][0]["title"]
+    assert title["a"]["path"] == "$'\\x2f'"
