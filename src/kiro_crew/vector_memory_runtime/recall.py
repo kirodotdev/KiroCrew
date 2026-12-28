@@ -201,7 +201,7 @@ def recall_once(
 
     Reads only this store, using its existing V1 or V2 ranking policy.
     """
-    from kiro_crew import memory_recall
+    from kiro_crew import memory_recall, recall_pool
     from kiro_crew.memory_recall import (
         bound_recall_payload,
         context_line_head,
@@ -360,13 +360,14 @@ def recall_once(
     # The lesson block notes its rows when it renders; they count only if the
     # bounded payload below still carries the block.
     with memory_usage.collect() as lesson_uses:
-        lessons = (
-            ""
-            if filters is not None and not filters.wants("lesson")
-            else store.get_lessons_context(
-                spelled_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+        with recall_pool.suppress_v2_context_offload():
+            lessons = (
+                ""
+                if filters is not None and not filters.wants("lesson")
+                else store.get_lessons_context(
+                    spelled_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+                )
             )
-        )
     # Over the share means the one top-ranked lesson alone did not fit, so it
     # is shortened behind an in-text marker rather than dropped: an empty block
     # reads the same as "no lesson matched", exactly when the best match is the

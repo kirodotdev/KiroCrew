@@ -21,10 +21,14 @@ from member_memory_helpers import forget_declared_stores, write_member_home
 
 import kiro_crew.recall_pool_v2 as rp2
 from kiro_crew import memory_usage
+from kiro_crew.consolidation_write_child import ChildUnavailable
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.memory_index import changelog
 from kiro_crew.memory_recall_filters import parse_filters
 from kiro_crew.vector_memory import open_member_database
+from kiro_crew.vector_memory_runtime import episodic_search as episodic_mod
+from kiro_crew.vector_memory_runtime import lessons as lessons_mod
+from kiro_crew.vector_memory_runtime import semantic as semantic_mod
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and signals"),
@@ -246,6 +250,128 @@ class TestEndToEnd:
         )
         assert got == expected
         assert "key:project.deploy.region" in {f["id"] for f in got["retrieval"]["facts"]}
+
+
+class TestContextReads:
+    @staticmethod
+    def _lessons_kwargs(**over):
+        kw = dict(
+            query_text=QUERY,
+            cap=7000,
+            background=True,
+            hard_cap=40000,
+            directive_budget=30000,
+            experience_budget=1500,
+        )
+        kw.update(over)
+        return kw
+
+    @staticmethod
+    def _forbid_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+        """Make the gateway's context readers fail: only a child may answer."""
+
+        def boom(*_a, **_k):
+            raise AssertionError("context read ran in this process")
+
+        monkeypatch.setattr(semantic_mod, "get_semantic_context", boom)
+        monkeypatch.setattr(episodic_mod, "get_episodic_context", boom)
+        monkeypatch.setattr(lessons_mod, "get_lessons_context", boom)
+
+    def test_all_three_reads_match_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected_semantic = alice.get_semantic_context(QUERY, 1500)
+        expected_episodic = alice.get_episodic_context(_vector(EPISODES[0]), EPISODES[0], 3000)
+        recall_query = alice.startup_lesson_query(QUERY)
+        expected_lessons = alice.get_lessons_context(
+            **self._lessons_kwargs(recall_query=recall_query)
+        )
+        assert expected_semantic and expected_episodic and expected_lessons
+
+        pool = _warm_pool(alice, "member-alice")
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        self._forbid_in_process(monkeypatch)
+
+        assert alice.get_semantic_context(QUERY, 1500) == expected_semantic
+        assert (
+            alice.get_episodic_context(_vector(EPISODES[0]), EPISODES[0], 3000) == expected_episodic
+        )
+        assert (
+            alice.get_lessons_context(**self._lessons_kwargs(recall_query=recall_query))
+            == expected_lessons
+        )
+        assert pool.pids()
+
+    def test_a_child_error_falls_back_to_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected = alice.get_semantic_context(QUERY, 1500)
+        _warm_pool(alice, "member-alice")
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+
+        def lost(*_a, **_k):
+            raise ChildUnavailable("test child lost")
+
+        monkeypatch.setattr(rp2.StorePool, "run", lost)
+        assert alice.get_semantic_context(QUERY, 1500) == expected
+
+    def test_pool_size_zero_reads_in_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected = alice.get_semantic_context(QUERY, 1500)
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (0, 0))
+        monkeypatch.setattr(
+            rp2,
+            "pool_for",
+            lambda *_a, **_k: (_ for _ in ()).throw(
+                AssertionError("a V2 pool was used with the setting off")
+            ),
+        )
+        assert alice.get_semantic_context(QUERY, 1500) == expected
+
+    def test_an_untracked_read_notes_no_uses_in_the_gateway(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _warm_pool(alice, "member-alice")
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        with memory_usage.untracked():
+            with memory_usage.collect() as uses:
+                assert alice.get_semantic_context(QUERY, 1500)
+        assert uses == {}
+
+    def test_explicit_recall_does_not_offload_its_lesson_block(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _warm_pool(alice, "member-alice")
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (2, 3072))
+        monkeypatch.setattr(
+            rp2,
+            "pool_for",
+            lambda *_a, **_k: (_ for _ in ()).throw(
+                AssertionError("explicit recall took the context-pool path")
+            ),
+        )
+        result = alice.recall(QUERY, cap=3000, conversation_id="conv-1")
+        assert result["lessons_context"]
+
+    def test_context_limit_does_not_change_the_shared_pool_ceiling(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pool = _warm_pool(alice, "member-alice")
+        pool.ceiling = 8
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (1, 3072))
+        seen: dict = {}
+        original = rp2.StorePool.acquire_ready
+
+        def spy(self, wait, **kwargs):
+            seen.update(kwargs)
+            return original(self, wait, **kwargs)
+
+        monkeypatch.setattr(rp2.StorePool, "acquire_ready", spy)
+        assert alice.get_semantic_context(QUERY, 1500)
+        assert seen["ceiling"] == 1
+        assert seen["max_rss_mb"] == 3072
+        assert pool.ceiling == 8
 
 
 class TestStoreBinding:
@@ -936,3 +1062,34 @@ class TestFollowerCatchUp:
             upsert=lambda *a, **k: None,
         )
         assert index._catch_up(backend) is False, "a trimmed gap must rebuild, not read as current"
+
+
+def test_cold_context_waiters_grow_to_their_ceiling(tmp_path, monkeypatch) -> None:
+    pool = _stub_pool(
+        tmp_path,
+        monkeypatch,
+        "time.sleep(1.0)\n" + _ANSWER,
+        ceiling=4,
+    )
+    barrier = threading.Barrier(8)
+    got: list = []
+    lock = threading.Lock()
+
+    def call() -> None:
+        barrier.wait()
+        child = pool.acquire_ready(5.0, start_children=2, ceiling=4)
+        if child is not None:
+            with lock:
+                got.append(child)
+            pool.release(child, "ok")
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10.0)
+        assert len(got) == 8
+        assert _until(lambda: len(pool.pids()) == 4, timeout=5.0)
+    finally:
+        pool.close()

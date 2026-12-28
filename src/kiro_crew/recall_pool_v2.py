@@ -1,4 +1,5 @@
-"""A V2 member store's ``memory_recall``, answered by recall-pool children.
+"""A V2 member store's ``memory_recall`` and turn-context reads, answered by
+recall-pool children.
 
 Why
 ---
@@ -12,6 +13,12 @@ kiro_crew.recall_pool`` child, JSON lines on its pipes, the query embedding
 answered by the gateway's embedder over the pipe (:func:`recall_pool.exchange`),
 stopped by stdin EOF or a parent that went away. Only the sizing and what a job
 asks differ, and they live here.
+
+A V2 store's three turn-context reads use this same per-store pool when
+``memory.recall_pool_processes`` is on (:func:`offload`): the child runs the same
+context method and returns its rendered text. Unlike the explicit recall API, a
+context read starts a child even when the store is cold, because the setting is
+the opt-in for turn-context offload.
 
 Elastic, per store
 ------------------
@@ -72,6 +79,7 @@ import threading
 import time
 import weakref
 from collections import Counter, deque
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -256,7 +264,7 @@ class StorePool:
         with self._cond:
             return sum(1 for t in self._recalls if t >= cutoff)
 
-    def grow(self, wanted: int) -> None:
+    def grow(self, wanted: int, *, max_rss_mb: int | None = None) -> None:
         """Start children until *wanted* are live or starting, within this store's
         ceiling and the machine's :data:`MAX_CHILDREN`. A busier store takes an idle
         child from a quieter one when the machine is full."""
@@ -291,7 +299,12 @@ class StorePool:
         if granted > start:
             _budget.give(granted - start)
         for _ in range(start):
-            threading.Thread(target=self._bring_up, name="kc-recall2-spawn", daemon=True).start()
+            threading.Thread(
+                target=self._bring_up,
+                args=(max_rss_mb,),
+                name="kc-recall2-spawn",
+                daemon=True,
+            ).start()
 
     def shed_idle(self) -> bool:
         """Stop this store's longest-idle child for a busier store; ``False`` if none."""
@@ -311,13 +324,13 @@ class StorePool:
             "embedding_dim": self.embedding_dim,
         }
 
-    def _bring_up(self) -> None:
+    def _bring_up(self, max_rss_mb: int | None = None) -> None:
         conn: _Conn | None = None
         closed = False
         refused = False
         try:
             conn = recall_pool.spawn_child(
-                CHILD_MAX_RSS_MB,
+                CHILD_MAX_RSS_MB if max_rss_mb is None else max_rss_mb,
                 argv=self._argv,
                 env=self._env,
                 free_memory_mb=self._free_memory_mb,
@@ -419,6 +432,57 @@ class StorePool:
             if not self._idle or self._closed:
                 return None
             return self._take_locked()
+
+    def acquire_ready(
+        self,
+        wait: float,
+        *,
+        start_children: int = 1,
+        ceiling: int | None = None,
+        max_rss_mb: int | None = None,
+    ) -> _Child | None:
+        """A warm child for a turn-context read, starting one even when cold.
+
+        The V1 context pool waits for a child on its first read; the explicit V2
+        recall API deliberately does not (:meth:`acquire`). A context read follows
+        the V1 contract: start up to *start_children*, wait at most *wait* for one,
+        and return ``None`` so the caller reads in the gateway when none comes up.
+
+        *ceiling* bounds how many children this call may use without changing the
+        pool's own ceiling (the explicit recall API shares the pool). Every caller
+        that has to wait is counted before the pool grows, so a cold burst asks
+        for the configured capacity instead of leaving waiters stuck behind the
+        first children.
+        """
+        limit = self.ceiling if ceiling is None else max(1, min(ceiling, self.ceiling))
+        deadline = _now() + max(0.0, wait)
+        with self._cond:
+            if self._closed:
+                return None
+            self._recalls.append(_now())
+            if self._idle:
+                return self._take_locked()
+            self._waiting += 1
+            wanted = min(
+                limit, max(start_children, len(self._busy) + self._starting + self._waiting)
+            )
+        try:
+            self.grow(wanted, max_rss_mb=max_rss_mb)
+            with self._cond:
+                while not self._idle and not self._closed:
+                    if not self._live() and not self._starting:
+                        return None
+                    remaining = deadline - _now()
+                    if remaining <= 0:
+                        return None
+                    self._cond.wait(remaining)
+                if self._closed or not self._idle:
+                    return None
+                return self._take_locked()
+        finally:
+            with self._cond:
+                self._waiting -= 1
+                self._cond.notify_all()
 
     def _take_locked(self) -> _Child:
         child = self._idle.pop()
@@ -811,6 +875,75 @@ def accept(tier: Any, candidate: Candidate) -> dict:
     return candidate.result
 
 
+def offload(tier: Any, kind: str, args: dict[str, Any]) -> str | None:
+    """One V2 turn-context read from a recall child, or ``None`` to read here.
+
+    ``memory.recall_pool_processes`` is the switch: off keeps the read in the
+    gateway. On, a child of the store's own pool runs the same store method as the
+    gateway would and returns its text. A cold pool starts a child and waits, as the
+    V1 context pool does; a child that cannot start, dies, or reports an error
+    leaves the read to the gateway.
+    """
+    from kiro_crew import memory_usage
+
+    if (
+        not ENABLED
+        or recall_pool.in_child()
+        or recall_pool.v2_context_offload_suppressed()
+        or kind not in recall_pool.KINDS
+    ):
+        return None
+    processes, max_mb = recall_pool.settings()
+    if processes < 1:
+        return None
+    store_name = str(getattr(tier, "_memory_store_name", "") or "")
+    try:
+        pool = pool_for(tier, store_name)
+        if pool is None:
+            return None
+        child = pool.acquire_ready(
+            recall_pool.QUEUE_WAIT_SECS,
+            start_children=min(processes, START_CHILDREN),
+            ceiling=max(1, min(processes, CEILING)),
+            max_rss_mb=max_mb,
+        )
+    except Exception:  # noqa: BLE001 - a pool problem leaves the read in the gateway
+        logger.warning("Could not start a V2 context recall child; reading here", exc_info=True)
+        return None
+    if child is None:
+        return None
+    job = {
+        "kind": "context_v2",
+        "read": kind,
+        "db_path": pool.db_path,
+        "store": pool.store_name,
+        "embedding_dim": pool.embedding_dim,
+        "embed_available": tier.embed_fn is not None,
+        "space_generation": tier.space_generation,
+        "untracked": memory_usage.is_untracked(),
+        "args": args,
+    }
+    try:
+        frame = pool.run(child, job, {"embed": recall_pool._serve_embed(tier)})
+    except Exception:  # noqa: BLE001 - a child that did not answer means reading here
+        logger.warning("A context recall child was lost; reading here", exc_info=True)
+        return None
+    text = frame.get("text")
+    if not frame.get("ok") or not isinstance(text, str):
+        logger.warning(
+            "A context recall child reported an error (%s); reading here",
+            frame.get("message"),
+        )
+        return None
+    recall_pool._replay_records(frame)
+    uses = frame.get("uses")
+    if isinstance(uses, dict):
+        counts = Counter({str(k): int(n) for k, n in uses.items() if isinstance(n, int)})
+        if counts:
+            memory_usage.note(tier, counts.elements())
+    return text
+
+
 #: Threads that wait on children. A child's caller only waits on a pipe, so these
 #: are not the gateway's eight recall threads: those stay for recalls run here.
 _WAITERS = 32
@@ -977,6 +1110,23 @@ def _follow(store: Any) -> None:
                 index.warm_state()
         except Exception:  # noqa: BLE001 - the next search catches up anyway
             logger.debug("index follow-up failed", exc_info=True)
+
+
+def child_context(state: Any, job: dict[str, Any]) -> dict[str, Any]:
+    """One turn-context read, as the gateway would run it, and the uses it noted."""
+    from kiro_crew import memory_usage
+
+    store = _bound_store(state, job)
+    state.bind(store, job)
+    with memory_usage.collect() as uses:
+        with memory_usage.untracked() if job.get("untracked") else nullcontext():
+            text = recall_pool._context_text(
+                store, str(job.get("read") or ""), job.get("args") or {}
+            )
+    counts: Counter[str] = Counter()
+    for _store, noted in uses.values():
+        counts.update(noted)
+    return {"ok": True, "text": text, "uses": dict(counts)}
 
 
 def child_recall(state: Any, job: dict[str, Any]) -> dict[str, Any]:

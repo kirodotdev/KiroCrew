@@ -195,8 +195,9 @@ pragma, as it does now.
 
 The caller runs the same read in the gateway when:
 
-- the pool is off, the store is a private member store (V2), or it is not a real
+- the pool is off (`memory.recall_pool_processes = 0`), or the store is not a real
   `VectorMemoryStore` with a database file;
+- a V2 member store's own per-store pool is unavailable or cannot take the read;
 - no child can start, or the host has less than `recall_pool_worker_max_mb` free;
 - a child exits, answers nothing for 120 s, or sends a frame it cannot parse (it is killed first);
 - a child reports an error, which includes an embedding-space change it cannot honour.
@@ -241,7 +242,9 @@ Non-goals:
 
 - Moving `build_message` or `build_session_context`. See 3.1.
 - Moving the query embedding, which has its own child option (`embedding_child_process`).
-- The private member store (V2): it has its own admission and fusion path and is not changed.
+- The private member store's (V2) `memory_recall` path. It has its own admission and
+  fusion path; it uses the separate `recall_pool_v2` machinery described in the
+  addendum, not this V1 pool.
 - A shared-memory scoring set. Each child holds its own copy; see 6.
 - Turning the pool on by default. That needs a measurement on a live gateway first.
 
@@ -345,3 +348,24 @@ unchanged and stays behind `memory.recall_pool_processes`.
   already takes the gateway path, nothing else has to move with it.
 - Behaviour and measurements: `docs/system-specs/modules/memory-skills-hooks.md` and the pull
   request that added it.
+
+## 12. Addendum: turn-context reads on V2 member stores (2026-12-28)
+
+The `memory_recall` addendum left V2 turn-context reads in the gateway. They now use the same
+per-store `recall_pool_v2` pools, gated by `memory.recall_pool_processes` like the V1 pool:
+
+- `recall_pool.offload` dispatches a V2 store to `recall_pool_v2.offload`, which starts a child
+  even when the store is cold and waits up to `QUEUE_WAIT_SECS`. The explicit recall API keeps
+  its own cold-start policy (no child until the second recall within 30 s).
+- The child opens exactly that store as a read-only follower and runs the same
+  `get_semantic_context`, `get_episodic_context` or `get_lessons_context` method on plain data,
+  returning the rendered text. The gateway replays the child's `context_omissions`,
+  `injection_receipts` and `memory_usage` records; an untracked read stays untracked.
+- Setting the pool size to 0, a child that cannot start or fails, or a child error frame leaves
+  the read in the gateway, exactly as for V1. A child of one store never answers for another.
+- The explicit `memory_recall` payload's own lesson block stays in the gateway
+  (`suppress_v2_context_offload`), because it is part of the recall answer, not a turn's
+  context, and must not take a context-pool wait inside the recall route's deadline.
+  Context children use `memory.recall_pool_worker_max_mb` and a context-only concurrency
+  ceiling; the explicit V2 recall pool's ceiling is unchanged.
+- Rollback: set `memory.recall_pool_processes = 0`; V2 context reads return to the gateway.

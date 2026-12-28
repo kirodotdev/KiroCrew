@@ -573,6 +573,25 @@ def test_job_frames_are_plain_json(store, monkeypatch: pytest.MonkeyPatch) -> No
     assert seen[0]["args"]["project_dir"] == "/tmp/proj"
 
 
+def test_lesson_query_space_identity_survives_the_wire() -> None:
+    from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
+
+    vector = _EmbeddingVector([0.1, 0.2], ("sig", 3), managed=True, instructed=True)
+    meta = rp._embedding_vector_meta(vector)
+    query = rp._query_from_wire(
+        {"vector": list(vector), "generation": 7, "signature": "sig", "vector_meta": meta}
+    )
+    assert query.vector == vector
+    assert query.vector.space_token == ("sig", 3)
+    assert query.vector.managed is True
+    assert query.vector.instructed is True
+    assert query.generation == 7 and query.signature == "sig"
+
+    plain = rp._query_from_wire({"vector": [1.0], "generation": 1, "signature": "s"})
+    assert type(plain.vector) is list
+    assert rp._embedding_vector_meta([1.0]) is None
+
+
 class TestServeLoopInProcess:
     """The child's serve loop over in-memory pipes, so coverage sees it."""
 

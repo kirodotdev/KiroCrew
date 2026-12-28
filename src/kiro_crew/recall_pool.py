@@ -34,6 +34,11 @@ vector, the caps) and returns the rendered text. These stay in the gateway:
   once per flush instead of once per read;
 * the writes: consolidation, the dashboard, the CLI.
 
+A V2 member store is different in one way: its context reads are answered by its
+own per-store pool in :mod:`kiro_crew.recall_pool_v2`, which opens the store as a
+read-only follower. ``offload`` dispatches those reads there; the V1 eligibility
+check below still keeps this module's pool to V1 stores.
+
 Staying current
 ---------------
 A child's resident sets are valid for one in-process generation and one SQLite
@@ -84,8 +89,10 @@ import sys
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from kiro_crew import memory_usage
 from kiro_crew.consolidation_write_child import (
@@ -128,8 +135,31 @@ _CHILD_ENV = "KIROCREW_RECALL_POOL_CHILD"
 
 #: The reads a child answers, keyed by the ``kind`` of the job.
 KINDS = ("semantic", "episodic", "lessons")
-#: A V2 store's whole ``memory_recall`` and its warm-up (:mod:`kiro_crew.recall_pool_v2`).
-V2_KINDS = ("recall_v2", "warm_v2")
+#: A V2 store's ``memory_recall``, its warm-up, and its turn-context reads
+#: (:mod:`kiro_crew.recall_pool_v2`).
+V2_KINDS = ("recall_v2", "warm_v2", "context_v2")
+
+#: Set while an explicit ``memory_recall`` renders its own lesson block. That block
+#: is part of the recall payload, not a turn's context build, so it must not take a
+#: context-pool wait inside the recall's deadline.
+_V2_CONTEXT_OFFLOAD_SUPPRESSED: ContextVar[bool] = ContextVar(
+    "kiro_crew_v2_context_offload_suppressed", default=False
+)
+
+
+def v2_context_offload_suppressed() -> bool:
+    """Whether a V2 context read is running inside an explicit recall."""
+    return _V2_CONTEXT_OFFLOAD_SUPPRESSED.get()
+
+
+@contextmanager
+def suppress_v2_context_offload() -> Iterator[None]:
+    """Keep a V2 context read in the gateway for the duration of the block."""
+    token = _V2_CONTEXT_OFFLOAD_SUPPRESSED.set(True)
+    try:
+        yield
+    finally:
+        _V2_CONTEXT_OFFLOAD_SUPPRESSED.reset(token)
 
 
 def in_child() -> bool:
@@ -610,6 +640,10 @@ def offload(store: Any, kind: str, args: dict[str, Any]) -> str | None:
     if processes < 1:
         _retire_if_off()
         return None
+    if getattr(store, "algorithm_version", "v1") == "v2":
+        from kiro_crew import recall_pool_v2
+
+        return recall_pool_v2.offload(store, kind, args)
     target = _eligible(store)
     if target is None:
         return None
@@ -714,6 +748,7 @@ def lessons_args(
             "vector": None if recall_query.vector is None else list(recall_query.vector),
             "generation": recall_query.generation,
             "signature": recall_query.signature,
+            "vector_meta": _embedding_vector_meta(recall_query.vector),
         }
     return {
         "query_text": query_text,
@@ -824,13 +859,88 @@ def _query_vector(values: Any, instructed: Any) -> Any:
     return _EmbeddingVector(values, (None, ""), instructed=True)
 
 
-def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
-    from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
+def _embedding_vector_meta(values: Any) -> dict[str, Any] | None:
+    """The gateway-only identity of an ``_EmbeddingVector`` for a child job.
 
+    ``list(vector)`` keeps the numbers but drops the token, managed flag and
+    instructed flag. The child needs them to apply the same space-change checks
+    as the gateway, so they travel beside the plain vector.
+    """
+    if values is None:
+        return None
+    token = getattr(values, "space_token", None)
+    if not isinstance(token, (tuple, list)) or len(token) != 2:
+        return None
+    return {
+        "space_token": [token[0], token[1]],
+        "managed": bool(getattr(values, "managed", False)),
+        "instructed": bool(getattr(values, "instructed", False)),
+    }
+
+
+def _query_from_wire(raw: dict[str, Any]) -> Any:
+    """Rebuild a ``_RecallQuery``, including its vector's space identity."""
+    from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector, _RecallQuery
+
+    values = raw.get("vector")
+    meta = raw.get("vector_meta")
+    if values is not None and isinstance(meta, dict):
+        token = meta.get("space_token")
+        if isinstance(token, (tuple, list)) and len(token) == 2:
+            values = _EmbeddingVector(
+                list(values),
+                (token[0], token[1]),
+                managed=bool(meta.get("managed", False)),
+                instructed=bool(meta.get("instructed", False)),
+            )
+    return _RecallQuery(values, raw.get("generation"), raw.get("signature"))
+
+
+def _context_text(store: Any, kind: str, args: dict[str, Any]) -> str:
+    """One context read, run on *store* exactly as the gateway would run it."""
+    if kind == "semantic":
+        return store.get_semantic_context(
+            args.get("query_text", ""),
+            args.get("cap", 1500),
+            facts_only=bool(args.get("facts_only")),
+            relevance_rule=args.get("relevance_rule", "off"),
+        )
+    if kind == "episodic":
+        return store.get_episodic_context(
+            _query_vector(args.get("query_embedding"), args.get("query_instructed")),
+            args.get("query_text", ""),
+            args.get("cap", 3000),
+        )
+    if kind == "lessons":
+        raw = args.get("recall_query")
+        query = None if raw is None else _query_from_wire(raw)
+        return store.get_lessons_context(
+            args.get("query_text", ""),
+            args.get("cap", 0),
+            args.get("project_dir"),
+            recall_query=query,
+            background=bool(args.get("background")),
+            hard_cap=args.get("hard_cap", 0),
+            directive_budget=args.get("directive_budget", 0),
+            experience_budget=args.get("experience_budget", 0),
+            authority_order=args.get("authority_order", "off"),
+            lesson_fold=args.get("lesson_fold", "off"),
+            relevance_rule=args.get("relevance_rule", "off"),
+            lesson_topic_index=args.get("lesson_topic_index", "off"),
+            exclude_keys=frozenset(args.get("exclude_keys") or ()),
+        )
+    raise ValueError(f"unknown context kind {kind!r}")
+
+
+def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
     if job.get("kind") in V2_KINDS:
         from kiro_crew import recall_pool_v2
 
-        run = recall_pool_v2.child_warm if job["kind"] == "warm_v2" else recall_pool_v2.child_recall
+        run = {
+            "warm_v2": recall_pool_v2.child_warm,
+            "recall_v2": recall_pool_v2.child_recall,
+            "context_v2": recall_pool_v2.child_context,
+        }[job["kind"]]
         try:
             return run(state, job)
         except Exception as exc:  # noqa: BLE001 - relayed; the gateway answers itself
@@ -838,45 +948,9 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
     store, touched = _prepare(state, job)
     args = job.get("args") or {}
-    kind = job.get("kind")
+    kind = str(job.get("kind") or "")
     try:
-        if kind == "semantic":
-            text = store.get_semantic_context(
-                args.get("query_text", ""),
-                args.get("cap", 1500),
-                facts_only=bool(args.get("facts_only")),
-                relevance_rule=args.get("relevance_rule", "off"),
-            )
-        elif kind == "episodic":
-            text = store.get_episodic_context(
-                _query_vector(args.get("query_embedding"), args.get("query_instructed")),
-                args.get("query_text", ""),
-                args.get("cap", 3000),
-            )
-        elif kind == "lessons":
-            raw = args.get("recall_query")
-            query = (
-                None
-                if raw is None
-                else _RecallQuery(raw.get("vector"), raw.get("generation"), raw.get("signature"))
-            )
-            text = store.get_lessons_context(
-                args.get("query_text", ""),
-                args.get("cap", 0),
-                args.get("project_dir"),
-                recall_query=query,
-                background=bool(args.get("background")),
-                hard_cap=args.get("hard_cap", 0),
-                directive_budget=args.get("directive_budget", 0),
-                experience_budget=args.get("experience_budget", 0),
-                authority_order=args.get("authority_order", "off"),
-                lesson_fold=args.get("lesson_fold", "off"),
-                relevance_rule=args.get("relevance_rule", "off"),
-                lesson_topic_index=args.get("lesson_topic_index", "off"),
-                exclude_keys=frozenset(args.get("exclude_keys") or ()),
-            )
-        else:
-            return {"ok": False, "message": f"unknown job kind {kind!r}"}
+        text = _context_text(store, kind, args)
     except Exception as exc:  # noqa: BLE001 - relayed; the gateway reruns the read itself
         logger.warning("Recall job failed", exc_info=True)
         return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
