@@ -64,8 +64,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     UploadSession,
     stored_sign_in,
 )
-from kiro_crew.memory_cloud_sync.engine import PassResult
-from kiro_crew.memory_cloud_sync.engine import sync_instance
+from kiro_crew.memory_cloud_sync.engine import PassResult, sync_instance
 from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
 from kiro_crew.memory_provider.contract import ProviderError
 
