@@ -8,6 +8,7 @@ from test_chat_title_bulk import _NOTICE, _slot, _state
 
 from kiro_crew.dashboard import chat_title, chat_title_bulk, create_rate_limit
 from kiro_crew.dashboard.chat_title_bulk import plan_bulk_titles, run_bulk_titles
+from kiro_crew.dashboard.transcript_binding import TranscriptBinding
 from kiro_crew.history import ConversationLog
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.testing.wait import await_until
@@ -33,7 +34,7 @@ class TestRealSave:
             return real_update(key, fields, *args, **kwargs)
 
         log.update_metadata_if = counted
-        binding = object()
+        binding = TranscriptBinding()
         slots = []
         for key in keys:
             slot = _slot(key)
@@ -518,7 +519,7 @@ class TestRealSave:
         assert run.failed == 1
 
     def test_a_closing_tab_holding_the_title_is_not_pushed(self):
-        binding = object()
+        binding = TranscriptBinding()
         slot = _slot("a")
         closing = _slot("b")
         for tab in (slot, closing):
@@ -534,7 +535,7 @@ class TestRealSave:
         assert pushed == ["a"]
 
     def test_a_running_peer_holds_back_its_transcript(self):
-        binding = object()
+        binding = TranscriptBinding()
         idle = _slot("idle")
         busy = _slot("busy", running=True)
         idle._binding = binding

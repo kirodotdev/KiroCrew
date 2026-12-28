@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_title_bulk import (
 )
 from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE, allow_create, has_create_budget
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.dashboard.transcript_binding import TranscriptBinding
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.testing import synthetic_credentials
 from kiro_crew.testing.wait import await_until
@@ -206,7 +207,7 @@ class TestPlan:
 
     @pytest.mark.parametrize("include_renamed", [False, True])
     def test_a_tab_sharing_a_crewmate_thread_is_left_out(self, include_renamed):
-        binding = object()
+        binding = TranscriptBinding()
         thread = _slot("thread", origin="member")
         thread.mode = DM_SLOT_MODE
         result = _slot("result")
@@ -420,7 +421,7 @@ class TestRun:
 
     @pytest.mark.asyncio
     async def test_a_tab_sharing_a_crewmate_thread_is_never_retitled(self, recorder):
-        binding = object()
+        binding = TranscriptBinding()
         thread = _slot("thread", origin="member")
         thread.mode = DM_SLOT_MODE
         result = _slot("result")
@@ -433,7 +434,7 @@ class TestRun:
 
     @pytest.mark.asyncio
     async def test_a_crewmate_thread_joining_during_generation_refuses_the_write(self, recorder):
-        binding = object()
+        binding = TranscriptBinding()
         result = _slot("result")
         result._binding = binding
         state = _state(result)
@@ -1169,7 +1170,7 @@ class TestProgress:
         self, monkeypatch
     ):
         generated: list[str] = []
-        binding = object()
+        binding = TranscriptBinding()
 
         async def generate(state, slot):
             generated.append(slot.key)
@@ -1195,7 +1196,7 @@ class TestProgress:
         self, monkeypatch
     ):
         writes: list[str] = []
-        binding = object()
+        binding = TranscriptBinding()
 
         async def generate(state, slot):
             return "New title"
@@ -1274,7 +1275,7 @@ class TestProgress:
         assert (run.retitled, run.unchanged, run.failed) == (1, 0, 0)
 
     def test_a_tab_sharing_a_renamed_tabs_transcript_counts_as_renamed(self):
-        binding = object()
+        binding = TranscriptBinding()
         named = _slot("named", origin="user")
         peer = _slot("peer")
         named._binding = binding
@@ -1291,7 +1292,7 @@ class TestProgress:
     @pytest.mark.asyncio
     async def test_a_rename_on_a_peer_tab_during_the_save_refuses_the_write(self, monkeypatch):
         writes: list[str] = []
-        binding = object()
+        binding = TranscriptBinding()
 
         async def generate(state, slot):
             return "New title"
