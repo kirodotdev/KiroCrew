@@ -47,6 +47,7 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
+from kiro_crew import memory_startup
 from kiro_crew.dashboard import mate_pending_writer, owed_tabs
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,16 @@ def reporting_creator(state: Any, slot: Any) -> Any:
     if creator is None or creator is slot or not is_crewmate_thread(creator):
         return None
     return creator
+
+
+def _bound_elsewhere(slug: str, key: str, agent: str) -> bool:
+    """Whether *slug*'s DM binding now names another thread or another Bot than thread
+    *key* of *agent*. A missing or unreadable binding answers no. Blocking IO."""
+    binding = members_mod.read_dm_binding(slug)
+    if not isinstance(binding, dict):
+        return False
+    member = binding.get("member")
+    return binding.get("slot_key") != key or (member is not None and member != agent)
 
 
 def page_line(slug: str) -> str:
@@ -480,7 +491,22 @@ async def _written(state: Any, generation: int) -> bool:
 
 async def _shielded_written(state: Any, generation: int) -> tuple[bool, bool]:
     """Observe the writer result even when the flush caller is cancelled."""
-    waiter = asyncio.create_task(_written(state, generation))
+    return await _shielded(_written(state, generation))
+
+
+async def _written_then_bound_elsewhere(
+    state: Any, generation: int, slug: str, key: str, agent: str
+) -> tuple[bool, bool]:
+    """``(landed, bound elsewhere)``: the removal write's result, then, once it landed,
+    whether *slug*'s binding has left thread *key* (:func:`_bound_elsewhere`)."""
+    landed = await _written(state, generation)
+    moved = bool(slug) and landed and await asyncio.to_thread(_bound_elsewhere, slug, key, agent)
+    return landed, moved
+
+
+async def _shielded(work: Any) -> tuple[Any, bool]:
+    """``(result, cancelled)`` of *work*, run to its end even when the caller is cancelled."""
+    waiter = asyncio.create_task(work)
     cancelled = False
     while True:
         try:
@@ -504,6 +530,14 @@ async def restore_pending_reports(state: Any) -> None:
         return
     for key in list(_pending(state)):
         schedule_flush(state, key)
+
+
+async def offer_notices_then_restore_reports(state: Any) -> None:
+    """The start's notice pass (:func:`offer_upgrade_notices`), then the kept reports'
+    read-back (:func:`restore_pending_reports`): a thread owed a notice has it queued
+    before a kept report can be given. Never raises."""
+    await offer_upgrade_notices(state)
+    await restore_pending_reports(state)
 
 
 async def drain_pending_writes(state: Any) -> bool:
@@ -1086,6 +1120,20 @@ async def _flush(state: Any, key: str) -> bool:
         if reports and _idle(slot) and not language_read:
             # The thread went idle during the reads above: the next pass reads the tag.
             continue
+        if reports and _idle(slot) and not memory_startup.memory_prepared():
+            # A turn is refused while memory is not prepared, and the removal below
+            # would lose the batch: it stays pending and kept. A preparation still
+            # under way is waited for; a failed or stopped one leaves the batch for
+            # the next start.
+            try:
+                await memory_startup.wait_for_memory_preparation(
+                    lambda: getattr(state, "memory_startup_task", None), bounded=False
+                )
+            except memory_startup.MemoryStartupUnavailable:
+                return False
+            if not memory_startup.memory_prepared():
+                return False
+            continue
         if reports and _idle(slot):
             # Remove the batch durably before dispatch. This is the at-most-once
             # boundary: a crash after the write may lose the batch, but a restart
@@ -1098,10 +1146,17 @@ async def _flush(state: Any, key: str) -> bool:
             if generation == 0:
                 continue
             try:
-                landed, cancelled = await _shielded_written(state, generation)
+                # The binding is read last, after the removal write and with no await
+                # before the dispatch: a Bot deleted and made again under this name while
+                # this thread stayed open has bound its new thread, and these reports are
+                # the old Bot's, which a turn here would run under the new Bot's agent.
+                (landed, moved), cancelled = await _shielded(
+                    _written_then_bound_elsewhere(state, generation, slug, key, slot.agent)
+                )
                 declined = (
                     cancelled
                     or not landed
+                    or moved
                     or _user_actions(state).get(key)
                     or key in _notices(state)
                     or key in _kept_notices(state)

@@ -5416,6 +5416,38 @@ with background jobs on read such a turn. Design record:
   before it queues the frame, for a `KasJobsFrameQueue` only. The frame still goes to
   the queue; the pre-turn drain may then discard it, and the record does not depend
   on it.
+- **Which turn is a job's wake.** The `turn_start` of a turn KAS starts names no reason
+  (its first chunk does), so what says it is a job's is the notice that waits for it.
+  `agent_sdk/pending_wakes.py` keeps each notice of a session from its row until
+  something settles it, and an untagged `turn_start` is a job's wake while one waits
+  (`note_wake_start`). No other frame settles one. KAS sends state between a row and its
+  turn: the `turn_end` of the turn that was running, `turn_completion`, `session_usage`,
+  `context_usage`, `focus_update`, another job's card, `_kiro/job/update` or row. A wake
+  that is missed runs with no reader, so the first ask in it waits for an answer nobody
+  gives and every later job end lands in it. What settles a notice depends on its kind:
+  - **told**, KAS starts its turn next: a row with no `bufferOnly` (a job's end on an idle
+    session, a check-in), or a held one KAS cleared after a turn that did not fail. The
+    next `turn_start` settles it, whoever's it is. KAS holds the session for the notice
+    before it sends the row or the clear, and does so only while no prompt waits, so a
+    prompt's turn does not come first.
+  - **held** for the running turn: a row with `bufferOnly`, or the `steering_queued` of
+    Kiro Crew's note on a job it stops, unless the last turn is known to have ended. A `steering_injected` that
+    names it settles it, and so does a failed turn's end. It gives a wake only once a
+    turn ended without failing: while a turn runs, or when none was seen (the row a
+    `session/load` brings for a lost job), the next turn is none of KAS's for it.
+    The row can come after the frame that says the turn read it, and KAS can still clear
+    that notice at the turn's end with no turn behind it: a notice already read never
+    waits.
+
+  With nothing waiting, an untagged `turn_start` is another turn of KAS's, such as a Kiro
+  Workflows step on the chat's session, and stays unread. A job the model stopped
+  (`job_cancel`) waits for none, and the engine's exit drops what waited. When several
+  wait, the turn tells of them all and is named after the oldest job that ended, before
+  any check-in or stop note. A run that reads its own jobs counts every end it tells of
+  as read (`wake_ended_ids`, `background_settle.begin_wake`). A session keeps at most
+  `NOTICES_MAX` (100) notices that wait and as many reads whose row has not come. A new
+  one past that is dropped and counted in the log: the turn is still the job's wake, and
+  no notice kept before loses its place. A read and its row settle each other.
 - **A notice held for the running turn.** A job that ends while its session is
   mid-turn gets a notice row with `_meta.kiro.notification.bufferOnly`, and the turn
   reads it at its next model call, which KAS reports with a `steering_injected`
@@ -5427,7 +5459,7 @@ with background jobs on read such a turn. Design record:
   route ends a sleep while such a notice is unread, one sleep per notice
   (`end_wait_reason: job_end`, [learn-cron-dashboard](learn-cron-dashboard.md), the
   `wait` keepalive contract). The record keeps as many sessions as the job store
-  (`MAX_SESSIONS`), at most 100 notices for one session (`MAX_TASKS_PER_SESSION`; running
+  (`MAX_SESSIONS`), at most 100 notices for one session (`NOTICES_MAX`; running
   jobs may be more), only ids `plain_id` keeps, at most `TEXT_MAX` characters
   of one notice's text and at most `TEXTS_MAX` of all of them. A longer text is cut
   in its data only, the text between tags and each attribute value (`_kept_text`): KAS
@@ -5437,22 +5469,23 @@ with background jobs on read such a turn. Design record:
   `TEXT_MAX` is no KAS notice, and past `TEXTS_MAX` the texts held longest go first,
   in any session: in both only the text is dropped (`text`), so the notice still ends
   its sleep and gives its wake, unless a failed turn lost it, when its text is all it
-  holds and it goes. A notice past another bound, or with an id `plain_id` refuses, is
+  holds and it goes. A new notice past another bound, or with an id `plain_id` refuses, is
   dropped. Each drop is counted, the log says so the first time and each time a
   cause's total doubles, the sleep a dropped notice would have ended runs to its own
   end, and an owed one is not told.
 - **A notice a turn ended without reading.** A turn can end with a held notice
-  unread: a person pressed Stop, or the turn failed. KAS then clears it from the
-  session's buffer with a `steering_cleared` `session_info_update` that names it in
-  `messageIds`. After a turn that did not fail, KAS starts a turn of its own that reads
-  every cleared notice: a `turn_start` with no `userMessageTag`, then chunks whose
-  `agentInitiatedReason` is `notification-rewake`. `observe_frame` arms the job's wake
-  at the clear (`held_job_notices.note_cleared`, `note_wake_notification`), so that
+  unread: the job ended after the turn's last model call, a person pressed Stop, or the
+  turn failed. After a turn that did not fail, KAS starts a turn of its own that tells of
+  every such notice: a `turn_start` with no `userMessageTag`, then chunks whose
+  `agentInitiatedReason` is `job-end-wake` or `notification-rewake`. After a turn a person
+  stopped it first clears the notices from the session's buffer with a `steering_cleared`
+  `session_info_update` that names them in `messageIds`, and that turn then reports no
+  read of them. The notice still waits (see "Which turn is a job's wake"), so that
   turn opens as the job's wake, through the same gates as a `job-end-wake`, and its
   origin reads `job_end` with that job (`background_tasks.WAKE_REASON_REWAKE`). A
   rewake that cleared no job's notice (KAS's other notices, such as a code review's)
-  stays a check-in. After a failed turn (`stopReason` `error`) KAS starts no turn, so
-  the notice is owed: the next prompt on the session carries KAS's text of it as its
+  stays a check-in. After a failed turn (`stopReason` `error`) KAS clears the notice and
+  starts no turn, so it is owed, also when its row came after that turn's end: the next prompt on the session carries KAS's text of it as its
   first text block (`kas_background_jobs.carry_owed_notices`). A prompt KAS runs as a
   command carries none: one whose first word is `/<name>` of a prompt the session
   advertised (`_runs_as_command`, the list and match the slash gate uses:
@@ -5627,10 +5660,10 @@ with background jobs on read such a turn. Design record:
   opens with `notify-`: KAS queues that even in an idle session, starts no turn for it, and
   the next model call reads it, which in an idle chat is the first of the turn the job's
   end starts. A stop that fails sends a second note. The note is held as a job-end notice
-  is (`agent_sdk/held_job_notices`), so a Stop or a failed turn does not lose it, and its
-  `steering_queued` frame leaves another job's pending wake armed
-  (`kas_background_jobs.observe_frame`). It names the job's id,
-  ends no `wait` (the job still runs), and holds the cancel up for at most 5 seconds, its
+  is (`agent_sdk/held_job_notices`), so a Stop or a failed turn does not lose it. KAS
+  starts a turn for one that a running turn left unread, and that turn is read as a
+  check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
+  the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that

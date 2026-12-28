@@ -290,10 +290,11 @@ def test_a_failed_stop_is_told_to_both(make_state, provider):
 
 @pytest.mark.parametrize("answer", [RuntimeError("no such method"), None, {"queued": False}])
 def test_a_note_the_engine_did_not_queue_leaves_the_stop_and_no_held_note(
-    make_state, provider, answer
+    make_state, provider, answer, caplog
 ):
     provider.answers[bt.METHOD_STEER] = answer
     _stop(make_state("chat-1"))
+    assert caplog.text.count("the model was not told") == 1
     assert [m for m, _p in provider.calls] == [bt.METHOD_STEER, bt.METHOD_JOB_CANCEL]
     assert not held_job_notices._HELD.get(SID)
 
@@ -347,14 +348,14 @@ def test_a_note_that_cannot_be_sent_holds_the_stop_up_no_longer_than_its_limit(
 def test_a_note_ends_no_wait_for_a_job(make_state, provider):
     _stop(make_state("chat-1"))
     assert held_job_notices.take_for_wait(SID, "w1") is False  # the job still runs
-    held_job_notices.note_held(SID, "end-1", JOB, "ended")
+    held_job_notices.note_held(SID, "end-1", "ended")
     assert held_job_notices.take_for_wait(SID, "w1") is True
 
 
 def test_a_queued_note_is_held_until_a_turn_reads_it(make_state, provider):
     _stop(make_state("chat-1"))
     note_id = provider.calls[0][1]["messageId"]
-    assert held_job_notices._HELD[SID][note_id].job_id == JOB
+    assert list(held_job_notices._HELD[SID]) == [note_id]
     held_job_notices.note_read(SID, note_id)
     assert not held_job_notices._HELD.get(SID)
 
@@ -373,10 +374,17 @@ def _frame(kiro: dict[str, Any], update: str = "session_info_update") -> Any:
     )
 
 
-@pytest.mark.parametrize("note_id, wakes", [("notify-1", True), ("person-1", False)])
-def test_a_note_queued_after_a_jobs_notice_leaves_that_jobs_wake_next(note_id, wakes):
+def _queued(note_id: str) -> Any:
+    return _frame({"kind": "steering_queued", "messageId": note_id})
+
+
+def _turn(kind: str, **kiro: Any) -> Any:
+    return _frame({"kind": kind, **kiro})
+
+
+def test_a_note_queued_after_a_jobs_notice_leaves_that_jobs_wake_next():
     """Two jobs end near each other: the second's stop note is queued between the first's
-    notice and the turn that notice starts. A person's steer is no such note."""
+    notice and the turn that notice starts."""
     jobs.observe_frame(
         SID,
         _frame(
@@ -384,8 +392,57 @@ def test_a_note_queued_after_a_jobs_notice_leaves_that_jobs_wake_next(note_id, w
             "user_message_chunk",
         ),
     )
-    jobs.observe_frame(SID, _frame({"kind": "steering_queued", "messageId": note_id}))
+    jobs.observe_frame(SID, _queued(f"{bt.NOTE_ID_PREFIX}a1"))
+    assert bt.STORE.note_wake_start(SID, object()) is True
+    bt.STORE.take_wake(SID)
+    assert bt.STORE.wake_task_id(SID) == JOB
+
+
+@pytest.mark.parametrize("first_turn", [False, True])
+@pytest.mark.parametrize("ours, wakes", [(True, True), (False, False)])
+def test_a_note_the_running_turn_left_unread_wakes_the_chat(
+    make_state, provider, ours, wakes, first_turn
+):
+    """KAS starts a turn for the note. A person's steer it leaves unread is no job's.
+
+    A sub-agent's session has no record until its *first turn* starts a job."""
+    if not first_turn:
+        bt.STORE.upsert(SID, bt.BACKEND_KAS, JOB, status=bt.STATUS_RUNNING)
+    jobs.observe_frame(SID, _turn("turn_start", turnStart=True, userMessageTag="prompt_1"))
+    bt.STORE.upsert(SID, bt.BACKEND_KAS, JOB, status=bt.STATUS_RUNNING)
+    _stop(make_state("chat-1"))
+    note_id = provider.calls[0][1]["messageId"] if ours else "person-1"
+    jobs.observe_frame(SID, _queued(note_id))
+    jobs.observe_frame(SID, _turn("turn_end", stopReason="end_turn"))
     assert bt.STORE.note_wake_start(SID, object()) is wakes
+    if wakes:
+        # The job may still run (a stop that failed), so the turn names no job's end.
+        bt.STORE.note_wake_reason(SID, bt.WAKE_REASON_REWAKE)
+        bt.STORE.take_wake(SID)
+        assert bt.STORE.wake_origin(SID) == {"reason": "check_in", "task_id": None}
+
+
+def test_a_job_that_ended_names_the_turn_before_a_stop_note_does(make_state, provider):
+    bt.STORE.upsert(SID, bt.BACKEND_KAS, JOB, status=bt.STATUS_RUNNING)
+    jobs.observe_frame(SID, _turn("turn_start", turnStart=True, userMessageTag="prompt_1"))
+    _stop(make_state("chat-1"))
+    jobs.observe_frame(SID, _queued(provider.calls[0][1]["messageId"]))
+    end = {"jobId": "job-2", "notifyId": "notify-job-job-2", "bufferOnly": True}
+    jobs.observe_frame(SID, _frame({"notification": end}, "user_message_chunk"))
+    jobs.observe_frame(SID, _turn("turn_end", stopReason="end_turn"))
+    assert bt.STORE.note_wake_start(SID, object()) is True
+    bt.STORE.take_wake(SID)
+    assert bt.STORE.wake_task_id(SID) == "job-2"
+
+
+def test_a_note_queued_while_the_chat_is_idle_is_no_wake(make_state, provider):
+    """KAS starts no turn for it there, so the next one is another turn of KAS's."""
+    bt.STORE.upsert(SID, bt.BACKEND_KAS, JOB, status=bt.STATUS_RUNNING)
+    jobs.observe_frame(SID, _turn("turn_start", turnStart=True, userMessageTag="prompt_1"))
+    jobs.observe_frame(SID, _turn("turn_end", stopReason="end_turn"))
+    _stop(make_state("chat-1"))
+    jobs.observe_frame(SID, _queued(provider.calls[0][1]["messageId"]))
+    assert bt.STORE.note_wake_start(SID, object()) is False
 
 
 # ── which rows the chat keeps on screen ──
