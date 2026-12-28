@@ -368,7 +368,7 @@ title is exposed. A session created by another caller is absent. For an
 ownership-fenced caller the persisted field is only a claim (a sandboxed shell can
 write the line), so the candidate is kept on the creation-record terms
 `session_revive` applies: only when the crew log's creation record
-(`_creation_parent`) names the caller. A record naming another creator drops it;
+(`caller_access._creation_parent`) names the caller. A record naming another creator drops it;
 no record to check it against (the crew log off or unseeded, or a session it does
 not cover) drops it and makes `history` `incomplete`, because the caller may have
 created it. The person's own tab is not fenced and lists the claim as
@@ -496,10 +496,15 @@ unavailable and the gateway holds the message as a pending steer
 of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
-buffered behind an open tool call, then dropped unwritten or had refused
+buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
+queued prompt that ended with no receipt and is shown to have run no tool
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
-sender it will not run. On the Claude Code and Codex paths it is
+sender it will not run. A queued prompt that nothing shows ran no tool, the default,
+keeps its mark and its sender is told it may not have run; a person's is queued with a
+note that tells Claude to check first what was done. That is the steer Claude works on
+in a turn that ran a Workflow, one never answered, and one with a tool call among the
+frames a failed turn reads after its end. On the Claude Code and Codex paths it is
 therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
@@ -1371,7 +1376,9 @@ not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote)
 non-default memory store, that is in neither registry and not read yet; a record
 carrying a member id enters the count, a record read is never read again, and an
 unreadable or absent one leaves only that slot uncounted and is read again at the
-next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+next pass. Each pass first prunes both tables to the live keys, and a pass that makes
+a slot a teammate's session sends the slot rows once, as their `teammate_session` flag
+changed. `fork_slot` hands its post-bind `recheck` the minted child, and
 `session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
 below the limit is not refused by its own child. Runs a session starts with
 `spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past
@@ -1542,6 +1549,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller session cannot be identified | 403 | An unidentifiable caller makes the self-target guard blind |
 | Caller is an unattended session (`workflow-*`) | 403 | A `workflow-<run_id>` slot exists only once its originating tab is gone, so there is no owning session to fence it to. **Exception:** a cron slot (`cron-*` caller key) is admitted and fenced by creator ownership instead — see "Cron callers" below |
 | Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see |
+| Caller runs a turn of the owner's remote credential (`remote_turn.is_turn`) | 403 | `remote_credential_caller`. A worker it opened and a peer it drove would run on in their own mode after a revoke. See "Remote owner credential" in [dashboard-token-auth](dashboard-token-auth.md) |
 | Caller is an APP-owned cron (`created_by` starts `app:`), a cron whose job cannot be found, or a cron whose authoring session is no longer open and was not recorded as a person's tab under its current `session_key` | 403 | `app_owned_cron_caller` / `cron_owner_unverifiable`. A cron tab is minted without `app=`, so the `_app` check above cannot see an app's own scheduled job; ownership is read from the JOB instead, and an unverifiable owner fails closed — see "Cron callers" below |
 | Caller is channel-linked (`linked_session_key` set) | 403 | The exfiltration direction: a linked caller's conversation IS a channel thread, so a read would hand a private dashboard transcript to that channel's readers. `CHANNEL_AGENT_BLOCKED_TOOLS` keys on the agent identity; a linked slot is a second route to the same surface. **Two exceptions:** a `cron:<job_id>` link, which names the job's own run transcript and republishes to nobody; and a 1:1 DM whose only human is the configured owner (`owner_dm_refusal` answering `""`) — see "Owner-DM channel callers" below |
 | Caller's own session is no longer open | 403 | Nothing to attribute the operation to |
@@ -2265,8 +2273,9 @@ widening is approval-free. The resume half matters on its own: `session/load`
 re-initializes the session's servers and would otherwise re-mount what `session/new`
 withheld. Switching off one TOOL of that server is narrower and is weighed against the
 backend: where withholding the server is the whole of its per-tool deny channel
-(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, goose today) the mount is withheld
-too, while codex refuses the call at permission time and claude's and opencode's
+(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, no shipped harness) the mount is withheld
+too, while Crew's relay hides the tool on goose and the other `RELAY` harnesses, codex
+refuses the call at permission time and claude's and opencode's
 deny rules refuse it inside the harness, so they keep their mounts. A
 server the projection could not keep narrowed on THIS session
 (`SessionProjection.unhonoured_servers`) is withheld from the mount on every backend. Because the mount is
@@ -2390,7 +2399,7 @@ target answers `target_not_found` (404) when it does not exist and the refusal (
 when it does, so a caller allowed to touch nothing could enumerate the user's
 session keys and titles by the shape of the error. The unattended prefix gate is
 already on that side of the resolution for the same reason. The pre-existing
-caller-side block below the resolution (`app_scoped_caller`, `ephemeral_caller`,
+caller-side block below the resolution (`app_scoped_caller`, `remote_credential_caller`, `ephemeral_caller`,
 `linked_session_caller`, `mirrored_caller`) has the same shape and is left as it is
 here: moving those changes refusal precedence for callers that exist today.
 
@@ -3056,7 +3065,9 @@ replies, on exactly the sessions that need it most. Positions are based on the
 **durable-only** frozen-prefix counter (`_disk_older_durable_count`), which
 counts only trimmed rows a durable read returns — never the all-rows
 `_disk_older_count`, which also counts transient rows and would shift every
-position as soon as one was trimmed. A trimmed session therefore keeps an exact
+position as soon as one was trimmed. The rows a size rotation archived count too, in
+an open slot and in one rebuilt after a restart, so a cursor saved before either names
+the same row. A trimmed session therefore keeps an exact
 cursor: `next_since` is returned as usual. The one trim-related refusal left is
 a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would
@@ -3067,7 +3078,9 @@ through the same helper), is never torn by the tool-reply cut, which keeps the
 first `MAX_RESPONSE_LEN` characters of the sanitized reply and so would drop the newest
 rows and the `Pass since=` line. `mcp_session_read_fit.fit_read_reply` measures the
 rendered reply after the same `sanitize_string` pass; when it passes the cut, rows are
-left out until it is under `MAX_READ_REPLY_CHARS` (`MAX_RESPONSE_LEN` less 10,000). A
+left out until it is under `page_limit` (90,000 characters). For a session on KAS the cut
+is that engine's (`mcp_reply_limit`), so a long chat comes in pages that each reach the
+model whole, and one row over it goes to the tool layer, which saves it. A
 tail read leaves out its oldest rows and keeps its cursor; a `since` read leaves out its
 newest and its cursor resumes at the first one left out, so `total` past it tells the
 caller to read again at once. At least one row stays; a crew row carries no length cap

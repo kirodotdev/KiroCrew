@@ -18,7 +18,7 @@ from chat_test_helpers import shown_session
 
 from kiro_crew.dashboard import desktop_agent_sessions_find as daf
 from kiro_crew.dashboard import desktop_agent_sessions_words as words
-from kiro_crew.dashboard.desktop_agent_sessions import Entry
+from kiro_crew.dashboard.desktop_agent_sessions import Entry, Roster
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_search import SearchRows
 from kiro_crew.search_fold import fold_text
@@ -294,7 +294,7 @@ def test_chats_past_the_scan_window_are_counted_and_said(tmp_path, monkeypatch) 
     out = _find(log, entries, "login page")
 
     said = "Not read: 1 summary and the text of 3 chats."
-    assert out["say"] == f'No open session matches "login page". {said}'
+    assert out["say"] == f'No open session matches "login page" in what was read. {said}'
     assert out["hint"].startswith(f"{said} {daf.UNREAD_HINT}")
     assert out["hint"].endswith(daf.OLDER_CHATS_HINT)
 
@@ -312,7 +312,7 @@ def test_a_title_with_no_word_is_found_when_it_is_given_whole() -> None:
     assert missed["hint"] == daf.OLDER_CHATS_HINT, "a closed chat can have that title"
 
     async def _gone(_entries: Any) -> Any:
-        return []
+        return Roster([])
 
     gone = asyncio.run(daf.find(_EmptyLog(), entries, "\U0001f680", still=_gone))
     assert gone["matches"] == [], "asked of the roster again, as every match is"
@@ -514,7 +514,9 @@ def test_a_chat_whose_file_is_held_is_counted_and_said(tmp_path, monkeypatch) ->
     monkeypatch.setattr(log, "_locked", _held)
     out = _find(log, [_entry("quiet", "Monday chat")], "login page")
 
-    assert out["say"] == 'No open session matches "login page". Not read: the text of 1 chat.'
+    assert out["say"] == (
+        'No open session matches "login page" in what was read. Not read: the text of 1 chat.'
+    )
 
 
 def test_a_meaning_index_still_being_built_is_said(monkeypatch) -> None:
@@ -527,8 +529,42 @@ def test_a_meaning_index_still_being_built_is_said(monkeypatch) -> None:
     assert out["say"] == 'Found "Login page". Not read: the meaning of some chats.'
 
 
-async def _first_left(entries: list[Entry]) -> list[Entry]:
-    return entries[1:]
+def test_a_miss_counts_what_the_roster_could_not_read_and_the_chats_one_character_skips() -> None:
+    entries = [_entry("a", "Login page")]
+
+    def _say(query: str, unreadable: int) -> str:
+        return asyncio.run(daf.find(_EmptyLog(), entries, query, unreadable=unreadable))["say"]
+
+    assert _say("invoices", 1) == (
+        'No open session matches "invoices" in what was read. Not read: 1 session.'
+    )
+    assert _say("5", 2) == (
+        'No open session matches "5" in what was read. Not read: 2 sessions and the chats\' text.'
+    )
+    assert _say("login page", 1) == 'Found "Login page".'
+
+
+@pytest.mark.parametrize("first, last", [(0, 1), (1, 0), (1, 1)])
+def test_a_session_that_the_last_read_could_not_read_counts_in_the_miss(first, last) -> None:
+    async def _still(_entries: list[Entry]) -> Roster:
+        return Roster([], unreadable=last)
+
+    entries = [_entry("a", "Login page")]
+    out = asyncio.run(daf.find(_EmptyLog(), entries, "login page", still=_still, unreadable=first))
+    said = "Not read: 1 session."
+    assert out["say"] == f'No open session matches "login page" in what was read. {said}'
+    # A title would not find it either: nothing of that session was read.
+    assert out["hint"] == f"{said} {daf.OLDER_CHATS_HINT}"
+
+
+def test_a_session_unread_beside_a_chat_unread_keeps_the_hint_to_a_title() -> None:
+    entries = [replace(_entry("a", "Login page"), summary_unread=True)]
+    out = asyncio.run(daf.find(_EmptyLog(), entries, "invoices", unreadable=1))
+    assert daf.UNREAD_HINT in out["hint"]
+
+
+async def _first_left(entries: list[Entry]) -> Roster:
+    return Roster(entries[1:])
 
 
 def test_a_session_that_left_while_the_chats_were_read_is_not_answered(tmp_path) -> None:

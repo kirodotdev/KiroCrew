@@ -1296,6 +1296,9 @@ def test_a_folder_store_linked_to_home_or_above_plans_as_unset(
     # gh's own setting is set in both plans, so the XDG folder is its store in neither;
     # a relative value plans nothing.
     monkeypatch.setenv("GH_CONFIG_DIR", "relative/gh")
+    # The first plan makes ``apps/.kirocrew-update`` (``sandbox_app_seal``), which adds
+    # canonical spellings to the guards; plan once so both plans see the same disk.
+    sandbox._spawn_plan(backend, tier)
     unset = sandbox._spawn_plan(backend, tier)
     links = root / "links"
     links.mkdir()

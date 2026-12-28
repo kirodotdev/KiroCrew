@@ -13,7 +13,7 @@ from typing import Any
 
 # From the owners, not the ``kiro_crew.validation`` facade: ``kirocrew-mate`` loads this
 # at start, and the facade would load every validation owner with it.
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
+from kiro_crew.mcp_reply_limit import length, page_limit, reply_limit
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 
@@ -21,7 +21,6 @@ def fit_page_reply(
     page: dict[str, Any],
     offset: int,
     render: Callable[[dict[str, Any]], str],
-    budget: int | None = None,
 ) -> str:
     """Render *page* (``entries``, ``has_more``, ``next_offset``), leaving rows out past the cut.
 
@@ -29,20 +28,15 @@ def fit_page_reply(
     the most leading rows that fit (at least one) with ``has_more`` true and
     ``next_offset`` at *offset* plus the rows kept, so the next page starts at the
     first row left out. Binary search: each trial renders the whole page, which
-    redaction may change, so the size is read after it. A smaller *budget* (a caller
-    whose engine cuts a tool result shorter) stands in for both the cut and the
-    trimmed size.
+    redaction may change, so the size is read after it. The cut and the trimmed size are
+    the calling engine's (``mcp_reply_limit``).
     """
-    ceiling = MAX_RESPONSE_LEN if budget is None else min(budget, MAX_RESPONSE_LEN)
     text = render(page)
     rows = page.get("entries")
-    if not isinstance(rows, list) or len(sanitize_string(text)) <= ceiling:
+    if not isinstance(rows, list) or length(sanitize_string(text)) <= reply_limit():
         return text
 
-    # Read only here: that module loads the facade, which the start of a call avoids.
-    from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
-
-    limit = MAX_READ_REPLY_CHARS if budget is None else min(budget, MAX_READ_REPLY_CHARS)
+    limit = page_limit()
 
     def kept(count: int) -> str:
         if count == len(rows):
@@ -55,7 +49,7 @@ def fit_page_reply(
     lo, hi = 1, len(rows)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if len(sanitize_string(kept(mid))) <= limit:
+        if length(sanitize_string(kept(mid))) <= limit:
             lo = mid
         else:
             hi = mid - 1

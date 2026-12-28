@@ -1178,6 +1178,23 @@ async def test_a_handshake_with_the_key_off_drops_an_earlier_server(monkeypatch)
     assert runtime._mcp_secret_server is None
 
 
+@pytest.mark.asyncio
+async def test_the_default_vault_declaration_adds_no_info_line_per_start(monkeypatch, caplog):
+    """On by default, so the declaration is the same answer on every start: DEBUG only."""
+    monkeypatch.setattr(kss, "persistence_enabled", lambda: True)
+    runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    runtime._tool_search = None
+    caplog.set_level(logging.DEBUG, logger=runtime_spawn_launch.logger.name)
+    await runtime_spawn_launch._handshake_client_capabilities(runtime)
+    lines = [
+        r
+        for r in caplog.records
+        if r.name == runtime_spawn_launch.logger.name
+        and "sign-ins are kept in Crew's grant vault" in r.getMessage()
+    ]
+    assert [r.levelno for r in lines] == [logging.DEBUG]
+
+
 # ── end to end through a KAS-shaped stub ──────────────────────────────────────
 
 #: After session/new the stub stores a token grant (unless told to only read),

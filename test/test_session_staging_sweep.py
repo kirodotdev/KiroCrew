@@ -20,6 +20,7 @@ import pytest
 
 from conftest import requires_symlinks
 from kiro_crew import session_staging_sweep as sweep
+from kiro_crew.testing.links import make_dir_link
 
 _NOW = 2_000_000_000.0
 _OLD = _NOW - sweep.STAGING_TEMP_MIN_AGE_SECS - 1
@@ -117,6 +118,38 @@ def test_only_direct_children_are_examined(tmp_path: Path) -> None:
 
     assert sweep.sweep_session_staging_temps(tmp_path, now=_NOW) == 0
     assert nested.exists()
+
+
+def test_a_turn_state_is_removed_only_when_its_chat_is_gone(tmp_path: Path) -> None:
+    states = tmp_path / ".turn-state"
+    states.mkdir()
+    _file(tmp_path, "dashboard_chat-1.jsonl", _OLD)
+    gone = [
+        _file(states, "tmpab12_x9z.tmp", _OLD),
+        _file(states, "dashboard_chat-2.json", _OLD),
+    ]
+    kept = [
+        _file(states, "dashboard_chat-1.json", _OLD),
+        _file(states, "dashboard_chat-3.json", _FRESH),
+        _file(states, "notes.txt", _OLD),
+        # Outside the state folder the same name is not a turn state.
+        _file(tmp_path, "dashboard_chat-2.json", _OLD),
+    ]
+
+    assert sweep.sweep_session_staging_temps(tmp_path, now=_NOW) == len(gone)
+    assert not any(file.exists() for file in gone)
+    assert all(file.exists() for file in kept)
+
+
+def test_nothing_is_removed_through_a_linked_sessions_directory(tmp_path: Path) -> None:
+    states = tmp_path / "elsewhere" / ".turn-state"
+    states.mkdir(parents=True)
+    kept = _file(states, "dashboard_chat-2.json", _OLD)
+    link = tmp_path / "sessions"
+    make_dir_link(link, states.parent)
+
+    assert sweep.sweep_session_staging_temps(link, now=_NOW) == 0
+    assert kept.exists()
 
 
 def test_a_missing_directory_is_not_an_error(tmp_path: Path) -> None:

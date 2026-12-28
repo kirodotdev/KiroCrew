@@ -869,6 +869,7 @@ async def _idle_read_loop(self: AcpClient) -> None:
                 continue
             held = [frame for frame in held if not _supersedes(msg, frame)]
             held.append(msg)
+            raw_sdk_tasks.note_idle_agent_end(self, msg)
             if _starts_agent_turn(msg, self.backend):
                 start = msg
                 break
@@ -1005,6 +1006,8 @@ async def _read_message(
                 await asyncio.sleep(0)
                 last_yield = time.monotonic()
             continue
+        if msg.method is None and msg.id == self._owed_prompt:
+            self._owed_prompt = None
         self._last_activity = platform_compat.awake_now()
         if (
             self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS

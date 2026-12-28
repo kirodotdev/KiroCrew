@@ -166,6 +166,12 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # The shipped built-ins declare agent-read-only directories in their manifests; like
     # the tables below, the declarations are pinned so a manifest edit leaves the goldens.
     monkeypatch.setattr(sandbox, "_app_declared_readonly_leaves", lambda: ())
+    # Installed app folders join the read-only layer (``test_sandbox_app_seal``). The
+    # scenarios make an ``apps/alpha`` folder only as a private-window fixture, so the
+    # seal is pinned off to keep the goldens to the output they were taken from.
+    from kiro_crew import sandbox_app_seal
+
+    monkeypatch.setattr(sandbox_app_seal, "app_tree_layer", lambda *_a, **_k: ((), ()))
     # Pin a present per-user systemd manager so the golden's stand-in-root order is the
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
@@ -419,6 +425,8 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/op/.kirocrew/mcp/resolved",
         "<ROOT>/op/.kiro/agents",
         "<ROOT>/op/.kiro/mates/migrated.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.json",
+        "<ROOT>/op/.kiro/mates/revoked-approvals.next.json",
     ],
     "writable_dirs": ["<ROOT>/crew/run/mcp-tmp/probe-x"],
     "sensitive_files": [
@@ -770,6 +778,12 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (literal "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.json"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/revoked-approvals.next.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
 (deny file-write-unlink (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))

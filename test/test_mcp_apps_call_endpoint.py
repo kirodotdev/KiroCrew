@@ -16,6 +16,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -27,6 +28,7 @@ from kiro_crew.mcp_gateway import apps
 from kiro_crew.mcp_gateway.app_call import handle_app_call
 from kiro_crew.mcp_gateway.apps import write_spool
 from kiro_crew.mcp_gateway.backend import MCP_APPS_ENV_FLAG, Backend
+from kiro_crew.mcp_gateway.backend_caller_scope import _tab_call_denial
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.wait import finished
 
@@ -209,6 +211,34 @@ async def test_app_call_happy_path(apps_flag_on, spool_tmp):
         assert seen[-1] == "kirocrew"
     finally:
         await live.aclose()
+
+
+async def test_app_call_is_judged_by_the_process_that_serves_it(
+    apps_flag_on, spool_tmp, monkeypatch
+):
+    """The policy question names this backend's own record, not what a file says now."""
+    from kiro_crew.mcp_gateway import app_call as app_call_mod
+    from kiro_crew.mcp_server_policy import StartedServers
+
+    asked: list[object] = []
+
+    def _denied(*_a: object, governed_as: object = None, **_k: object) -> str:
+        asked.append(governed_as)
+        return "blocked by policy"
+
+    monkeypatch.setattr(app_call_mod, "_governance_denial", _denied)
+    live = await _spawn_pooled_server()
+    live.backend.governed_as = StartedServers({"fake-mcp-app": ("command:/opt/server",)})
+    try:
+        spool_id = _spool_record()
+        frame = {"type": "app-call", "spool_id": spool_id, "callback_secret": _cbs(spool_id)}
+        reply = await handle_app_call(live.pool, {**frame, "tool": "save_state", "arguments": {}})
+        pending = SimpleNamespace(session_key="dashboard:s", stub_uuid="chat-stub")
+        tab = _tab_call_denial(live.backend, pending, "tabs")  # type: ignore[arg-type]
+    finally:
+        await live.aclose()
+    assert reply["type"] != "app-result" and tab == "blocked by policy"
+    assert asked == [live.backend.governed_as] * 2
 
 
 async def test_app_call_cancellation_is_audited(apps_flag_on, spool_tmp, monkeypatch):

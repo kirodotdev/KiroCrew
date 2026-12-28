@@ -105,6 +105,12 @@ describe('pendingWakeApproval', () => {
     expect(pendingWakeApproval(msgs, [task({})])).toBeNull()
   })
 
+  it('puts a check-in\'s ask on no ended task, since its own job still runs', () => {
+    const checkIn = row('assistant', { meta: { origin: { kind: 'agent', reason: 'check_in', task_id: null } } })
+    const msgs = [row('user'), row('assistant'), checkIn, row('permission', { meta: { tool_call_id: 'c' } })]
+    expect(pendingWakeApproval(msgs, [task({})])).toBeNull()
+  })
+
   it('links nothing when the card is answered', () => {
     const msgs = [row('user'), wakeReply, row('permission', { meta: { tool_call_id: 'c', resolved: 'approved' } })]
     expect(pendingWakeApproval(msgs, [task({})])).toBeNull()

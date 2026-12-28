@@ -30,7 +30,6 @@ const BOLD_SENTENCES: Array<[string, string, string[]]> = [
 
 /** Each new message, its source file, and the elements it must carry. */
 const MESSAGES: Array<[string, string, string[]]> = [
-  ['components.mcpCustomServerModal.paste_config_hint', 'components/McpCustomServerModal.tsx', ['<servers/>', '<map/>', '<command/>', '<args/>', '<env/>', '<url/>', '<headers/>']],
   ['components.reportProblemModal.saved_to_path', 'components/ReportProblemModal.tsx', ['<path/>']],
   ['pages.artifactDeployPage.configure_profile_on_gateway_host', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<aws/>']],
   ['pages.artifactDeployPage.sso_needs_cli_v2', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<error/>', '<path/>']],

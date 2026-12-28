@@ -42,6 +42,42 @@ test("lsofListenPids rejects when lsof is killed at its timeout", async () => {
   await assert.rejects(lsofListenPids(5476));
 });
 
+// The mint's proof is put about our own process first: lsof answers for one pid
+// several times faster than for all of them, and that pid alone settles it.
+function mintProof(answers) {
+  const asked = [];
+  const { mintPortPids } = holders((_file, args, _options, callback) => {
+    const scoped = args.includes("-p");
+    asked.push(args.join(" "));
+    const answer = scoped ? answers.own : answers.all;
+    if (answer instanceof Error) callback(answer, "", "");
+    else callback(null, answer, "");
+  });
+  return { asked, proof: () => mintPortPids(5476, 1234) };
+}
+
+test("mintPortPids answers from the one-process question when our child listens", async () => {
+  const { asked, proof } = mintProof({ own: "1234\n", all: new Error("not asked") });
+  assert.deepStrictEqual(await proof(), [1234]);
+  assert.deepStrictEqual(asked, ["-nP -a -p 1234 -iTCP:5476 -sTCP:LISTEN -t"]);
+});
+
+test("mintPortPids names every listener when our child is not one of them", async () => {
+  const { asked, proof } = mintProof({ own: "", all: "8765\n" });
+  assert.deepStrictEqual(await proof(), [8765]);
+  assert.deepStrictEqual(asked, [
+    "-nP -a -p 1234 -iTCP:5476 -sTCP:LISTEN -t",
+    "-nP -iTCP:5476 -sTCP:LISTEN -t",
+  ]);
+});
+
+test("mintPortPids could not establish the listener when lsof cannot run", async () => {
+  const missing = Object.assign(new Error("spawn lsof ENOENT"), { code: "ENOENT" });
+  assert.strictEqual(await mintProof({ own: missing, all: "1234\n" }).proof(), null);
+  assert.strictEqual(await mintProof({ own: "", all: missing }).proof(), null);
+  assert.strictEqual(await mintProof({ own: "", all: "" }).proof(), null);
+});
+
 // Recovery cannot ask a missing lsof who holds the port, so a real bind
 // decides: a held port goes to the restart-required dialog, a free one is
 // reported freed so recovery starts the gateway again. `sleep` returns at once:

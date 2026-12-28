@@ -57,7 +57,7 @@ class TestSaveHoldsTheAdvisoryLock:
         participates in that lock", with no second writer's semantics mixed in.
         """
         _write_config(cfg_home, {"agent": {"log_level": "INFO"}})
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
 
         lock_fd = os.open(str(cfg_home / "config.json.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         saver = threading.Thread(target=cfg.save, daemon=True)
@@ -86,7 +86,7 @@ class TestSaveHoldsTheAdvisoryLock:
         ``save()`` is paused between building its document and the rename.
         """
         _write_config(cfg_home, {"agent": {"log_level": "INFO"}})
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.agent.log_level = "DEBUG"  # save()'s own change, must survive
 
         entered = threading.Event()
@@ -198,14 +198,14 @@ class TestSidecarLifecycle:
 
     def test_save_leaves_only_the_shared_sidecar(self, cfg_home):
         _write_config(cfg_home, {"agent": {}})
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
+        # The load migrates the file and leaves its own backup and marker.
+        from_load = {p.name for p in cfg_home.iterdir()}
         cfg.save()
         after_save = {p.name for p in cfg_home.iterdir()}
-        assert after_save == {
-            "config.json",
-            "config.json.lock",
-        }, "save() left residue beside config.json: %s" % sorted(
-            after_save - {"config.json", "config.json.lock"}
+        expected = from_load | {"config.json", "config.json.lock"}
+        assert after_save == expected, "save() left residue beside config.json: %s" % sorted(
+            after_save - expected
         )
         # And it is THE sidecar update_config_locked uses — a second locked
         # writer adds no new file, because they share the lock path.
@@ -228,7 +228,7 @@ class TestSidecarLifecycle:
             pytest.skip("symlinks unavailable on this platform/runner")
         monkeypatch.setattr(loader_module, "config_dir", lambda: home)
 
-        KiroCrewConfig().save()
+        KiroCrewConfig.load().save()
 
         assert (elsewhere / "real-config.json.lock").exists(), (
             "the sidecar must land beside the resolved target, where "

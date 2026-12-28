@@ -157,7 +157,7 @@ export function YoloDurationCard() {
   let activeNote: string | null = null
   if (status?.yolo) {
     if (status.yolo_until_shutdown) {
-      activeNote = i18nT('pages.settings.securityPanel.yolo_active_until_restart')
+      activeNote = i18nT('pages.settings.securityPanel.yolo_active_no_expiry')
     } else if (status.yolo_expires_at) {
       activeNote = i18nT('pages.settings.securityPanel.yolo_active_expires_at', {
         time: fmtTimeNumeric(status.yolo_expires_at),

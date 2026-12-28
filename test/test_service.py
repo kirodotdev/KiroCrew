@@ -403,9 +403,9 @@ class TestLinuxUnitRendering:
         from kiro_crew.service import linux as svc_linux
 
         monkeypatch.setenv("USER", "tester")
-        with patch("kiro_crew.service.common.shutil.which", return_value=None), patch.object(
-            sys, "argv", ["/some/path/kirocrew"]
-        ):
+        with patch("kiro_crew.service.common.shutil.which", return_value=None), patch(
+            "kiro_crew.service.common._running_install_bin", return_value=None
+        ), patch.object(sys, "argv", ["/some/path/kirocrew"]):
             unit = svc_linux.render_unit()
         # argv[0] is realpathed; just check the unit references *something*
         # that ends in the (quoted) kirocrew executable followed by gateway.
@@ -1374,21 +1374,18 @@ class TestLinuxServiceWritesUtf8:
 
     def _capture_staged_bytes(self, call, contents: str) -> bytes:
         """Run ``call(contents)`` with the privileged step stubbed, and return
-        the raw bytes of the temp file it staged.
+        the raw bytes it hands ``install`` on standard input.
 
-        The bytes must be read from inside the stub: both writers unlink the
-        temp file in a ``finally``, so by the time the call returns there is
-        nothing left to inspect.
+        Both writers pipe the text (`install ... /dev/stdin <dest>`), so the
+        bytes are the ``input`` encoded with the ``encoding`` the call names.
         """
         import subprocess
-        from pathlib import Path
 
         staged: dict[str, bytes] = {}
 
         def _fake_run(argv, *a, **kw):
-            # The staged temp path is the second-to-last argv entry for both
-            # writers (`install -m MODE -o root -g root <tmp> <dest>`).
-            staged["raw"] = Path(argv[-2]).read_bytes()
+            assert argv[-2] == "/dev/stdin", argv
+            staged["raw"] = kw["input"].encode(kw["encoding"])
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         with (

@@ -30,6 +30,7 @@ from kiro_crew.dashboard.handlers import sessions as sessions_mod
 from kiro_crew.mcp_listing_relay import LISTING_KEY, LISTING_PARAM
 from kiro_crew.mcp_tools.catalog.desktop_sessions import TOOL_NAMES
 from kiro_crew.session import SessionManager
+from kiro_crew.start_priority import StartPriority
 
 DEFAULT_AGENT = "kirocrew"  # what a turn resolves for a slot that names none
 
@@ -121,6 +122,135 @@ async def test_a_chat_the_panel_just_made_lists_the_tools_at_once(cfg, tmp_path)
         assert (await _ask_policy(world.state, f"dashboard:{slot.key}", ""))[1] == (
             {"desktop_tools": True}
         )
+    finally:
+        await world.manager.close_all()
+
+
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.usefixtures("ample_host_free_memory")
+@pytest.mark.asyncio
+async def test_a_session_a_summon_started_ahead_lists_the_tools(
+    cfg, tmp_path, monkeypatch, reset: bool
+) -> None:
+    """The summon starts the chat's own session once; the ask's turn then finds it live.
+
+    A reset chat too: its entry names the dropped session and has none to resume.
+    """
+    from kiro_crew.config import live
+
+    world = _World(cfg, tmp_path)
+    live.watch().prime(cfg)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.KiroCrewConfig.load", lambda: cfg)
+    monkeypatch.setattr(cuda, "_computer_use_on", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.request_priority.owner_start_priority",
+        lambda _request: StartPriority.FOREGROUND,
+    )
+    agent = cuda.DesktopAgent(world.state, is_macos=lambda: True, hold=SimpleNamespace())
+    slot = world.ask_route_slot()
+    if reset:
+        world.manager._session_map.set(f"dashboard:{slot.key}", "dropped-sid")
+        assert world.manager._session_map.clear_sid(f"dashboard:{slot.key}")
+    try:
+        for _ in range(3):
+            await cuda._start_ahead(agent, SimpleNamespace(), agent.summons)
+        await slot._eager_spawn_task
+        await cuda._start_ahead(agent, SimpleNamespace(), agent.summons)
+        assert world.manager.has_session(f"dashboard:{slot.key}")
+        assert len(world.answers) == 1, "one start"
+        _assert_lists_the_tools(world.answers[0])
+        assert (slot.messages, slot._pending_context) == ([], [])
+    finally:
+        await world.manager.close_all()
+
+
+@pytest.mark.usefixtures("ample_host_free_memory")
+@pytest.mark.asyncio
+async def test_a_summon_starts_the_chat_again_after_an_unused_start_expired(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    """The idle sweep ends a session no turn used; the next summon starts a fresh one."""
+    from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
+    from kiro_crew.config import live
+
+    world = _World(cfg, tmp_path)
+    live.watch().prime(cfg)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner.KiroCrewConfig.load", lambda: cfg)
+    monkeypatch.setattr(cuda, "_computer_use_on", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.request_priority.owner_start_priority",
+        lambda _request: StartPriority.FOREGROUND,
+    )
+    agent = cuda.DesktopAgent(world.state, is_macos=lambda: True, hold=SimpleNamespace())
+    slot = world.ask_route_slot()
+    key = f"dashboard:{slot.key}"
+    try:
+        await cuda._start_ahead(agent, SimpleNamespace(), agent.summons)
+        await slot._eager_spawn_task
+        session = world.manager._sessions[key]
+        # What a real KAS session leaves in the map and shows at its teardown.
+        world.manager._session_map.set(key, "unused-sid", provider=PROVIDER_LABEL_KAS)
+        handle = SimpleNamespace(session_id="unused-sid", holds_engine_state=False)
+        session.provider.is_kas_backend = True
+        session.provider._client = SimpleNamespace(_owns_runtime=True, _handle=handle)
+        session.last_used -= 7200
+        await world.manager._expire_idle(3600)
+        assert not world.manager.has_session(key)
+        await cuda._start_ahead(agent, SimpleNamespace(), agent.summons)
+        await slot._eager_spawn_task
+        assert world.manager.has_session(key)
+    finally:
+        await world.manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_summon_reads_no_session_file_on_the_loop(cfg, tmp_path, monkeypatch) -> None:
+    """Resume or fresh is told from memory; the start itself looks at the saved files."""
+    from kiro_crew import session_map
+
+    world = _World(cfg, tmp_path)
+    resumes: list[bool] = []
+    looked: list[str] = []
+    monkeypatch.setattr(cuda, "_computer_use_on", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.request_priority.owner_start_priority", lambda _request: None
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner.schedule_eager_spawn",
+        lambda _state, _slot, **kw: resumes.append(kw["allow_resume"]),
+    )
+    monkeypatch.setattr(
+        session_map, "_kiro_sessions_dir", lambda: looked.append("files") or tmp_path
+    )
+    agent = cuda.DesktopAgent(world.state, is_macos=lambda: True, hold=SimpleNamespace())
+    slot = world.ask_route_slot()
+    # No label: a kiro-cli session, whose transcript files say whether it can be resumed.
+    world.manager._session_map.set(f"dashboard:{slot.key}", "saved-sid")
+    looked.clear()
+    try:
+        await cuda._start_ahead(agent, SimpleNamespace(), agent.summons)
+        assert (resumes, looked) == ([True], [])
+    finally:
+        await world.manager.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["mate-store", ""])
+async def test_a_desktop_chat_that_runs_as_a_crew_member_lists_no_session_tool(
+    cfg, tmp_path, store
+) -> None:
+    from kiro_crew.dashboard.handlers import _shared_member_scope as scopes
+
+    world = _World(cfg, tmp_path)
+    slot = world.ask_route_slot()
+    try:
+        await world.start(slot)
+        key = f"dashboard:{slot.key}"
+        asks = _Asks(world.state, key, "")
+        asks[scopes._MEMBER_SCOPE_KEY] = scopes.MemberScope(key, True, store)
+        response = await sessions_mod.api_session_tool_policy(asks)
+        policy = json.loads(response.body.decode("utf-8"))
+        assert response.status == 200 and ("desktop_tools" in policy) is not bool(store)
     finally:
         await world.manager.close_all()
 

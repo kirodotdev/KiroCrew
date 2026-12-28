@@ -409,10 +409,11 @@ class TestPrReadiness:
         """
         lanes = {
             "codex-review.yml": 3,
-            "claude-review.yml": 2,
+            # Discovery, its resume when it ends without a marker, validation.
+            "claude-review.yml": 3,
             "fork-gpt-review.yml": 3,
-            # Discovery, validation, and validation's rate-limit retry.
-            "fork-opus-review.yml": 3,
+            # Discovery, its resume, validation, and validation's rate-limit retry.
+            "fork-opus-review.yml": 4,
             "security-scope-review.yml": 1,
             "fork-security-scope-review.yml": 1,
         }

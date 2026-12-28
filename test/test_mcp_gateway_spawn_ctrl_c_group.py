@@ -42,10 +42,12 @@ def _capturing_spawn(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def test_gatewayd_is_spawned_in_its_own_process_group(monkeypatch, tmp_path: Path) -> None:
+def test_gatewayd_is_spawned_in_its_own_process_group(
+    monkeypatch, tmp_path: Path, short_sock_dir: Path
+) -> None:
     seen = _capturing_spawn(monkeypatch)
     monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: {})
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=short_sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
 

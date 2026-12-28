@@ -25,8 +25,8 @@ from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
 from kiro_crew.lesson_validation import LESSON_REFUSED_AT_CAPACITY
+from kiro_crew.mcp_reply_limit import length, limited, reply_limit
 from kiro_crew.mcp_tools.catalog.learn import schemas  # noqa: F401
-from kiro_crew.validation import MAX_RESPONSE_LEN
 
 _FILTERS_REFUSED = "Error: kind, since, until and as_of apply to mode=auto only"
 
@@ -437,7 +437,7 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
             "user which ones were dropped. A verbatim re-add is DECLINED while this "
             f"rule is stored, {restore}"
         )
-    lost += _swept_warning(d)
+    lost += _evicted_warning(d) + _swept_warning(d)
     if outcome == "refused":
         if reason == LESSON_REFUSED_AT_CAPACITY:
             return (
@@ -608,6 +608,26 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
     return f"Saved lesson{scope_note}: {rule}{lost}"
 
 
+def _evicted_warning(d: dict[str, Any]) -> str:
+    """The older lessons the store's row cap dropped to make room, or ``""``.
+
+    Filtered like ``superseded``: this crosses HTTP, and a gateway that predates the
+    field sends none.
+    """
+    raw = d.get("evicted")
+    rows = [s for s in raw if isinstance(s, str) and s.strip()] if isinstance(raw, list) else []
+    if not rows:
+        return ""
+    shown = "".join(f"\n  - {s}" for s in rows)
+    return (
+        f"\n\nWARNING -- the lesson store was at its row cap, so saving this REMOVED "
+        f"{len(rows)} older stored lesson{'s' if len(rows) != 1 else ''} to make room:"
+        f"{shown}\n"
+        "Those are no longer in effect and will not appear in learn_list. Tell the user "
+        "which ones were dropped, so they can re-add any that should stay."
+    )
+
+
 def _swept_warning(d: dict[str, Any]) -> str:
     """The lessons an earlier save's background contradiction check removed, or ``""``.
 
@@ -686,16 +706,19 @@ def learn_list(name: str, args: dict[str, Any]) -> str:
             + (f" (id {key})" if isinstance(key, str) and key else "")
         )
     text = "\n".join(lines) + swept
-    if len(text) > _LIST_RENDER_BUDGET:
+    budget = reply_limit() - _LIST_RENDER_ROOM
+    # One lesson past an engine's own limit goes out whole: the dispatcher saves it.
+    over = length(text) > reply_limit() and len(lessons) > 1 if limited() else len(text) > budget
+    if over:
         # ``sanitize_response`` cuts the TAIL of a response over the cap, and
         # the header above is the head -- so a page that renders past the cap
         # would say "Showing N" and then lose rows the model never sees. Refuse
         # the page and name a limit that fits instead of shipping that claim.
         shown = len(lessons)
-        fits = max(1, min(shown - 1, shown * _LIST_RENDER_BUDGET // len(text)))
+        fits = max(1, min(shown - 1, shown * budget // length(text)))
         return (
             f"This page of {shown} lessons renders to {len(text)} characters, past the "
-            f"{MAX_RESPONSE_LEN}-character tool response cap, so none of it is shown. "
+            f"{reply_limit()}-character tool response cap, so none of it is shown. "
             f"Pass limit={fits} with the same offset to read it in parts.{swept}"
         )
     return text
@@ -703,7 +726,7 @@ def learn_list(name: str, args: dict[str, Any]) -> str:
 
 # Rows are rendered whole, so a page must fit under the response cap with room
 # for the header line; past this the page is refused rather than cut.
-_LIST_RENDER_BUDGET = MAX_RESPONSE_LEN - 512
+_LIST_RENDER_ROOM = 512
 
 
 def _window_header(body: dict[str, Any], shown: int) -> list[str]:
@@ -952,6 +975,10 @@ def learn_update(name: str, args: dict[str, Any]) -> str:
 _PIN_REFUSALS = {
     "off": "Pinned memory is off (memory.pinned_memory).",
     "restricted_session": "Pinned memory cannot be changed in this session mode.",
+    "external_message_turn": (
+        "A message from outside Kiro Crew started this turn, and nothing from such a turn is "
+        "saved to memory."
+    ),
     "unsupported_chat": (
         "Pinned memory is not available in this chat: it works in ordinary chats and "
         "bot chats, not in scheduled or other automated sessions. Use an ordinary chat."
@@ -1098,7 +1125,7 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     saved = mcp_core._post("/api/lessons", lesson, session_key=sk)
     if not isinstance(saved, dict):
         return "Nothing pinned: the gateway did not confirm whether the lesson was saved."
-    lost = _replaced_note(saved) + _swept_warning(saved)
+    lost = _replaced_note(saved) + _evicted_warning(saved) + _swept_warning(saved)
     if saved.get("transport_error"):
         return (
             "Nothing pinned: the lesson may still be saved. Check learn_list before retrying."

@@ -224,7 +224,10 @@ def test_shard_selection_and_checks_stay_intact(jobs):
         "matrix": {"group": list(range(1, 9))},
     }
     assert job["env"]["SHARD_COUNT"] == 8
-    assert job["timeout-minutes"] == 60
+    # 60 on CodeBuild; 70 on the 4-core fork runner, whose shards take up to an hour.
+    assert job["timeout-minutes"] == (
+        "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}"
+    )
     # The one condition is the fork Windows scope, and it skips only on an
     # explicit 'false' (test_ci_fork_windows_scope_posix.py runs that logic).
     assert job["if"] == (

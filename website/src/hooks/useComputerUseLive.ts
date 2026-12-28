@@ -105,9 +105,11 @@ export const DEFAULT_HEARTBEAT_S = 10
 const MIN_HEARTBEAT_S = 1
 const MAX_HEARTBEAT_S = 60
 
-/** A live frame of this view: the common header, and the app it shows ('' when it names none). */
+/** A live frame of this view: the common header, the app it shows ('' when it names none)
+ *  and the sub-agent's run it shows ('' for a chat's own window). */
 interface ComputerUseLiveFrame extends DecodedLiveFrame<typeof COMPUTER_USE_LIVE_FRAME_TYPE> {
   app: string
+  run: string
 }
 
 /** One binary message as a live frame of this view, or null. Its `app` counts only as a
@@ -117,16 +119,17 @@ interface ComputerUseLiveFrame extends DecodedLiveFrame<typeof COMPUTER_USE_LIVE
 function decodeComputerUseLiveFrame(buf: ArrayBuffer): ComputerUseLiveFrame | null {
   const frame = decodeLiveFrame(buf, COMPUTER_USE_LIVE_FRAME_TYPE)
   if (!frame) return null
-  const app = frame.fields.app
-  return { ...frame, app: typeof app === 'string' ? app : '' }
+  const { app, run } = frame.fields
+  return { ...frame, app: typeof app === 'string' ? app : '', run: typeof run === 'string' ? run : '' }
 }
 
 type FrameListener = (frame: ComputerUseLiveFrame) => void
 
 const quiet = (p: Promise<unknown>) => { p.catch(() => {}) }
 
-/** Refusals no later beat can turn around: this page is not the owner's. */
-const FINAL_REFUSALS: readonly string[] = ['owner_only', 'internal_secret_required']
+/** Refusals no later beat can turn around: this page is not the owner's, or the run it
+ *  watches is over (a follow-up is another run, with a watch of its own). */
+const FINAL_REFUSALS: readonly string[] = ['owner_only', 'internal_secret_required', 'unknown_run']
 
 /** Each session's last visibility post, which the next one waits for. */
 const visibilityTails = new Map<string, Promise<unknown>>()
@@ -135,12 +138,13 @@ registerModuleStateReset(() => visibilityTails.clear())
 /** The number the next card's client id takes. */
 let cardIds = 0
 
-function postVisibility(sessionKey: string, visible: boolean, client: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> {
-  const send = () => api.computerUseLiveVisibility(sessionKey, visible, client)
-  const prev = visibilityTails.get(sessionKey)
+function postVisibility(sessionKey: string, visible: boolean, client: string, run?: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> {
+  const send = () => api.computerUseLiveVisibility(sessionKey, visible, client, run)
+  const watched = `${sessionKey}\n${run ?? ''}`
+  const prev = visibilityTails.get(watched)
   const next = prev ? prev.then(send, send) : send()
-  visibilityTails.set(sessionKey, next)
-  const done = () => { if (visibilityTails.get(sessionKey) === next) visibilityTails.delete(sessionKey) }
+  visibilityTails.set(watched, next)
+  const done = () => { if (visibilityTails.get(watched) === next) visibilityTails.delete(watched) }
   next.then(done, done)
   return next
 }
@@ -148,7 +152,8 @@ function postVisibility(sessionKey: string, visible: boolean, client: string): P
 /** The live frames and states the socket delivers, by the gateway's session key. */
 export class ComputerUseLiveStore {
   private statuses = new Map<string, ComputerUseLiveStatus>()
-  private frameListeners = new Map<string, Set<FrameListener>>()
+  /** Each answers whether it took the frame: one of a sub-agent's run takes that run's alone. */
+  private frameListeners = new Map<string, Set<(frame: ComputerUseLiveFrame) => boolean>>()
   /** The newest frame of each session no listener took, kept while a card joins. */
   private waiting = new Map<string, ComputerUseLiveFrame>()
   /** One token per card of this page that watches, or is about to. */
@@ -169,9 +174,9 @@ export class ComputerUseLiveStore {
       this.statuses.set(key, { stream: frame.header.stream, state: 'live', reason: null })
       this.notify()
     }
-    const ls = this.frameListeners.get(key)
-    if (ls) for (const l of ls) l(frame)
-    else if (this.joins.size > 0) this.waiting.set(key, frame)
+    let taken = false
+    for (const l of this.frameListeners.get(key) ?? []) taken = l(frame) || taken
+    if (!taken && this.joins.size > 0) this.waiting.set(key, frame)
     return true
   }
 
@@ -251,16 +256,20 @@ export class ComputerUseLiveStore {
     return () => { this.listeners.delete(cb) }
   }
 
-  subscribeFrames(sessionKey: string, cb: FrameListener): () => void {
+  /** *cb* takes the frames of *sessionKey*, and with *run* only those that name it: a
+   *  follow-up of a sub-agent's run streams under the same session. */
+  subscribeFrames(sessionKey: string, listener: FrameListener, run?: string): () => void {
+    const cb = (frame: ComputerUseLiveFrame): boolean => {
+      if (run && frame.run !== run) return false
+      listener(frame)
+      return true
+    }
     let set = this.frameListeners.get(sessionKey)
     if (!set) { set = new Set(); this.frameListeners.set(sessionKey, set) }
     set.add(cb)
     // A frame that came before this listener: it takes it, so no later one paints it again.
     const waiting = this.waiting.get(sessionKey)
-    if (waiting) {
-      this.waiting.delete(sessionKey)
-      cb(waiting)
-    }
+    if (waiting && cb(waiting)) this.waiting.delete(sessionKey)
     return () => {
       set?.delete(cb)
       if (set && set.size === 0) this.frameListeners.delete(sessionKey)
@@ -330,12 +339,14 @@ export interface ComputerUseLiveView {
 /**
  * Watch `sessionKey`'s live stream while `watch` and the tab is visible, painting its
  * frames into the canvas `canvasRef` holds when each frame is drawn. `sessionKey` is
- * the chat's own session.
+ * the chat's own session. `run` names a sub-agent of it whose window to watch instead: the
+ * gateway checks that the run is that chat's, and answers with the key its frames carry.
  */
 export function useComputerUseLive(
   sessionKey: string | null,
   watch: boolean,
   canvasRef: RefObject<HTMLCanvasElement | null>,
+  run?: string,
 ): ComputerUseLiveView {
   const [docVisible, setDocVisible] = useState(documentVisible)
   // The gateway's own spelling of the session, from the visibility answer.
@@ -350,8 +361,8 @@ export function useComputerUseLive(
   // offline browser would pause it and send it late, for a frame long replaced. gcTime 0
   // drops each settled ack at once, so a stream keeps no record of the ones before.
   const { mutate: ack } = useMutation({
-    mutationFn: ({ key, stream, seq }: { key: string; stream: string; seq: number }) =>
-      api.computerUseLiveAck(key, stream, seq),
+    mutationFn: ({ session, run: of, stream, seq }: { session: string; run?: string; stream: string; seq: number }) =>
+      api.computerUseLiveAck(session, stream, seq, of),
     networkMode: 'always',
     gcTime: 0,
   })
@@ -371,7 +382,7 @@ export function useComputerUseLive(
     let timer: ReturnType<typeof setTimeout> | null = null
     const beat = () => {
       const before = computerUseLiveStore.told()
-      quiet(postVisibility(sessionKey, true, client).then(
+      quiet(postVisibility(sessionKey, true, client, run).then(
         answer => {
           if (stopped) return
           if (!answer?.ok) {
@@ -399,9 +410,9 @@ export function useComputerUseLive(
       leave()
       // Also after a refused beat: the gateway accepts a leave with the view off, and
       // drops the watch an earlier beat left, so turning the view on starts nothing.
-      quiet(postVisibility(sessionKey, false, client))
+      quiet(postVisibility(sessionKey, false, client, run))
     }
-  }, [watching, sessionKey, reopens, client])
+  }, [watching, sessionKey, reopens, client, run])
 
   // Null as soon as the card stops watching or follows another session.
   const liveKey = watching && answered !== null && answered.session === sessionKey ? answered.key : null
@@ -417,15 +428,15 @@ export function useComputerUseLive(
       if (!canvas || !drawn) return
       const { stream, seq, w, h } = frame.header
       setPainted({ session: sessionKey, stream, app: frame.app, at: Date.now(), w, h })
-      ack({ key: liveKey, stream, seq })
+      ack({ session: sessionKey, run, stream, seq })
     }
     const pump = newestWinsPump<ComputerUseLiveFrame>(draw)
-    const unsubscribe = computerUseLiveStore.subscribeFrames(liveKey, frame => pump.offer(frame))
+    const unsubscribe = computerUseLiveStore.subscribeFrames(liveKey, frame => pump.offer(frame), run)
     return () => {
       cancelled = true
       unsubscribe()
     }
-  }, [liveKey, sessionKey, canvasRef, ack])
+  }, [liveKey, sessionKey, run, canvasRef, ack])
 
   const status = useSyncExternalStore(
     computerUseLiveStore.subscribe,

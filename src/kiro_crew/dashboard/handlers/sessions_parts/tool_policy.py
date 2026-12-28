@@ -683,7 +683,8 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     if desktop is not None:
         from kiro_crew.dashboard.handlers.computer_use_desktop_agent import _preview_admits
 
-        desktop = desktop if await _preview_admits() else None
+        # One that runs as a crew member is refused by each of those tools.
+        desktop = desktop if not _member_store and await _preview_admits() else None
     listing_for = (
         request.query.get(LISTING_PARAM, "") if request.get("internal_auth") is True else ""
     )

@@ -63,6 +63,7 @@ def test_the_user_scope_query_asks_the_user_manager_for_the_fixed_properties(sys
     wanted = [
         "Id",
         "LoadState",
+        "ActiveState",
         "MainPID",
         "NeedDaemonReload",
         "ExecStart",

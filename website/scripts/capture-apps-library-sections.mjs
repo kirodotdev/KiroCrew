@@ -43,7 +43,6 @@ const app = (name, displayName, icon, enabled, origin = 'registry') => ({
 const ENABLED = [
   app('atlas', 'Atlas', 'Globe', true),
   app('research-lab', 'Research Lab', 'FlaskConical', true),
-  app('aws-control', 'AWS Control', 'Cloud', true, 'builtin'),
   app('design-critique', 'Design Critique', 'PenTool', true),
   app('dev-fleet', 'Dev Fleet', 'Server', true),
   app('files', 'Files', 'Files', true, 'builtin'),

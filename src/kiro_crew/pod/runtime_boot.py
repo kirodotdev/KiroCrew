@@ -395,16 +395,22 @@ def target_supports_flag(checkout: Path, flag: str) -> bool:
     ``Restart=on-failure`` + ``RestartSec=5`` turns that into a 5s restart loop.
     Worktrees at different commits are the ordinary case.
 
-    Read from the checkout's own ``cli.py`` (installed editable, so the source IS
-    what will execute) rather than spawning ``gateway --help`` on every boot.
+    Read from the checkout's own source (installed editable, so the source IS what
+    will execute) rather than spawning ``gateway --help`` on every boot. The gateway's
+    arguments are in ``cli_gateway_arguments.py``; a checkout from before that file has
+    them in ``cli.py``.
 
     Unreadable source answers False: the flag is DROPPED, not forced, because a
     refusal would itself be the restart loop, while dropping it leaves the seeded
     ``tunnel.enabled=False`` guarantee in place. The caller says so out loud.
     """
-    try:
-        src = (checkout / "src" / "kiro_crew" / "cli.py").read_text(encoding="utf-8")
-    except OSError:
+    for leaf in ("cli_gateway_arguments.py", "cli.py"):
+        try:
+            src = (checkout / "src" / "kiro_crew" / leaf).read_text(encoding="utf-8")
+            break
+        except OSError:
+            continue
+    else:
         return False
     # Comment lines are skipped so a checkout that only MENTIONS the flag fails the
     # probe. The declaration is a bare quoted literal on its own line inside
@@ -496,6 +502,31 @@ def boot(cfg: PodConfig, name: str) -> int:
             # `stop` needs to retire this generation.
             win_backend.finish_boot(cfg, name, claimed, code, certify=certify)
     return code
+
+
+#: The pod CLI's unit prefix on an attached host, as ``cloud/host_pod_job_env.py``'s
+#: ``POD_UNIT_PREFIX`` sets it (that module runs in the host job, never in a pod's boot).
+ATTACHED_UNIT_PREFIX = "kchp-pod"
+
+
+def _boot_sign_in(cfg: PodConfig, env_data: dict, host_home: str) -> pod_sign_in.PodSignIn:
+    """The sign-in this boot applies (``pod_sign_in.resolve``).
+
+    A pod of an attached host's registry (:data:`ATTACHED_UNIT_PREFIX`) whose env file
+    records ``api_key`` and finds no key boots signed out (``none``) instead of falling back
+    to ``host``, which would keep a key the service manager's environment carries.
+    """
+    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    if (
+        cfg.unit_prefix == ATTACHED_UNIT_PREFIX
+        and sign_in.mode == pod_sign_in.MODE_HOST
+        and pod_sign_in.recorded_mode(env_data) == pod_sign_in.MODE_API_KEY
+    ):
+        return pod_sign_in.PodSignIn(
+            pod_sign_in.MODE_NONE,
+            note="no Kiro API key is saved for pods on this host, so the pod starts signed out",
+        )
+    return sign_in
 
 
 def _boot_unguarded(cfg: PodConfig, name: str) -> int:
@@ -628,7 +659,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     print(f"kirocrew-pod: name={name} port={port} home={home_dir} checkout={checkout}")
     host_home = env_data.get(pod_host_sign_in.HOST_HOME_KEY, "")
     # Read here, outside every sandbox: the saved pod key is in the host's .env.
-    sign_in = pod_sign_in.resolve(env_data, host_home, live_port=cfg.live_port)
+    sign_in = _boot_sign_in(cfg, env_data, host_home)
     embedless = runtime.embeddings_disabled(env_data)
     pod_env = runtime.build_pod_env(
         cfg,
@@ -687,6 +718,12 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # An earlier boot's record must not speak for this one (the lend reads it).
         with contextlib.suppress(OSError):
             (home_dir / pod_sign_in.RECORD_NAME).unlink()
+    try:
+        # The one the lend reads: in the host's data home, bound to this process.
+        pod_sign_in.record_boot(host_home, name, sign_in.mode)
+    except (PodError, OSError) as exc:
+        print(f"kirocrew-pod: sign-in: could not record the boot for the lend ({exc})")
+        pod_sign_in.withdraw_boot(host_home, name)
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)
@@ -759,7 +796,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # ``RestartSec=5``, a non-zero exit outside ``TERMINAL_BOOT_EXIT_CODES``
         # (the only codes ``RestartPreventExitStatus`` exempts) is a 5s restart loop.
         print(
-            "kirocrew-pod: --no-tunnel not found in this checkout's cli.py, so the "
+            "kirocrew-pod: --no-tunnel not found in this checkout's source, so the "
             "flag was not passed -- this pod keeps the tunnel behaviour it had "
             "before the flag existed. Update the checkout to get the guarantee. "
             f"Checkout: {checkout}. If that checkout DOES declare the flag, the "
@@ -797,6 +834,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # it before either exit, so the lend and `pod status` read none.
         with contextlib.suppress(OSError, ValueError):
             pinned_fs.unlink_pinned(home_dir / pod_sign_in.RECORD_NAME, what="pod sign-in record")
+        pod_sign_in.withdraw_boot(host_home, name)
         # The script passed the exists/X_OK check above, yet the OS cannot run it:
         # the interpreter its shebang names is gone (ENOENT, e.g. a Python upgrade
         # removed it), it is no script (ENOEXEC), or its interpreter is not

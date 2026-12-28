@@ -17,7 +17,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 
-const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, harness } = require("./desktop-agent-test-helpers");
+const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, fakeWebContents, harness } = require("./desktop-agent-test-helpers");
 const {
   clampPanelSize, createPanelWindow, panelBounds, DISPLAY_EVENTS,
   PANEL_FIRST_SIZE, PANEL_MAX_HEIGHT, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, PANEL_ORB_SIZE,
@@ -448,4 +448,36 @@ test("a display that holds less than the size at the page's zoom answers the roo
   assert.equal(room.height, Math.floor(win.bounds.height / 3));
   assert.equal(win.bounds.y, TOP, "the orb stays under the menu bar");
   assert.ok(room.height < 360 && win.bounds.height < 1080, JSON.stringify(room));
+});
+
+// --- the clear corners --------------------------------------------------------
+
+const PASS = "desktop-agent:pass-clicks";
+const passes = (win) => win.calls.filter(([name]) => name === "setIgnoreMouseEvents").map(([, ...args]) => args);
+
+test("clicks pass through while the page says the pointer is over a clear corner, and the moves still reach it", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await h.send(PASS, wc, true);
+  await h.send(PASS, wc, true);
+  assert.deepEqual(passes(win), [[true, { forward: true }]], "set once");
+  await h.send(PASS, wc, "yes");
+  assert.deepEqual(passes(win).at(-1), [false], "only a literal true passes them");
+});
+
+test("a page that is not the panel's cannot make its clicks pass", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await h.send(PASS, fakeWebContents(), true);
+  h.listeners.get(PASS)({ sender: wc, senderFrame: { url: `${BACKEND_URL}/frame` } }, true);
+  assert.deepEqual(passes(win), []);
+});
+
+test("a panel that hid, or whose document went, takes its clicks again", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await h.send(PASS, wc, true);
+  await h.send("desktop-agent:hide", wc);
+  assert.deepEqual(passes(win).at(-1), [false]);
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  await h.send(PASS, wc, true);
+  wc.emit("did-start-navigation", {}, `${BACKEND_URL}/desktop-agent`, false, true);
+  assert.deepEqual(passes(win).at(-1), [false]);
 });

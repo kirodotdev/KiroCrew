@@ -110,6 +110,19 @@ async def test_ack_persists_to_disk(state, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_write_leaves_every_row_unread(state, monkeypatch):
+    state._notification_log = [_skill_note("persist-me", "t1"), _skill_note("persist-me", "t2")]
+    sent: list[tuple[str, object]] = []
+    state.broadcast_ws = lambda msg_type, data: sent.append((msg_type, data))
+    monkeypatch.setattr(state._notification_coordinator, "_rewrite_all", lambda rows: False)
+
+    assert await state.resolve_skill_review_notifications("persist-me", "t9") == 0
+
+    assert not any(note.get("acked") for note in state._notification_log)
+    assert sent == []
+
+
+@pytest.mark.asyncio
 async def test_replacement_generation_staged_after_cutoff_survives(state):
     # The consumed_at cutoff is stamped BEFORE the pending dir is removed, and
     # staging refuses to overwrite an existing candidate — so a same-slug

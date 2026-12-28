@@ -55,9 +55,11 @@ class _SealingLibc(CoveringLibc):
     because the stages bind onto a pinned ``/proc/self/fd/<n>`` path, not the name.
     """
 
-    def __init__(self, *, refuse_tmpfs: bool = False) -> None:
+    def __init__(self, *, refuse_tmpfs: bool = False, refuse_dumpable: bool = False) -> None:
         super().__init__()
         self.refuse_tmpfs = refuse_tmpfs
+        #: Answer EPERM to ``prctl(PR_SET_DUMPABLE, 0)``, as a seccomp filter can.
+        self.refuse_dumpable = refuse_dumpable
         #: ``(mode, bytes)`` of each plain bind's source; ``None`` bytes when unreadable.
         self.seen: dict[str, tuple[int, bytes | None]] = {}
         #: Whether the process was dumpable when each plain bind was made.
@@ -78,6 +80,10 @@ class _SealingLibc(CoveringLibc):
 
     def prctl(self, option, a2, a3, a4, a5):  # noqa: ANN001, ANN201
         if option == _PR_SET_DUMPABLE:
+            if self.refuse_dumpable and not a2:
+                self.events.append(("dumpable-refused", a2))
+                ctypes.set_errno(errno.EPERM)
+                return -1
             self.dumpable = bool(a2)
             pending = None
             if self.maps_pipe is not None:
@@ -153,7 +159,12 @@ def _enter(run: program.Launch, libc: _SealingLibc) -> None:
 
 
 def _hide(
-    tmp_path: Path, level: str, *, prctl: bool = True, refuse_tmpfs: bool = False
+    tmp_path: Path,
+    level: str,
+    *,
+    prctl: bool = True,
+    refuse_tmpfs: bool = False,
+    refuse_dumpable: bool = False,
 ) -> tuple[_SealingLibc, str, str, str]:
     """Enter the namespaces and place every mask over a fake home.
 
@@ -169,7 +180,7 @@ def _hide(
     ssh = home / ".ssh"
     ssh.mkdir()
 
-    libc = _SealingLibc(refuse_tmpfs=refuse_tmpfs)
+    libc = _SealingLibc(refuse_tmpfs=refuse_tmpfs, refuse_dumpable=refuse_dumpable)
     if not prctl:
         libc.prctl = None  # type: ignore[assignment]
     run = launch(
@@ -275,6 +286,38 @@ def test_a_refused_private_tmpfs_warns_on_its_own_line_and_falls_back(
     err = capsys.readouterr().err
     assert err.startswith("sandbox: WARNING -- could not mount a private tmpfs")
     assert err.endswith("instead.\n") and "\\n" not in err
+
+
+def test_a_refused_dumpable_flag_warns_once_naming_the_mask_and_still_hides_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused ``PR_SET_DUMPABLE`` leaves no private stage, and says so.
+
+    The key falls back to the ordinary empty mask, so its bytes stay hidden, but a copy
+    through it reads zero bytes instead of failing; the warning names that mask.
+    """
+    libc, key, netrc, src_dir = _hide(tmp_path, "strict", refuse_dumpable=True)
+
+    assert ("dumpable-refused", 0) in libc.events
+    assert libc.seen[key] == (0o600, b"")
+    assert Path(libc.bind_source[key]).parent == Path(src_dir)
+    assert not _remounts_of(libc, key)
+    assert libc.tmpfs_mounts == []
+    err = capsys.readouterr().err
+    assert err.count("sandbox: WARNING") == 1
+    assert err.startswith("sandbox: WARNING -- could not make the launcher non-dumpable")
+    assert key in err and netrc not in err
+    assert err.endswith("instead.\n")
+
+
+def test_an_allowed_dumpable_flag_seals_the_mask_without_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The control for the refused case: the key is sealed and stderr stays empty."""
+    libc, key, _netrc, _src = _hide(tmp_path, "strict")
+
+    assert libc.seen[key][0] == 0
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("level", ["strict", "cc", "standard"])

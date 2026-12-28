@@ -44,6 +44,7 @@ from kiro_crew.dashboard.desktop_agent_sessions import (
     DASHBOARD_PREFIX,
     LOCATION_PREFIX,
     SESSION_CLOSED,
+    STILL_OPENING,
     Entry,
     OpenTarget,
     Roster,
@@ -115,7 +116,9 @@ def _refuse(code: str, status: int, message: str = "") -> web.Response:
     return web.json_response({"error": message or code, "code": code}, status=status)
 
 
-def _audit(caller: str, operation: str, outcome: str, error: str = "") -> None:
+def _audit(
+    caller: str, operation: str, outcome: str, error: str = "", *, resources: str = ROUTE_PREFIX
+) -> None:
     try:
         import kiro_crew.dashboard.handlers as _pkg
 
@@ -124,15 +127,17 @@ def _audit(caller: str, operation: str, outcome: str, error: str = "") -> None:
             operation=operation,
             outcome=outcome,
             source="mcp",
-            resources=ROUTE_PREFIX,
+            resources=resources,
             error=error,
         )
     except Exception:
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
-async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, web.Response | None]:
-    """The calling desktop agent chat, or the refusal."""
+async def _desktop_caller(
+    request: web.Request, operation: str, *, resources: str = ROUTE_PREFIX
+) -> tuple[Any, web.Response | None]:
+    """The calling desktop agent chat, or the refusal, audited under *resources*."""
     session_key = request.headers.get("X-Session-Key", "").strip()
     attested = (
         request.get("internal_auth") is True
@@ -141,11 +146,13 @@ async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, we
         and await asyncio.to_thread(session_key_is_attested, request, session_key)
     )
     if not attested:
-        _audit(session_key or "unknown", operation, "denied", "session_unattested")
+        _audit(
+            session_key or "unknown", operation, "denied", "session_unattested", resources=resources
+        )
         return None, _refuse("session_unattested", 403, "caller session is not attested")
     slot = desktop_chat_of(request.app["state"], session_key)
     if slot is None:
-        _audit(session_key, operation, "denied", "not_desktop_agent")
+        _audit(session_key, operation, "denied", "not_desktop_agent", resources=resources)
         return None, _refuse(
             "not_desktop_agent", 403, "these tools answer the desktop agent's own chat only"
         )
@@ -153,7 +160,7 @@ async def _desktop_caller(request: web.Request, operation: str) -> tuple[Any, we
     if agent is None or not agent.is_macos():
         return None, _refuse("not_found", 404)
     if not await _preview_admits():
-        _audit(session_key, operation, "denied", "feature preview off")
+        _audit(session_key, operation, "denied", "feature preview off", resources=resources)
         return None, _refuse(ERR_OFF, 409, "the person has turned Ask Kiro Crew off")
     # The owner's session list is an owner surface: a desktop chat that runs as a crew
     # member is refused, as ``GET /api/sessions`` refuses that member's tools.
@@ -183,10 +190,11 @@ async def _push(request: web.Request, event: str, data: dict[str, Any]) -> int:
 
 
 async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Response:
-    """GET .../overview: ``{"ok", "say", "counts", "sessions", "more"}``."""
+    """GET .../overview?room=: ``{"ok", "say", "counts", "sessions", "more"}``, in at most
+    *room* characters when the tool names what its engine takes."""
     from kiro_crew.dashboard import desktop_agent_sessions_find as finder
 
-    slot, refused = await _desktop_caller(request, OP_OVERVIEW)
+    _slot, refused = await _desktop_caller(request, OP_OVERVIEW)
     if refused is not None:
         return refused
     roster, failed = await _roster(request)
@@ -200,13 +208,18 @@ async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Respo
     entries = [named.get(e.slot) or replace(e, summary_unread=True) for e in roster.entries]
     try:
         whole = await still_roster(request.app["state"], entries)
+        # Only what both reads hold is reported, so it is as partial as either.
+        whole = replace(
+            whole,
+            opening=whole.opening or roster.opening,
+            unreadable=max(whole.unreadable, roster.unreadable),
+        )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    sessions = getattr(request.app["state"], "sessions", None)
-    budget = kas_read_budget(sessions, f"{DASHBOARD_PREFIX}{slot.key}").get("read_budget")
-    return web.json_response({"ok": True, **overview(whole, budget)})
+    room = request.query.get("room", "")
+    return web.json_response(
+        {"ok": True, **overview(whole, int(room) if room.isdecimal() else None)}
+    )
 
 
 async def api_desktop_agent_sessions_find(request: web.Request) -> web.Response:
@@ -232,11 +245,20 @@ async def api_desktop_agent_sessions_find(request: web.Request) -> web.Response:
     end = loop.time() + finder.CONTENT_WAIT_S
     entries = await with_summaries(state, roster.entries, finder.CONTENT_WAIT_S)
     log = getattr(state, "conversation_log", None)
-    still = partial(still_listed, state)
+    still = partial(still_roster, state)
     try:
-        payload = await finder.find(log, entries, query, within=end - loop.time(), still=still)
+        payload = await finder.find(
+            log,
+            entries,
+            query,
+            within=end - loop.time(),
+            still=still,
+            unreadable=roster.unreadable,
+        )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
+    if roster.opening:
+        payload["say"] += f" {STILL_OPENING}"
     return web.json_response({"ok": True, **payload})
 
 
@@ -364,7 +386,7 @@ async def api_desktop_agent_opened(request: web.Request) -> web.Response:
     """POST /api/computer-use/desktop-agent/opened ``{"id", "opened"}``: the panel's answer."""
     agent, refused = await _gate(request, OP_OPENED)
     if refused is not None or agent is None:
-        return refused or _refuse("not_found", 404)
+        return refused if refused is not None else _refuse("not_found", 404)
     body, error = await read_bounded_json(request, max_bytes=MAX_BODY_BYTES)
     if error is not None:
         return error

@@ -573,7 +573,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 ## PUT /v1/crew/bot-messaging/bots/{bot}/home
 
-Open a Bot's home channel, the chat its Bot page shows.
+Open a Bot's home channel.
 
 | About | This endpoint |
 |---|---|

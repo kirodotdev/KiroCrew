@@ -318,6 +318,7 @@ class SessionLifecycleOwner(Protocol):
         clear_conversation: bool = False,
         ends_conversation: bool = False,
         stop_shared_children: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...
@@ -761,6 +762,7 @@ class SessionLifecycleService:
     cancel_current = _turn_stop.cancel_current
     cancel_owned_turn = _turn_stop.cancel_owned_turn
     stop_turn = _turn_stop.stop_turn
+    start_in_flight = _turn_stop.start_in_flight
     _send_abort_for_session = _turn_stop._send_abort_for_session
     _select_shared_children = _turn_stop._select_shared_children
     _stop_shared_children = _turn_stop._stop_shared_children

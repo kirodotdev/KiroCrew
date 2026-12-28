@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _REFUSAL_FALLBACK_RESUME_MSG,
     _SYNTHETIC_RECOVERY_MSGS,
@@ -318,6 +319,12 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
             chain,
             pos=max(0, int(slot._fallback_candidate_idx or 0)),
             primary=slot._fallback_primary_model or "",
+            # A refusal replay runs on another model; the chat's own is the refusal's primary.
+            own=(
+                ""
+                if slot._fallback_primary_model
+                else getattr(slot, "_refusal_fallback_primary", "")
+            ),
         )
         try:
             candidate = await advance_fallback_candidate(
@@ -1221,6 +1228,7 @@ async def _refusal_fallback_retry(turn) -> bool:
     state = turn.state
     if (
         _prompt_depth != 0
+        or turn_credit_cap.ends_on_error(turn)
         or _crew_log_actor != "user"
         or slot._refusal_fallback_attempted
         or _should_suppress_requeue(slot)
@@ -1440,6 +1448,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
             "msg msg-err",
             meta=_terminal_error_meta(exc),
         )
+        turn.died_notice = "chat_stopped_error"
     else:
         # Serialise the swap RPC AND the pick/fallback-state writes
         # under the SAME locks every other writer of those fields takes
@@ -1504,6 +1513,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     "msg msg-err",
                     meta=_terminal_error_meta(exc),
                 )
+                turn.died_notice = "chat_stopped_error"
             else:
                 # Witness the swap before recording state or announcing it
                 # (same rule as the restore probe and throttle walk): a
@@ -1536,6 +1546,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                         "msg msg-err",
                         meta=_terminal_error_meta(exc),
                     )
+                    turn.died_notice = "chat_stopped_error"
                 else:
                     slot._model_access_fallback_used = True
                     _swap_ok = True

@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Final
 from kiro_crew.dashboard.desktop_agent_sessions import (
     SUMMARY_MAX_CHARS,
     Entry,
+    Roster,
     clean_text,
     cut,
     newest_first,
@@ -357,12 +358,16 @@ async def _scored(
     return search.result() if search.done() else (fields, _Coverage(late=True))
 
 
-def _unread_words(summaries: int, coverage: _Coverage) -> str:
-    """What was not read, in a sentence, or ``""`` when everything was."""
+def _unread_words(summaries: int, coverage: _Coverage, *, missed: int | None = None) -> str:
+    """What was not read, in a sentence, or ``""`` when everything was. *missed*, given for
+    a miss, is how many sessions could not be read at all; a miss also names the chats that
+    an ask of one character leaves out."""
     parts = []
+    if missed:
+        parts.append("1 session" if missed == 1 else f"{missed} sessions")
     if summaries:
         parts.append("1 summary" if summaries == 1 else f"{summaries} summaries")
-    if coverage.unavailable or coverage.late:
+    if coverage.unavailable or coverage.late or (coverage.no_words and missed is not None):
         parts.append("the chats' text")
     elif chats := coverage.unread:
         parts.append(f"the text of {chats} chat{'' if chats == 1 else 's'}")
@@ -371,8 +376,8 @@ def _unread_words(summaries: int, coverage: _Coverage) -> str:
     return f"Not read: {_and_list(tuple(parts))}." if parts else ""
 
 
-async def _all(entries: list[Entry]) -> list[Entry]:
-    return entries
+async def _all(entries: list[Entry]) -> Roster:
+    return Roster(entries)
 
 
 async def find(
@@ -381,11 +386,14 @@ async def find(
     query: str,
     *,
     within: float | None = None,
-    still: Callable[[list[Entry]], Awaitable[list[Entry]]] = _all,
+    still: Callable[[list[Entry]], Awaitable[Roster]] = _all,
+    unreadable: int = 0,
 ) -> dict[str, Any]:
     """The ``sessions_find`` answer for *query* over *entries*. *within* is what is left of
     :data:`CONTENT_WAIT_S` when the summaries were read first. *still* keeps the entries that
-    may be answered once everything is read (``desktop_agent_sessions.still_listed``)."""
+    may be answered once everything is read (``desktop_agent_sessions.still_roster``).
+    *unreadable* is how many sessions the roster left out as such (``Roster.unreadable``); a
+    miss counts the larger of that and what *still* leaves out so."""
     end = asyncio.get_running_loop().time()
     end += CONTENT_WAIT_S if within is None else max(0.0, within)
     # Off the loop: the first Chinese ask loads the dictionary.
@@ -398,7 +406,8 @@ async def find(
         say = "Say a few words the session was about."
         return {"say": say, "matches": [], "hint": OLDER_CHATS_HINT}
     scores, coverage = await _scored(log, entries, words, query, end)
-    entries = await still(entries)
+    kept = await still(entries)
+    entries, unreadable = kept.entries, max(unreadable, kept.unreadable)
     scores = {entry.slot: scores[entry.slot] for entry in entries}
     ranked = sorted(
         (s for s in scores.values() if s.whole or s.total > 0),
@@ -418,8 +427,11 @@ async def find(
     # Quoted, so a title with its own words or stops reads as one name.
     title = matches[0]["title"] if matches else ""
     best = f'"{title}"' if title else NO_TITLE_WORDS
+    summaries = sum(entry.summary_unread for entry in entries)
+    unread = _unread_words(summaries, coverage, missed=None if matches else unreadable)
     if not matches:
-        say = f'No open session matches "{cut(clean_text(query), _SAID_QUERY_CHARS)}".'
+        said = cut(clean_text(query), _SAID_QUERY_CHARS)
+        say = f'No open session matches "{said}"{" in what was read" if unread else ""}.'
     elif not exact:
         say = f"Nothing matches exactly. Nearest: {best}."
         if more and coverage.full:
@@ -431,9 +443,10 @@ async def find(
         say = f"{total} matches, the best {len(matches)} here. Best: {best}."
     else:
         say = f"{len(matches)} matches. Best: {best}."
-    summaries = sum(entry.summary_unread for entry in entries)
-    unread = _unread_words(summaries, coverage)
-    hints = [f"{unread} {LATE_HINT if coverage.late else UNREAD_HINT}" if unread else ""]
+    # A word of its title finds a session some of which was read, not one read nowhere.
+    partly = _unread_words(summaries, coverage, missed=None if matches else 0)
+    ask = LATE_HINT if coverage.late else UNREAD_HINT if partly else ""
+    hints = [" ".join(filter(None, (unread, ask)))]
     if left_out:
         named = clean_text(_and_list(tuple(word.text for word in left_out)))
         hints.append(f"Only {QUERY_MAX_TOKENS} words of the query were matched. Left out: {named}.")

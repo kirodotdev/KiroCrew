@@ -67,7 +67,10 @@ from kiro_crew.acp.harness.kas_spec_projection import (
     withheld_servers,
 )
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
-from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
+from kiro_crew.acp.kas_agents_session_hoist import (
+    without_subagent_dead_tools,
+    without_subagent_refused_servers,
+)
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
 from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_engine_prompt import engine_applies_agent_prompt
@@ -105,6 +108,7 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
+from kiro_crew.acp.kas_user_only_skills import as_subagent_parent
 from kiro_crew.acp.kas_withheld_notice import (
     names_withheld_server,
     withheld_credentials_notice,
@@ -132,6 +136,11 @@ from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
+from kiro_crew.member_mate_tools import (
+    MATE_SERVER,
+    session_uses_mate_tools,
+    without_idle_mate_server,
+)
 from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
@@ -192,6 +201,19 @@ def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
         return any(binary.is_relative_to(root.resolve()) for root in roots if root)
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _with_reply_limit(element: Any) -> Any:
+    """*element* told this engine's answer limit, when it is one of Crew's own local servers."""
+    from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
+    from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, REPLY_LIMIT_ENV
+    from kiro_crew.providers.mirrors.identity import with_env
+
+    if not isinstance(element, dict) or not element.get("command"):
+        return element
+    if element.get("name") not in MANAGED_MCP_SERVER_NAMES:
+        return element
+    return with_env(element, {REPLY_LIMIT_ENV: str(KAS_ANSWER_LIMIT)})
 
 
 class KasHarness(MembershipHarness):
@@ -789,6 +811,12 @@ class KasHarness(MembershipHarness):
             spec = with_kas_steering(spec, steering_dir)
             # A Bot's own chat on an agent of the user's: goals are set there.
             spec = with_member_goal_tools(spec, agent, session_key)
+            # And the default agent does not start kirocrew-mate on a session no tool
+            # of it answers: only a Bot's own thread (``session_uses_mate_tools``).
+            # Dropped from the spec here, before the projection, so neither the
+            # session agent's entry nor a sub-agent target's subtraction names it;
+            # its pooled stub is withdrawn below.
+            spec = without_idle_mate_server(spec, agent, session_key)
             spec_notices.extend(
                 n for n in (inheritance_off_notice(steering_dir), use_aws_notice(agent, spec)) if n
             )
@@ -892,6 +920,11 @@ class KasHarness(MembershipHarness):
                     } - withdrawn
                     stubbed = frozenset(stubbed) - gone
                     withdrawn = frozenset(withdrawn) | gone
+            if MATE_SERVER in stubbed and not session_uses_mate_tools(agent, session_key):
+                # Its pooled stub would mount the server the spec above dropped, so it
+                # is withdrawn from the session-level array as a muted one is.
+                stubbed = frozenset(stubbed) - {MATE_SERVER}
+                withdrawn = frozenset(withdrawn) | {MATE_SERVER}
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an
@@ -914,8 +947,16 @@ class KasHarness(MembershipHarness):
             # The session's own agent only: a sub-agent target's drops are not its.
             dropped: dict[str, str] = {}
             prompt_unread: list[Path] = []
+            # Set when a skill is held back for the user, which its sub-agents would lose.
+            took: list[str] = []
             scope_rules, skill_copies = _skill_scope(
-                agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
+                agent,
+                spec,
+                prompt_dir,
+                work_dir,
+                spec_notices,
+                session_dir=session_cwd,
+                took_out=took,
             )
             if required is not None:
                 # The spec rules again, on the spec object this session projects: an
@@ -1072,6 +1113,24 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                as_parent=(
+                    (
+                        lambda entry: as_subagent_parent(
+                            entry,
+                            scope_rules,
+                            _skill_scope(
+                                agent,
+                                spec,
+                                prompt_dir,
+                                work_dir,
+                                session_dir=session_cwd,
+                                kas_subagent=True,
+                            ),
+                        )
+                    )
+                    if took
+                    else None
+                ),
                 # A required run gets no engine-mounted tool on its own entry,
                 # whatever the preview and ``engine_subagents_on`` say.
                 mount_nothing=required is not None,
@@ -1135,8 +1194,10 @@ class KasHarness(MembershipHarness):
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
                 custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
-                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
+                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS),
+                # or list a tool that refuses it (SUBAGENT_DEAD_TOOLS).
                 custom_agents = without_subagent_refused_servers(custom_agents, session_key)
+                custom_agents = without_subagent_dead_tools(custom_agents, session_key)
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
@@ -1360,9 +1421,15 @@ class KasHarness(MembershipHarness):
         accepts every transport Crew injects. The same object comes back,
         byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
         this session's pointers would reach Crew's loopback site.
+
+        Crew's own local servers are also told how long an answer this engine passes on
+        whole (:mod:`kiro_crew.mcp_reply_limit`).
         """
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
+        limited = [_with_reply_limit(element) for element in requested]
+        if any(new is not old for new, old in zip(limited, requested)):
+            requested = limited
         if not loopback.harness_marks_pointers(self):
             return requested
         return loopback.mark_control_plane_pointers(requested)

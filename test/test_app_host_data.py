@@ -12,6 +12,8 @@ adoption but for an entry only the owner approves, which the adoption carries he
 (``test_builtin_host_data_owner_only.py``), and counted by the pin tool.
 """
 
+# guard-tier: not a member -- the shipped permissions it reads are the pin row's frozen copy
+
 from __future__ import annotations
 
 import contextlib
@@ -783,9 +785,11 @@ def test_an_adopted_copy_may_declare_it_only_where_the_wheel_copy_does() -> None
 
 
 def test_the_wheel_copy_declares_every_entry_but_the_chat_pictures() -> None:
-    """The pictures entry is the app repository's to adopt; the wheel copy keeps the rest."""
-    wheel = Path(__file__).parents[1] / "src/kiro_crew/apps/builtins/aws_control/app.json"
-    declared = json.loads(wheel.read_text(encoding="utf-8"))["permissions"]["hostData"]
+    """The pictures entry is the app repository's to adopt; the last wheel copy, frozen in
+    the pin row, holds the rest."""
+    from wheel_copy_limit_sources import deleted_copies
+
+    declared = deleted_copies()["aws-control"]["permissions"]["hostData"]
     assert declared == [e for e in grants.DECLARABLE if e != grants.EXPORT_SESSIONS_ATTACHMENTS]
 
 

@@ -232,8 +232,6 @@ export function pressScenes(kit) {
           await page.mouse.move(0, 390)
           await page.reload({ waitUntil: 'domcontentloaded' })
           await page.locator('[data-testid="desktop-agent-panel"][data-live="true"]').waitFor({ timeout: 10_000 })
-          // Past the newest step's own words, so the hover brings it back.
-          await page.getByTestId('desktop-agent-caption').waitFor({ state: 'detached', timeout: 10_000 })
           await page.waitForTimeout(600)
           stops = 0
         }
@@ -345,6 +343,8 @@ export function pressScenes(kit) {
         const waits = await page.evaluate(() => Boolean(document.querySelector('[data-testid="desktop-agent-approval"]')?.closest('[data-away]')))
         assert('no key reached the card while it waited', waits && copied.length === 0 && !stops.includes('desktop-agent-deny') && !stops.includes('desktop-agent-allow'), JSON.stringify({ waits, stops, copied }))
         await page.waitForFunction(() => !document.querySelector('[data-testid="desktop-agent-approval"]')?.closest('[data-away]'), null, { timeout: 5_000 })
+        // The window answers again, so no later size of the card puts it out of view.
+        await page.evaluate(() => { window.__desktopAgentFixture.holdsSize = false })
         await page.waitForTimeout(400)
         for (let n = 0; n < 6 && !(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'desktop-agent-deny')); n += 1) await page.keyboard.press('Tab')
         await page.keyboard.press('Enter')
@@ -355,6 +355,7 @@ export function pressScenes(kit) {
     {
       name: 'check-runs-in-a-row',
       shot: false,
+      unattended: true,
       once: true,
       state: agentState(),
       input: 'typing',
@@ -386,7 +387,7 @@ export function pressScenes(kit) {
             await page.getByTestId('desktop-agent-send').click()
             // Off the face, which a pointer over it would have read.
             await page.mouse.move(0, 390)
-            await viewIs(page, 'mark')
+            await viewIs(page, 'orb')
             await page.locator('[data-testid="desktop-agent-ring"]:not([data-ring="sending"])').waitFor({ timeout: 10_000 })
             ctl.setState(RUNNING)
             const failed = kind === 'not done'
@@ -403,11 +404,11 @@ export function pressScenes(kit) {
             await page.waitForTimeout(300)
             const got = await page.evaluate(() => ({
               view: document.querySelector('[data-testid="desktop-agent-panel"]').dataset.view,
-              ending: document.querySelector('[data-testid="desktop-agent-mark-face"]')?.dataset.ending ?? null,
-              says: document.querySelector('[data-testid="desktop-agent-chip"]')?.innerText.replaceAll('\n', ' ') ?? '',
+              ending: document.querySelector('[data-testid="desktop-agent-icon-mark"]')?.dataset.mark ?? null,
+              says: document.querySelector('[data-testid="desktop-agent-step-said"]').textContent,
               tray: window.__desktopAgentFixture.reports.at(-1).tray,
             }))
-            const right = got.view === 'mark' && got.ending === ending && got.tray === tray && (kind !== 'done' || got.says.includes(reply)) && (!failed || got.says.includes('Click in Notes'))
+            const right = got.view === 'orb' && got.ending === ending.replace('-', '') && got.tray === tray && (kind !== 'done' || got.says.includes(reply)) && (!failed || got.says.includes('Click in Notes'))
             seen.push(`${n} ${kind}${fresh ? ', after New' : ''}: ${right ? 'shows' : JSON.stringify(got)}`)
           }
         }

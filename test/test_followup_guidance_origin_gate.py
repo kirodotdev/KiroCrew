@@ -7,6 +7,12 @@ were told to call a tool that was then refused. Both now read one
 predicate, ``kiro_crew.directive_origin.user_origin_gate_admits``, and a caller
 that does not name the turn's provenance is treated as no person's turn.
 
+The guidance is still left out of an automation turn's built message. A harness
+whose compaction Kiro Crew sees is sent the rules once per conversation, and the
+paragraph has its own slot there, so the engine keeps reading the copy a
+person's turn carried on the automated turns after it. That copy states the
+restriction itself, so it holds without being sent again on every turn.
+
 The parity case runs the real applier and the real guidance on the same inputs.
 The runner case drives the real dashboard runner with a real ``build_message``
 and reads the prompt it built.
@@ -78,6 +84,22 @@ def test_automation_turn_keeps_the_other_dashboard_guidance() -> None:
     assert any("ask_question" in p for p in paragraphs)
     assert any("[OPTIONS:" in p for p in paragraphs)
     assert not any("suggest_followup" in p for p in paragraphs)
+
+
+def test_the_paragraph_states_the_refusal_itself() -> None:
+    paragraphs = turn.interactive_guidance(
+        interactive=True,
+        session_key="dashboard:chat-1",
+        agent=None,
+        minimal_context=True,
+        producer_is_user_facing=True,
+    )
+
+    assert paragraphs[-1] == turn.SUGGEST_FOLLOWUP_GUIDANCE, "the last paragraph, bound apart"
+    assert (
+        "The card shows only on a turn a person sent; on a cron, sub-agent, "
+        "worker-report, wake or other automated turn, do not call it."
+    ) in turn.SUGGEST_FOLLOWUP_GUIDANCE
 
 
 def test_a_caller_that_does_not_say_is_not_offered_the_card(tmp_path, monkeypatch) -> None:

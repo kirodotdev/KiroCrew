@@ -27,6 +27,7 @@ from computer_use_atspi_fake import (
     state_words,
 )
 
+from kiro_crew.computer_use import atspi_text
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use.atspi_tree import AtspiClient, Ref
 from kiro_crew.dbus_client import (
@@ -696,10 +697,16 @@ def test_walk_reads_states_names_and_extents(clock: ManualClock) -> None:
 
 
 def test_names_are_clipped(clock: ManualClock) -> None:
+    """As far as a credential may reach past the longest text a reply shows."""
     objects = calculator()
     objects["/a1"].name = "x" * (at.NAME_LIMIT + 50)
+    objects["/a2"].name = "y" * (at.NAME_LIMIT + 90_000)
     _, client = setup(clock, objects)
-    assert len(by_path(walk(client))["/a1"].name) == at.NAME_LIMIT
+    nodes = by_path(walk(client))
+    # The two parts kept of it meet, so nothing stands between them.
+    assert nodes["/a1"].name == objects["/a1"].name
+    ends = "y" * at.NAME_LIMIT, "y" * atspi_text.READ_END
+    assert nodes["/a2"].name == atspi_text.GAP.join(ends)
 
 
 def test_wide_levels_are_pipelined_in_bounded_chunks(clock: ManualClock) -> None:
@@ -875,13 +882,28 @@ def test_unreadable_states_make_a_conditional_role_secure(clock: ManualClock) ->
     assert node.text == ""
 
 
-def test_text_is_read_to_one_past_the_limit(clock: ManualClock) -> None:
+@pytest.mark.parametrize("length", [11, 9_000, 60_000])
+def test_text_is_read_past_the_limit_as_far_as_a_credential_may_reach(
+    clock: ManualClock, length: int
+) -> None:
+    """The text is cut at the limit once what lies across it is known. Of a longer text the
+    end is read too, for a key that goes on in the next node."""
     objects = calculator()
-    objects["/b1"].text = "hello world"
+    objects["/b1"].text = "hello world".ljust(length, "x")
     bus, client = setup(clock, objects)
     node = by_path(walk(client, text_limit=5))["/b1"]
-    assert node.text == "hello "
-    assert [c[4] for c in bus.members("GetText")] == [(0, 6)]
+    end = min(length, 5 + atspi_text.READ_PAST_LIMIT)
+    tail = max(end, length - atspi_text.READ_END)
+    whole = objects["/b1"].text
+    gap = "" if tail == end else atspi_text.GAP
+    assert node.text == whole[:end] + (gap + whole[tail:] if tail < length else "")
+    ends = [(0, end), (tail, length)] if tail < length else [(0, end)]
+    assert [c[4] for c in bus.members("GetText")] == ends
+
+
+def test_the_end_of_a_text_does_not_stand_for_its_start(clock: ManualClock) -> None:
+    assert atspi_text.joined("", 9_000, "the end", 5) == ""
+    assert atspi_text.joined("start", 9_000, "the end", 5) == f"start{atspi_text.GAP}the end"
 
 
 def test_a_zero_text_limit_reads_no_text(clock: ManualClock) -> None:
