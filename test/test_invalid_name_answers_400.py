@@ -16,17 +16,16 @@ from config_pending_helpers import dashboard_refusal_layer
 from kiro_crew.apps.browser_sites_routes import handle_list_sites
 from kiro_crew.apps.manager import app_dir
 from kiro_crew.cron_history import CronHistoryStore
-from kiro_crew.invalid_name import InvalidNameError
 
 
 @pytest.mark.parametrize("name", ["a/../b", "..", "a\\b", "a\x00b"])
 def test_a_path_builder_still_refuses_the_name(name: str, tmp_path: Path) -> None:
-    with pytest.raises(InvalidNameError):
+    with pytest.raises(ValueError):
         app_dir(name)
 
 
 def test_the_cron_history_still_refuses_a_path(tmp_path: Path) -> None:
-    with pytest.raises(InvalidNameError):
+    with pytest.raises(ValueError):
         CronHistoryStore(tmp_path)._job_path("../../etc")
 
 

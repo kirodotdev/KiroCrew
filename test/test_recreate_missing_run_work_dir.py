@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import pytest
 from session_handle_helpers import bare_session_handle
 
-from kiro_crew.acp import runtime_session_setup
-from kiro_crew.acp.session_handle_mcp import _missing_cwd_hint, _policy_refusal_hint
+from kiro_crew.acp import runtime_session_setup, session_handle_mcp
+from kiro_crew.acp.session_handle_mcp import _missing_cwd_hint
 from kiro_crew.session_work_dir import RUN_DIR_MARKER
 
 RUN_DIR_NAME = "cron_ae54b0d8_4e105517"
@@ -176,13 +176,13 @@ def test_a_refused_policy_file_is_named_when_crews_own_servers_do_not_start(monk
     from kiro_crew.platform import governance
 
     monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
-    assert _policy_refusal_hint(CLOSED) == ""  # no policy file
+    assert session_handle_mcp._policy_refusal_hint(CLOSED) == ""  # no policy file
     policy = config_dir() / "security_policy.json"
     policy.write_text("{ broken", encoding="utf-8")
 
-    hint = _policy_refusal_hint(CLOSED)
+    hint = session_handle_mcp._policy_refusal_hint(CLOSED)
 
     assert hint.startswith(". Kiro Crew's own tool servers do not start: ")
     assert "security_policy.json" in hint
     # Another server's failure is not the policy's doing.
-    assert _policy_refusal_hint("github: failed (Connection closed)") == ""
+    assert session_handle_mcp._policy_refusal_hint("github: failed (Connection closed)") == ""
