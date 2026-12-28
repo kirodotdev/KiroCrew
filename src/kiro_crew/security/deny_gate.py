@@ -1093,6 +1093,22 @@ def is_denied(
             floor_tags |= _argv._git_publish_floor_tags(
                 publish_source, posix_shell, posix_shell_only
             )
+        if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
+            # Bash runs a double-quoted ``$( )`` body as a new command line, so it
+            # ends at its own ``)``; the shared walk runs it to the end of the line
+            # and fuses the next command into it. Re-read with each such
+            # body closed; the text after it is still judged in the line itself.
+            try:
+                fresh = _argv._shell_payload_sources(lower, fresh_quoted=True)
+                floor_tags = frozenset().union(
+                    *(
+                        _argv._git_publish_floor_tags(source, posix_shell, posix_shell_only)
+                        for source in fresh
+                        if _argv._is_git_publish(source)
+                    )
+                )
+            except Exception:  # the gate never raises; keep the refusal read above
+                pass
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,

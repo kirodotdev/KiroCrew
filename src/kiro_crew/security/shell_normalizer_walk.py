@@ -324,11 +324,14 @@ def _is_message_flag_command(text: str) -> bool:
     return True
 
 
-def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
+def _substitution_bodies(
+    text: str, *, raw_source: bool = False, fresh_quoted: bool = False
+) -> "list[str]":
     """Return substitution bodies, not the unrelated commands after their closers.
 
     Shared closers track quotes, nesting, comments and case arms; an unproven span
-    yields the whole remainder. In *raw_source*, a message-flag command
+    yields the whole remainder. *fresh_quoted* walks a double-quoted body unquoted,
+    as bash does (the git-publish floor only). In *raw_source*, a message-flag command
     (:func:`_is_message_flag_command`) whose every opener sits inside single quotes
     has no bodies, as in bash. That holds only for text with no ``$`` anywhere,
     no ``#``, ``<<``, backslash or control byte (a newline, or a sentinel a caller
@@ -388,7 +391,8 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
         # feeds its output through a pipe.  Same paren-nesting walk.
         if text.startswith(("<(", ">(", "$("), i):
             quote_at = quote_at or _quote_states(text)
-            end, proven = _matching_close_paren(text, i + 2, quote_at[i + 2])
+            at = (0, False) if fresh_quoted and quote_at[i + 2][0] == 2 else quote_at[i + 2]
+            end, proven = _matching_close_paren(text, i + 2, at)
             bodies.append(text[i + 2 : end - 1] if proven else text[i + 2 :])
             i = end
             continue

@@ -457,9 +457,12 @@ def _powershell_tokens(text_lower: str, *, fill: bool = False) -> "list[str] | N
     return out if (filled if fill else values) else None
 
 
-def _shell_payload_sources(text_lower: str) -> "list[str]":
-    """*text_lower* plus the source text of every nested shell payload in it."""
-    return [source for source, _tokens in _shell_payload_walk(text_lower)]
+def _shell_payload_sources(text_lower: str, *, fresh_quoted: bool = False) -> "list[str]":
+    """*text_lower* plus the source text of every nested shell payload in it
+    (*fresh_quoted*: :func:`_shell_payload_walk`)."""
+    return [
+        source for source, _tokens in _shell_payload_walk(text_lower, fresh_quoted=fresh_quoted)
+    ]
 
 
 # ── Self-protection floor short-circuit (perf) ──

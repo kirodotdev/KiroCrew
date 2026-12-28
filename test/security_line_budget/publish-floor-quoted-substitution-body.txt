@@ -1,0 +1,2 @@
++32
+The git-publish floor re-reads a line whose first reading is unverifiable with each double-quoted `$( )` body walked unquoted, as bash runs it, so a literal feature push after such a body and `;` or `&&` is judged as written; the substitution-body reader and the payload walk carry the opt-in flag for that reading.

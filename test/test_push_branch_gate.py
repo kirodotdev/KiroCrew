@@ -384,6 +384,31 @@ class TestGitPushEnforcement:
         ):
             assert "rule=git-publish-push-protected-branch-name" in (is_denied(cmd) or ""), cmd
 
+    def test_a_feature_push_after_a_double_quoted_substitution_is_allowed(
+        self, captured_sel_events
+    ) -> None:
+        """A ``"$( )"`` body is a fresh command line, so it ends at its own
+        ``)`` and the literal feature push after ``;`` or ``&&`` is read as written,
+        while a protected push before, after or inside such a body stays refused."""
+        for cmd in (
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x',
+            f'echo "$(date)"; {PUSH} origin feature/x',
+            f'echo "$(echo ")")"; {PUSH} origin feature/x',
+        ):
+            assert is_denied(cmd) is None, cmd
+        for cmd in (
+            f'git commit -m "x $(date)" && {PUSH} origin main',
+            f'echo "$(date)"; {PUSH} origin master',
+            f'echo "$(echo ")")"; {PUSH} origin main',
+            f'echo "$({PUSH} origin main)"; {PUSH} origin feature/x',
+            f'echo "$(echo ")"; {PUSH} origin main)"',
+            f'{PUSH} origin feature/x; echo "$(date)" && {PUSH} origin mainline',
+            f"bash -c 'echo \"$(date)\"; {PUSH} origin main'",
+            f'echo "$(date)"; {PUSH} origin "$(echo main)"',
+            f'echo "$(date)"; {PUSH} origin',
+        ):
+            assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
+
     def test_an_unquoted_expansion_before_the_subcommand_is_unverifiable(
         self, captured_sel_events, monkeypatch
     ) -> None:

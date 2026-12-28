@@ -1629,6 +1629,7 @@ def _shell_payload_walk(
     literal_single_quotes: bool = True,
     kept: "frozenset[str]" = frozenset(),
     or_lists: bool = False,
+    fresh_quoted: bool = False,
 ) -> "list[tuple[str, list[str]]]":
     """:func:`_shell_payload_walk_uncached`, once per text inside one ``sharing_views``
     call; each caller gets fresh lists, so one that edits its argv cannot reach the next."""
@@ -1636,12 +1637,15 @@ def _shell_payload_walk(
 
     memo = _CALL_VIEWS.get()
     if memo is None:
-        return _shell_payload_walk_uncached(text_lower, literal_single_quotes, None, kept, or_lists)
+        return _shell_payload_walk_uncached(
+            text_lower, literal_single_quotes, None, kept, or_lists, fresh_quoted
+        )
     # A tuple, since redirect views' keys are str; the masked reading of a text walks it
     # otherwise (``_MASK_SEPARATORS``), and so does a walk given *kept*.
     mask = _MASK_SEPARATORS.get()
     key = ("payload_walk", text_lower, literal_single_quotes, mask, *((kept,) if kept else ()))
     key += ("or_lists",) if or_lists else ()
+    key += ("fresh_quoted",) if fresh_quoted else ()
     frames = memo.get(key)
     if frames is None:
         # The text as the gate call submitted it, when this is that text: only the
@@ -1649,7 +1653,7 @@ def _shell_payload_walk(
         submitted = memo.get(_SUBMITTED_KEY) if "<<" in text_lower else None
         cased = submitted if submitted is not None and submitted.lower() == text_lower else None
         frames = memo[key] = _shell_payload_walk_uncached(
-            text_lower, literal_single_quotes, cased, kept, or_lists
+            text_lower, literal_single_quotes, cased, kept, or_lists, fresh_quoted
         )
     return [(source, list(tokens)) for source, tokens in frames]
 
@@ -1670,6 +1674,7 @@ def _shell_payload_walk_uncached(
     cased: "str | None" = None,
     kept: "frozenset[str]" = frozenset(),
     or_lists: bool = False,
+    fresh_quoted: bool = False,
 ) -> "list[tuple[str, list[str]]]":
     """``(source, argv)`` for *text_lower* and every nested shell payload in it.
 
@@ -1700,6 +1705,8 @@ def _shell_payload_walk_uncached(
     *or_lists* reads an ``||`` list as no pipe: a frame whose ``|`` are all halves of
     ``||`` lists hands no quoted word to the piped-script reading. Only the git/tar
     floor asks for it, to pair its two readings of a line.
+    *fresh_quoted* ends each double-quoted ``$( )`` body at its own ``)``
+    (``_substitution_bodies``); only the git-publish floor asks for it.
     """
     out: list[tuple[str, list[str]]] = []
     seen: dict[tuple[str, bool], tuple[bool, bool, float]] = {}
@@ -1812,7 +1819,9 @@ def _shell_payload_walk_uncached(
         feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
-        bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)
+        bodies = nested + _substitution_bodies(
+            _fold_line_continuations(source), raw_source=literal, fresh_quoted=fresh_quoted
+        )
         payloads = [(p, p != rebuilt, rebuilds - 1 if p == rebuilt else math.inf) for p in bodies]
         for payload, payload_cuts, left in payloads + [(p, False, n) for p, n in cut if p]:
             # Descend through EVERY literal payload, to any depth.  Termination is
