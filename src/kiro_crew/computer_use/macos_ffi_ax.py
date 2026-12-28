@@ -883,6 +883,15 @@ def ax_system_wide() -> Iterator[Any]:
             libs.cf.CFRelease(elem)
 
 
+def ax_pid(elem: Any) -> int:
+    """The process of *elem*, or 0. The element holds it, so no app is asked."""
+    owner = c_int32(0)
+    if not elem or elem is AX_NOT_GRANTED:
+        return 0
+    err = int(_frameworks().ax.AXUIElementGetPid(elem, ctypes.byref(owner)))
+    return int(owner.value) if err == AX_ERR_SUCCESS else 0
+
+
 def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | None":
     """What accessibility names at screen point ``(x, y)``, or ``None``.
 

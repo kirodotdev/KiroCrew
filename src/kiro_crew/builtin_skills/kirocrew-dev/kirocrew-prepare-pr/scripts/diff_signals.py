@@ -153,9 +153,10 @@ TABLE_ROW_LIMIT = 8
 
 # Size and age signals. Printed, never an exit code. A test keeps these equal to the
 # thresholds in .github/scripts/pr_size.py, which is what CI's PR Size check judges
-# (files, not lines: a 5,000-line split is usually fine, an 80-file change is not).
-SIZE_HINT_FILES = 50
-SIZE_STOP_FILES = 80
+# (files, not lines: a 5,000-line split is usually fine, a change across hundreds of
+# files is not).
+SIZE_HINT_FILES = 150
+SIZE_STOP_FILES = 250
 AGE_HOURS = 168
 
 # git prints every path with forward slashes, on every OS. These helpers split

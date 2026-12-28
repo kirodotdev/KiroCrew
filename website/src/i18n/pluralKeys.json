@@ -528,6 +528,7 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
+  "pages.connectionsPage.copy_addresses",
   "components.branchSwitcher.ahead_count",
   "components.branchSwitcher.behind_count"
 ]

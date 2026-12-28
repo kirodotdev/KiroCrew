@@ -254,6 +254,10 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
+    # The macOS swap watch's claims: which stop took each job, and how many watches run.
+    swap = sys.modules.get("kiro_crew.dashboard.background_job_swap_watch")
+    if swap is not None:
+        _floor_monkeypatch.setattr(swap, "_CLAIMS", swap._Claims())
 
 
 _DASH = "kiro_crew.dashboard."

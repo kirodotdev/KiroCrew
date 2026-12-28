@@ -353,7 +353,6 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
 
     Never raises and never consumes the frame: it still goes to the session's queue.
     """
-    notified = False
     try:
         method = getattr(msg, "method", None)
         params = getattr(msg, "params", None)
@@ -369,35 +368,36 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
         if kind == "tool_call_update":
             return _card_update(session_id, update, runtime_tag)
         if kind == "user_message_chunk":
-            notified = _notification_row(session_id, update)
-            return notified
+            return _notification_row(session_id, update)
         if kind == "agent_message_chunk":
             reason = wake_reason(update)
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
-        if _queued_note(update):
-            # Kiro Crew's note on a job it stops (``dashboard.background_stop_notices``)
-            # starts no turn, so another job's wake may still come next.
-            notified = True
+        queued = _queued_stop_note(update)
+        if queued is not None:
+            bt.STORE.pending_wakes(session_id).note_queued(queued)
             return False
         read = _read_notice(update)
         if read is not None:
+            bt.STORE.pending_wakes(session_id).note_read(read)
             held_job_notices.note_read(session_id, read)
             return False
         cleared = _cleared_notices(update)
         if cleared is not None:
-            job_id = held_job_notices.note_cleared(session_id, cleared)
-            if job_id is not None:
-                # KAS starts its own turn for what a turn it ended left unread
-                # (``notification-rewake``), right after this frame: the job's wake.
-                bt.STORE.note_wake_notification(session_id, job_id)
-                notified = True
+            # KAS starts its own turn for what a turn it ended left unread
+            # (``notification-rewake``): the job's wake.
+            bt.STORE.pending_wakes(session_id).note_cleared(cleared)
+            held_job_notices.note_cleared(session_id, cleared)
             return False
         if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
-            held_job_notices.note_turn_end(session_id, _stop_reason(update))
+            stop_reason = _stop_reason(update)
+            bt.STORE.pending_wakes(session_id).note_turn_end(
+                failed=stop_reason == held_job_notices.STOP_FAILED
+            )
+            held_job_notices.note_turn_end(session_id, stop_reason)
             return False
         start = _turn_start_of(msg)
         if start is not None:
@@ -414,19 +414,18 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             bt.STORE.note_wake_running(session_id, False)
     except Exception:  # noqa: BLE001 -- a record is a view; the frame must still route
         logger.debug("KAS job frame not recorded", exc_info=True)
-    finally:
-        if not notified:
-            # Only the frame right after a job's notification can be its wake.
-            bt.STORE.disarm_wake(session_id)
     return False
 
 
 def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
     """A job's notification row; its text unread.
 
-    Its end names the job in ``_meta.kiro.notification.jobId``. A row KAS holds for the
-    running turn (``bufferOnly``) is kept in ``agent_sdk.held_job_notices`` until that
-    turn reads it (:func:`_read_notice`). A check-in on a silent job names it only in
+    The job's wake waits from here until a turn tells of it, whatever other frames come
+    first (``agent_sdk.pending_wakes``). Its end names the job in
+    ``_meta.kiro.notification.jobId``. A row KAS holds for the running turn
+    (``bufferOnly``) is kept in ``agent_sdk.held_job_notices`` until that turn reads it
+    (:func:`_read_notice`); KAS can report the read first and the row after it, and
+    then nothing waits. A check-in on a silent job names it only in
     its ``notifyId`` (:func:`_check_in_job`), and KAS starts a turn for it all the same:
     missed, that turn runs with no reader, so the first ask in it waits for an answer
     nobody gives, and every job end after it lands in that turn.
@@ -444,13 +443,21 @@ def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
             return False
         bt.STORE.note_wake_notification(session_id, job_id, check_in=True)
         return True
-    bt.STORE.note_wake_notification(session_id, job_id)
-    if note.get("bufferOnly") is True:
+    held = note.get("bufferOnly") is True
+    notice_id = bt.plain_id(note.get("notifyId"))
+    pending = bt.STORE.pending_wakes(session_id)
+    if held and pending.take_read(notice_id):
+        return True
+    if not held or notice_id is not None:  # with no id its read could not be told
+        bt.STORE.note_wake_notification(session_id, job_id, notice_id=notice_id, held=held)
+    if held:
         # Held for the running turn, which reads it at its next model call. The record
         # keeps only an id the job store would, and counts one it does not.
         content = update.get("content")
         text = content.get("text") if isinstance(content, dict) else None
-        held_job_notices.note_held(session_id, note.get("notifyId"), job_id, text)
+        # A row can come after its turn's end: only a failed turn's is owed.
+        failed = pending.last_turn_failed
+        held_job_notices.note_held(session_id, note.get("notifyId"), text, failed=failed)
     return True
 
 
@@ -464,16 +471,17 @@ def _check_in_job(notify_id: Any) -> str | None:
     return bt.plain_id(job)
 
 
-def _queued_note(update: dict[str, Any]) -> bool:
-    """Whether a ``steering_queued`` frame says KAS queued a system notification."""
+def _queued_stop_note(update: dict[str, Any]) -> str | None:
+    """The id of Kiro Crew's note on a job it stops that KAS queued, else None."""
     from kiro_crew.acp import kas_wire
 
     if update.get("sessionUpdate") != "session_info_update":
-        return False
+        return None
     kiro = kas_wire.kiro_meta(update) or {}
     if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_QUEUED:
-        return False
-    return str(kiro.get("messageId") or "").startswith(bt.NOTE_ID_PREFIX)
+        return None
+    note_id = bt.plain_id(kiro.get("messageId"))
+    return note_id if note_id is not None and note_id.startswith(bt.NOTE_ID_PREFIX) else None
 
 
 def _read_notice(update: dict[str, Any]) -> str | None:

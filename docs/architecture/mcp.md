@@ -1689,12 +1689,29 @@ its new address was checked); `422` when the address did not check out
    without it the additive merge would resurrect the server. Every step is a
    read-modify-write that no-ops when the entry is already absent, so re-running
    the purge changes nothing.
-2. **Scope adds** write the spec into the target scope file.
-3. **Scope removes** strip it. If the server would no longer be inherited into
-   Kiro Crew but the user kept the Kiro Crew badge on, the full spec is first
-   copied into `~/.kiro/crew/mcp.json` (the **preservation rule**), which is why
-   "I removed it from the Kiro global and it came back" is correct behavior.
-4. **Per-tool overrides** update `disabledTools` on the entry.
+2. **Kiro Crew's own store**, before any shared file (`_apply_kirocrew_change`). A
+   shared entry that the change removes leaves what only it said in
+   `~/.kiro/crew/mcp.json` (the **preservation rule**), which is why "I removed it
+   from the Kiro global and it came back" is correct behavior. The rebuild lays the
+   store's entry over the shared one field by field, so this goes field by field too:
+   when no shared entry will launch the server any more (one can hold a tool list and
+   nothing else), the store gets every field it
+   leaves out, but never an address beside its program or a program beside its
+   address. The tools that entry switched off move in any case, and so does its mute
+   unless the change sets `kirocrew`. Only the shared entry the rebuild mounts counts,
+   which is the first file that holds the server: one further down never applied. If one
+   of those stays, it mounts next, so a tool list that the store starts here begins with
+   the tools that one switches off. When the store cannot take this (it does not parse,
+   cannot be read, or holds the name under several raw keys), no shared file is written.
+3. **Scope adds** write the spec into the target scope file, or the pointer to the
+   admin's catalog when that is the whole entry. **Scope removes** strip it. Adds go
+   first. When a file cannot take one, because no file holds the server any more or the
+   name is ambiguous there, the change for that server stops at that file: an add that
+   was refused is followed by no removal. The other changes are saved, the answer is
+   `409` with `"code": "mcp_change_refused"`, and the page reads the list again.
+4. **Per-tool overrides** update `disabledTools` on the entry. A store list
+   replaces a provider global's in the rebuild, so a first override starts from
+   the list of the entry that is mounted, and stays as `[]` when it empties one.
 5. **One rebuild** at the end re-renders the agent file from the new on-disk
    state.
 
@@ -1810,6 +1827,10 @@ global `mcp.json` or a provider global; it is `null` when the row is enabled.
 `disabledInFile` names the file to edit when the shared flag is the Kiro-global one.
 `disabledReason` is `"invalid"` when the mute comes from a non-boolean `disabled`
 value, so the table asks for the value to be repaired rather than toggled.
+`disabledToolsShared` lists the tools the Kiro-global file switches off, and they are in
+`disabledTools` too. A session adds that file's list to the merged one
+(`session_mcp_disabled_tools`), so no change here turns such a tool on: both pages name
+the file and offer neither Always allow nor Ask for it.
 `builtin` is `true` on a row for one of Kiro Crew's own servers: the table locks
 its Kiro Crew switch on and offers no Uninstall. `switchedOffWhileOn` is `true` on a
 `"kirocrew"` row that the batch apply switched off while the store did not mute it
