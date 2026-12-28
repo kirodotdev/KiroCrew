@@ -603,10 +603,10 @@ def entry_rows(before: dict[str, Any] | None, after: dict[str, Any] | None) -> l
         if removed:
             diff["remove"] = [_display(f"{k}{sep}{_plain(old[k])}") for k in sorted(removed)]
         rows.append(diff)
-    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+    from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
 
-    # The mount-only stamp is the card's own bookkeeping, not a field anyone typed.
-    skip = {"command", "args", "url", "env", "headers", MOUNT_ONLY_KEY}
+    # The mount-only stamp and the page's Ask list are bookkeeping, not fields anyone typed.
+    skip = {"command", "args", "url", "env", "headers", MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
     for field in sorted((set(before or {}) | set(after or {})) - skip):
         old_v, new_v = (before or {}).get(field), (after or {}).get(field)
         if old_v == new_v:

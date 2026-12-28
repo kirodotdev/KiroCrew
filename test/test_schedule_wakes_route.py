@@ -17,13 +17,14 @@ from typing import Any
 import pytest
 from member_memory_helpers import make_request
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
@@ -285,20 +286,20 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: None)
     gone = {"value": False}
     monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: gone["value"])
-    wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
+    wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
     # The fire's own send, as ``_fire`` makes it: an unsigned row settles only the send the
     # store answered with its inbox and delivery id.
     setattr(wakes, "_port", _Port("addr", "d1"))
-    monkeypatch.setattr(wakes, "_watch", lambda *_a: None)
+    monkeypatch.setattr(wakes.reader, "watch", lambda *_a: None)
     waiter = wakes._waiter("sch_j_60")
     await wakes.send(CHAT, event)
     message = Message("d1", "crew", event)
-    first = await wakes._receive(CHAT, message, audited={}, address="addr")
-    again = await wakes._receive(CHAT, message, audited={}, address="addr")
+    first = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
+    again = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
     assert isinstance(first, NotNow) and isinstance(again, NotNow) and len(notes) == 1
     gone["value"] = True
-    assert await wakes._receive(CHAT, message, audited={}, address="addr") is None
+    assert await wakes.reader._receive(CHAT, message, audited={}, address="addr") is None
     assert "sch_j_60" in wakes._done
     assert waiter.result() == {"error": "the chat is gone"}
 
@@ -309,7 +310,7 @@ async def test_a_fire_waits_for_the_turn_the_chat_started() -> None:
     turn = loop.create_future()
     slot = SimpleNamespace(task=turn, turn_running=True)
     state = SimpleNamespace(get_slot=lambda key: slot)
-    wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
+    wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     waiter = wakes._waiter("sch_j_60")
     wakes._taken(CHAT, "sch_j_60")
     await asyncio.sleep(0)
@@ -318,6 +319,38 @@ async def test_a_fire_waits_for_the_turn_the_chat_started() -> None:
     await async_wait_until(waiter.done)
     assert waiter.result() == {}
     await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_cancels_the_readers_and_its_own_tasks_in_one_step() -> None:
+    """Every task a stop ends is cancelled before any of them runs again: the end task sees
+    the reader already cancelled, as one list of tasks did before the reader moved out."""
+    wakes = build(
+        _orch(SimpleNamespace(get_slot=lambda key: None)), {"path": "w.db", "account": "a"}
+    )
+    started = asyncio.Event()
+    saw: dict[str, int] = {}
+
+    async def hold() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    reader_task = asyncio.create_task(hold())
+    wakes.reader._tasks[CHAT] = reader_task
+
+    async def end() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            saw["reader"] = reader_task.cancelling()
+            raise
+
+    end_task = asyncio.create_task(end())
+    wakes._ends.add(end_task)
+    await started.wait()
+    await asyncio.wait_for(wakes.stop(), default_timeout())
+    assert reader_task.cancelled() and end_task.cancelled()
+    assert saw == {"reader": 1}
 
 
 class _Log:
@@ -366,6 +399,6 @@ async def test_a_start_that_fails_switches_schedules_off(
 
     monkeypatch.setattr(ChatWakes, "start", broken)
     orch = _orch(SimpleNamespace())
-    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-        await chat_wakes.start_chat_wakes(orch, {"path": "w.db", "account": "a"})
+    with caplog.at_level("WARNING", logger="kiro_crew.channel_host.wake_receiver"):
+        await wake_receiver.start_chat_wakes(orch, {"path": "w.db", "account": "a"})
     assert not hasattr(orch, "_wakes") and "OSError" in caplog.text
