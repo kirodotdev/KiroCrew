@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect, SettingsInput, SettingsLearnMore } from '../../components/settings'
 import { Btn, FormSkeleton } from '../../components/ui'
 import { api } from '../../api/client'
@@ -8,7 +8,7 @@ import AwsConsentGate from '../../components/AwsConsentGate'
 
 import { i18nT } from '../../i18n/t'
 import { Info } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import SpeechProviderNotice from '../../components/SpeechProviderNotice'
 import { parseSpeechProviders, speechProviderNotice, speechProviderOptions } from '../../lib/speechProviders'
@@ -55,6 +55,13 @@ const SYSTEM_VOICE_DEFAULT = ''
 /** Sentinel for "the provider's own default language", what an empty `language_code` means. */
 const LANGUAGE_PROVIDER_DEFAULT = ''
 
+const VOICE_LIST_KEY = ['voiceVoices'] as const
+const VOICE_SAVE_KEY = ['voiceConfigSave'] as const
+
+function voiceListKey(provider: string, language?: string) {
+  return [...VOICE_LIST_KEY, provider, language ?? LANGUAGE_PROVIDER_DEFAULT] as const
+}
+
 /**
  * Offline stand-in for `aws polly describe-voices` (non-Polly users have no AWS
  * credentials, so the catalogue is never fetched for them).
@@ -71,7 +78,16 @@ const VOICE_OPTIONS_FALLBACK = [
   { value: 'Joanna', label: 'Joanna (US F)' },
   { value: 'Amy', label: 'Amy (UK F)' },
 ]
+/** The voice served when none was chosen: a provider without it speaks with its own default. */
+const VOICE_UNCHOSEN = VOICE_OPTIONS_FALLBACK[0].value
 const ENGINE_OPTIONS = ['generative', 'neural', 'long-form', 'standard']
+
+/** `Ruth (en-US F)`: provider-supplied data, so nothing here is translated. */
+function listedVoiceLabel(v: { name: string; languageCode: string; gender: string }): string {
+  const detail = [v.languageCode, v.gender.slice(0, 1)].filter(Boolean).join(' ')
+  return detail ? `${v.name} (${detail})` : v.name
+}
+
 /**
  * Voice settings — the single home for all voice config:
  *  - Text-to-Speech: spoken replies. Provider is the host's built-in engine
@@ -86,10 +102,72 @@ export function VoicePanel() {
 
   // ── Text-to-Speech config (server-side) ──
   const voiceQ = useQuery<VoiceConfig>({ queryKey: ['voiceConfig'], queryFn: () => api.voiceConfig() })
-  type PollyVoice = { id: string; name: string; language: string; languageCode: string; gender: string; engines: string[] }
-  // Only fetch the Polly voice catalogue (aws polly describe-voices) when Polly
-  // is the active provider — other users have no AWS CLI/credentials.
-  const voicesQ = useQuery<{ voices: PollyVoice[] }>({ queryKey: ['voiceVoices'], queryFn: () => api.voiceVoices(), staleTime: 3600_000, enabled: voiceQ.data?.provider === 'polly' })
+  const voiceMut = useMutation({
+    mutationKey: VOICE_SAVE_KEY,
+    mutationFn: (patch: Partial<VoiceConfig>) => api.updateVoiceConfig(patch),
+    onMutate: async (patch) => {
+      await qc.cancelQueries({ queryKey: ['voiceConfig'] })
+      // A list still on its way was asked for the old pair, but the gateway may answer
+      // it for the new one: drop it rather than cache it under the old key.
+      if ('provider' in patch || 'language_code' in patch) {
+        await qc.cancelQueries({ queryKey: VOICE_LIST_KEY })
+      }
+      const prev = qc.getQueryData<VoiceConfig>(['voiceConfig'])
+      if (prev) {
+        const next = { ...prev, ...patch }
+        qc.setQueryData(['voiceConfig'], next)
+        window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: next }))
+      }
+      return { prev }
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.prev) {
+        qc.setQueryData(['voiceConfig'], ctx.prev)
+        window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: ctx.prev }))
+      }
+      setSaveError(i18nT('pages.settings.voicePanel.failed_to_save_voice_config'))
+    },
+    onSuccess: (_data, patch) => {
+      // The consent gate caches the resolved account under this key; a new
+      // profile/region does not touch it, so the gate keeps showing the old
+      // account and Confirm 409s on the stale value. Re-probe on a real change.
+      if ('aws_profile' in patch || 'region' in patch) {
+        qc.invalidateQueries({ queryKey: ['awsConsent', PROVIDER_POLLY] })
+      }
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['voiceConfig'] }),
+  })
+  // Counts a save started before this panel was reopened too, which voiceMut cannot see.
+  const saving = useIsMutating({ mutationKey: VOICE_SAVE_KEY }) > 0
+
+  // `engines` is Polly's; a registered provider picks its own engine and sends none.
+  type ListedVoice = { id: string; name: string; languageCode: string; gender: string; engines?: string[] }
+  // The gateway answers for the saved provider and language. Use both in the
+  // query key and wait for every save to settle before reading the list.
+  // Polly's list runs `aws polly describe-voices` there, which is why nothing asks
+  // for it while the built-in engine is selected.
+  const listedProvider = voiceQ.data?.provider ?? ''
+  type VoiceList = { voices: ListedVoice[]; omitted?: number; provider?: string; language_code?: string }
+  const listedLanguage = voiceQ.data?.language_code ?? ''
+  const voicesQ = useQuery<VoiceList>({
+    // Polly's list is the same for every language.
+    queryKey: voiceListKey(listedProvider, listedProvider === PROVIDER_POLLY ? undefined : listedLanguage),
+    queryFn: async () => {
+      const list: VoiceList = await api.voiceVoices()
+      // Another tab can save a new pair before this page knows of it. Only a registered
+      // provider's list is named: another list with voices is Polly's, an empty one fits any.
+      const answered = list.provider ?? (list.voices.length ? PROVIDER_POLLY : listedProvider)
+      if (answered !== listedProvider || (list.language_code ?? listedLanguage) !== listedLanguage) {
+        throw new Error('voice list is for other settings')
+      }
+      return list
+    },
+    // A provider's own list can change with its account; Polly's costs an AWS call. An empty
+    // list that names no provider can be another one's answer, so it is read again.
+    staleTime: query => listedProvider === PROVIDER_POLLY ? 3600_000 : query.state.data?.provider ? 60_000 : 0,
+    enabled: !!listedProvider && listedProvider !== 'system' && !saving && !voiceQ.isFetching,
+  })
+  const voiceListError = voicesQ.isError ? i18nT('pages.settings.voicePanel.voice_list_failed') : ''
   type SystemVoice = { id: string; name: string; language: string }
   // Enumerating the host engine's voices costs a subprocess, so it is fetched
   // only while that provider is selected — the same rule the Polly catalogue
@@ -116,6 +194,7 @@ export function VoicePanel() {
   const voiceCfg = voiceQ.data ?? { enabled: false, provider: 'system', voice: VOICE_OPTIONS_FALLBACK[0].value, engine: 'generative', rate: '100%', autoSpeak: false, aws_profile: '', region: '', system_voice: '' }
   const isPolly = voiceCfg.provider === 'polly'
   const isSystem = voiceCfg.provider === 'system'
+  const isRegistered = !isPolly && !isSystem
   const servedProviders = parseSpeechProviders(voiceCfg.providers)
   const providerChoices = speechProviderOptions(servedProviders, PROVIDER_OPTIONS, p =>
     Object.prototype.hasOwnProperty.call(PROVIDER_LABEL_KEY, p) ? i18nT(PROVIDER_LABEL_KEY[p]) : p)
@@ -140,10 +219,27 @@ export function VoicePanel() {
   ]
   // An empty list is what the gateway answers before AWS consent or without the
   // AWS CLI, so it takes the fallback too: an empty picker leaves no voice to pick.
-  const voiceOptions = voicesQ.data?.voices?.length
-    ? voicesQ.data.voices.map(v => ({ value: v.id, label: `${v.name} (${v.languageCode} ${v.gender[0]})`, engines: v.engines }))
+  const listedVoices = (voicesQ.data?.voices ?? []).map(v => ({ value: v.id, label: listedVoiceLabel(v), engines: v.engines ?? ENGINE_OPTIONS }))
+  const voiceOptions = listedVoices.length
+    ? listedVoices
     : VOICE_OPTIONS_FALLBACK.map(v => ({ ...v, engines: ENGINE_OPTIONS }))
   const selectedVoiceEngines = voiceOptions.find(v => v.value === voiceCfg.voice)?.engines ?? ENGINE_OPTIONS
+  // Keep the saved ID selected even when the provider does not list it.
+  const isListedVoice = listedVoices.some(v => v.value === voiceCfg.voice)
+  // A provider without the unchosen voice speaks with its own default, so it is offered as that.
+  const unchosenVoice = listedVoices.some(v => v.value === VOICE_UNCHOSEN)
+    ? []
+    : [{ value: VOICE_UNCHOSEN, label: i18nT('pages.settings.voicePanel.language_provider_default') }]
+  const unlistedVoice = !isListedVoice && voiceCfg.voice && voiceCfg.voice !== VOICE_UNCHOSEN ? voiceCfg.voice : ''
+  const registeredVoiceOptions = [
+    ...unchosenVoice,
+    ...(unlistedVoice ? [{ value: unlistedVoice, label: unlistedVoice }] : []),
+    ...listedVoices,
+  ]
+  // A voice missing from a list that is not whole may still be on offer, so nothing says to replace it.
+  const voiceListNote = voicesQ.data?.omitted
+    ? i18nT('pages.settings.voicePanel.voice_list_partial')
+    : listedVoices.length > 0 && unlistedVoice && i18nT('pages.settings.voicePanel.voice_not_listed', { voice: unlistedVoice })
   // An older gateway serves no list; offering only the default keeps the select
   // from naming a language it cannot save.
   const languageCodes = voiceCfg.language_codes?.length ? voiceCfg.language_codes : [LANGUAGE_PROVIDER_DEFAULT]
@@ -151,40 +247,12 @@ export function VoicePanel() {
     ? i18nT('pages.settings.voicePanel.language_provider_default')
     : languageOptionLabel(code))
 
-  const voiceMut = useMutation({
-    mutationFn: (patch: Partial<VoiceConfig>) => api.updateVoiceConfig(patch),
-    onMutate: async (patch) => {
-      await qc.cancelQueries({ queryKey: ['voiceConfig'] })
-      const prev = qc.getQueryData<VoiceConfig>(['voiceConfig'])
-      if (prev) {
-        const next = { ...prev, ...patch }
-        qc.setQueryData(['voiceConfig'], next)
-        window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: next }))
-      }
-      return { prev }
-    },
-    onError: (_err, _vars, ctx) => {
-      if (ctx?.prev) {
-        qc.setQueryData(['voiceConfig'], ctx.prev)
-        window.dispatchEvent(new CustomEvent('voice-config-changed', { detail: ctx.prev }))
-      }
-      setSaveError(i18nT('pages.settings.voicePanel.failed_to_save_voice_config'))
-    },
-    onSuccess: (_data, patch) => {
-      // The consent gate caches the resolved account under this key; a new
-      // profile/region does not touch it, so the gate keeps showing the old
-      // account and Confirm 409s on the stale value. Re-probe on a real change.
-      if ('aws_profile' in patch || 'region' in patch) {
-        qc.invalidateQueries({ queryKey: ['awsConsent', PROVIDER_POLLY] })
-      }
-    },
-    onSettled: () => qc.invalidateQueries({ queryKey: ['voiceConfig'] }),
-  })
-
   // Controls only render in the voiceQ.isSuccess branch, so gate on the save
   // mutation instead — disables the fields briefly during a save to avoid
   // double-submits.
-  const voiceDisabled = voiceMut.isPending
+  const voiceDisabled = saving
+  // Re-reading the settings can change the pair, and with it the list.
+  const voiceListBusy = saving || voiceQ.isFetching || voicesQ.isFetching
   const setVoice = (patch: Partial<VoiceConfig>) => voiceMut.mutate(patch)
   // A voice the chosen engine cannot speak switches to an engine that can.
   const pickPollyVoice = (v: string) => {
@@ -193,6 +261,28 @@ export function VoicePanel() {
     if (!engines.includes(voiceCfg.engine)) patch.engine = engines[0]
     setVoice(patch)
   }
+  // Every branch below picks from its own list; a registered provider that lists no voices has no choice to offer.
+  const registeredPicker = listedVoices.length > 0 && !voicesQ.isError ? {
+    value: voiceCfg.voice || VOICE_UNCHOSEN,
+    options: registeredVoiceOptions.map(o => o.value),
+    labels: registeredVoiceOptions.map(o => o.label),
+    // A menu already open stays open while the list is read again.
+    pick: (v: string) => { if (!voiceListBusy) setVoice({ voice: v }) },
+    disabled: voiceListBusy,
+  } : null
+  const voicePicker = isPolly ? {
+    value: voiceCfg.voice,
+    options: voiceOptions.map(o => o.value),
+    labels: voiceOptions.map(o => o.label),
+    pick: pickPollyVoice,
+    disabled: voiceDisabled,
+  } : isSystem ? {
+    value: voiceCfg.system_voice,
+    options: systemVoiceOptions,
+    labels: systemVoiceLabels,
+    pick: (v: string) => setVoice({ system_voice: v }),
+    disabled: voiceDisabled || systemUnavailable || systemVoicesLoading,
+  } : registeredPicker
 
   return (
     <>
@@ -264,7 +354,7 @@ export function VoicePanel() {
                 <>
                   <AwsConsentGate
                     service={PROVIDER_POLLY}
-                    onConsentChange={() => qc.invalidateQueries({ queryKey: ['voiceVoices'] })}
+                    onConsentChange={() => qc.invalidateQueries({ queryKey: VOICE_LIST_KEY })}
                   />
                   {/* The catalogue read failed and the picker below is showing the
                       offline fallback list, not Polly's. No hand-off: the profile /
@@ -275,31 +365,46 @@ export function VoicePanel() {
                   )}
                 </>
               )}
-              {isSystem || isPolly ? (
+              {isRegistered && (
+                /* Edition providers only: Polly and the built-in engine speak
+                   the language of the voice picked below, so a Language select
+                   on their branches would be a control that changes nothing. */
                 <>
-                  {/* One Voice row and one Speed row for both engines: only one engine shows at a time. */}
-                  <SettingsSelect
-                    label={i18nT('pages.settings.voicePanel.voice')}
-                    value={isPolly ? voiceCfg.voice : voiceCfg.system_voice}
-                    options={isPolly ? voiceOptions.map(o => o.value) : systemVoiceOptions}
-                    optionLabels={isPolly ? voiceOptions.map(o => o.label) : systemVoiceLabels}
-                    onChange={isPolly ? pickPollyVoice : v => setVoice({ system_voice: v })}
-                    disabled={voiceDisabled || systemUnavailable || systemVoicesLoading}
-                  />
-                  {isPolly && <SettingsSelect label={i18nT('pages.settings.voicePanel.engine')} value={voiceCfg.engine} options={selectedVoiceEngines} onChange={v => setVoice({ engine: v })} disabled={voiceDisabled} />}
-                  <SettingsSelect label={i18nT('pages.settings.voicePanel.speed')} value={voiceCfg.rate} options={VOICE_RATE_OPTIONS} onChange={v => setVoice({ rate: v })} disabled={voiceDisabled || systemUnavailable} />
-                  {isPolly && (
-                    <>
-                    <SettingsInput label={i18nT('pages.settings.voicePanel.aws_profile_polly')} value={localProfile} onChange={setLocalProfile} onBlur={() => setVoice({ aws_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.voicePanel.default')} disabled={voiceDisabled} />
-                    <SettingsInput label={i18nT('pages.settings.voicePanel.aws_region_polly')} value={localRegion} onChange={setLocalRegion} onBlur={() => setVoice({ region: localRegion.trim() })} placeholder={i18nT('pages.settings.voicePanel.us_east_1')} disabled={voiceDisabled} />
-                    </>
+                  <SettingsSelect settingId="voice.language-2" label={i18nT('pages.settings.voicePanel.language')} description={i18nT('pages.settings.voicePanel.language_for_spoken_replies')} value={voiceCfg.language_code ?? LANGUAGE_PROVIDER_DEFAULT} options={languageCodes} optionLabels={languageLabels} onChange={v => setVoice({ language_code: v })} disabled={voiceDisabled} />
+                  {voiceListError && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      {/* No hand-off: leaving Voice can discard the unsaved dictation model digest. */}
+                      <ErrorNotice variant="inline" message={voiceListError} read />
+                      <HiddenWhileWaiting message={voiceListError} read>
+                        <Btn disabled={voiceListBusy} onClick={() => { void voiceQ.refetch().then(() => qc.invalidateQueries({ queryKey: VOICE_LIST_KEY })) }}>{i18nT('pages.settings.voicePanel.retry')}</Btn>
+                      </HiddenWhileWaiting>
+                    </div>
                   )}
                 </>
-              ) : (
-                /* Edition providers only: Polly and the built-in engine speak
-                   the language of the voice picked above, so a Language select
-                   on their branches would be a control that changes nothing. */
-                <SettingsSelect settingId="voice.language-2" label={i18nT('pages.settings.voicePanel.language')} description={i18nT('pages.settings.voicePanel.language_for_spoken_replies')} value={voiceCfg.language_code ?? LANGUAGE_PROVIDER_DEFAULT} options={languageCodes} optionLabels={languageLabels} onChange={v => setVoice({ language_code: v })} disabled={voiceDisabled} />
+              )}
+              {/* One Voice row for every provider: only one shows at a time. */}
+              {voicePicker && (
+                <SettingsSelect
+                  label={i18nT('pages.settings.voicePanel.voice')}
+                  value={voicePicker.value}
+                  options={voicePicker.options}
+                  optionLabels={voicePicker.labels}
+                  onChange={voicePicker.pick}
+                  disabled={voicePicker.disabled}
+                />
+              )}
+              {isRegistered && voiceListNote && !voicesQ.isFetching && !voicesQ.isError && (
+                <div role="status" className="flex items-center gap-1.5 mb-2 text-[13px]" data-testid="voice-list-note">
+                  <Info size={13} className="lucide-inline" /> {voiceListNote}
+                </div>
+              )}
+              {isPolly && <SettingsSelect label={i18nT('pages.settings.voicePanel.engine')} value={voiceCfg.engine} options={selectedVoiceEngines} onChange={v => setVoice({ engine: v })} disabled={voiceDisabled} />}
+              {!isRegistered && <SettingsSelect label={i18nT('pages.settings.voicePanel.speed')} value={voiceCfg.rate} options={VOICE_RATE_OPTIONS} onChange={v => setVoice({ rate: v })} disabled={voiceDisabled || systemUnavailable} />}
+              {isPolly && (
+                <>
+                  <SettingsInput label={i18nT('pages.settings.voicePanel.aws_profile_polly')} value={localProfile} onChange={setLocalProfile} onBlur={() => setVoice({ aws_profile: localProfile.trim() })} placeholder={i18nT('pages.settings.voicePanel.default')} disabled={voiceDisabled} />
+                  <SettingsInput label={i18nT('pages.settings.voicePanel.aws_region_polly')} value={localRegion} onChange={setLocalRegion} onBlur={() => setVoice({ region: localRegion.trim() })} placeholder={i18nT('pages.settings.voicePanel.us_east_1')} disabled={voiceDisabled} />
+                </>
               )}
             </>
           )}

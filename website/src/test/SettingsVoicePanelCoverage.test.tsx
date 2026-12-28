@@ -24,6 +24,8 @@ import { renderWithProviders } from './helpers'
 import { initI18n } from '../i18n'
 import { api } from '../api/client'
 import { VoicePanel } from '../pages/settings/VoicePanel'
+import ConnectionBanner from '../components/ConnectionBanner'
+import { noteTransportRejection } from '../api/transportHealth'
 
 vi.mock('../pages/settings/SttSettings', () => ({
   default: () => <div data-testid="stt-settings-stub" />,
@@ -155,6 +157,23 @@ async function pick(name: RegExp, option: string | RegExp) {
 /* ── load states ──────────────────────────────────────────────────────────── */
 
 describe('VoicePanel load states', () => {
+  it('keeps only the connection Retry when the voice list fails during an outage', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const { voices, queryClient, rerender } = seed({ provider: 'acme' })
+    voices.mockImplementation(async () => {
+      const error = new TypeError('Failed to fetch')
+      noteTransportRejection('/api/voice/voices', error, 0)
+      throw error
+    })
+    rerender(<><ConnectionBanner covered={false} /><VoicePanel /></>)
+
+    expect(await screen.findByRole('button', { name: 'Retry now' })).toBeInTheDocument()
+    await waitFor(() => expect(queryClient.getQueryState(['voiceVoices', 'acme', ''])?.status).toBe('error'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(screen.queryByText('Could not load the voice list.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
   it('shows the failure text with a retry that refetches', async () => {
     const { load } = seed({}, { configFails: true })
     await screen.findByText('Failed to load voice config.', undefined, { timeout: 5_000 })
@@ -424,6 +443,17 @@ describe('VoicePanel polly fields', () => {
     expect(screen.getByRole('option', { name: 'Ruth (US F)' })).toBeTruthy()
   })
 
+  it('keeps the catalogue when the language of another provider changes', async () => {
+    const { voices, queryClient } = seed({ provider: 'polly' })
+    await waitFor(() => expect(voices).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+    const cfg = await api.voiceConfig()
+    vi.spyOn(api, 'voiceConfig').mockResolvedValue({ ...cfg, language_code: 'fr-FR' })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['voiceConfig'] }) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(queryClient.getQueryData<{ language_code?: string }>(['voiceConfig'])?.language_code).toBe('fr-FR')
+    expect(voices).toHaveBeenCalledTimes(1)
+  })
+
   it('folds the engine to the first supported one when the new voice cannot do it', async () => {
     // Brian supports only `standard`, so keeping `generative` would send a
     // combination Polly rejects.
@@ -600,7 +630,8 @@ describe('VoicePanel language picker', () => {
     // The refetch after the save must read the saved provider, as the gateway would.
     load.mockResolvedValue({ ...cfg, provider: 'system' })
     await pick(/^Provider$/, 'System (built-in)')
-    await screen.findByRole('combobox', { name: /^Voice$/ }, { timeout: 5_000 })
-    expect(screen.queryByRole('combobox', { name: /^Language$/ })).toBeNull()
+    // Both kinds of provider can show a Voice picker, so its presence says nothing.
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: /^Language$/ })).toBeNull(), { timeout: 5_000 })
+    expect(screen.getByRole('combobox', { name: /^Voice$/ })).toHaveTextContent('System default')
   })
 })

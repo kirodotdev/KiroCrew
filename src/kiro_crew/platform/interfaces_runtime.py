@@ -807,6 +807,23 @@ class AudioChunk:
     sentence: str = ""
 
 
+@dataclass(frozen=True)
+class ProviderVoice:
+    """One voice a :class:`TtsProvider` offers, as its optional ``voices()`` lists it.
+
+    ``id`` is what ``voice_reply.voice_id`` stores and ``voice_config["voice"]``
+    carries back unchanged: at most 200 printable characters, with no space at
+    either end, or the voice is left out and Settings says the list is not whole. ``name`` is the
+    provider's own display name, ``language_code`` a BCP-47 tag, ``gender`` a word the
+    picker shows the first letter of, or empty.
+    """
+
+    id: str
+    name: str = ""
+    language_code: str = ""
+    gender: str = ""
+
+
 class SttStreamSession(Protocol):
     """A live dictation session from :meth:`SttProvider.open_stream`.
 
@@ -905,6 +922,28 @@ class TtsProvider(Protocol):
     ``/api/voice/synthesize`` call :meth:`synthesize`; ``voice_reply.is_available``
     and the voice capability list call :meth:`check`. Core redacts the text
     before :meth:`synthesize` sees it.
+
+    ``voice_config`` is a dict of strings: ``provider``, ``voice`` (the voice the
+    user chose, or ``Ruth`` when none was chosen: a provider that does not list it for
+    the language speaks with its own default), ``rate``, ``pitch``, ``system_voice`` and
+    ``language_code``. It carries no engine: ``voice_reply.engine`` is a Polly setting, so a provider with
+    several engines picks the one its voice needs. :meth:`check` may get ``provider`` alone.
+
+    A provider that lets the user choose a voice may define an optional
+    ``async voices(voice_config)`` answering a list of :class:`ProviderVoice`. Core
+    serves them at ``/api/voice/voices`` and Settings then shows a Voice picker for
+    it. The provider applies ``voice_config["language_code"]`` itself, since it knows
+    which of its voices speak a tag; for a tag none of them speaks it answers all of
+    them, so the picker is never a dead end. Core serves the first 500 entries, and
+    Settings says so when there are more. A list that
+    cannot be read raises; an empty one means there is no voice to choose. Settings
+    matches a saved voice to a listed ID exactly.
+
+    A provider whose backend refuses the chosen voice raises an exception whose
+    ``code`` is ``"voice_rejected"``, except for ``Ruth`` as above. The dashboard then
+    says so. It must not retry the refused text with another voice. Choosing another
+    voice up front, for text in a script the chosen one cannot read, stays the
+    provider's decision.
 
     The loop rule on :class:`SttProvider` applies here too.
     """

@@ -10,5 +10,13 @@
   {
     "message": "sharedCrew.people_unnamed_platform_body",
     "label": "sharedCrew.unattributed"
+  },
+  {
+    "message": "components.voicePlaybackNotice.voice_rejected",
+    "label": "pages.settings.voicePanel.voice"
+  },
+  {
+    "message": "components.voicePlaybackNotice.voice_rejected",
+    "label": "pages.settings.voicePanel.provider"
   }
 ]
