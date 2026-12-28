@@ -1593,8 +1593,9 @@ class DashboardConfig:
             "Privacy Acknowledged",
             "Legacy marker from builds that showed a first-run privacy screen. It "
             "still loads but decides nothing: the heartbeat and metrics wait for no "
-            "acknowledgement. To stop them, use telemetry.enabled, "
-            "telemetry.beacon_enabled or DO_NOT_TRACK=1.",
+            "acknowledgement. telemetry.enabled stops metric recording; "
+            "telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry "
+            "disable or DO_NOT_TRACK=1 stops both.",
         ),
     )
     privacy_ack_version: int = field(
@@ -1613,9 +1614,8 @@ class DashboardConfig:
             "Kiro Telemetry Notice Version Acknowledged",
             "Legacy marker: the privacy notice version an older build recorded "
             "while its text named the built-in Kiro telemetry destination "
-            "(0 = none). It still loads but decides nothing: product usage metrics "
-            "go to that destination while local recording is on, with no "
-            "acknowledgement.",
+            "(0 = none). It still loads but decides nothing: it does not enable or "
+            "block export to Kiro.",
         ),
     )
     crewmates_onboarded: bool = field(
