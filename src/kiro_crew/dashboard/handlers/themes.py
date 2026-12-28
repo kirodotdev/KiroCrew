@@ -92,6 +92,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
+    redact_local_paths,
 )
 from kiro_crew.skills_discovery import _recorded_bytes_match
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -1010,15 +1011,6 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
     return _install_response(theme, err, status, code)
 
 
-def _refusal_reason(err: str | None, theme_dir: Path) -> str | None:
-    """*err* for the client, or ``None`` when it names the themes folder, as an ``OSError`` does."""
-    folders = {str(theme_dir.parent), os.path.realpath(theme_dir.parent)}
-    # An OSError quotes the path with repr, which doubles a Windows backslash.
-    if not err or any(f in err or repr(f)[1:-1] in err for f in folders):
-        return None
-    return err
-
-
 async def api_theme_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/themes/{slug} — get, update, or delete a custom theme."""
     if request.method not in ("GET", "HEAD"):
@@ -1161,12 +1153,10 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             discovery_executor(), _validate_theme_dir, dir_target
         )
         if err or summary is None:
-            # ``err`` can name the on-disk theme directory: ``error`` stays generic,
-            # and ``reason`` carries the finding only when it names no folder.
+            # ``err`` can name the on-disk theme directory, so ``error`` stays generic
+            # and ``reason`` carries the finding with the path taken out.
             logger.warning("invalid installed theme: %s", err)
-            reason = await loop.run_in_executor(
-                discovery_executor(), _refusal_reason, err, dir_target
-            )
+            reason, _ = redact_local_paths(err or "")
             return web.json_response(
                 {
                     "error": "invalid installed theme",

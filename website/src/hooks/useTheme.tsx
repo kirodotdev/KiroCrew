@@ -20,7 +20,7 @@ import { pendingRefresh } from '../api/refreshOnce'
 import { retryDelayPolicy, retryPolicy } from '../api/queryClient'
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
-import { parseErrorField } from '../utils/errorReport'
+import { parseErrorCode, parseErrorField } from '../utils/errorReport'
 import {
   normalizeThemeSchedule,
   readStoredThemeSchedule,
@@ -949,7 +949,9 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   const refusals = new Map<string, string>()
   for (const [i, r] of results.entries()) {
     if (r.status === 'rejected') {
-      const reason = r.reason instanceof ApiError ? parseErrorField(r.reason.body, 'reason') : undefined
+      // Only the pack's own refusal: another failure's `reason` is not about its files.
+      const body = r.reason instanceof ApiError ? r.reason.body : ''
+      const reason = parseErrorCode(body) === 'invalid_installed_theme' && parseErrorField(body, 'reason')
       if (reason) refusals.set(pending[i].slug, reason)
     } else {
       // A throw while building one pack's CSS leaves only that pack unstyled

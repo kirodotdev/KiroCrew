@@ -546,6 +546,18 @@ describe('useTheme: active-theme render cache (themed first paint)', () => {
     await waitFor(() => expect(result.current.installedThemeLoadReason).toBeNull())
   })
 
+  it('gives no reason when the failure was not about the pack', async () => {
+    localStorage.setItem('mc-color-theme', `custom-${SLUG}`)
+    themeDetailFn.mockRejectedValue(
+      new ApiError(403, 'refused', JSON.stringify({ code: 'ssm_refused', reason: 'not_invited' })),
+    )
+
+    const { result } = renderHook(() => useTheme(), { wrapper })
+
+    await waitFor(() => expect(result.current.installedThemeLoadFailed).toBe(true))
+    expect(result.current.installedThemeLoadReason).toBeNull()
+  })
+
   it('keeps the render cache when the listed pack is merely unloadable', async () => {
     localStorage.setItem('mc-color-theme', `custom-${SLUG}`)
     localStorage.setItem(KEY, JSON.stringify(detail))
