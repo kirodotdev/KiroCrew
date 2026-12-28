@@ -300,3 +300,10 @@ def test_only_the_chats_own_agent_asks_for_it(state):
 
     assert yolo_lineage.ask(state, _key(creator)) is not None
     assert yolo_lineage.ask(state, "subagent:run-1") is None
+
+
+def test_every_way_the_owner_closes_a_chat_tells_yolo():
+    root = Path(chat_yolo.__file__).parent
+    for name in ("chat_api/slot_lifecycle.py", "handlers/sessions_parts/slot_teardown.py"):
+        source = (root / name).read_text(encoding="utf-8")
+        assert source.count("chat_closed(state, ") == source.count("yolo_lineage.note_closed(") > 0
