@@ -1,6 +1,6 @@
 /** "Close all" behind a sleeping-sessions row: which of its sessions the press
  *  may close, and the dialog that lists them and closes them on one confirm. */
-import { useEffect, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { XCircle } from 'lucide-react'
@@ -15,9 +15,11 @@ import { cachedViewerIds } from '../../hooks/sharedCrew/cachedViewer'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
-import { closeWorkerCount, jobsLine, otherStarter, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
+import { jobsLine, otherStarter, reasonLine, reportingJobNames } from '../../lib/closeConfirmPrompt'
 import { closeSessionsForReopen } from '../../lib/closedSessionUndo'
-import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
+import { readsOffline, readsOfflineNow, useOfflineNow } from '../../lib/offlineReading'
+import { useAppDispatch, useAppSelector, useAppStore, type RootState } from '../../store'
+import { offlineProps } from '../../utils/offline'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { isPeerRow } from './rowIdentity'
 import { opensElsewhereOf } from './rows'
@@ -31,6 +33,13 @@ export function sleepingCloseTargets(staleSlots: readonly Slot[]): Slot[] {
   return staleSlots.filter(s => !isPeerRow(s) && !crewOf(s) && opensElsewhereOf(s) === null)
 }
 
+/** Whether "Close all" closes `slotKey` itself. A session with open workers
+ *  closes them with it, and how many is the server's answer that its own ✕
+ *  reads at the press, so such a session is closed from its own row. */
+export function closesWithoutWorkers(state: RootState, slotKey: string): boolean {
+  return openWorkerCount(state, slotKey) === 0
+}
+
 function starterLine(name: string | null): string[] {
   return name === null ? [] : [i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name })]
 }
@@ -42,7 +51,14 @@ function starterLine(name: string | null): string[] {
  * dialog goes with its row once none is left. Each close is the row ✕'s
  * (`deleteSlot`): the session moves to Older Sessions and can be reopened.
  */
-export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly Slot[]; onClose: () => void }) {
+export function CloseSleepingDialog({ sessions, kept, returnFocusTo, onClose }: {
+  sessions: readonly Slot[]
+  /** How many of the row's sleeping sessions stay open because they have open workers. */
+  kept: number
+  /** The expander button: the Close all button is drawn only while the row holds focus. */
+  returnFocusTo: RefObject<HTMLElement | null>
+  onClose: () => void
+}) {
   const dispatch = useAppDispatch()
   const store = useAppStore()
   // Busy lines make rows tall, so the capped list can hide a session it will
@@ -55,63 +71,20 @@ export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly 
     ...starterLine(otherStarter(state, s.key, viewerIds)),
     ...closeBusyReasons(state, s.key).map(reasonLine),
   ])), shallowEqual)
-  // A stamp only says a close MAY take workers: the server's close preview
-  // says how many it does (a worker adopted from another manager stays open),
-  // as the row ✕ and the folder Close sessions panel ask it.
-  const conductors = useAppSelector(state => sessions.filter(s => openWorkerCount(state, s.key) > 0).map(s => s.key), shallowEqual)
-  // Keyed on the stamped sessions: a worker dispatched meanwhile re-reads the count.
-  const stamped = useAppSelector(state => conductors.map(key => `${key}:${state.dashboard.slots
-    .filter(s => s.key !== key && (s.crew_root === key || s.mate_root === key)).map(s => s.key).sort().join(',')}`), shallowEqual)
-  const workerCounts = useQuery({
-    queryKey: ['stale-close-all-close-preview', ...stamped],
-    queryFn: async () => Object.fromEntries(await Promise.all(conductors.map(async key => [key, await closeWorkerCount(key)] as const))),
-    enabled: conductors.length > 0,
-    gcTime: 0,
-  })
-  // Until the count is read, and when the read fails, the line says workers
-  // close with it without a count; a count of zero says nothing.
-  const workers = (key: string): string[] => {
-    if (!conductors.includes(key)) return []
-    const count = workerCounts.data?.[key]
-    if (count === 0) return []
-    return [workersLine(count === undefined ? null : count)]
-  }
   // The cached job list, never fetched from here: a row names the scheduled
   // jobs that report to it.
   const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
-  const notes = sessions.map((s, i) => joinSentences([busy[i], ...workers(s.key), jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
+  const notes = sessions.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const title = i18nT('pages.chatSidebar.stale_close_all_title', { count: sessions.length })
-  const countingWorkers = conductors.length > 0 && workerCounts.isFetching
-  const [notice, setNotice] = useState('')
-  const mounted = useRef(true)
-  // Set in setup too: StrictMode runs setup, cleanup, setup.
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  // The live list, read again after the recount below: a session that woke or
-  // fell asleep during that read is not one the press confirmed.
-  const live = useRef(sessions)
-  useEffect(() => { live.current = sessions }, [sessions])
-  // A handoff to a conductor moves no stamp, so a count can change without the
-  // query key moving. Close reads the counts again first and, when one moved,
-  // shows the new count and asks for a second press instead of closing on the
-  // old one, as the folder Close sessions panel does.
-  const closeAfterRecount = async () => {
-    setNotice('')
-    const pressed = sessions.map(s => s.key)
-    if (conductors.length > 0) {
-      const counted = conductors
-      const shown = workerCounts.data
-      const fresh = (await workerCounts.refetch()).data
-      if (!mounted.current) return // dismissed during the read: close nothing
-      // A listed session that gained its first worker during the read has no count shown yet.
-      const nowConductors = pressed.filter(key => openWorkerCount(store.getState(), key) > 0)
-      const moved = nowConductors.length !== counted.length || nowConductors.some(key => !counted.includes(key))
-      if (!shown || !fresh || moved || counted.some(key => shown[key] !== fresh[key])) {
-        // A failed read is explained on its row instead.
-        if (moved || !fresh || !counted.some(key => fresh[key] === null)) setNotice(i18nT('pages.chatSidebar.worker_count_changed'))
-        return
-      }
-    }
-    const close = pressed.filter(key => live.current.some(s => s.key === key))
+  // An embedded pane whose link is down refuses the close, as the row ✕ does:
+  // `deleteSlot` drops each row before the write is refused.
+  const offlineNow = useOfflineNow()
+  const offline = readsOffline() && offlineNow
+  const confirm = () => {
+    const state = store.getState()
+    if (readsOfflineNow(state.dashboard)) return
+    // Read at the press: a session that started a worker since the list drew stays open.
+    const close = sessions.filter(s => closesWithoutWorkers(state, s.key)).map(s => s.key)
     if (close.length > 0) closeSessionsForReopen(dispatch, store.getState, close)
     onClose()
   }
@@ -122,7 +95,8 @@ export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly 
           closes awake sessions too, and this closes only the sleeping ones. */}
       <Btn
         danger className="text-[12px] px-2 py-1 whitespace-nowrap" data-testid="stale-close-all-confirm"
-        disabled={countingWorkers} onClick={() => { void closeAfterRecount() }}
+        {...(offline ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})}
+        onClick={confirm}
       >
         {title}
       </Btn>
@@ -134,12 +108,13 @@ export function CloseSleepingDialog({ sessions, onClose }: { sessions: readonly 
       onClose={onClose}
       maxWidth={520}
       ariaLabel={title}
+      returnFocusTo={returnFocusTo}
       title={<span className="inline-flex items-center gap-1.5"><XCircle size={16} aria-hidden="true" />{title}</span>}
       footer={footer}
     >
       <div className="text-sm" data-testid="stale-close-all-dialog">
         <div className="text-muted text-[12px] mb-2">{i18nT('pages.chatSidebar.stale_close_all_explainer')}</div>
-        {notice && <div className="text-[12px] text-muted mb-2" role="status" data-testid="stale-close-all-notice">{notice}</div>}
+        {kept > 0 && <div className="text-muted text-[12px] mb-2" data-testid="stale-close-all-kept">{i18nT('pages.chatSidebar.stale_close_all_kept', { count: kept })}</div>}
         <div ref={attachList} className={`max-h-60 overflow-y-auto rounded-md border border-border bg-bg-elevated p-1.5 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} data-testid="stale-close-all-list">
           <div ref={attachListContent}>
             {sessions.map((s, i) => (

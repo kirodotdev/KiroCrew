@@ -1,11 +1,12 @@
 /**
  * "Close all" on a sleeping-sessions row: the button sits beside each
- * container's expander, opens a dialog listing exactly that container's
- * sleeping sessions, and closes them all on confirm; Cancel closes none.
+ * container's expander, opens a dialog listing that container's sleeping
+ * sessions without open workers, and closes them all on confirm; Cancel
+ * closes none.
  * Which sleeping rows it may close is pinned through `sleepingCloseTargets`.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, fireEvent, within } from '@testing-library/react'
+import { act, render, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -49,12 +50,19 @@ vi.mock('framer-motion', async () => {
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 
 const deleteChatSlotMock = vi.hoisted(() => vi.fn())
-const closePreviewMock = vi.hoisted(() => vi.fn())
 const viewerIdsMock = vi.hoisted(() => vi.fn((): string[] => []))
+// Whether this page is an embedded pane that reads offline; a top-level page is not.
+const readsOfflineMock = vi.hoisted(() => vi.fn(() => false))
 
 vi.mock('../hooks/sharedCrew/cachedViewer', async importOriginal => ({
   ...await importOriginal<typeof import('../hooks/sharedCrew/cachedViewer')>(),
   cachedViewerIds: viewerIdsMock,
+}))
+
+vi.mock('../lib/offlineReading', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/offlineReading')>(),
+  readsOffline: readsOfflineMock,
+  readsOfflineNow: (d: { connected: boolean; firstSocketPending: boolean }) => readsOfflineMock() && !d.connected && !d.firstSocketPending,
 }))
 
 vi.mock('../api/client', () => ({
@@ -62,7 +70,6 @@ vi.mock('../api/client', () => ({
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, prop: string) => {
       if (prop === 'deleteChatSlot') return deleteChatSlotMock
-      if (prop === 'chatSlotClosePreview') return closePreviewMock
       return vi.fn().mockResolvedValue([])
     },
   }),
@@ -80,6 +87,7 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatSidebar from '../pages/ChatSidebar'
 import { sleepingCloseTargets } from '../pages/chat-sidebar/CloseSleepingDialog'
 import { i18nT } from '../i18n/t'
+import { sseDisconnected } from '../store/dashboardSlice'
 import type { Slot } from '../pages/chat-sidebar/types'
 
 const PIN = new Date('2026-12-01T12:00:00Z')
@@ -128,7 +136,7 @@ beforeEach(() => {
   localStorage.clear()
   deleteChatSlotMock.mockResolvedValue(undefined)
   viewerIdsMock.mockReturnValue([])
-  closePreviewMock.mockReset().mockRejectedValue(new Error('no preview'))
+  readsOfflineMock.mockReturnValue(false)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -159,65 +167,66 @@ describe('chat sidebar — close all sleeping sessions', () => {
     expect(store.getState().dashboard.slots.map(s => s.key)).toEqual(['fresh'])
   })
 
-  it('warns under a listed session that has open workers', async () => {
-    const { getByTestId, findByTestId } = renderSidebar([
+  it('leaves a sleeping session with open workers open and says how many stay', async () => {
+    const { getByTestId, findByTestId, store } = renderSidebar([
       slot('worker', 'fresh worker', 2, { crew_root: 'old-1' }),
       slot('old-1', 'old conductor', 10 * 24),
       slot('old-2', 'old quiet one', 12 * 24),
     ])
     fireEvent.click(getByTestId('stale-close-all-root'))
     const dialog = await findByTestId('stale-close-all-dialog')
-    const rows = within(dialog).getAllByTestId('stale-close-all-row')
-    expect(rows.map(r => r.firstChild?.textContent)).toEqual(['old conductor', 'old quiet one'])
-    expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('It has open workers, which close with it.')
-    expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+    expect(within(dialog).getAllByTestId('stale-close-all-row').map(r => r.textContent)).toEqual(['old quiet one'])
+    expect(within(dialog).getByTestId('stale-close-all-kept')).toHaveTextContent(i18nT('pages.chatSidebar.stale_close_all_kept', { count: 1 }))
+    expect(getByTestId('stale-close-all-confirm')).toHaveAccessibleName('Close 1 sleeping session')
+
+    fireEvent.click(getByTestId('stale-close-all-confirm'))
+    expect(deleteChatSlotMock.mock.calls.map(c => c[0])).toEqual(['old-2'])
+    expect(store.getState().dashboard.slots.map(s => s.key).sort()).toEqual(['old-1', 'worker'])
   })
 
-  it("takes a conductor's worker line from the server's close preview", async () => {
-    closePreviewMock.mockImplementation(async (key: string) => ({ workers: key === 'old-1' ? 2 : 0 }))
-    const { getByTestId, findByTestId } = renderSidebar([
-      slot('w1', 'fresh worker', 2, { crew_root: 'old-1' }),
-      slot('w2', 'adopted worker', 2, { crew_root: 'old-2' }),
+  it('draws no Close all when every sleeping session there has open workers', () => {
+    const { queryByTestId, getByTestId } = renderSidebar([
+      slot('worker', 'fresh worker', 2, { crew_root: 'old-1' }),
       slot('old-1', 'old conductor', 10 * 24),
-      slot('old-2', 'old adopter', 12 * 24),
+    ])
+    expect(getByTestId('stale-expander-root')).toBeInTheDocument()
+    expect(queryByTestId('stale-close-all-root')).toBeNull()
+  })
+
+  it('refuses Close all and its confirm in a pane whose link is down, as the row ✕ is refused', async () => {
+    readsOfflineMock.mockReturnValue(true)
+    const { getByTestId, findByTestId, queryByTestId, getByText, store } = renderSidebar([
+      slot('old-1', 'old session one', 10 * 24),
     ])
     fireEvent.click(getByTestId('stale-close-all-root'))
     const dialog = await findByTestId('stale-close-all-dialog')
-    const rows = within(dialog).getAllByTestId('stale-close-all-row')
-    expect(rows.map(r => r.firstChild?.textContent)).toEqual(['old conductor', 'old adopter'])
-    await vi.waitFor(() => expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent(
-      i18nT('hooks.useSessionActions.close_confirm.reason_workers', { count: 2 })))
-    // The server keeps the adopted worker open, so its conductor's row warns of nothing.
-    expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
-    expect(closePreviewMock.mock.calls.map(c => c[0]).sort()).toEqual(['old-1', 'old-2'])
-  })
-
-  it('reads the worker counts again on confirm and closes nothing when one moved', async () => {
-    // A worker handed back to its conductor keeps its stamp, so only a fresh read sees it.
-    closePreviewMock.mockResolvedValueOnce({ workers: 0 }).mockResolvedValue({ workers: 1 })
-    const { getByTestId, findByTestId } = renderSidebar([
-      slot('w1', 'fresh worker', 2, { crew_root: 'old-1' }),
-      slot('old-1', 'old conductor', 10 * 24),
-      slot('old-2', 'old quiet one', 12 * 24),
-    ])
-    fireEvent.click(getByTestId('stale-close-all-root'))
-    const dialog = await findByTestId('stale-close-all-dialog')
+    act(() => { store.dispatch(sseDisconnected(null)) })
     const confirm = getByTestId('stale-close-all-confirm')
-    await vi.waitFor(() => expect(confirm).not.toBeDisabled())
-    expect(within(dialog).queryByTestId('stale-close-all-busy')).toBeNull()
-
+    expect(confirm).toHaveAttribute('aria-disabled', 'true')
     fireEvent.click(confirm)
-    expect(await within(dialog).findByTestId('stale-close-all-notice')).toHaveTextContent(i18nT('pages.chatSidebar.worker_count_changed'))
     expect(deleteChatSlotMock).not.toHaveBeenCalled()
-    const rows = within(dialog).getAllByTestId('stale-close-all-row')
-    expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent(
-      i18nT('hooks.useSessionActions.close_confirm.reason_workers', { count: 1 }))
+    expect(store.getState().dashboard.slots.map(s => s.key)).toEqual(['old-1'])
+    expect(dialog).toBeInTheDocument()
 
-    // The second press reads the same count, so it closes the listed sessions.
-    await vi.waitFor(() => expect(confirm).not.toBeDisabled())
-    fireEvent.click(confirm)
-    await vi.waitFor(() => expect(deleteChatSlotMock.mock.calls.map(c => c[0]).sort()).toEqual(['old-1', 'old-2']))
-    expect(closePreviewMock).toHaveBeenCalledTimes(3)
+    fireEvent.click(getByText('Cancel'))
+    expect(getByTestId('stale-close-all-root')).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(getByTestId('stale-close-all-root'))
+    expect(queryByTestId('stale-close-all-dialog')).toBeNull()
+  })
+
+  it('returns keyboard focus to the expander when Escape closes the dialog', async () => {
+    const { getByTestId, findByTestId, queryByTestId } = renderSidebar([
+      slot('old-1', 'old session one', 10 * 24),
+    ])
+    // The Close all button shows only while the row is hovered or holds focus,
+    // so focus goes back to the expander, which is always drawn.
+    const button = getByTestId('stale-close-all-root')
+    button.focus()
+    fireEvent.click(button)
+    await findByTestId('stale-close-all-dialog')
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(queryByTestId('stale-close-all-dialog')).toBeNull()
+    expect(document.activeElement).toBe(getByTestId('stale-expander-root'))
   })
 
   it('says who started a listed chat when it is another person, as the row ✕ does', async () => {
