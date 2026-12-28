@@ -12,7 +12,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from app_backend_helpers import app_env_fixture  # noqa: F401
@@ -62,8 +61,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        result = bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        result = bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert "evil-app" not in result
         assert "evil-app" not in started
 
@@ -95,13 +94,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        monkeypatch.setattr(
-            bmod,
-            "_read_installed",
-            lambda _name: SimpleNamespace(origin="builtin"),
-        )
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         # Builtin is exempt from the gate — start_app_backend was invoked for it.
         assert ("core-builtin" in started) is ships
 
@@ -135,8 +129,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             },
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert sorted(started) == ["dev-fleet", "md-notebook"]
         assert seen_port["dev-fleet"] == "5476"
         assert not hasattr(bmod, "start_deferred_app_backends")
@@ -158,11 +152,11 @@ class TestBootAdmissionRevet:
             }
             for name in ("dev-fleet", "md-notebook")
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
         monkeypatch.setattr(
             bmod, "_app_enabled_state", lambda name: True if name == "md-notebook" else state
         )
-        bmod.start_enabled_app_backends()
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert started == ["md-notebook"]
 
     def test_a_disabled_builtin_app_is_not_spawned(self, tmp_path, app_env, monkeypatch):
@@ -175,8 +169,8 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             }
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
-        bmod.start_enabled_app_backends()
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
+        bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         assert started == []
 
     def test_spawn_exception_isolated_and_boot_continues(self, tmp_path, app_env, monkeypatch):
@@ -217,9 +211,9 @@ class TestBootAdmissionRevet:
                 "manifest": {"backend": {"entryPoint": "server.py"}},
             },
         ]
-        monkeypatch.setattr(bmod, "list_apps", lambda: apps)
+        monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
         # Must not raise despite boom-app's spawn raising.
-        result = bmod.start_enabled_app_backends()
+        result = bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
         # boom-app was skipped; ok-app still got its spawn attempt.
         assert "boom-app" not in started
         assert "ok-app" in started

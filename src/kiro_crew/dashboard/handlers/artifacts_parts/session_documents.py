@@ -53,13 +53,17 @@ def _collect_session_docs(
     *,
     indexed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Scan ALL sessions for non-code document file-changes (blocking).
+    """Scan sessions for non-code document file-changes (blocking).
+
+    With *session_key*, only that session's file is read, however many sessions
+    there are. Without it every session is scanned, which the authorization scan
+    (:func:`_recorded_doc_identities`) relies on.
 
     Returns one entry per distinct document path (latest session wins), each
     ``{path, name, updated_at, session_key, session_title, message_ts, saved,
     slug}`` — with the **TRUE on-disk path** (never redacted). ``saved`` is True
     when the path already backs a real (materialized) artifact. Sorted
-    newest-first. Runs OFF the event loop — reads every session's jsonl.
+    newest-first. Runs OFF the event loop.
 
     *indexed* reads each session's file changes at the identity the listing
     index holds (``listing_identities``), so an unchanged session costs no
@@ -77,13 +81,19 @@ def _collect_session_docs(
     allowlist so a legitimate document could not be saved.
     """
     best: dict[str, dict[str, Any]] = {}
+    # A dashboard slot's transcript is keyed ``dashboard_{slot}`` (see state.py), and a
+    # caller may name either form.
+    names = (session_key, f"dashboard_{session_key}") if session_key else ()
     try:
-        sessions = conversation_log.list_sessions_indexed()
+        if names:
+            sessions = conversation_log.list_sessions(keys=names)
+        else:
+            sessions = conversation_log.list_sessions_indexed()
     except Exception as exc:  # noqa: BLE001 — a corrupt history dir must not 500 the page
         logger.warning("session-docs: list_sessions failed: %s", exc)
         return []
     identities = None
-    if indexed:
+    if indexed and not names:
         listing_identities = getattr(conversation_log, "listing_identities", None)
         identities = listing_identities() if callable(listing_identities) else None
         if not isinstance(identities, dict):
@@ -127,9 +137,8 @@ def _collect_session_docs(
         key = sess.get("key")
         if not key:
             continue
-        # When scoping to one session, dashboard slots map to the history key
-        # ``dashboard_{slot}`` (see state.py) — accept either form.
-        if session_key and key not in (session_key, f"dashboard_{session_key}"):
+        # A name that reached a file under another spelling is not the session asked for.
+        if names and key not in names:
             continue
         # Untrusted history: coerce the timestamp defensively — a non-numeric or
         # non-finite ``modified`` must not crash the whole scan (it only orders

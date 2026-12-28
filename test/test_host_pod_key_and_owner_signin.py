@@ -10,7 +10,7 @@ What is pinned:
   ``pod_key_sent`` says the host saved no pod key;
 * ``limits().has_saved_pod_key`` is the same check the hand-over makes, and
   ``providers()[*].api_key_sign_in`` and ``limits().has_saved_key`` do not move with it;
-* an app's ``sign_in="device_code"`` launch says it waits for the owner, and since when,
+* an app's ``skip_signin=False`` launch says it waits for the owner, and since when,
   without the code; the owner's own requests read the code, restart and skip it, and an
   app token gets none; a wait nobody answers ends, and the next launch is admitted.
 
@@ -141,6 +141,10 @@ def test_the_pod_key_goes_only_with_api_key_mode_and_a_usable_key(_home: Path, p
     pods.mode = "api_key"
     assert pod_key_seam.pod_key_to_send() == POD_KEY
     (_home / ".env").write_text(f"{POD_KEY_NAME}=has space\n", encoding="utf-8")
+    assert pod_key_seam.pod_key_to_send() == ""
+    _save_pod_key_here(_home)
+    # A line an earlier start of a container launch wrote is not the owner's.
+    (_home / ".env-launch-keys").write_text(f"{POD_KEY_NAME}\n", encoding="utf-8")
     assert pod_key_seam.pod_key_to_send() == ""
 
 
@@ -423,7 +427,7 @@ def test_an_app_device_code_launch_waits_for_the_owner_and_never_shows_the_code(
 
     handle.on_wait = _during
     sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
-    host = _run(sdk.launch("aws_ec2", "dev", size_key="light", sign_in="device_code"))
+    host = _run(sdk.launch("aws_ec2", "dev", size_key="light", skip_signin=False))
 
     waiting = seen["view"]
     assert waiting["status"] == lj.AWAITING_SIGNIN and waiting["awaiting_owner_signin"] is True

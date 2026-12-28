@@ -31,6 +31,21 @@ from kiro_crew.testing.wait import default_timeout
 #: The token the stub ``kirocrew pod token`` prints.
 FAKE_POD_TOKEN = "fake-lane-token-0123456789abcdef"
 
+#: The stub ``kiro_crew.pod.config``: a service pinned to the data home the CLI uses.
+_STUB_CONFIG = """import os
+
+
+class PodConfig:
+    @classmethod
+    def load(cls):
+        return cls()
+
+
+def environment_vars(cfg):
+    home = os.environ.get("KIROCREW_HOME")
+    return {"KIROCREW_HOME": home} if home else {}
+"""
+
 #: The stub ``kirocrew``: the ``pod`` verbs the host job runs, on one HTTP server per pod.
 _STUB = r'''
 import json, os, signal, subprocess, sys, time, urllib.request
@@ -196,7 +211,12 @@ class FakeHost:
             init.write_text("", encoding="utf-8")
         for runner in ("unit", "launchd", "detached"):
             (site / f"{runner}.py").write_text("", encoding="utf-8")
+        # Its pod CLI runs detached even on a systemd boot, as the job asks (``able``).
+        (site / "detached.py").write_text("def selected():\n    return True\n", encoding="utf-8")
+        # Its pod service is given the data home the CLI uses, as the job asks (``able``).
+        (site / "config.py").write_text(_STUB_CONFIG, encoding="utf-8")
         self.site = root / "stub-site"
+        pass_the_kernel_probe(self.site)
         stub.chmod(0o755)
         # The preflight needs a Node.js at the dashboard's floor whatever the test computer
         # has on its fixed PATH: one that says it is, and passes anything else on.
@@ -234,6 +254,26 @@ class FakeHost:
             _kill_group(state)
         for proc_file in (self.home / "kirocrew-host-pods" / "pods").glob("*/*.proc.json"):
             _kill_group(proc_file)
+
+
+#: A fake host's pods are fakes, so the driver's kernel probe passes on a test runner
+#: whose kernel has no pidfd. Only the probe's own process is changed.
+_PROBE_SHIM = (
+    "try:\n"
+    '    with open("/proc/self/cmdline", "rb") as handle:\n'
+    '        probe = b"call(434, os.getpid()" in handle.read()\n'
+    "except OSError:\n"
+    "    probe = False\n"
+    "if probe:\n"
+    "    import os\n"
+    "    os._exit(0)\n"
+)
+
+
+def pass_the_kernel_probe(site: Path) -> None:
+    """Put the probe's stand-in on *site*, a fake host's ``PYTHONPATH``."""
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "sitecustomize.py").write_text(_PROBE_SHIM, encoding="utf-8")
 
 
 def _kill_group(record: Path) -> None:

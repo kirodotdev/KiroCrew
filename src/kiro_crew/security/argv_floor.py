@@ -263,9 +263,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _unmasked,
     )
     from kiro_crew.security.argv_floor_git_tar_programs import (  # noqa: F401
+        _CASED_C_OPERAND_RE,
         _FRAME_VERB_WORD_RE,
+        _LOCAL_GIT_READ,
+        _PLAIN_STEP_RE,
+        _SCRIPT_RUN,
+        _STEP_END_RE,
         _can_name_git_tar,
+        _case_folded_option_frames,
         _git_tar_verbs,
+        _runnable_frames,
         _runs_git_tar_unseen,
     )
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401

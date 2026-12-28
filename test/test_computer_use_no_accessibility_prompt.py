@@ -614,6 +614,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_frame": (lambda: macos_ffi.ax_frame(_d()), None),
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),
+    "ax_pid": (lambda: macos_ffi.ax_pid(_d()), 0),
     "retain": (lambda: macos_ffi.retain(_d()), _UNGRANTED),
     "ax_attr_error": (
         lambda: macos_ffi.ax_attr_error(_d(), "AXWindows"),
@@ -813,15 +814,17 @@ async def test_the_summon_route_sends_nothing_without_the_grant(
 
 
 def test_the_takeover_poll_reads_the_target_as_unknown_without_the_grant(
-    fakes: _Fakes, calls: ElementCalls
+    monkeypatch: pytest.MonkeyPatch, fakes: _Fakes, calls: ElementCalls
 ) -> None:
     """Unknown is the poll's own answer to a read that fails: input decides a takeover."""
+    # The app runs: its number is made up, and may be no process or any on this machine.
+    monkeypatch.setattr(hold_mod.platform_compat, "pid_exists", lambda _pid: True)
     _stage_front(fakes, calls, {_MAIL_PID: False})
     poll = hold_mod.Hold(idle_reader=lambda _type: 1_000.0, clock=lambda: 50.0)
-    assert poll._target_frontmost(_MAIL_PID) is None
+    assert poll._app_frontmost(_MAIL_PID) is None
     assert calls.made == []
     fakes.ax.trusted = True
-    assert poll._target_frontmost(_MAIL_PID) is False
+    assert poll._app_frontmost(_MAIL_PID) is False
 
 
 def test_the_live_stream_holds_its_frame_without_the_grant(

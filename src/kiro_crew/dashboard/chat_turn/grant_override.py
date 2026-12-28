@@ -114,7 +114,9 @@ async def _answer_override_by_grant(
     try:
         sent = as_it_came(event)
         validated_tool = _validate_tool_name(
-            sent.title, is_shell=sent.is_shell, canonical_name=event.tool_name
+            sent.title,
+            is_shell=sent.is_shell,
+            canonical_name=event.tool_name or event.harness_tool_id,
         )
     except ValueError as e:
         await _reject_invalid_tool(

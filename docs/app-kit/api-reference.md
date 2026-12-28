@@ -42,7 +42,7 @@ import { useAppApi, useAppEvents } from '@kirocrew/app-sdk'
 
 function MyPage() {
   const api = useAppApi()        // permission-scoped GET/POST/PUT/PATCH/DELETE
-  useAppEvents('notification', (e) => console.log(e))
+  useAppEvents('my-app:changed', (data) => console.log(data))
   // ...
 }
 ```
@@ -50,6 +50,18 @@ function MyPage() {
 For type checking, the dashboard serves the declarations of both
 `@kirocrew/app-sdk` and `@kirocrew/app-sdk/ui` at `/vendor/kirocrew-app-sdk.d.ts`
 (see [getting-started.md](getting-started.md#ui-page--react-component)).
+
+`useAppEvents(event, cb)` hears two kinds of events on a page:
+
+- **What your own backend published.** `ctx.events.publish("my-app:changed", {...})` calls
+  `cb` with that payload on every open page and desktop window of
+  your app. Declare the event in `permissions.events`. No other app's page is called. The
+  gateway takes out strings that look like a known kind of credential and nothing else, so
+  never put a secret into a payload. Seam level
+  124: a page in an older host is never called, so read the state again there now and then.
+- **`slots`**: the session list changed. It carries nothing; read the list again.
+
+An event is not kept for a page that is not open. Read your state once when the page mounts.
 
 `useAppApi()` returns a client whose methods (`raw`, `request`, `get`, `post`,
 `put`, `patch`, `del`) call the Gateway endpoints listed below, scoped to the
@@ -169,6 +181,37 @@ const { createChat, openChat } = useChatLauncher()
 const slotKey = await createChat({ slotKey: 'notes-followup-42', agent: 'notes-reviewer', title: 'Follow-up #42' })
 openChat({ slotKey })
 ```
+
+`requestDelete({ slotKey })` (seam level 121, feature-detect it) asks the person to delete
+such a chat with its whole history. The dashboard shows the question in its own dialog and
+deletes only on the person's click; your page draws no question of its own. It resolves to
+`'deleted'` (no history of the chat is left: also when there was none, and an open chat
+without a message then stays open) or `'kept'` (the person said no, or was not asked:
+another question is open, your page left the screen, or it asked from a desktop window that is
+no `panel`), and rejects with the gateway's refusal when the chat was not deleted, so
+keep what you show until it resolves to `'deleted'`.
+
+`useChatActivity(slotKey)` (seam level 125, feature-detect it) says what a chat your
+`permissions.chatLaunch` covers is doing, as the dashboard's session list shows it, for a page or a [desktop window](manifest-reference.md) that shows it as a badge or a
+figure instead of the chat:
+
+```ts
+const activity = sdk.useChatActivity?.('notes') ?? 'idle'
+```
+
+| Value | The chat |
+|---|---|
+| `'running'` | works on a turn, or an agent it started works |
+| `'approval'` | waits until the person approves or rejects a tool, its own or one of an agent it started |
+| `'question'` | waits for another answer: a question, an MCP server's form, or a choice its last reply offers |
+| `'failed'` | its last turn ended without a reply, and nothing newer runs |
+| `'idle'` | none of these, also while a turn waits to be admitted or a loop sleeps between its turns |
+
+It carries no text and no tool name; show the chat with `ChatPanel` for those. A page that
+opens in the middle of a turn is right with the dashboard's first session list, and again
+after a reconnect. A key your declaration does not cover, one whose prefix another installed
+app's prefix overlaps, a chat that does not exist and one this person may not see all read
+`'idle'`.
 
 Level-1 additions to the SDK, each also re-exported by the vendor stub an app's bundle
 resolves through:
@@ -972,6 +1015,18 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 />
 ```
 
+Set `attachRef` to put files into the panel's composer, a screenshot your app took for
+example. The ref is filled while the panel's chat is on screen and `null` otherwise. The files
+go the way of a drop: the chat checks their number and size, uploads them and shows them as
+chips. The person writes, sends or takes them off; nothing is sent for them. A host before
+`APP_SDK_LEVEL` 122 never fills the ref.
+
+```tsx
+const attachRef = useRef(null)
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly attachRef={attachRef} />
+<button onClick={() => attachRef.current?.([new File([png], 'capture.png', { type: 'image/png' })])}>Add</button>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
@@ -979,6 +1034,7 @@ const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
 | `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
 | `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
+| `attachRef` | `{ current: ((files: readonly File[]) => void) \| null }` | no | Filled while the chat is on screen: puts files into its composer (level 122) |
 
 ## Pull Request Panel
 
@@ -2972,7 +3028,8 @@ The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared
 many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
 when the owner has not enabled your app (or disabled it while the rewrite ran, in which
 case the rewritten agents are removed again), or `"timed_out"` when it did not finish
-within 30 seconds, which is also the answer from your own enable or disable hook. Each
+within 30 seconds, which is also the answer from your `on_startup` when the owner turns your
+app on, and from your `on_shutdown`. In the `on_startup` of a gateway start it runs at once. Each
 refusal is recorded in the Security Event Log as an `app_execution_admission` denial
 naming your app. A
 rewrite that is still running at 30 seconds is not cut short: it finishes on its own, and a
@@ -3201,12 +3258,12 @@ The outcome your tool's caller reads:
 | `state` | Meaning |
 |---|---|
 | `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
-| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, or Kiro Crew was stopped. Check before you ask again |
+| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, redirected or was cancelled, or Kiro Crew was stopped. Check before you ask again |
 | `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
 | `declined` | The owner said no. Do not ask again in this turn |
-| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id`, unless Kiro Crew itself did not answer |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). A card stays an hour and a later yes still acts; a channel's prompt expires after a few minutes and nothing acts after that. With `code` `card_closed` the card closed with no answer. Carries `request_id`, unless Kiro Crew itself did not answer |
 | `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
-| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
+| `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, `facts_not_in_time` (your check outlasted the tool's remaining time, so nobody was asked), `app_not_enabled`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
 
 `via` says how the yes was given: `card`, `channel:<name>`, `grant:<id>`, `mode:trust`,
 `mode:yolo`, or `tool` for a read with no question (`host.check`, `host.sign_in_code`).
@@ -3299,7 +3356,7 @@ async def add_host(ctx, profile):
 | `await providers()` | `list[dict]` | The lanes your app may launch on, `[{"id", "kind", "label", "short_label", "pods", "bills", "sizes", "attach", "removal", "profile", "api_key_sign_in"}]`. `profile` says what the launch's *profile* is there: `{"kind": "aws_profile"}` (a profile in the owner's registry). The list holds every lane the deployment offers, less one that asks the owner to confirm a credential recipient, one whose crews core does not delete, and on Windows one that needs a POSIX host. From level 111 each row carries `api_key_sign_in`: `true` when `launch(..., sign_in="api_key")` on that lane is not refused `"api_key_sign_in_unsupported"`. From level 109 each row also says enough to draw a launch dialog for a lane your app does not know: `short_label` (a few words, `label` when the lane gives none); `pods`, what the lane's hosts offer the pod calls below (`false`, or `{"send", "open"}`, each true when `up` may send a bundle there and `pod_open` may open a pod there; the lane carries pods when it is not `false`); `bills`, whether a machine of the lane is billed to the owner (`false` when the lane does not say); and `sizes`, the owner's `app_hosts.sizes` in the owner's order, the first of them the default (empty for none). All of it is read from the lane's descriptor; none of it changes what a call does. From level 110 the list also holds the `ssh_attach` lane on every POSIX gateway (a machine the owner already has; no sizes, never billed), and each row carries `attach` (`false`, or `{"notice", "notice_id"}`: the one line to show before the owner attaches, with `{user}` the `remote_user` the attach route answers; from level 114 also `key_notice` and `key_notice_id`, that line while pods sign in with the Kiro API key saved for them, and the route's `notice` says which applies) and `removal` (`"detach"`: the machine stays, or `"delete"`) |
 | `await limits()` | `dict` | `{"max_live_per_app", "lifetime_hours", "sizes", "live", "has_saved_key", "has_saved_pod_key", "max_attached_per_app", "attached", "max_pods_per_host", "max_bundle_bytes", "max_pod_phase_secs"}`: the owner's limits, how many of your hosts count against them now. From level 111 it also says whether the owner saved a usable Kiro API key on this computer (`has_saved_key`: `true` when `sign_in="api_key"` is not refused `"no_saved_key"`; nothing else about the key), and whether a `sign_in="api_key"` launch also hands the new host the key saved for pods (`has_saved_pod_key`: pods are set to sign in with a key and one is saved), the most machines the owner may attach for your app and how many stand attached now (level 110; an attached host never counts against `max_live_per_app`), and the pod limits (level 109) |
 | `await list()` | `list[dict]` | Your hosts that are not removed, newest first, each as `status` shows it. A launch that failed and left nothing stays here with `status` `"failed"`, `live` false and its one-line `error`, until you remove it or a day after it ended; it counts against no limit. A failed launch that may have left a machine stays `live` and counts until you remove it |
-| `await launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True, sign_in=None)` | `dict` | Starts a host and returns it. *profile* is a profile in the owner's profile registry (`""` is its default) and *region* overrides the profile's region; *size_key* is one of the owner's `app_hosts.sizes`, *label* is one printable line of at most 80 characters, *ttl_hours* is at most `app_hosts.lifetime_hours` (the default). The launch runs in the background: poll `status`. With *skip_signin* `False` the host waits for the owner to sign it in to Kiro on its Remote Crew card; you see `awaiting_signin`, never the code. *sign_in* (level 111), when given, decides instead of *skip_signin*: `"skip"`, `"device_code"` (as `skip_signin=False`) or `"api_key"`, which signs the host in with the Kiro API key the owner saved on this computer, with no person in the loop. You never see the key. When the key does not land, the host still runs, its `signin` step reads `failed` and `error` says why |
+| `await launch(provider_id, profile="", region="", size_key="", *, label="", ttl_hours=None, skip_signin=True, sign_in=None)` | `dict` | Starts a host and returns it. *profile* is a profile in the owner's profile registry (`""` is its default) and *region* overrides the profile's region; *size_key* is one of the owner's `app_hosts.sizes`, *label* is one printable line of at most 80 characters, *ttl_hours* is at most `app_hosts.lifetime_hours` (the default). The launch runs in the background: poll `status`. With *skip_signin* `False` the host waits for the owner to sign it in to Kiro on its Remote Crew card; you see `awaiting_signin`, never the code. *sign_in* (level 111) takes only `"api_key"`, whatever *skip_signin* says: it signs the host in with the Kiro API key the owner saved on this computer, with no person in the loop. You never see the key. When the key does not land, the host still runs, its `signin` step reads `failed` and `error` says why |
 | `await status(job_id)` | `dict` | `{"job_id", "provider_id", "profile", "region", "size_key", "label", "status", "steps", "tag", "instance_id", "signin_skipped", "sign_in", "signed_in", "awaiting_owner_signin", "signin_waiting_since", "pod_key_sent", "created_at", "expires_at", "removed_at", "removing", "removal_requested_at", "removal_failures", "created_nothing", "counts_against_limit", "error_detail", "error_source", "forget_allowed_at", "live", "error", "pods", "pods_offered", "removal", "attach"}`. `profile` is always `""`: the names in the owner's registry are the owner's, even the default a launch with `""` used. `counts_against_limit` is false while the launch is still in preflight (nothing can exist yet) and once nothing is left; a host counts from its provision step on, and `limits()["live"]` counts those. `created_nothing` is true when the launch provably made nothing in the cloud (it failed before its create call, or that call was refused); such a host is not live, counts against nothing and `remove` drops it at once. A host whose launch failed after the cloud accepted it keeps counting until `remove` succeeds or the owner forgets it; `forget_allowed_at` is the time from which the owner may (`0` while not). `status` is `pending`, `running`, `awaiting_signin`, `done`, `failed` or `cancelled`; `steps` is `[{"key", "label", "state"}]`; `live` is false once nothing is left running; `error` is one line and `error_detail` the whole text AWS gave, both redacted, with the account id, who signed in (an assumed role's session name, an IAM user's or a federated user's name) and a secret key's shape masked (`""` when there is none). `error_source` says which failure they carry: `"removal"` while a removal of the host has failed and the host is not yet confirmed gone (the reason to show under a failed removal), else `"launch"` for the launch's own error, or `""`. From level 111 it also carries `sign_in` (`"skip"`, `"device_code"` or `"api_key"`: how the launch signs the host in), `signed_in` (whether the host is signed in to Kiro, whichever way), `awaiting_owner_signin` (the launch waits for the owner to approve a device code) with `signin_waiting_since` (when that code was shown, `0` when none waits), and `pod_key_sent` (the host saved the pods' key that went along with the `api_key` sign-in and set its `pods.sign_in` to `api_key`; it does not say a pod is signed in, since a pod built from older code than the host's can still boot signed out); never a credential. `pods` names your pods there and `pods_offered` is its lane's `pods` (level 109). `removal` is `"detach"` for an attached host and `"delete"` for a launch; `attach` is `false` for a launch, else `{"port", "remote_user", "hostname", "host_key_checked", "via_proxy", "attached_at", "preflight"}` with the preflight's `driver` and `driver_reason` (level 110); an attached host has no `steps` |
 | `await remove(job_id)` | `dict` | Removes one of your hosts: a launch still running is cancelled (its rollback deletes what it made), and a host that runs is deleted. `removed_at` is set only once the lane confirms the host gone; until then `removing` is true, `removal_requested_at` says when it was asked, `live` stays true and the host counts against your limit. The Gateway checks again about 30, 60 and 120 seconds after the request and then every 5 minutes, and `status`, `list` and `overview` run a due check before they answer, so polling one of them shows the host gone soon after the cloud confirms it. If the lane's teardown fails, the call raises `ctx.hosts.Failed`, the host stays live and counts against your limit, `removal_failures` goes up, and the Gateway retries it after a backoff of 5 minutes doubling up to an hour. Removing a removed host answers it again. On an attached host (`removal` `"detach"`) remove detaches it and leaves the machine as it is (level 110); its answer also carries the detach's `left_behind` (one sentence on what stays on the host, such as "Nothing was made on the host: this product never reached it."), `pods_stopped`, `pods_left` (pods it could not stop, which may still run there) and `cleaned`, and from level 114 `key_left` (true when the pods' Kiro API key may still be on the host; `left_behind` then names the file). It is refused `"pod_busy"` when an `up` or `down` there does not end in time; the host is then `removing` and is detached once that ends |
 
@@ -3308,7 +3365,7 @@ A refused call raises `ctx.hosts.Refused` (a `PermissionError`) with nothing sta
 `"hosts_unavailable"` (no cloud launcher in this Gateway), `"unknown_provider"`,
 `"unknown_profile"`, `"size_not_allowed"`, `"size_not_on_lane"` (the lane lists its own sizes and that key is not one of them; `providers()` row `sizes` names the ones it takes), `"lifetime_too_long"`, `"host_limit_reached"`,
 `"launch_already_running"` (another launch is running, and one runs at a time across the Gateway: the reason says whose, and what you can do, which is to wait, or `remove` it when it is your own host),
-`"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"unknown_host"` (no host of yours has that id),
+`"launch_record_unreadable"`, `"limits_unreadable"` (a config layer of the owner's could not be read, so no new host starts until it is fixed; `limits()` answers 0 hosts and no sizes meanwhile; `remove` still works) `"install_unreadable"` (the app's own gateway secret cannot be read, so no new host starts: install the app again) `"unknown_host"` (no host of yours has that id),
 `"no_saved_key"` (`sign_in="api_key"` and the owner saved no Kiro API key) and
 `"api_key_sign_in_unsupported"` (that lane cannot hand a key to its host); a lane
 that refuses the launch answers its own code (`"unknown_provisioner"`,
@@ -4194,7 +4251,7 @@ prepared = await ctx.chat_launch.prepare(f"notes-followup-{run_id}", resume=done
 # which sends them to createChat({ slotKey, agent, folderId, resume }).
 ```
 
-It checks the key as the create does (your `keyPrefix`, slot-key form, held by no other
+It checks the key as the create does (your `keyPrefix`, or your app's name with `ownKey`, slot-key form, held by no other
 app), finds or makes your declared `folder` (never one in a Bot's home), and with `resume`
 checks that the id names a turn the gateway recorded for your app, of one of your declared
 agents, whose transcript is still on disk, and that the key holds nothing: no chat, saved
@@ -4244,7 +4301,7 @@ slots.send(state, slot, "Start with the README.")
 | `get(state, key)` | slot or `None` | The live slot under *key* when it is yours |
 | `slots(state)` | list | Every live slot you own, in the Gateway's order (level 24). A slot whose key only starts with your prefix is not listed |
 | `status(state, key)` | dict or `None` | Your live slot's state with none of its text (level 24): `running`, `admission_queued`, `queue_depth`, `stopping`, `compacting`, `pending_approval`, `needs_input`, `waiting_for_input`, `needs_full_chat`, `interrupted`, `created` and `last_activity_ts` as the sidebar row answers them, its `agent`, `workspace` and `model`, the `roles` of the rows it holds in memory (none while a restored row's rows are not read in, which `window_pending` says; a status never reads them in). Level 52 adds `model_pick_generation` (an `int` every deliberate model pick bumps, a person's in the picker and your own `set_model` alike, while the runtime respelling the pin it holds does not; `None` when the slot carries none), `model_pick_by_runtime` (`True` when the newest generation is the Gateway's own write, such as a provider switch clearing the model, which nobody picked), `model_withheld` (the backend's verdict on `model`: `True` the account cannot run it, `False` it can, `None` not known yet) and `retry_queued` (`True` while a retry of a message you sent with `on_consumed` or `on_irreversibly_consumed` waits in the slot's queue, so those callbacks are still to fire). Record the generation a `set_model` of yours left; a later one that is not the runtime's is a person's pick, so leave the model alone. `None` when no live slot under *key* is yours |
-| `restore(state, key, *, adopt_closed)` | slot or `None` | Bring *key*'s saved transcript back into a cold slot (async). Pass `adopt_closed=True` for a slot whose lifecycle you own, never for a key you are creating anew. The slot is returned only when it is yours; a saved transcript another app or a person owns is never brought back |
+| `restore(state, key, *, adopt_closed)` | slot or `None` | Bring *key*'s saved transcript back into a cold slot (async). Pass `adopt_closed=True` for a slot whose lifecycle you own, never for a key you are creating anew. The slot is returned only when it is yours; a saved transcript another app or a person owns is never brought back. Right after a Gateway restart this call and `open` wait for a saved chat of yours that is still coming back, and raise `ValueError` when that takes too long: call again |
 | `open(state, key, *, hidden=False, project=None, model=None, agent=None, workspace=None, memory_mode=None)` | `(slot, created)` | Your slot under *key*, created when absent, with a restored sidebar row's rows read in off the event loop (async). A slot under *key* that is not yours, or a saved transcript under it that records another owner, raises `ChatSlotRefused` and is left untouched. Read the key back from `slot.key`: the Gateway folds it to its session-file charset. `hidden=True` creates the slot under your app's own mode, out of the session lists, as [`permissions.hiddenSessions`](manifest-reference.md) describes; it still carries your app's name. Without that declaration, or while your app is disabled or untrusted, it raises `ChatSlotRefused` and creates nothing. An existing slot keeps the mode it has; `set_hidden` changes it. An older host's `open` takes no `hidden` and raises `TypeError`. `project` and `model` (level 21) are stamped on a new slot only, as `POST /api/chat/slots` stamps a create's: `project` passes the same check that route runs (a directory, not a sensitive path, not over the data home, no Windows share outside the Gateway's roots), and a refusal raises `ChatSlotProjectRefused` (a `ValueError` whose `code` is the route's: `not_a_directory`, `sensitive_path`, `workspace_overlaps_data_home`) and creates nothing; `model` must be a string, `""` the default. An existing slot keeps its project and model. A host below level 21 raises `TypeError` for either. `agent` and `workspace` (level 24) are stamped on a new slot only as well: `agent` is resolved as the route resolves a create's, and one that would run the session as a Bot's own raises `ChatSlotRefused` and creates nothing, as does an agent the Gateway could not check: a config that could not be loaded or read whole (`config.json` or `config.local.json` present but not valid JSON) refuses any agent you name, since its defaults cannot say the agent is not a Bot; with no `workspace`, the agent's own workspace is stamped. An existing slot keeps both. A host below level 24 raises `TypeError` for either. `memory_mode` (level 102) is stamped on a new slot only, as `POST /api/chat/slots` stamps a create's: `"persistent"` (`"normal"` is accepted for it), `"incognito"` or `"temporary"`; any other string raises `ValueError` and creates nothing, and `""` or `None` leaves the default, `persistent`. An existing slot keeps the mode it has, so the call never loosens a slot. A host below level 102 raises `TypeError` |
 | `set_title(state, slot, title, *, only_untitled=False)` | bool | Title the slot, redacted, push it to the sidebar and mark it for the next save. Withheld (`False`) when redaction fails |
 | `set_model(state, slot, model)` | str | Point the slot's next turn at *model* (level 24); `""` once set. Between turns only: while a turn runs, a model pick is being applied, another tab on the same session is mid-turn, or a queued pick waits, nothing is written and the answer is why (`"turn running"`, `"pick pending"` or the Gateway's reason), so ask again later. Once set, the next turn resumes the conversation on the new model. A concrete pick also ends "Auto (decision model)" routing on the slot, as the dashboard's picker does. `""` is the default model; an id the slot's harness cannot run raises `ValueError`, and the "Auto (decision model)" entry raises `ChatSlotRefused`, since only the owner may arm it. A slot bound to a channel thread's session raises `ChatSlotRefused` too |
@@ -4259,7 +4316,7 @@ slots.send(state, slot, "Start with the README.")
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
 | `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. Every string key and value of *data* is redacted before it is written (credential- and exfiltration-URL-shaped text is replaced), and the size limit applies to the redacted entry. A bad *action* or *data*, including *data* nested deeper than 32 levels or keys that collide once redacted, raises `ValueError` |
 | `read_log(state, key, *, since=None, limit=0, legacy=False)` | `SlotLogRead` | Your app's own entries in the crew log of your slot *key*, oldest first (sessions in the order each succeeded the last, not by their clock), across every session the slot ran under (async, level 30), and nothing else: not the turns, not another app's entries. *key* is yours when the live slot under it is, or, with none live, when its saved conversation records your app; any other raises `ChatSlotRefused`, recorded. Pass the `cursor` an earlier read returned as `since` to get only what landed after it; `restarted` is `True` when the entries start from the beginning instead (no cursor, or one that cannot continue in order), so drop what you folded from them. `limit` caps the entries (`0` is the most, 2,000), and a read it stopped answers `complete=False`: read again with its cursor. Fold the entries into your own record yourself; the Gateway keeps no fold of them. `ChatSlotLogError` with `crew_log_unreadable` when the slot's logs could not be listed or read. `legacy=True` (level 53) is for a former built-in whose adoption pin row names the core entry types its ledger appended before this seam (`legacyLogEntryTypes`): the read then also returns, from the same sessions and under the same ownership, the entries of those types the Gateway's own writer signed, each with its whole type in `legacy_type` (`""` on your own entries) and its `action` the part after the `/`. With no such row it reads what a read without it reads; a pin table or row that cannot be read raises `crew_log_unreadable`, recorded, rather than answering without them. A cursor from a read with another set of legacy types starts the read over. Nothing can be appended under a legacy type |
-| `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits, and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
+| `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits (for a tab closed before your app started, as you register the pair), and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
 | `clear_close_hooks()` | `None` | Drop the pair (level 24) |
 | `track(state, task)` | `None` | Hold a follow-up task with the Gateway's background work, so shutdown cancels and awaits it |
 | `nudges(state=None)` | view or `None` | The AutoNudge loops on live slots you own (`get_by_slot`, `list_all`, `remove`, `remove_on_slot`, `deactivate_and_wait`, `update`); `None` when AutoNudge is not running. Non-blocking |
@@ -4598,7 +4655,7 @@ route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
   `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
-  restore_restart_pending, service}`: the
+  restore_restart_pending, restorable, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
@@ -4606,7 +4663,13 @@ route all the same.
   From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
   and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
   itself, until it restarts. An older host answers neither key: read a missing key as
-  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  `false`. From level 123, `restorable` is `true` while Restore installed build has
+  something to clear: the pointer is pinned, or the service definition a cutover staged
+  still boots a checkout (a pointer cleared by hand, a drop-in a `service uninstall`
+  left; on macOS, a launcher a checkout's own `service install` wrote counts only while a
+  saved installer record exists, since without one Restore can only refuse). Gate a
+  Restore control on it; on an older host, which does not send it, fall
+  back to `pinned`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
@@ -5397,6 +5460,7 @@ POST /api/member-records/{slug}
 
 **Ownership for app callers** (a dashboard caller is unrestricted). The rule follows the request's app claim: an app token, and also an agent running in one of your app's sessions, whose internal calls carry your app's identity.
 - `POST /api/approvals/{id}/{action}` needs `permissions.sessionApproval`, exactly like `POST /api/chat/slots/{slot}/approve`: without it both answer 403 `session_approval_not_granted` to an app-token caller, even for your own slots. An agent running in your app's sessions that calls over the internal secret is NOT exempt on these routes: a bare internal-secret caller is refused 403 like a non-owner on both `POST /api/approvals/{id}/{action}` and `POST /api/chat/slots/{slot}/approve`. The one internal path still admitted is a cron script's attested `cron:` key on `set_approval_mode`'s `POST /api/chat/mode`; see `docs/system-specs/modules/app-kit-platform.md`. With the grant, the id resolves a request on a slot you own or on a local user session, and with `permissions.memberThreads` declared beside it also on a Bot's pinned DM thread (`member-<slug>`), the one member-mode session the grant can reach ([manifest-reference](manifest-reference.md#permissionsmemberthreads--a-bots-own-thread)). Request ids can recur across sessions, so an id pending on more than one session you may control is refused; name the session with the slot route instead (`resolve_approval(id, action, slot_id)`). A background approval (cron, autonudge, subagent, task runner) is never resolvable by an app.
+- `POST /api/channels/{id}/agents/{aid}/approve`, the route that answers a channel agent's pending tool request, refuses an app-token caller without `permissions.sessionApproval` with the same 403 `session_approval_not_granted`.
 - `POST /api/autonudge`, `PATCH /api/autonudge/{id}`, `DELETE /api/autonudge/{id}` and `POST /api/autonudge/{id}/fire` need `permissions.chatSlots` and your app enabled, and reach only a loop on a slot you own: without the grant they answer 403 `dashboard_owner_required` with a `cause` (`chat_slots_not_declared`, `disabled`, `unavailable`), and a slot or loop you do not own answers the uniform 404 `slot_not_found`. They follow the same rules as `ctx.chat_slots.arm_nudge`: `gate` and `judge` answer 400 `unknown_field`, `max_runtime_secs` is 1 up to the owner's ceiling (the ceiling when left out on start), and disabling your app stops its loops. A stopped loop keeps its record, so `DELETE` it before you arm the same slot again (a second `POST` answers 409). Each decision is audited under `app:<your app>`. The read routes are unchanged.
 - `GET /api/approvals` lists only what the app could resolve. The list carries background approvals only, so for an app it is always empty. Read a slot's pending requests from its history instead.
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.
@@ -5971,7 +6035,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 |--------|------|-------------|
 | GET | `/api/status` | Gateway status and connectivity check |
 | GET | `/api/system` | System metrics |
-| GET/POST | `/api/chat/slots` | List or create chat slots |
+| GET/POST | `/api/chat/slots` | List or create chat slots. Right after a gateway start the list is answered once every saved chat is back, so give that read 30 s or more |
 | GET/DELETE | `/api/chat/slots/{slot}` | Read slot detail/history or delete a slot |
 | POST | `/api/chat` | Send a chat turn |
 | GET/POST | `/api/spawn` | List or start subagents |
@@ -6313,6 +6377,15 @@ Security and lifecycle:
   `KIROCREW_SPAWNED` and this spawn's `KIROCREW_SPAWN_INSTANCE`. A child process
   your backend starts must inherit both and stay in the backend's session group,
   or it is not reaped.
+- On Windows every program your backend starts ends with the gateway, also when the gateway
+  restarts itself or is killed. A program that must go on without the gateway has to ask to
+  leave: in Python, start it with
+  `creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW`.
+  Without the second flag (`CREATE_NEW_CONSOLE` and `DETACHED_PROCESS` do as well) it shares
+  your backend's console and ends with that. Node's `detached: true` does not ask to leave.
+  A stop of your backend (the owner turns your app off or updates it, or the gateway stops in
+  order) still ends such a program while the process that started it runs, so let a short
+  helper process start it and exit.
 - `KIROCREW_PROXY_SECRET` is the backend's only channel for its secret. The gateway keeps
   the secret where no sandbox can read it, the backend's own included, and never in the
   app's folder. An app installed before this keeps working once its secret is handed over

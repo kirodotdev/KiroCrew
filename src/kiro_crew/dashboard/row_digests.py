@@ -8,6 +8,10 @@ import marshal
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 
 _DIGEST_BYTES = 16
+#: The most bytes ``hashlib`` takes at once without letting go of the GIL. A save digests
+#: its whole window under the transcript lock and waits for the GIL behind every busy
+#: thread after each release, so long rows would turn milliseconds into seconds.
+_PIECE_BYTES = 2047
 
 
 def is_written(m: dict) -> bool:
@@ -32,9 +36,10 @@ def row_digest(m: dict) -> bytes:
         raw = marshal.dumps(m, 0)
     except ValueError:
         return b""
-    return hashlib.blake2b(raw, digest_size=_DIGEST_BYTES).digest() + (
-        b"" if is_written(m) else b"-"
-    )
+    digest = hashlib.blake2b(digest_size=_DIGEST_BYTES)
+    for at in range(0, len(raw), _PIECE_BYTES):
+        digest.update(raw[at : at + _PIECE_BYTES])
+    return digest.digest() + (b"" if is_written(m) else b"-")
 
 
 def row_digests(window: list[dict]) -> list[bytes]:

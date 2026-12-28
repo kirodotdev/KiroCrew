@@ -379,6 +379,8 @@ class _ChatTurn:
     _carries_others_words: "bool"
     # The slot's ``_desktop_run`` that this turn's prompt carries.
     _desktop_run_told: "tuple[dict[str, Any], ...]"
+    # The desktop panel's ask that this turn's words are of, and the run they started.
+    _desktop_began: "tuple[Any, Any] | None"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -528,6 +530,10 @@ class _ChatTurn:
     label: "str"
     memory_store: "str | None"
     needs_conversation_discard: "bool"
+    #: (slot, session) Stop counts read before an overflow compaction.
+    _overflow_stop_gens: "tuple[int, int]"
+    #: Native session whose images are taken out once its process is down.
+    strip_images_sid: "str"
     needs_session_reset: "bool"
     owner_agent: "str"
     owner_app: "str"
@@ -691,6 +697,7 @@ class _ChatTurn:
         self._queued_entries = _queued_entries
         self._carries_others_words = False
         self._desktop_run_told = ()
+        self._desktop_began = None
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False

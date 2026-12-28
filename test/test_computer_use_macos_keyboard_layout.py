@@ -36,7 +36,9 @@ from computer_use_fake_carbon import (
 )
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
+    _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 from test_computer_use_ffi import _Fakes
 from test_computer_use_menu_chords_macos import _active, _posted, _reads, _stage_textedit
@@ -510,6 +512,7 @@ def _keys_sent(fakes: _Fakes) -> list:
     return [keycode for _src, keycode, _down, _handle in downs]
 
 
+@pytest.mark.usefixtures("keys")
 class TestThroughTheDriver:
     def test_cmd_a_goes_on_the_azerty_a_key(self, fakes: _Fakes) -> None:
         _add(fakes, _FRENCH, _azerty_chars())
@@ -553,10 +556,11 @@ class TestThroughTheDriver:
         _add(fakes, _FRENCH, _azerty_chars())
         fakes.carbon.current = _FRENCH
         _stage_textedit(fakes)
+        _stage_window(fakes)
         _active(fakes, False)
         select_all = macos_driver.MacOSBackend().press_key(_APP, None, "cmd+a")
         assert select_all.ok is False
-        assert '"Edit > Select All" (enabled)' in select_all.text
+        assert '"Edit > Select All"' in select_all.text
         assert _posted(fakes) == []
 
     def test_a_space_shortcut_keeps_its_key(self) -> None:

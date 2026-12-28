@@ -116,14 +116,21 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * WeCom v2: each Bot's own WeCom AI bot, served as a channel MCP server
+ * (`kirocrew_channel_wecom`, `channel_host/app_previews.py`). Requires
+ * {@link PREVIEW_MCP_EVENTS}. Server-only and read at gateway start. Default OFF,
+ * and OFF starts no WeCom server; the built-in WeCom works as before either way.
+ */
+export const PREVIEW_WECOM_V2 = `${PREVIEW_FLAG_PREFIX}wecom-v2`
+
+/**
  * Bot messaging: channels in the Bot list where the owner and Bots talk
  * (`channel_host/bot_messaging.py`). The gateway reads
  * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
  * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
  * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
- * key to show the Channels section. Default ON on the gateway
- * (`FEATURE_PREVIEW_DEFAULT_ON` in `config/sections_dashboard.py`): the config body the
- * dashboard reads carries `true` until the owner saves `false`.
+ * key to show the Channels section. Default OFF, and OFF starts no chat server and
+ * keeps the stored channels and messages.
  */
 export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
 
@@ -136,6 +143,7 @@ export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
  */
 export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
   [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+  [PREVIEW_WECOM_V2]: [PREVIEW_MCP_EVENTS],
 }
 
 /** The prerequisites of *flag* that are off, by the *isOn* reading. */
@@ -351,9 +359,9 @@ export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
  * First-run cards: a new chat's start screen shows three cards and a "Show more
  * ideas" button in place of the grid of four to six (`WelcomeView`). With no
  * suggestions from Crew the three are the first-run cards. It also shows the page
- * guide of Schedule (`usePageIntro`). Has SERVER behavior: on, the gateway
- * answers `GET /api/suggestions` with an empty list until a first message is sent.
- * Default OFF, and OFF is both pages as they are on `main`.
+ * guides of Schedule and Discover (`usePageIntro`). Has SERVER behavior: on, the
+ * gateway answers `GET /api/suggestions` with an empty list until a first message
+ * is sent. Default OFF, and OFF is these pages as they are on `main`.
  */
 export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
 
@@ -388,6 +396,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
+  PREVIEW_WECOM_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,

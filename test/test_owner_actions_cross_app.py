@@ -401,7 +401,12 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
         st,
         "read_config",
         lambda dest, port: SimpleNamespace(
-            user="u", hostname="h", port=22, host_key_checked=True, via_proxy=False
+            user="u",
+            hostname="h",
+            port=22,
+            host_key_checked=True,
+            via_proxy=False,
+            host_key_name="h",
         ),
     )
     monkeypatch.setattr(ha, "create", create)
@@ -414,3 +419,5 @@ def test_an_attach_a_tool_asked_for_records_the_asking_app(monkeypatch) -> None:
     _run(kinds_hosts.attach(None, {**args, "page_app": CALLER}, Actor(via="card", app=CALLER)))
     _run(kinds_hosts.attach(None, {**args, "page_app": CALLER}, Actor(via="page")))
     assert [f["asked_by"] for f in seen] == [CALLER, ""]
+    # Every later call checks the host key under the name it was looked up under now.
+    assert [f["host_key_name"] for f in seen] == ["h", "h"]

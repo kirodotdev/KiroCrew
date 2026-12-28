@@ -271,6 +271,15 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/api/aws/consent", "/api/ssh-agent/consent"),
     ),
+    # A summary's yes is standing consent to send a Bot's page data to a model with no
+    # one watching, and data sent cannot be recalled. Taking it back stays open: the
+    # handler reads the body (``"on": false``).
+    OwnerRule(
+        "members.dashboard_summary_on",
+        Reason.SECURITY,
+        ("/api/members/{slug}/dashboard/summaries/on",),
+        held_in="kiro_crew.dashboard.handlers.member_dashboard_refresh",
+    ),
     OwnerRule(
         "yolo.acknowledge",
         Reason.SECURITY,
@@ -297,7 +306,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         held_in="kiro_crew.dashboard.handlers.workflows",
     ),
     # -- credentials that would outlive a teammate's access ----------------------
-    # Which stored secret or AWS profile agents and sign-ins use. The vault itself and the
+    # Which stored secret or AWS profile agents and sign-ins use. An MCP store source's key
+    # is one, and its address says who gets that key. The vault itself and the
     # webhook tokens are refused by the relay limits (``teammate_access``).
     OwnerRule(
         "saved_credentials.write",
@@ -305,7 +315,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         (
             "/api/aws/project-profile",
             "/api/mcp/client-secret/**",
+            "/api/mcp/sources/**",
             "/api/connections/oauth-clients/{slug}",
+            "/api/connections/{slug}/access-token",
             "/api/deploy/profiles/**",
             "/api/deploy/config",
         ),

@@ -38,8 +38,9 @@ export const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
 export const CREW_ROOM_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, { status: 503, code: 'channels_unavailable' }]
 /** What the hub answers for a crew whose build has no inbox: its plain-text 404 is a reply the proxy does not forward. */
 const CREW_WITHOUT_INBOX: BenignDenial = { status: 502, code: 'proxy_content_type_refused' }
-/** The bell's poll of each crew's inbox (`crewPeerInbox`): the folder poll's two routine answers, and an older crew's. */
-export const CREW_INBOX_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, CREW_WITHOUT_INBOX]
+/** The bell's poll of each crew's inbox (`crewPeerInbox`): the folder poll's two routine answers, an older crew's, and that of
+ *  a crew that has just started and still brings its chats back. */
+export const CREW_INBOX_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, CREW_WITHOUT_INBOX, { status: 409, code: 'session_loading' }]
 const isDenial = (e: unknown, denials: readonly BenignDenial[]): boolean =>
   e instanceof ApiError && !e.authRequired && denials.some(b => b.status === e.status && parseErrorCode(e.body) === b.code)
 /** Whether an inbox poll failed with an answer `jCrewPeerInbox` did not journal: the poll goes on through exactly these. */

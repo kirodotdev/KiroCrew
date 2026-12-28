@@ -89,6 +89,12 @@ DERIVED_KEY = "x-kirocrew-derived"
 # routing switch must not read it as the user turning the server off.
 WITHHELD_KEY = "x-kirocrew-withheld"
 
+#: The :data:`WITHHELD_KEY` value of a mute the rebuild wrote because the organization's
+#: policy refuses the server (``mcp_server_policy``). Never ``True``, so
+#: :func:`is_withheld_mute` is false for it: routing a server through the gateway lifts
+#: the other mute and must not lift this one. The rebuild lifts both, on every pass.
+WITHHELD_BY_POLICY = "policy"
+
 # A FOURTH reserved key: the ``{app}:{server}`` source key of the app manifest
 # declaration this agent-spec entry was mounted from. Written only by the two
 # writers of app entries (the agent-spec rebuild and the app bridge's
@@ -147,6 +153,15 @@ def is_withheld_mute(entry: Any) -> bool:
 def is_missing_mute(entry: Any) -> bool:
     """True when *entry*'s mute is the rebuild's :data:`MISSING_KEY` mute."""
     return isinstance(entry, dict) and entry.get(MISSING_KEY) is True
+
+
+def is_rebuild_mute(entry: Any) -> bool:
+    """True when the rebuild muted *entry*, for whichever reason, and not the user."""
+    return (
+        is_withheld_mute(entry)
+        or is_missing_mute(entry)
+        or (isinstance(entry, dict) and entry.get(WITHHELD_KEY) == WITHHELD_BY_POLICY)
+    )
 
 
 # Inside the record: what the field was derived FROM, and what we EMITTED. The

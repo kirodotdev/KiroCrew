@@ -39,26 +39,32 @@ export interface DirtyFile {
  * `lastCopyFiles`, whose disk copy is gone (404), and `unreadFiles`, whose read
  * FAILED, so the batch keeps `MarkdownPanel`'s last-copy guard for both while
  * reporting the failure as the error it is rather than as a missing file.
+ * `commentFiles` are mounted file tabs holding comments that exist only in
+ * their panel (an open draft, or comments a full localStorage refused).
  */
 export function batchCloseConfirm(
   dirtyFiles: readonly DirtyFile[],
   shells: readonly string[],
   lastCopyFiles: readonly DirtyFile[] = [],
   unreadFiles: readonly DirtyFile[] = [],
+  commentFiles: readonly DirtyFile[] = [],
 ): ConfirmOptions | null {
   const shellCount = shells.length
   const stopsShells = shellCount > 1
-  if (dirtyFiles.length === 0 && lastCopyFiles.length === 0 && unreadFiles.length === 0 && !stopsShells) return null
+  if (dirtyFiles.length === 0 && lastCopyFiles.length === 0 && unreadFiles.length === 0 && commentFiles.length === 0 && !stopsShells) return null
   const listed = dirtyFiles.slice(0, LISTED_DIRTY_FILES)
   const unlisted = dirtyFiles.length - listed.length
   const listedCopies = lastCopyFiles.slice(0, LISTED_DIRTY_FILES)
   const unlistedCopies = lastCopyFiles.length - listedCopies.length
   const listedUnread = unreadFiles.slice(0, LISTED_DIRTY_FILES)
   const unlistedUnread = unreadFiles.length - listedUnread.length
+  const listedComments = commentFiles.slice(0, LISTED_DIRTY_FILES)
+  const unlistedComments = commentFiles.length - listedComments.length
   const listedShells = shells.slice(0, LISTED_DIRTY_FILES)
   const unlistedShells = shellCount - listedShells.length
   const losesWholeFiles = lastCopyFiles.length > 0 || unreadFiles.length > 0
-  const losesContent = dirtyFiles.length > 0 || losesWholeFiles
+  const losesFileContent = dirtyFiles.length > 0 || losesWholeFiles
+  const losesContent = losesFileContent || commentFiles.length > 0
   // A tab whose disk copy is gone or unreadable loses the whole file, not
   // just edits, so its button says "Discard and close" rather than "Discard
   // changes"; a batch that also stops shells names both in title and button.
@@ -66,14 +72,18 @@ export function batchCloseConfirm(
     title: losesContent
       ? (stopsShells
         ? i18nT('components.tabCloseMenu.discard_and_close_terminals_title')
-        : i18nT('components.markdownPanel.discard_unsaved_changes'))
+        : losesFileContent
+          ? i18nT('components.markdownPanel.discard_unsaved_changes')
+          : i18nT('components.markdownPanel.discard_unsaved_comment'))
       : i18nT('components.tabCloseMenu.close_terminals_title'),
     confirmLabel: losesContent
       ? (stopsShells
         ? i18nT('components.tabCloseMenu.close_and_discard_button')
         : losesWholeFiles
           ? i18nT('components.tabCloseMenu.discard_and_close_button')
-          : i18nT('components.markdownPanel.discard_changes_button'))
+          : losesFileContent
+            ? i18nT('components.markdownPanel.discard_changes_button')
+            : i18nT('components.markdownPanel.discard_comment_button'))
       : i18nT('components.tabCloseMenu.close_terminals_button'),
     body: (
       <div className="space-y-2">
@@ -122,6 +132,20 @@ export function batchCloseConfirm(
             </ul>
           </div>
         )}
+        {commentFiles.length > 0 && (
+          <div>
+            <p>{i18nT('components.tabCloseMenu.unsaved_comments_lost')}</p>
+            <ul className="mt-1 list-none p-0 space-y-0.5">
+              {listedComments.map((file, i) => (
+                <li key={`${file.path ?? file.name}-${i}`} title={file.path} translate="no" data-i18n-opaque=""
+                  className="truncate font-mono text-[12px] text-text">
+                  {file.name}
+                </li>
+              ))}
+              {unlistedComments > 0 && <li className="text-[12px] text-muted">{i18nT('app.n_more', { count: unlistedComments })}</li>}
+            </ul>
+          </div>
+        )}
         {stopsShells && (
           <div>
             <p>{i18nT('components.tabCloseMenu.close_terminals_body', { count: shellCount })}</p>
@@ -138,6 +162,9 @@ export function batchCloseConfirm(
         )}
       </div>
     ),
+    // A kept tab's comment box floats over the page (`z-[9999]`) whether or
+    // not that tab is a close target, so every batch prompt paints above it.
+    layer: 'top',
   }
 }
 

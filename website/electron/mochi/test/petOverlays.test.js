@@ -291,6 +291,16 @@ test("the pet overlay is a non-activating panel on macOS only", () => {
   }
 });
 
+test("the pet overlay is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, created } = loadPetOverlays();
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    assert.strictEqual(created[0].opts.fullscreenable, false);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
 // On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })` without
 // `skipTransformProcessType` turns the app into an accessory: its Dock tile goes and
 // an active app hands activation to the next one. The panel `type` alone keeps the

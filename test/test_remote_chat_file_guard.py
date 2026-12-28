@@ -10,6 +10,7 @@ off all reach the route exactly as before; and the refusal names no path.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -140,3 +141,30 @@ async def test_the_repository_list_and_other_routes_are_not_wrapped(table) -> No
         ("GET", "/api/file-search"): "api_file_search",
     }.items():
         assert table.routes[(method, path)] is getattr(handlers, name), path
+
+
+async def test_a_remote_chat_the_start_still_brings_back_is_refused_too(
+    table, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which environment a saved chat runs in is known once it is back. The page asks for its
+    files beside the chat itself, so the request waits, and is refused while it must."""
+    from restore_window_helpers import B, HeldRestore, next_start, saved_home, waits_for
+
+    from kiro_crew.dashboard import owed_tabs
+    from kiro_crew.testing.wait import await_until
+
+    monkeypatch.setattr("kiro_crew.session_environment.session_runs_remotely", lambda key: B in key)
+    state = next_start(saved_home(tmp_path, monkeypatch))
+    table.app["state"] = state
+    async with HeldRestore(state, monkeypatch, at=B) as held:
+        with monkeypatch.context() as no_wait:
+            no_wait.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+            no_wait.setattr(owed_tabs, "OPEN_WAIT_SECONDS", 0)
+            response = await _call(table, "/api/file-read", f"&slot={B}")
+        assert (response.status, json.loads(response.body)["code"]) == (409, "session_loading")
+        asked = asyncio.create_task(_call(table, "/api/file-read", f"&slot={B}"))
+        await waits_for(state, B, asked)
+        await held.go()
+        response = await await_until(asked, what="the request")
+    assert json.loads(response.body)["code"] == guard.CHAT_RUNS_REMOTELY
+    assert table.reached == []

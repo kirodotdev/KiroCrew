@@ -142,6 +142,10 @@
 > Status, replacement refusal and removal share `_launch_owns_key`, which reads that marker
 > as launch ownership even after the entrypoint unsets the key. The marker stays in the
 > gateway environment across its in-place re-exec; a fresh container launch rebuilds it.
+> It also adds each name to `.env-launch-keys` beside `.env` (`config/launch_cred_keys.py`),
+> which outlives a recreate: a launch hand-over (`launch_api_key.saved_key`,
+> `pod_key_seam.pod_key_to_send`) never sends such a line. A Settings save or removal
+> (`_write_env_updates`) makes the line the owner's and drops its name.
 > The card offers Stop using key only while
 > `api_key_in_use` is true; it offers no Replace for a launch-provided key.
 > Both routes hold `agents._get_config_lock()`, shared with the channel savers, across
@@ -877,7 +881,9 @@ only a bypass list), Windows and macOS system settings apply, and a host on
 macOS settings only a static proxy is read and a setup (PAC) script is not run, so
 with a setup script alone those requests go direct and the gateway logs one
 startup warning naming `HTTPS_PROXY` and `NO_PROXY`
-(`http_proxy.warn_pac_only_proxy`). A
+(`http_proxy.warn_pac_only_proxy`). `kirocrew kas login` prints the same notice
+(`http_proxy.pac_only_notice`) in place of its "Check your network connection"
+advice when it cannot reach the sign-in service. A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
 aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and

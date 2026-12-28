@@ -22,11 +22,12 @@ from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.harness import opencode as opencode_mod
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack
-from kiro_crew.acp.no_model_provider import AcpNoModelProvider
+from kiro_crew.acp.no_model_provider import AcpNoModelProvider, opencode_hosted_fallback_message
 from kiro_crew.acp.transport_errors import _format_acp_error
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.tool_gate import adapter_expose_files, adapter_hidden_credential_dirs
+from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 
 #: The ``model`` select of ``session/new`` on a host with no provider set up.
 _SIGNED_OUT_MODELS = (
@@ -76,11 +77,29 @@ class TestTheHostedFallbackIsRefused:
 
         text = str(info.value)
         assert "opencode/big-pickle" in text
+        # The way out that needs no sign-in comes first, the sign-in after it.
+        assert text.startswith("Pick a model in the model picker")
         assert host_auth.signed_out_message(ACP_BACKEND_OPENCODE) in text
         assert info.value.transient is False
         assert info.value.user_worded is True
         # The model was never switched on the wire either.
         client.set_config_option.assert_not_awaited()
+
+    def test_telegram_shows_every_way_out_within_its_cap(self):
+        """The longest hosted model name still leaves room for the Terminal panel."""
+        longest = max(_SIGNED_OUT_MODELS, key=len)
+        refusal = AcpNoModelProvider(opencode_hosted_fallback_message(longest))
+        shown = _user_safe_failure_reason(refusal)
+        assert shown is not None
+        assert longest in shown
+        assert "`opencode auth login`" in shown
+        assert "model in the project's opencode.json, then start a new chat." in shown
+        assert "from the dashboard's Terminal panel" in shown
+        # On the model opencode starts on, the whole sign-in text fits.
+        refusal = AcpNoModelProvider(opencode_hosted_fallback_message("opencode/big-pickle"))
+        shown = _user_safe_failure_reason(refusal)
+        assert shown is not None
+        assert host_auth.signed_out_message(ACP_BACKEND_OPENCODE) in shown
 
     @pytest.mark.asyncio
     async def test_a_refused_pin_that_leaves_the_hosted_default_is_refused(self, tmp_path):

@@ -38,6 +38,20 @@ def is_turn(session_key: Any) -> bool:
     return _NAME.fullmatch(str(session_key or "").removeprefix("dashboard:")) is not None
 
 
+#: The slot names of the chats that run one API turn: ``POST /v1/responses`` and a
+#: schedule's run (``resp-``, ``resp-g-`` for a grant), a Bot's wake (``resp-w``,
+#: ``resp-g-w``) and ``POST /v1/chat/completions`` (``oai-chatcmpl-``), each with a hex id.
+#: The id is asked for because a person's own chat may start with the same letters.
+_ONE_TURN_NAME: Final = re.compile(r"(?:resp-(?:g-)?w?|oai-chatcmpl-)[0-9a-f]{8,}")
+
+
+def is_one_turn(session_key: str) -> bool:
+    """Whether *session_key* (a session's or its slot's) is of a chat that runs one API turn,
+    a remote credential's included. No later request gets the same key."""
+    name = session_key.removeprefix("dashboard:")
+    return _ONE_TURN_NAME.fullmatch(name) is not None or is_turn(name)
+
+
 def tool_refusal(name: str, session_key: str) -> str:
     """The answer to a call of tool *name* from such a turn that may not make it, or ``""``."""
     if name not in LEAVES_WORK or not is_turn(session_key):

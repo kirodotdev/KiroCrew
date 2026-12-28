@@ -10,13 +10,16 @@ server that declares ``kirofiles.comment-delta``) is delivered as a
 ``[Resource update]`` frame around that text instead, queued as outside text
 (RFC §4.9.2, "Server-written text").
 
-* **Coalescing.** One window per (session, server, URI), 60 s by default. An
+* **Coalescing.** One window per (session, server, URI), 60 s by default
+  (``mcp_gateway.resource_subscriptions.wake_window_secs``, 0 = no delay). An
   update with no wake for its key in the last window wakes at once and opens the
   window; later updates inside it fold into one wake when it closes. While a wake for that subscription is still
   queued behind a turn, a new update folds into the queued entry and adds
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
-  and is tried again when that closes.
-* **Budget.** 48 wakes per subscription per UTC day, counted in the
+  and is tried again when that closes. That retry window is never shorter than
+  ``OWED_RETRY_SECS``, so a 0 window does not retry a full queue in a loop.
+* **Budget.** 48 wakes per subscription per UTC day by default
+  (``mcp_gateway.resource_subscriptions.wakes_per_day``, 0 = no limit), counted in the
   subscription record so a restart keeps the count. Each wake is charged before
   it is delivered and given back when it could not be; a store that cannot take
   the charge delivers nothing. The 49th pauses the
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
@@ -79,6 +83,8 @@ logger = logging.getLogger(__name__)
 
 #: §4.6: the coalescing window per (session, server, URI).
 COALESCE_WINDOW_SECS = 60.0
+#: The shortest wait before an owed wake is tried again, whatever the window.
+OWED_RETRY_SECS = 60.0
 #: §4.6: delivered wakes per subscription per UTC day.
 WAKES_PER_DAY = 48
 #: The longest one stretch of an owed wake's delay runs before the wall clock is read again.
@@ -338,6 +344,9 @@ class ResourceWakeDispatcher:
         self._service = service
         self._state = state
         self._window = window_secs
+        #: An owed wake's retry window: the configured one, floored so a 0 window
+        #: cannot turn a queue that stays full into a hot retry loop.
+        self._retry_window = max(window_secs, OWED_RETRY_SECS)
         self._limit = wakes_per_day
         self._today = today
         self._sleep = sleep
@@ -433,13 +442,20 @@ class ResourceWakeDispatcher:
             return 0.0
         return self._window - max(0.0, elapsed)
 
-    def _arm(self, key: Key, pending: _Pending, *, delay_secs: Optional[float] = None) -> None:
+    def _arm(
+        self,
+        key: Key,
+        pending: _Pending,
+        *,
+        delay_secs: Optional[float] = None,
+    ) -> None:
         # The deadline is read here, when the delay was measured, not when the task
         # first runs: a host suspended in between would otherwise push it past the
         # resume by the whole delay.
         due = None if delay_secs is None else self._now() + timedelta(seconds=delay_secs)
         task = asyncio.create_task(
-            self._window_then_fire(key, delay_secs=delay_secs, due=due), name="mcp-resource-wake"
+            self._window_then_fire(key, delay_secs=delay_secs, due=due),
+            name="mcp-resource-wake",
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -468,7 +484,11 @@ class ResourceWakeDispatcher:
                 return
 
     async def _window_then_fire(
-        self, key: Key, *, delay_secs: Optional[float] = None, due: Optional[datetime] = None
+        self,
+        key: Key,
+        *,
+        delay_secs: Optional[float] = None,
+        due: Optional[datetime] = None,
     ) -> None:
         if delay_secs is None or due is None:
             await self._sleep(self._window)
@@ -523,6 +543,10 @@ class ResourceWakeDispatcher:
                 if newer.task is not None:
                     newer.task.cancel()
                 self._arm(key, newer, delay_secs=delay_secs)
+            elif newer.task is None:
+                # An update that landed mid-fire: arm it here with the floor, or
+                # the fire's finally arms it with the leading delay, 0 on a 0 window.
+                self._arm(key, newer, delay_secs=self._retry_window)
             return
         owed = _Pending(
             may_have_changed=previous.may_have_changed,
@@ -532,7 +556,10 @@ class ResourceWakeDispatcher:
             dropped=previous.dropped,
         )
         self._pending[key] = owed
-        self._arm(key, owed, delay_secs=delay_secs)
+        if delay_secs is None:
+            self._arm(key, owed, delay_secs=self._retry_window)
+        else:
+            self._arm(key, owed, delay_secs=delay_secs)
 
     def _delay_until_day_after(self, exhausted_day: str) -> float:
         """Seconds until the UTC day after *exhausted_day* starts; 0 once it has.
@@ -602,7 +629,7 @@ class ResourceWakeDispatcher:
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
-        if used >= self._limit:
+        if self._limit and used >= self._limit:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
@@ -629,7 +656,9 @@ class ResourceWakeDispatcher:
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
-            self._service.charge_wake(session_key, server, uri, meta.id, day=day, limit=self._limit)
+            self._service.charge_wake(
+                session_key, server, uri, meta.id, day=day, limit=self._limit or sys.maxsize
+            )
         )
         try:
             charged = await asyncio.shield(charge)

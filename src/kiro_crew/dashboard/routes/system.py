@@ -13,6 +13,9 @@ import os
 
 from aiohttp import web
 
+# A restart asks ``stop_report_hold`` what a queue holds, when an installer may have removed
+# the files this gateway runs from, so it is loaded with the restart's route.
+import kiro_crew.dashboard.stop_report_hold  # noqa: F401
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import app_token_denials, handlers, handlers_hosts_attach

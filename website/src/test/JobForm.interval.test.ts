@@ -8,11 +8,14 @@ function makeJob(every_secs: number): CronJob {
 
 const noopError = () => {}
 
-/** What the editor would PUT back for a job whose only edit is an unrelated field. */
-function roundTrip(every_secs: number): number | undefined {
-  const body = buildBody(parseJobDefaults(makeJob(every_secs)), 'UTC', noopError)
-  return body?.every as number | undefined
+/** The interval stored once an edit saves `moved` over the job as it opened.
+ *  The PATCH keeps the stored interval when `every` is left out. */
+function storedAfterEdit(job: CronJob, moved: object = { name: 'renamed' }): number | undefined {
+  const opened = parseJobDefaults(job)
+  const body = buildBody({ ...opened, ...moved }, 'UTC', noopError, { ...opened, tz: null })
+  return (body?.every ?? job.every_secs) as number | undefined
 }
+const roundTrip = (every_secs: number) => storedAfterEdit(makeJob(every_secs))
 
 describe('parseJobDefaults interval unit selection', () => {
   it('keeps a 90-minute job in minutes instead of rounding it to 2 hours', () => {
@@ -43,8 +46,7 @@ describe('parseJobDefaults interval unit selection', () => {
     ['1 hour 30 seconds', 3630],
   ])('round-trips %s unchanged through the editor', (_label, secs) => {
     // This is the whole defect: opening a job and saving an unrelated field
-    // must not rewrite its schedule. buildBody re-serialises intVal * unit, so
-    // any unit the parse could not represent exactly is silently persisted.
+    // must not rewrite its schedule.
     expect(roundTrip(secs)).toBe(secs)
   })
 
@@ -76,30 +78,29 @@ describe.each([undefined, null])('interval schedule fallback with every_secs=%s'
     ['every 5m', 300],
     ['every 900s', 900],
     ['every 2h', 7200],
-  ])('preserves %s when saving the editor', (schedule, seconds) => {
-    const parsed = parseJobDefaults({ ...makeJob(seconds), schedule, every_secs })
-    const body = buildBody(parsed, 'UTC', noopError, true)
-    expect(body?.every).toBe(seconds)
+  ])('reads %s, and an unchanged edit keeps it', (schedule, seconds) => {
+    const job = { ...makeJob(seconds), schedule, every_secs }
+    const parsed = parseJobDefaults(job)
+    expect(parsed.savedEverySecs).toBe(seconds)
+    expect(storedAfterEdit(job)).toBe(every_secs)
   })
 })
 
-it('prefers every_secs over the displayed interval when saving the editor', () => {
+it('prefers every_secs over the displayed interval', () => {
   const parsed = parseJobDefaults({ ...makeJob(7200), schedule: 'every 90m' })
-  const body = buildBody(parsed, 'UTC', noopError, true)
-  expect(body?.every).toBe(7200)
+  expect(parsed).toMatchObject({ savedEverySecs: 7200, intVal: 2, intUnit: 'hours' })
 })
 
 describe('an interval the fields can only show rounded', () => {
-  it('is sent back as stored when something else is edited', () => {
+  it('is left as stored when something else is edited', () => {
     // 90 s shows as 2 minutes; saving a rename must not store 120 s.
-    const f = { ...parseJobDefaults(makeJob(90)), name: 'renamed' }
-    expect(f.intVal).toBe(2)
-    expect(buildBody(f, 'UTC', noopError, true)?.every).toBe(90)
+    expect(parseJobDefaults(makeJob(90)).intVal).toBe(2)
+    expect(storedAfterEdit(makeJob(90))).toBe(90)
   })
 
   it('is replaced once the count or the unit is changed', () => {
-    expect(buildBody({ ...parseJobDefaults(makeJob(90)), intVal: 3 }, 'UTC', noopError, true)?.every).toBe(180)
-    expect(buildBody({ ...parseJobDefaults(makeJob(90)), intUnit: 'hours' }, 'UTC', noopError, true)?.every).toBe(7200)
+    expect(storedAfterEdit(makeJob(90), { intVal: 3 })).toBe(180)
+    expect(storedAfterEdit(makeJob(90), { intUnit: 'hours' })).toBe(7200)
   })
 
   it('is named as written, and a whole number of minutes is not', () => {
