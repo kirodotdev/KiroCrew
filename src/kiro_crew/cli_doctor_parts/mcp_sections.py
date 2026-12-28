@@ -361,15 +361,21 @@ def _doctor_mcp_tools(
                 from kiro_crew.host_import_ledger import rewrite_spec
 
                 payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
-                rewrite_spec(
-                    agent_path,
-                    agent_data.get("hooks"),
-                    payload=payload,
-                    # Owner-only, as the app writer of this file writes it: the
-                    # spec carries MCP credentials.
-                    write=lambda: write_owner_only(agent_path, payload),
-                )
-                print("  → Auto-fixed agent config")
+                try:
+                    rewrite_spec(
+                        agent_path,
+                        agent_data.get("hooks"),
+                        payload=payload,
+                        # Owner-only, as the app writer of this file writes it: the
+                        # spec carries MCP credentials. It refuses a write it cannot
+                        # keep private (on Windows, a linked agents folder).
+                        write=lambda: write_owner_only(agent_path, payload),
+                    )
+                except OSError as exc:
+                    print(f"  → Auto-fix skipped: {exc}")
+                    issues.append("agent config (auto-fix skipped: write refused)")
+                else:
+                    print("  → Auto-fixed agent config")
 
     if not probe_targets:
         return

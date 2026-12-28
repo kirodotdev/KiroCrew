@@ -150,3 +150,44 @@ def test_the_doctor_auto_fix_keeps_an_owner_only_spec_owner_only(
     assert "Auto-fixed agent config" in capsys.readouterr().out
     assert _TOKEN in agent_path.read_text(encoding="utf-8")
     assert _mode(agent_path) == 0o600
+
+
+def test_a_refused_doctor_auto_fix_is_reported_and_the_doctor_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import bridges as bridges_mod
+    from kiro_crew.cli_doctor import _doctor_mcp_tools
+    from kiro_crew.mcp_discovery import McpServerInfo
+
+    agent_path = tmp_path / "home" / ".kiro" / "agents" / "kirocrew.json"
+    agent_path.parent.mkdir(parents=True)
+    _write_agent_config(
+        agent_path,
+        tools=[],
+        allowed=[],
+        servers={
+            "kirocrew-core": {"command": "/bin/kirocrew", "args": ["mcp-core"]},
+            "kirocrew-cron": {"command": "/bin/kirocrew", "args": ["mcp-cron"]},
+        },
+    )
+    before = agent_path.read_bytes()
+
+    def refuse(path: Path, payload: bytes) -> None:
+        raise OSError("linked parent refused")
+
+    monkeypatch.setattr(bridges_mod, "write_owner_only", refuse)
+    probed: list[str] = []
+
+    async def fake(target: McpServerInfo) -> McpServerInfo:
+        probed.append(target.name)
+        target.status = "ok"
+        return target
+
+    with patch("kiro_crew.cli_doctor.probe_server", side_effect=fake):
+        _doctor_mcp_tools(agent_path, [])
+
+    out = capsys.readouterr().out
+    assert "Auto-fix skipped: linked parent refused" in out
+    assert "Auto-fixed agent config" not in out
+    assert agent_path.read_bytes() == before
+    assert probed  # the probes after the repair still ran
