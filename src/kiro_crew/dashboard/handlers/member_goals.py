@@ -663,6 +663,8 @@ async def _turn_off_gone(
     if crons is None:
         return {}
     live = await _live_cadences(crons, slug)
+    # An unreadable store loads as no jobs; refuse rather than clear every switch.
+    crons.raise_if_store_unreadable()
     gone = {
         c: False
         for c in member_goals.CADENCES
