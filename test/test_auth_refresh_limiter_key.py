@@ -1,4 +1,4 @@
-"""What ``POST /api/auth/refresh`` rate-limits on (P600355028).
+"""What ``POST /api/auth/refresh`` rate-limits on.
 
 Behind a same-host proxy (``tailscale serve``, cloudflared, nginx) every client
 reaches the gateway from one peer address. A per-address bucket then let anyone's
@@ -34,11 +34,11 @@ COOKIE = refresh_cookie_name(str(PORT))
 
 
 @pytest.fixture(autouse=True)
-def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(h, "_refresh_rate_buckets", {})
-    monkeypatch.setattr(h, "_refresh_rate_last_sweep", float("-inf"))
-    monkeypatch.setattr(h, "_audit", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
+def _isolated(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(h, "_refresh_rate_buckets", {})
+    _floor_monkeypatch.setattr(h, "_refresh_rate_last_sweep", float("-inf"))
+    _floor_monkeypatch.setattr(h, "_audit", lambda *args, **kwargs: None)
+    _floor_monkeypatch.setattr(
         rt, "_state_singleton", RefreshStateManager(state_path=tmp_path / "refresh_chains.json")
     )
 
