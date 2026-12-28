@@ -2285,7 +2285,9 @@ without its query string (`with_token=False`), followed by
 - Auto-open is skipped on a headless remote session (SSH or SSM, no `DISPLAY` or
   `WAYLAND_DISPLAY`, not macOS; `urls.is_remote_session`) and the boot prints a
   skip line instead. The signed-out sign-in screen and the login install shape
-  (`auth.shape.detect_shape`) read the same `is_remote_session`.
+  (`auth.shape.detect_shape`) read the same `is_remote_session`; the shape also
+  reads a Linux process with no display variable as remote
+  ([kas-auth](kas-auth.md#transport-selection-per-install-shape)).
 - A stdout that is absent (`pythonw`) or has no `isatty` counts as not a
   terminal.
 - Browser auto-open still gets the link directly: the link is what signs the

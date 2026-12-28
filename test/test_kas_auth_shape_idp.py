@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.auth import bridge
+from kiro_crew.auth import bridge, shape
 from kiro_crew.auth.login import external_idp
 from kiro_crew.auth.login.external_idp import ExternalIdpAuthError, ExternalIdpMetadata
 from kiro_crew.auth.provider import KasAuthProvider
@@ -42,6 +42,48 @@ def test_session_manager_shell_detected_as_remote(monkeypatch):
     _clear_env(monkeypatch)
     monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: True)
     assert detect_shape() is InstallShape.REMOTE
+
+
+def _linux_service(monkeypatch, *, container=False):
+    """The environment of a service: no SSH variable and no display."""
+    _clear_env(monkeypatch)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(shape, "IS_LINUX", True)
+    monkeypatch.setattr(shape, "is_docker_container", lambda: container)
+
+
+def test_linux_service_without_a_display_selects_device(monkeypatch):
+    _linux_service(monkeypatch)
+    assert detect_shape() is InstallShape.REMOTE
+    assert select_transport() is Transport.DEVICE
+
+
+@pytest.mark.parametrize("name", ["DISPLAY", "WAYLAND_DISPLAY"])
+def test_linux_with_a_display_is_a_desktop(monkeypatch, name):
+    _linux_service(monkeypatch)
+    monkeypatch.setenv(name, "x")
+    assert detect_shape() is InstallShape.DESKTOP
+
+
+def test_forced_desktop_keeps_the_redirect_without_a_display(monkeypatch):
+    # The way back for a desktop whose service has no display variable.
+    _linux_service(monkeypatch)
+    monkeypatch.setenv("KIRO_AUTH_INSTALL_SHAPE", "desktop")
+    assert select_transport() is Transport.LOOPBACK
+
+
+def test_container_with_mapped_ports_and_no_display_keeps_loopback(monkeypatch):
+    _linux_service(monkeypatch, container=True)
+    monkeypatch.setenv("KIRO_AUTH_CONTAINER_PORTS_MAPPED", "1")
+    assert detect_shape() is InstallShape.CONTAINER
+    assert select_transport() is Transport.LOOPBACK
+
+
+def test_no_display_off_linux_is_a_desktop(monkeypatch):
+    _linux_service(monkeypatch)
+    monkeypatch.setattr(shape, "IS_LINUX", False)
+    assert detect_shape() is InstallShape.DESKTOP
 
 
 def test_forced_shape_override(monkeypatch):

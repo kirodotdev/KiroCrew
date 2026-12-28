@@ -16,6 +16,7 @@ import logging
 import os
 
 from kiro_crew.dashboard.urls import is_remote_session
+from kiro_crew.platform_compat import IS_LINUX
 from kiro_crew.sandbox import is_docker_container
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ class Transport(enum.Enum):
 class InstallShape(enum.Enum):
     DESKTOP = "desktop"  # native / bundled app, browser + gateway same machine
     CONTAINER = "container"  # local Docker/Podman; loopback works only if port-mapped
-    REMOTE = "remote"  # SSH / Session Manager / cloud; remote localhost != user's laptop
+    REMOTE = "remote"  # SSH / Session Manager / no display; localhost != user's laptop
 
 
 def detect_shape() -> InstallShape:
@@ -46,6 +47,13 @@ def detect_shape() -> InstallShape:
         return InstallShape.REMOTE
     if is_docker_container():
         return InstallShape.CONTAINER
+    # A service has no SSH variable, so on a server the missing display is the only sign.
+    # A desktop whose service has no display reads as remote too, on purpose: a display
+    # server found on this host would not say that the browser runs here, and a code works
+    # from anywhere. The price is the organization sign-in, which has no code: it is not
+    # offered there unless KIRO_AUTH_INSTALL_SHAPE=desktop is set.
+    if IS_LINUX and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return InstallShape.REMOTE
     return InstallShape.DESKTOP
 
 

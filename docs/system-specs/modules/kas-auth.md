@@ -422,8 +422,14 @@ transport that can receive the result.** kiro-cli already does this with `is_rem
 
 `detect_shape` reads a shell as remote when it was reached over SSH (`SSH_CONNECTION` /
 `SSH_CLIENT`) or AWS Session Manager, which sets neither and is found from the process
-ancestry (`dashboard.urls.is_remote_session`); `KIRO_AUTH_INSTALL_SHAPE` overrides it. The
-ancestry read runs off the event loop (`KasLoginService.status`, `begin_loopback`).
+ancestry (`dashboard.urls.is_remote_session`). A service carries none of these signs, so a
+Linux host outside a container also reads as remote when its process has neither `DISPLAY`
+nor `WAYLAND_DISPLAY`: such a server is reached through `ssh -L`, where the dashboard's
+address is `localhost` too and the page cannot tell. A Linux desktop (WSL included) whose
+service has neither variable reads as remote as well. It gets a device code, and the
+organization sign-in, which has none, is not offered there. `KIRO_AUTH_INSTALL_SHAPE`
+overrides all of it (`desktop` brings the loopback callback back). The ancestry read runs
+off the event loop (`KasLoginService.status`, `begin_loopback`).
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
 code. Device code works everywhere, so it is the safe default when detection is
