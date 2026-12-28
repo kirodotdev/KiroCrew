@@ -38,7 +38,6 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
 from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     acquire_embed_admission,
@@ -1001,36 +1000,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     turn.message = message
                     _carries_other_text = True
                     turn._carries_others_words = True
-        # A turn that CONTINUES an interrupted one, on a session this turn
-        # natively resumed (session/load). kiro-cli logs a prompt only once it
-        # is answered, so the turn cut off by the process dying is missing
-        # from what the load restored, and a resumed session gets no replay
-        # above. Re-inject that turn from the slot's own transcript, or the
-        # model is told to finish a request it cannot see.
-        if (
-            is_new
-            and _provider_has_history
+        # A turn that CONTINUES an interrupted one, on a natively resumed session
+        # (session/load), which may have come back without that turn
+        # (``dashboard.cut_turn``). Read here, while ``message`` is still the bare
+        # continuation text.
+        _continues_cut_turn = (
+            _provider_has_history
             and _synthetic_recovery_turn
             and message in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
-        ):
-            from kiro_crew.context import (  # circular: context -> chat
-                build_interrupted_turn_preamble,
-            )
-
-            preamble = build_interrupted_turn_preamble(
-                rows_before_regenerate_target(slot, list(slot.messages)),
-                current=_current_replay_message,
-                opener_inject_kinds=TURN_OPENING_INJECT_KINDS,
-            )
-            if preamble:
-                logger.info(
-                    "Restoring the interrupted turn for natively resumed session %s",
-                    session_key,
-                )
-                # Minted after the egress scrub in _turn_dispatch_gates, which would
-                # otherwise neutralize its own (registered) frame.
-                _interrupted_turn_preamble = preamble
-                turn._interrupted_turn_preamble = _interrupted_turn_preamble
+        )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
         # Drain any pending subagent delivery failures so the LLM knows
         # about timed-out results and can read them from disk. Settled or put
@@ -1298,6 +1276,18 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
+        # The cut turn is owed until a prompt that carried it lands: an attempt the
+        # model refused (a throttle, a dropped connection) is rewound with it, and
+        # ``_turn_settle_debts`` re-arms the flag above for exactly that case.
+        if _continues_cut_turn and (is_new or _needs_reinjection):
+            from kiro_crew.dashboard.cut_turn import cut_turn_preamble
+
+            _interrupted_turn_preamble = cut_turn_preamble(
+                slot.key,
+                rows_before_regenerate_target(slot, list(slot.messages)),
+                resume_row=_current_replay_message,
+            )
+            turn._interrupted_turn_preamble = _interrupted_turn_preamble
         # A Slack Conductor thread's conductor gets that surface's patrol-reply
         # rule in this turn's guidance. Imported here: slack imports the dashboard.
         from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of

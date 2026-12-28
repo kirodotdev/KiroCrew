@@ -4375,7 +4375,10 @@ so the dashboard's Resume press (`_MANUAL_RESUME_MSG`) and the automatic
 connection-lost and session-busy recoveries (`_CONN_RECOVER_MSG`,
 `_BUSY_RECOVER_MSG`) would ask the model to finish a
 request it cannot see. When either runs on a session that THIS turn resumed
-natively (`is_new` and the provider has history), `_run_chat` prepends
+natively (`is_new` and the provider has history), or on that session after an
+attempt that carried the restore did not land (the model refused it, so the engine
+dropped the prompt with the restore in it; `_turn_settle_debts` re-arms
+`needs_reinjection` for that turn), `_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is
