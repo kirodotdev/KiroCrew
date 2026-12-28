@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "17a77f50498b"
+MAIN_BASE = "6840cad3275c"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -601,7 +601,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.client_permissions", "_build_permission_event"),
         ("kiro_crew.acp.session_handle_permissions", "_build_permission_event"),
         # A sign-in that waits in line takes its hold when it starts.
-        ("kiro_crew.acp.session_handle_mcp", "_offer_mcp_sign_in"),
+        ("kiro_crew.acp.session_handle_mcp_ask", "_offer_mcp_sign_in"),
         ("kiro_crew.acp.session_handle_mcp", "record_mcp_launches"),
         ("kiro_crew.acp.runtime_session_create", "_finish_create_session"),
         ("kiro_crew.acp.runtime_session_create", "create_session"),

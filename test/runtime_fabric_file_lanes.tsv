@@ -53,6 +53,7 @@ src/kiro_crew/acp/session_handle_class.py	L6a
 src/kiro_crew/acp/session_handle_dispatch.py	L6a
 src/kiro_crew/acp/session_handle_kas.py	L6b
 src/kiro_crew/acp/session_handle_mcp.py	L9
+src/kiro_crew/acp/session_handle_mcp_ask.py	L9
 src/kiro_crew/acp/session_handle_native_children.py	L6b
 src/kiro_crew/acp/session_handle_permissions.py	L6b
 src/kiro_crew/acp/session_handle_turn.py	L6b
