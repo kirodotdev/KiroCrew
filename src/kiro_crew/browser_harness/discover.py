@@ -30,7 +30,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from kiro_crew import platform_compat
 from kiro_crew.browser_harness import desktop_session
 
 BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
@@ -350,27 +349,7 @@ def _first_file(paths: list[Path]) -> Path | None:
 def _has_display(key: str, env: Mapping[str, str]) -> bool:
     if key != "linux":
         return True
-    return desktop_session.names_display(desktop_session.with_session(_live_display_names(env)))
-
-
-def _live_display_names(env: Mapping[str, str]) -> dict[str, str]:
-    """*env* without a local display name whose socket is gone, so a stale name is no display.
-
-    The checks are ``platform_compat``'s, the ones that filter the user manager's session.
-    A remote ``host:N`` name is kept unchecked. shortcut: a leftover socket file still
-    counts and an abstract X socket is not tried; upgrade to a connect if either bites.
-    """
-    out = dict(env)
-    x = env.get("DISPLAY", "").strip()
-    number = platform_compat._x11_display_number(x)
-    if number is not None and not platform_compat._x11_display_is_live(number):
-        del out["DISPLAY"]
-    wayland = env.get("WAYLAND_DISPLAY", "").strip()
-    if platform_compat._is_wayland_socket_name(wayland) and (
-        not platform_compat._wayland_display_is_live(wayland)
-    ):
-        del out["WAYLAND_DISPLAY"]
-    return out
+    return desktop_session.names_display(desktop_session.with_session(env))
 
 
 def _is_wsl() -> bool:

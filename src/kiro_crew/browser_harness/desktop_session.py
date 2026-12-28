@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -50,6 +51,31 @@ def names_display(env: Mapping[str, str]) -> bool:
     return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
 
 
+def live_display_names(env: Mapping[str, str]) -> dict[str, str]:
+    """*env* without a local display name whose socket is gone, so a stale name is no display.
+
+    The checks are ``platform_compat``'s, the ones that filter the user manager's session.
+    A remote ``host:N`` name is kept unchecked. shortcut: a leftover socket file still
+    counts, ``unix:N`` is read as remote and an abstract X socket is not tried; upgrade
+    to a connect if one bites.
+    """
+    out = dict(env)
+    x = env.get("DISPLAY", "").strip()
+    number = platform_compat._x11_display_number(x)
+    if number is not None and not platform_compat._x11_display_is_live(number):
+        del out["DISPLAY"]
+    wayland = env.get("WAYLAND_DISPLAY", "").strip()
+    if os.path.isabs(wayland):
+        stale = not os.path.exists(wayland)
+    else:
+        stale = platform_compat._is_wayland_socket_name(wayland) and (
+            not platform_compat._wayland_display_is_live(wayland)
+        )
+    if stale:
+        del out["WAYLAND_DISPLAY"]
+    return out
+
+
 def with_session(env: Mapping[str, str], recheck_absent: bool = False) -> dict[str, str]:
     """*env*, plus the live desktop session's variables when it names no display.
 
@@ -57,6 +83,7 @@ def with_session(env: Mapping[str, str], recheck_absent: bool = False) -> dict[s
     (a headless host, or any host but Linux) it is a plain copy. *recheck_absent* does
     not take a kept "no session" for an answer.
     """
+    env = live_display_names(env)
     out = dict(env)
     if names_display(env) or _login_ignored.get():
         return out
@@ -93,7 +120,9 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
         # the request asking now is not counted, one still starting its worker is.
         return bool(held or sup._owner_locks) or relay.opening()
 
-    if names_display(env) or (handle and (not handle.choice.headless or in_use(handle))):
+    if names_display(live_display_names(env)) or (
+        handle and (not handle.choice.headless or in_use(handle))
+    ):
         return False
 
     def windowed_now() -> bool:
