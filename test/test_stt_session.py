@@ -675,6 +675,21 @@ def _quiet_word_in_a_room(
     return pcm.astype("<i2").tobytes()
 
 
+def _louder_start(seconds: float, rise_db: float = 9.0, total: float = 12.0) -> bytes:
+    """Room tone whose first *seconds* are *rise_db* louder, as before a browser's
+    noise suppression settles, or as a word spoken right at the start."""
+    pcm = np.frombuffer(_room_tone(total), dtype="<i2").astype(np.float32)
+    pcm[: int(seconds * SR)] *= 10 ** (rise_db / 20)
+    return pcm.astype("<i2").tobytes()
+
+
+def _word_with_a_quieter_end() -> bytes:
+    """A 0.4 s word at the very start: 0.2 s at 9 dB above the room, then 0.2 s at 4 dB."""
+    pcm = np.frombuffer(_louder_start(0.2, total=3.0), dtype="<i2").astype(np.float32)
+    pcm[int(0.2 * SR) : int(0.4 * SR)] *= 10 ** (4.0 / 20)
+    return pcm.astype("<i2").tobytes()
+
+
 def _click() -> bytes:
     """One 20 ms frame of a key click or a desk bump, far above room tone."""
     rng = np.random.default_rng(5)
@@ -693,6 +708,9 @@ def _click() -> bytes:
         _silence_int16(1.0) + _room_tone(0.8),
         _room_tone(6.0) + _click() + _room_tone(6.0),
         _room_tone(12.0, level=NOISY_ROOM),
+        _louder_start(0.1),
+        _louder_start(0.18),
+        _louder_start(0.18, rise_db=20.0),
     ],
     ids=[
         "room-tone",
@@ -702,6 +720,9 @@ def _click() -> bytes:
         "warm-up-zeros-then-under-a-second-of-room-tone",
         "room-tone-with-a-click",
         "noisy-room",
+        "short-louder-start",
+        "longer-louder-start",
+        "much-louder-start",
     ],
 )
 async def test_a_recording_with_nothing_said_is_not_decoded(fake, recording):
@@ -749,6 +770,12 @@ async def test_a_word_too_short_for_the_detector_is_still_decoded(fake, around):
         _silence_int16(2.0) + _quiet_word_in_a_room(0.4, room=10 ** (-68 / 20)),
         _silence_int16(1.0) + _quiet_word_in_a_room(0.2, room=10 ** (-68 / 20), total=0.8),
         _quiet_word_in_a_room(0.2, room=10 ** (-80 / 20), rise_db=15.0),
+        _louder_start(0.4),
+        _louder_start(0.4, rise_db=20.0),
+        _word_with_a_quieter_end(),
+        _room_tone(0.2, level=NOISY_ROOM)
+        + _room_tone(0.2, level=10 ** (-64 / 20))
+        + _silence_int16(2.0),
     ],
     ids=[
         "short-word",
@@ -756,6 +783,10 @@ async def test_a_word_too_short_for_the_detector_is_still_decoded(fake, around):
         "after-long-warm-up-zeros",
         "under-a-second-after-warm-up-zeros",
         "low-gain-microphone",
+        "quiet-word-at-the-very-start",
+        "loud-word-at-the-very-start",
+        "word-at-the-very-start-with-a-quieter-end",
+        "word-with-a-quieter-end-before-noise-gated-zeros",
     ],
 )
 async def test_a_quiet_word_below_the_detector_margin_is_still_decoded(fake, recording):
@@ -763,6 +794,23 @@ async def test_a_quiet_word_below_the_detector_margin_is_still_decoded(fake, rec
     session = _session()
     await session.prepare()
     await _feed(session, recording)
+    assert not session._endpointer.speech_frames_seen, "the detector must have missed it"
+    event = await session.finish()
+    assert event.text == "spoken words"
+    assert fake.kinds == [telemetry.KIND_FINAL]
+
+
+@pytest.mark.asyncio
+async def test_a_short_word_that_opens_a_later_utterance_is_still_decoded(fake):
+    """Only the start of the capture is unsettled, not the start of each utterance."""
+    session = await _started(silence_ms=300)
+    ended = await session.feed(_int16(1.5) + _silence_int16(0.8), allow_partial=False)
+    assert [e.kind for e in ended] == [session_mod.KIND_FINAL]
+    # The silence that is left over begins the next utterance: end that one too, so
+    # the word is the very first audio of the utterance under test.
+    await session._finalise_utterance()
+    fake.kinds.clear()
+    await _feed(session, _louder_start(0.18, total=3.0))
     assert not session._endpointer.speech_frames_seen, "the detector must have missed it"
     event = await session.finish()
     assert event.text == "spoken words"

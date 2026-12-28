@@ -967,11 +967,20 @@ floor, so there the first rule uses the percentile of every frame. If neither ru
 holds, the final is empty and no decode runs. The floor is the whole recording's, not
 the streaming detector's, so a word too short to latch the detector, or one whose first
 frame seeded its floor, still has frames above it. One click is a single frame and does
-not count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
-tell a floor from a word. The accepted residual is speech with no quieter frame in
-it at all, such as a hum that starts with the recording and is held to its end, and
-a word that rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells,
-such as deep rumble, can still pass and be decoded.
+not count. A browser's noise suppression lets the room through until it settles, so a
+silent capture starts louder than it goes on. So in a session's first utterance the
+first `CAPTURE_SETTLE_FRAMES` frames (0.2 s) count toward the floor but not as speech
+in either rule, unless the `MIN_SPEECH_EVIDENCE_FRAMES` frames right after them all
+stay above `ABSOLUTE_SILENCE_DB` and `ONSET_CARRY_DB` above the floor: a word with a
+stressed start and a quieter end goes on, a settling microphone falls back to the
+room. That floor is the first rule's, so a word before noise-gated zeros is not measured
+against its own end. A word the detector missed that is over, or falls to the room's level, within
+about the first quarter of a second is lost, at any level. A device switched during the
+recording settles again, and that louder moment still passes. A recording under
+`MIN_DECODE_SECS` is always decoded, since too few frames tell a floor from a word. The
+accepted residual is speech with no quieter frame in it at all, such as a hum that
+starts with the recording and is held to its end, and a word that
+rises less than `SUSTAINED_RISE_DB` above the room. Noise that swells, such as deep rumble, can still pass and be decoded.
 
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero

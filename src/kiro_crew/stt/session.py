@@ -105,6 +105,18 @@ _QUIET_FLOOR_PERCENTILE = 10.0
 #: 9 dB above the room holds over 7 dB.
 SUSTAINED_RISE_DB = 6.0
 
+#: Frames at the start of a capture that are no evidence of speech by themselves.
+#: 200 ms: a browser's noise suppression lets the room through until it settles, so
+#: the start of a silent capture is louder than the rest of it. By how much depends
+#: on the room, so no level tells it from a word; a word goes on after it.
+CAPTURE_SETTLE_FRAMES = 10
+
+#: How far above the floor the :data:`MIN_SPEECH_EVIDENCE_FRAMES` frames right after
+#: that start must all stay for it to count after all, as the stressed start of a
+#: word with a quieter end. Lower than :data:`SUSTAINED_RISE_DB` because only these
+#: frames are asked: steady white and pink noise stays under 3 dB there.
+ONSET_CARRY_DB = 3.0
+
 
 def _padded(audio: np.ndarray) -> np.ndarray:
     """Extend *audio* with silence up to the recogniser's minimum length.
@@ -135,7 +147,7 @@ def _is_audible(audio: np.ndarray) -> bool:
     return peak_db > ABSOLUTE_SILENCE_DB
 
 
-def _holds_speech(audio: np.ndarray) -> bool:
+def _holds_speech(audio: np.ndarray, *, capture_start: bool) -> bool:
     """Whether *audio* rises above its own quiet floor, judged on the whole recording.
 
     For a final whose detector heard no speech. Room tone clears the digital-silence
@@ -151,8 +163,12 @@ def _holds_speech(audio: np.ndarray) -> bool:
     or as many anywhere clearing it, held no lower than the digital-silence floor, by
     the detector's own margin. Under ``MIN_DECODE_SECS`` of nonzero frames may be
     nothing but a word between noise-gated zeros, which would be its own floor, so there
-    the detector's margin is measured from every frame. A recording under
+    the detector's margin and the one below are measured from every frame. A recording under
     ``MIN_DECODE_SECS`` counts as speech: too few frames to tell a floor from a word.
+
+    *capture_start* says *audio* begins where the microphone opened: its first
+    :data:`CAPTURE_SETTLE_FRAMES` frames then count toward the floor, and as speech
+    only when the sound goes on after them, :data:`ONSET_CARRY_DB` above the floor.
     """
     usable = audio.size - (audio.size % FRAME_SAMPLES)
     if usable < int(MIN_DECODE_SECS * SAMPLE_RATE_HZ):
@@ -165,14 +181,20 @@ def _holds_speech(audio: np.ndarray) -> bool:
         return False
     room_db = float(np.percentile(nonzero_db, _QUIET_FLOOR_PERCENTILE))
     raised_db = max(ABSOLUTE_SILENCE_DB, room_db + SUSTAINED_RISE_DB)
-    raised = (frame_db > raised_db).astype(np.int64)
+    if nonzero_db.size * FRAME_SAMPLES < int(MIN_DECODE_SECS * SAMPLE_RATE_HZ):
+        room_db = float(np.percentile(frame_db, _QUIET_FLOOR_PERCENTILE))
+    judged_db = frame_db
+    if capture_start:
+        after_db = frame_db[CAPTURE_SETTLE_FRAMES:]
+        carry_db = max(ABSOLUTE_SILENCE_DB, room_db + ONSET_CARRY_DB)
+        if after_db[:MIN_SPEECH_EVIDENCE_FRAMES].min() <= carry_db:
+            judged_db = after_db
+    raised = (judged_db > raised_db).astype(np.int64)
     run = np.ones(MIN_SPEECH_EVIDENCE_FRAMES, dtype=np.int64)
     if int(np.convolve(raised, run, mode="valid").max()) == MIN_SPEECH_EVIDENCE_FRAMES:
         return True
-    if nonzero_db.size * FRAME_SAMPLES < int(MIN_DECODE_SECS * SAMPLE_RATE_HZ):
-        room_db = float(np.percentile(frame_db, _QUIET_FLOOR_PERCENTILE))
     floor_db = max(ABSOLUTE_SILENCE_DB, room_db)
-    loud = int(np.count_nonzero(frame_db > floor_db + SPEECH_MARGIN_DB))
+    loud = int(np.count_nonzero(judged_db > floor_db + SPEECH_MARGIN_DB))
     if loud >= MIN_SPEECH_EVIDENCE_FRAMES:
         return True
     logger.info(
@@ -556,7 +578,10 @@ class LocalSession:
             # level), and a dropped sentence is worse than a hallucination, which
             # filter_hallucinations below handles.
             return SttEvent(KIND_FINAL, text="", audio_end_sample=audio_end_sample)
-        if not self._endpointer.speech_frames_seen and not _holds_speech(audio):
+        # A later utterance begins on a microphone that settled during an earlier one.
+        if not self._endpointer.speech_frames_seen and not _holds_speech(
+            audio, capture_start=not self._finalized_samples
+        ):
             # Room tone with nothing said in it, in any utterance, the first too:
             # whisper turns it into an invented sentence that no text filter can
             # tell from dictation. Judged on the audio, so speech the detector
