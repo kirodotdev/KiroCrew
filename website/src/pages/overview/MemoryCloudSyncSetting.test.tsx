@@ -10,6 +10,8 @@ const { api } = vi.hoisted(() => ({
     kirocrewConfig: vi.fn(),
     dashboardConfig: vi.fn(),
     patchConfig: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
     // ThemeProvider in the shared wrapper reads these on mount.
     themes: vi.fn(),
     themeDetail: vi.fn(),
@@ -29,6 +31,9 @@ beforeEach(() => {
   api.themeBoot.mockResolvedValue({})
   api.dashboardConfig.mockResolvedValue({ memory_cloud_sync_permitted: true })
   api.patchConfig.mockResolvedValue({ ok: true })
+  // The Crew's owner, unless a test says a teammate is looking.
+  api.viewerOwnerOk.mockResolvedValue(true)
+  api.viewerOwnerOnlyActions.mockResolvedValue(['data_sharing.consent'])
 })
 
 const theSwitch = () => screen.getByRole('switch', { name: LABEL })
@@ -51,6 +56,31 @@ describe('MemoryCloudSyncSetting', () => {
     await shown(config)
 
     expect(theSwitch()).toHaveAttribute('aria-checked', checked)
+  })
+
+  it.each([
+    ['on', { memory: { cloud_sync_enabled: true } }, 'true'],
+    ['off', { memory: { cloud_sync_enabled: false } }, 'false'],
+  ])('shows a Shared Crew teammate the saved value (%s) on a switch only the owner presses', async (_case, config, checked) => {
+    api.viewerOwnerOk.mockResolvedValue(false)
+    api.kirocrewConfig.mockResolvedValue(config)
+    renderWithProviders(<MemoryCloudSyncSetting />)
+
+    expect(await screen.findByTestId('owner-only-notice')).toHaveTextContent('Only this Crew\'s owner can change this.')
+    await waitFor(() => expect(theSwitch()).toHaveAttribute('aria-checked', checked))
+    expect(pressable()).toBe(false)
+    await userEvent.click(theSwitch())
+    expect(api.patchConfig).not.toHaveBeenCalled()
+    // The policy permits sync here: the switch is held for the owner, not by the policy.
+    expect(screen.queryByText('Disabled by policy')).not.toBeInTheDocument()
+  })
+
+  it('lets a teammate press it once the gateway no longer keeps the setting for the owner', async () => {
+    api.viewerOwnerOk.mockResolvedValue(false)
+    api.viewerOwnerOnlyActions.mockResolvedValue([])
+    await shown({ memory: { cloud_sync_enabled: false } })
+
+    expect(screen.queryByTestId('owner-only-notice')).not.toBeInTheDocument()
   })
 
   it('is named by its label and described by what on and off do', async () => {

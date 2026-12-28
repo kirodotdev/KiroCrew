@@ -35,6 +35,8 @@ vi.mock('../api/client', () => {
       instanceStatus: vi.fn(),
       cloudLaunches: vi.fn(),
       cloudProvisioners: vi.fn(),
+      viewerOwnerOk: vi.fn(),
+      viewerOwnerOnlyActions: vi.fn(),
     },
   }
 })
@@ -77,6 +79,9 @@ beforeEach(() => {
   vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [] })
   vi.mocked(api.disconnectInstance).mockResolvedValue({} as never)
   vi.mocked(api.removeInstance).mockResolvedValue({} as never)
+  // The Crew's owner, unless a test says a teammate is looking.
+  vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+  vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['account_memory.manage'])
 })
 
 /** Render the panel and open the crew's Remove confirm step. */
@@ -233,14 +238,55 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
   })
 })
 
+describe('a Shared Crew teammate cannot delete the owner’s account memory', () => {
+  it('holds the choice at keeping, says why, and asks for no erase', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    const { u, group } = await openRemove()
+
+    await waitFor(() => expect(within(group).getByRole('radio', { name: DELETE })).toBeDisabled())
+    expect(within(group).getByRole('radio', { name: KEEP })).toBeChecked()
+    expect(screen.getByTestId('remove-memory-owner-only')).toHaveTextContent('Only this Crew\'s owner can change this.')
+    await u.click(within(group).getByRole('radio', { name: DELETE }))
+    expect(screen.queryByText(DELETE_NOTE)).toBeNull()
+
+    await confirm(u)
+
+    await waitFor(() => expect(api.removeInstance).toHaveBeenCalledWith('m1'))
+    expect(api.eraseInstanceMemory).not.toHaveBeenCalled()
+  })
+
+  it('leaves the choice to a teammate once the gateway no longer keeps it for the owner', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue([])
+    const { group } = await openRemove()
+
+    await waitFor(() => expect(within(group).getByRole('radio', { name: DELETE })).toBeEnabled())
+    expect(screen.queryByTestId('remove-memory-owner-only')).toBeNull()
+  })
+})
+
 describe('eraseCrewMemory ends', () => {
-  it('stops when a step leaves no fewer memories than the one before it', async () => {
-    vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('more', 50, 70))
+  it('goes on while each step deletes, though the memories a step lists do not fall', async () => {
+    // A step lists one page and deletes half of it: a large account answers the same count each time.
+    vi.mocked(api.eraseInstanceMemory)
+      .mockResolvedValueOnce(answer('more', 50, 50))
+      .mockResolvedValueOnce(answer('more', 50, 50))
+      .mockResolvedValueOnce(answer('more', 50, 50))
+      .mockResolvedValueOnce(answer('done', 20, 0))
+
+    await expect(eraseCrewMemory('m1')).resolves.toBeUndefined()
+    expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(4)
+  })
+
+  it('stops when a step that says more is left deleted nothing', async () => {
+    vi.mocked(api.eraseInstanceMemory)
+      .mockResolvedValueOnce(answer('more', 50, 70))
+      .mockResolvedValue(answer('more', 0, 70))
 
     const stopped = await eraseCrewMemory('m1').catch((e: unknown) => e)
 
     expect(stopped).toBeInstanceOf(EraseStopped)
-    expect((stopped as EraseStopped).failure).toEqual({ reason: 'unavailable', deleted: 100 })
+    expect((stopped as EraseStopped).failure).toEqual({ reason: 'unavailable', deleted: 50 })
     expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2)
   })
 

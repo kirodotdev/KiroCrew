@@ -3,8 +3,10 @@ import { api } from '../../api/client'
 import { saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import ErrorNotice from '../../components/ErrorNotice'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { SETTINGS_CONTENT_MAX_W, SettingsToggle } from '../../components/settings'
 import { Badge, Btn } from '../../components/ui'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { i18nT } from '../../i18n/t'
 
 /** The config field this switch writes (`MemoryConfig.cloud_sync_enabled`). */
@@ -61,9 +63,15 @@ export function memoryCloudSyncPolicy(answer: unknown, settled: boolean): Memory
  * Saved through the ordinary config PATCH. The switch moves only when the
  * re-read config says so, so a refused or failed save leaves it at the saved
  * value.
+ *
+ * Only the Crew's owner changes it: the gateway keeps this key for the owner
+ * (`data_sharing.consent`). A Shared Crew teammate reads the saved value with
+ * the owner-only notice above a switch that cannot be pressed, and sends no
+ * write the gateway would refuse.
  */
 export default function MemoryCloudSyncSetting() {
   const qc = useQueryClient()
+  const held = useOwnerOnlyAction('data_sharing.consent')
   const cfgQ = useQuery<{ memory?: { cloud_sync_enabled?: unknown } }>({
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
@@ -84,6 +92,7 @@ export default function MemoryCloudSyncSetting() {
   const policy = memoryCloudSyncPolicy(policyQ.data, policyQ.isSuccess || policyQ.isError)
   const forbidden = policy === 'forbidden'
   const usable = policy === 'permitted' && cfgQ.isSuccess
+  const editable = usable && !held
   const loading = policy === 'loading' || cfgQ.isPending
   const checked = usable && cfgQ.data?.memory?.cloud_sync_enabled === true
   const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -99,6 +108,7 @@ export default function MemoryCloudSyncSetting() {
     // The card is as wide as the page. Held to the Settings content width, the
     // switch stays beside the text it belongs to instead of at the card's far edge.
     <div className={`basis-full mt-2 ${SETTINGS_CONTENT_MAX_W}`} data-testid="memory-cloud-sync">
+      {held && <OwnerOnlyNotice />}
       <SettingsToggle
         // A literal: the settings registry reads only literal props.
         configKey="memory.cloud_sync_enabled"
@@ -107,8 +117,8 @@ export default function MemoryCloudSyncSetting() {
         description={forbidden ? i18nT('privacyDisclosure.governanceOverrideNote') : i18nT('pages.overview.memoryTab.account_sync_desc')}
         hint={i18nT('pages.overview.memoryTab.account_sync_account_switch')}
         checked={checked}
-        onChange={value => { if (usable) save.mutate(value) }}
-        disabled={!usable}
+        onChange={value => { if (editable) save.mutate(value) }}
+        disabled={!editable}
         busy={save.isPending || loading}
       />
       {/* No hand-off, for the same unsaved drafts as the card's other notices. */}

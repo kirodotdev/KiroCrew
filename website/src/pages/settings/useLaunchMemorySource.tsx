@@ -7,6 +7,22 @@ import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, Card } from '../../components/ui'
 import { fmtRelative } from '../../i18n/format'
 
+/**
+ * What the picker shows for each source. Two homes on one machine register
+ * under the same host name and can sync within the same minute, so a name that
+ * another source shares is followed by the start of its instance id, and by
+ * the whole id when two starts are the same too.
+ */
+export function sourceLabels(instances: readonly { id: string; name?: string }[]): string[] {
+  const named = instances.map(source => source.name || source.id)
+  const short = instances.map((source, i) => `${named[i]} (${source.id.slice(0, 8)})`)
+  const shared = (labels: string[], label: string) => labels.filter(other => other === label).length > 1
+  return instances.map((source, i) => {
+    if (!shared(named, named[i])) return named[i]
+    return shared(short, short[i]) ? `${named[i]} (${source.id})` : short[i]
+  })
+}
+
 /** Discovery only. A launch names a source; this gateway is never the destination. */
 export function useLaunchMemorySource(available: boolean) {
   const { t } = useTranslation()
@@ -42,13 +58,16 @@ export function useLaunchMemorySource(available: boolean) {
         // This Crew's own setting is off (the default): it asks the account nothing,
         // so there is nothing to retry until the owner turns it on.
         <p role="status">{t('pages.settings.remoteCrewPanel.memory_snapshot_sync_off')}</p>
+      ) : sources.data?.reason === 'sync_forbidden' ? (
+        // The security policy forbids account memory: asking again gets the same answer.
+        <p role="status">{t('privacyDisclosure.governanceOverrideNote')}</p>
       ) : instances.length ? (
         <div className="flex flex-col gap-1 text-sm">
           {t('pages.settings.remoteCrewPanel.memory_snapshot_source')}
           <SimpleSelect
             aria-label={t('pages.settings.remoteCrewPanel.memory_snapshot_source')}
             options={instances.map(source => source.id)}
-            optionLabels={instances.map(source => source.name || source.id)}
+            optionLabels={sourceLabels(instances)}
             optionNotes={instances.map(source => source.synced_at
               ? t('components.onboardingFlow.load_memory_last_synced', { when: fmtRelative(source.synced_at * 1000) })
               : undefined)}

@@ -6,12 +6,17 @@
  * step at a time (`eraseCrewMemory`), before the row is removed. A step that
  * stops leaves the row where it is: the failure is shown here, the choice goes
  * back to keeping, and Remove waits for another click.
+ *
+ * Deleting is the Crew owner's (`account_memory.manage`). A Shared Crew
+ * teammate sees the choice held at keeping with the reason, and no erase is
+ * asked for: the gateway would refuse it.
  */
 import { useState } from 'react'
 
 import { api } from '../../api/client'
 import type { InstanceMemoryErase } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { i18nT } from '../../i18n/t'
 
 export type RemoveMemoryChoice = 'keep' | 'delete'
@@ -31,17 +36,16 @@ export class EraseStopped extends Error {
   }
 }
 
-/** Steps one erase asks for at most. A crew's account memory is far smaller. */
+/** Steps one erase asks for at most: 200,000 memories at a step's 50. */
 export const MAX_ERASE_STEPS = 4000
 
 /**
  * Ask the crew to delete its memory from the account until none is left.
- * Throws `EraseStopped` when a step stops, when a step leaves no fewer
- * memories than the one before it, or when the step limit is reached.
+ * Throws `EraseStopped` when a step stops, when a step that says more is left
+ * deleted nothing, or when the step limit is reached.
  */
 export async function eraseCrewMemory(id: string): Promise<void> {
   let deleted = 0
-  let left = Infinity
   for (let step = 0; step < MAX_ERASE_STEPS; step += 1) {
     let answer: InstanceMemoryErase
     try {
@@ -52,9 +56,10 @@ export async function eraseCrewMemory(id: string): Promise<void> {
     deleted += answer.deleted
     if (answer.state === 'done') return
     if (answer.state !== 'more') throw new EraseStopped({ reason: answer.reason, deleted })
-    // Each step must leave fewer than the last, so the loop ends.
-    if (answer.remaining >= left) break
-    left = answer.remaining
+    // A step lists only as far as it deletes, so `remaining` is not the
+    // account's total and need not fall. A step that deleted nothing made no
+    // progress; with the step limit, that ends the loop.
+    if (answer.deleted <= 0) break
   }
   throw new EraseStopped({ reason: 'unavailable', deleted })
 }
@@ -80,11 +85,14 @@ export function eraseFailureText(failure: EraseFailure): string {
  * and says whether it was the erase, which it then shows in the field.
  */
 export function useRemoveMemory() {
-  const [choice, setChoice] = useState<RemoveMemoryChoice>('keep')
+  const held = useOwnerOnlyAction('account_memory.manage')
+  const [picked, setChoice] = useState<RemoveMemoryChoice>('keep')
   const [erasing, setErasing] = useState(false)
   const [failure, setFailure] = useState<EraseFailure | null>(null)
+  // Held, the choice is keeping whatever was picked before the answer came.
+  const choice: RemoveMemoryChoice = held ? 'keep' : picked
   return {
-    field: { choice, onChoice: setChoice, erasing, failure },
+    field: { choice, onChoice: setChoice, erasing, failure, held },
     /** Keeping is the default each time the confirm step opens. */
     reset: () => { setChoice('keep'); setFailure(null) },
     run: async (id: string) => {
@@ -113,6 +121,7 @@ export function RemoveMemoryChoiceField({
   onChoice,
   erasing,
   failure,
+  held = false,
 }: {
   crewId: string
   choice: RemoveMemoryChoice
@@ -120,6 +129,8 @@ export function RemoveMemoryChoiceField({
   /** The erase is running: the choice is locked and a status line shows. */
   erasing: boolean
   failure: EraseFailure | null
+  /** Deleting is the Crew owner's and this viewer is not the owner. */
+  held?: boolean
 }) {
   const option = (value: RemoveMemoryChoice, label: string) => (
     <label className="flex items-center gap-2 text-[13px] text-text cursor-pointer">
@@ -129,7 +140,7 @@ export function RemoveMemoryChoiceField({
         className={RADIO}
         name={`remove-memory-${crewId}`}
         checked={choice === value}
-        disabled={erasing}
+        disabled={erasing || (held && value === 'delete')}
         onChange={() => onChoice(value)}
       />
       {label}
@@ -145,6 +156,9 @@ export function RemoveMemoryChoiceField({
         {option('keep', i18nT('pages.settings.remoteCrewPanel.remove_memory_keep'))}
         {option('delete', i18nT('pages.settings.remoteCrewPanel.remove_memory_delete'))}
       </div>
+      {held && (
+        <p className="mt-1.5 text-[12px] text-muted" data-testid="remove-memory-owner-only">{i18nT('sharedCrew.owner_only')}</p>
+      )}
       {choice === 'delete' && !erasing && (
         <p className="mt-1.5 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.remove_memory_delete_note')}</p>
       )}
