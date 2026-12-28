@@ -1192,6 +1192,34 @@ def given_here(request, monkeypatch):
   not a re-export"). A module that copied the flag at import keeps its own value.
 - When Windows or Linux also changes the list, set those values too.
 
+### A test of a platform-branched path pins the branch
+
+The section above covers lists. The same holds for behaviour. When the code a
+test drives reads `IS_MACOS`, `IS_LINUX` or `IS_WINDOWS`, a test that leaves the
+value to the host checks one branch per host.
+
+A change that adds such a branch, or a new condition inside one, can break a test
+it never edits, on one platform only. So in the same pull request:
+
+- Find the tests that reach the branch (`git grep` the function and its callers).
+- Set the platform value in each, once for each branch with a different result.
+- Give the fake every field the new condition reads.
+- If the macOS or Windows branch still depends on the host, get a result on that
+  platform for your head before the merge:
+  - Windows: `ci.yml` does not listen for `labeled`. On a fork pull request, add
+    `ci:windows` and then push.
+  - macOS: `ci:macos` works only on a pull request that targets `main`. For any
+    other base, run `platform-tests.yml` against the head.
+  - `PR Readiness` does not wait for the macOS run. Leave auto-merge off until
+    that run passes.
+
+MEASURED: #60835 made macOS match a process group only to a job whose call KAS
+had named (`background_job_relief.job_start` needs `tool_call_id`). An existing
+test in `test/test_kas_background_jobs.py` gave its jobs none and read the
+platform from the host. The macOS shards were skipped on that pull request. After
+the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
+was red on macOS shard 12 of unrelated pull requests (#61051).
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.

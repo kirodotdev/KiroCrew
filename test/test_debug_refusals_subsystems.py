@@ -206,7 +206,7 @@ def test_a_bad_chat_session_key_is_listed_under_the_calling_session(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setenv("KIROCREW_SESSION_KEY", SESSION)
     monkeypatch.setattr(mcp_core, "sel", lambda: log)
-    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: ("", None))
+    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: "")
 
     out = mcp_core._call_tool_inner("get_chat_session", {"session_key": "a/../b"})
 
@@ -234,7 +234,7 @@ def test_a_chat_session_read_refused_for_its_transcript_is_listed(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setenv("KIROCREW_SESSION_KEY", SESSION)
     monkeypatch.setattr(mcp_core, "sel", lambda: log)
-    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: ("", None))
+    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: "")
     transcripts = ConversationLog(base_dir=tmp_path / "sessions")
     transcripts.append("dashboard_chat-other", "user", "not yours to read")
     transcripts.update_metadata("dashboard_chat-other", metadata)
@@ -256,7 +256,7 @@ def test_a_private_memory_crew_read_is_listed_with_its_reason(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setenv("KIROCREW_SESSION_KEY", SESSION)
     monkeypatch.setattr(mcp_core, "sel", lambda: log)
-    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: ("", None))
+    monkeypatch.setattr(session_tools, "_owner_history_refusal", lambda _key: "")
     monkeypatch.setattr(
         member_memory_auth, "private_memory_store_for_session", lambda _key: "member-store-x"
     )

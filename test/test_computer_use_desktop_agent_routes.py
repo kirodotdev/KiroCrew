@@ -1413,8 +1413,9 @@ def test_the_front_app_is_the_frontmost_one(desk) -> None:
     assert front is not None and front.name == "Mail"
 
 
-def test_an_app_on_another_desktop_is_not_what_the_person_has_in_front(desk) -> None:
-    parked = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", other_space=True)
+@pytest.mark.parametrize("where", [{"other_space": True}, {"off_screen": "minimized"}])
+def test_an_app_nobody_sees_is_not_what_the_person_has_in_front(desk, where) -> None:
+    parked = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", **where)
     for frontmost in (False, True):  # its app can be the active one with no window here
         desk.svc = _Svc([CREW, parked], {11: not frontmost, 13: frontmost})
         assert mod.read_front_app() is None

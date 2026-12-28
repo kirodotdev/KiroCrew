@@ -434,7 +434,7 @@ def sign_in_servers(spec: dict[str, Any], unusable: dict[str, str]) -> list[str]
 
     Only a name already in the summary's plain character set: the line asks the owner
     to send it verbatim, and a name the summary would cut or rewrite names no server
-    (``session_handle_mcp.text_names_mcp_server`` matches the whole name). The session
+    (``session_handle_mcp_ask.text_names_mcp_server`` matches the whole name). The session
     report bounds each name's length (``mcp_session_report.NAME_CAP``).
     """
     mounted = _mounted(spec)
