@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/apiError'
 import type { McpServer } from '../../types'
 import {
-  MCP_STATUS_KINDS, mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged, takenName,
+  MCP_STATUS_KINDS, lastCheckedAt, mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged, takenName,
   type McpFix, type McpStatusKind, type PendingChange,
 } from './mcpServerModel'
 
@@ -218,6 +218,19 @@ describe('mcpFix', () => {
 
   it('offers nothing while a check runs', () => {
     expect(mcpFix(local({ ...own, status: 'error' }), 'checking', true)).toBeNull()
+  })
+})
+
+describe('lastCheckedAt', () => {
+  it.each<[string, McpServer | undefined, number]>([
+    ['a good check', local({ probedAt: 200 }), 200],
+    ['a failure after a good check', local({ probedAt: 200, lastFailedAt: 300 }), 300],
+    ['a good check after a failure', local({ probedAt: 300, lastFailedAt: 200 }), 300],
+    ['a failure and no good check', local({ lastFailedAt: 300 }), 300],
+    ['a server nobody checked', local(), 0],
+    ['no server', undefined, 0],
+  ])('is right for %s', (_what, server, at) => {
+    expect(lastCheckedAt(server)).toBe(at)
   })
 })
 

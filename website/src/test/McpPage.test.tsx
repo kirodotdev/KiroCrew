@@ -186,4 +186,14 @@ describe('the MCP Servers page', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Details of notes' }))
     expect(within(screen.getByTestId('mcp-server-detail')).getByText("Add it on each Bot's page.")).toBeVisible()
   })
+
+  it('says that the Kiro Crew switch is for every chat, whichever agent harness runs it', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Details of notes' }))
+    const place = within(screen.getByTestId('mcp-server-detail')).getByText('On in')
+    expect(within(place).getByRole('button')).toHaveAttribute(
+      'title',
+      'The Kiro Crew switch is for every chat here, on any agent harness, such as Claude Code or Codex.',
+    )
+  })
 })

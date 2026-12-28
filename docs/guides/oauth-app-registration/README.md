@@ -22,4 +22,4 @@ The redirect URI is fixed per provider (host, port and path) and is shown with a
 
 ## One Google app for every Google card
 
-All six Google cards share one Google OAuth client. Follow [google.md](google.md): `scripts/google-oauth-setup.sh` (or `scripts/google-oauth-setup.ps1`) creates the project and enables the APIs, then three console steps make the client. Saving its Client ID and secret on the Google entry in **Settings → Connections & MCP**, with **Also save on …** on, fills the other five. The per-product pages keep only that product's scopes, endpoint and gotchas.
+All six Google cards share one Google OAuth client. Follow [google.md](google.md): `scripts/google-oauth-setup.sh` (or `scripts/google-oauth-setup.ps1`) creates the project and enables the APIs, then three console steps make the client. Pasting its Client ID and secret once, on the Google card in **Settings → Connections & MCP**, serves all six. The per-product pages keep only that product's scopes, endpoint and gotchas.

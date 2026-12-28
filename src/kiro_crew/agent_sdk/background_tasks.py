@@ -465,6 +465,8 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
+        #: Call and job ids a person moved to the background (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, None] = OrderedDict()
 
     # ── writes, from adapters ──
 
@@ -1284,10 +1286,16 @@ async def provider_job_call(
         host_refused,
     )
     from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk import background_job_moves
 
     call = getattr(provider, "kas_job_call", None)
     if call is None or method not in JOB_CALL_METHODS:
         return None
+    moving = method == METHOD_JOB_MOVE
+    if moving:
+        background_job_moves.asking(STORE, params.get("toolCallId"))
+    result: Any = None
+    refused = False
     try:
         result = await call(method, params, timeout)
     except (AcpRuntimeError, AcpError) as exc:
@@ -1301,6 +1309,9 @@ async def provider_job_call(
         refused = host_refused(exc) or host_refused(exc.__cause__)
         message = one_line(str(exc), NOTICE_MAX) or "The engine refused it."
         raise JobCallError(message, refused=refused) from exc
+    finally:
+        if moving:
+            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
     return result if isinstance(result, dict) else None
 
 

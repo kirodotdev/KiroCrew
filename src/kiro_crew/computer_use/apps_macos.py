@@ -223,6 +223,8 @@ class _Unasked(NamedTuple):
     #: The windows on another Space that may be used.
     elsewhere: "tuple[macos_ffi.WindowInfo, ...]"
     cfg: PolicyConfig
+    #: The processes that have a window with a denied title there.
+    denied: "frozenset[int]"
 
 
 def _unasked() -> _Unasked:
@@ -290,12 +292,13 @@ def _unasked() -> _Unasked:
             program_bundle_id=_program_bundle_id(identity.executable),
         )
         apps.append(app)
-    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg)
+    denied = frozenset(w.pid for w in everything if policy.title_is_refused(w.title, cfg))
+    return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg, denied)
 
 
 def _asked(seen: _Unasked) -> Listing:
     """:func:`listing` for the apps of *seen*: those on another Space are asked, all at once."""
-    apps, _, elsewhere, cfg = seen
+    apps, _, elsewhere, cfg, denied = seen
     silent: list[AppRef] = []
     refused = list(seen.refused)
     answers = _answers([a for a in apps if a.other_space and _may_be_asked(a, cfg)], elsewhere)
@@ -307,7 +310,9 @@ def _asked(seen: _Unasked) -> Listing:
                 silent.append(app)
                 continue
             app = _handed_out(app, elsewhere, handed)
-            if policy.title_is_refused(app.window_title, cfg):
+            # Without a title it can be a part, such as a popover, of one that is refused.
+            unknown = not app.window_title and app.pid in denied
+            if unknown or policy.title_is_refused(app.window_title, cfg):
                 refused.append(app)
                 continue
         kept.append(app)
