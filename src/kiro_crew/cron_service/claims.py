@@ -16,6 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -123,6 +124,12 @@ class _RunClaim:
     #: set after the claim is released, so a run that reads it before the write ends
     #: writes a row of its own.
     history_written: bool = False
+    #: The check made when this run's wait for a cron worker ends, whether it got one or not:
+    #: why the run is withdrawn, or "" (``run_execution._withdraw_at_worker``). None until the
+    #: run executes.
+    withdraw: Callable[[], str] | None = field(default=None, repr=False)
+    #: That check's answer, set by the hand-off that asked, and only when it came in time.
+    withdrawn: str = ""
 
 
 #: The job id and claim of the run whose callback this task is in (``_execute``): a

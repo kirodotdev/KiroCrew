@@ -736,6 +736,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
+    # Event side would give beside the patrol's own, and never raises.
+    from kiro_crew.dashboard import patrol_shadow
+
+    patrol_shadow.start(self.autonudge_svc)
     # A persisted terminal transition and its notification are separate
     # durable steps. Replay any notice not proven delivered; marking only
     # after delivery gives this boundary at-least-once crash semantics.

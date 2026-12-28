@@ -7,7 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import deferred_approvals, turn_credit_cap
 from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
@@ -75,6 +75,7 @@ if TYPE_CHECKING:
         _directive_reply_optional,
         _session_stop_generation,
     )
+    from kiro_crew.dashboard.chat_turn.turn_marker import reopen_turn_end
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -210,6 +211,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
     _current_message = turn._current_message
@@ -408,6 +410,7 @@ def _queue_recovery(
     for _item in slot._queue:
         if _item.get("id") == _recovery_qid and of_turn(slot):
             _item[RESTS_ON_KEY] = of_turn(slot)
+    turn_credit_cap.mark_continuation(turn, _recovery_qid)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents

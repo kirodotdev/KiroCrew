@@ -17,8 +17,8 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
-import signal
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,7 +33,7 @@ from kiro_crew.env import (
     saved_command_casing,
     spec_path_key,
 )
-from kiro_crew.executors import mcp_probe_executor
+from kiro_crew.executors import mcp_probe_executor, subprocess_executor
 from kiro_crew.mcp_discovery_managed import (
     _MANAGED_SERVER_SUBCOMMANDS,
     _is_first_party_managed_argv,
@@ -63,6 +63,7 @@ from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.read_limits import resolve_read_buffer_limit
 from kiro_crew.mcp_npm_sign_in import npm_sign_in_hint
 from kiro_crew.mcp_server_policy import policy_refuses
+from kiro_crew.pre_exec_stops import register_force_exit_stop, register_pre_exec_stop
 from kiro_crew.sandbox import (
     CANONICAL_TEMP_KEYS,
     SandboxUnavailableError,
@@ -122,6 +123,8 @@ _STDERR_READS = 8
 #: How many characters of the redacted text's end an error message carries: a server
 #: prints its start-up warnings first and the reason it stopped last.
 _STDERR_SHOWN_CHARS = 500
+#: A line that opens by naming an error, such as ``Error: no target specified``.
+_ERROR_LINE = re.compile(r"^(?:error|fatal|panic)\b.*", re.IGNORECASE | re.MULTILINE)
 
 
 async def _stderr_text(stream: Any) -> str:
@@ -154,6 +157,18 @@ def _last_lines(text: str, limit: int) -> str:
     shown = text[-limit:]
     _cut, newline, whole = shown.partition("\n")
     return whole if newline else shown
+
+
+def _end_and_cause(text: str, limit: int) -> str:
+    """The end of *text* in *limit* characters, led by its first line that starts as an
+    error when the end leaves that line out: a program that refuses its arguments or its
+    setup says why first and prints its whole usage text after it."""
+    end = _last_lines(text, limit)
+    cause = _ERROR_LINE.search(text)
+    if cause is None or cause.start() >= len(text) - len(end):
+        return end
+    line = cause.group()[: limit // 2]
+    return f"{line}\n…\n{_last_lines(text, limit - len(line) - 3)}"
 
 
 async def _read_stdio_jsonrpc_response(
@@ -421,6 +436,72 @@ def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) ->
     denied = tuple(_AGENT_DENIED_ENV_KEYS)
     assignments = [f"{key}={value}" for key, value in managed_env.items() if key.startswith(denied)]
     return [*env_argv, *assignments, server, *argv[1:]]
+
+
+#: The local server each running check started: its pid and the server's name.
+_RUNNING_CHECKS: dict[int, str] = {}
+#: Holds an entry once the gateway is ending: a check that starts a server then ends it.
+_CHECKS_CLOSED: set[str] = set()
+
+
+def _reap_posix_group(probe_pid: Any, name: str) -> None:
+    """SIGKILL the check's whole process group. Never raises.
+
+    The child was spawned with ``start_new_session=True``, so its pgid is *probe_pid*
+    and the group holds any grandchildren the launcher forked (``npx`` / ``node`` shim ->
+    real MCP server). A leader-only kill, and even a graceful leader exit, leaves those
+    alive: one leaked tree per failed probe per discovery cycle. Race-free even after
+    the leader was reaped: a PID in use as a pgid cannot be recycled while any group
+    member lives, so the signal hits only our group or finds an empty one.
+    ``kill_process_group`` refuses a mock stand-in pid, which must never reach
+    ``killpg(1)`` == init.
+    """
+    try:
+        platform_compat.kill_process_group(probe_pid, platform_compat.SIGKILL)
+    except ProcessLookupError:
+        pass  # group already empty — nothing leaked
+    except (OSError, ValueError):
+        logger.debug("Probe group reap failed for %s (%s)", name, probe_pid, exc_info=True)
+
+
+def _stop_running_checks() -> None:
+    """End every local server a check is still waiting on. Blocking; safe to repeat.
+
+    A check ends its server in its own ``finally``. The gateway's exit and its in-place
+    restart come first when the server is slow to answer, and the server would keep
+    running with nobody left to end it.
+    """
+    _CHECKS_CLOSED.add("stopping")
+    for pid, name in list(_RUNNING_CHECKS.items()):
+        _end_running_check(pid, name)
+
+
+def _end_running_check(pid: int, name: str) -> None:
+    if platform_compat.IS_POSIX:
+        _reap_posix_group(pid, name)
+        return
+    try:
+        platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
+    except OSError:
+        logger.debug("Probe tree reap failed for %s (pid %s)", name, pid, exc_info=True)
+
+
+async def _stop_running_checks_off_loop() -> None:
+    """:func:`_stop_running_checks` for the event loop, every server at the same time.
+
+    On the teardown pool, not ``asyncio.to_thread``: the default pool may be full, and
+    the exit does not wait past its deadline for a stop that never got a thread.
+    """
+    _CHECKS_CLOSED.add("stopping")
+    loop, pool = asyncio.get_running_loop(), subprocess_executor()
+    running = list(_RUNNING_CHECKS.items())
+    await asyncio.gather(
+        *(loop.run_in_executor(pool, _end_running_check, pid, name) for pid, name in running)
+    )
+
+
+register_pre_exec_stop("MCP server checks", _stop_running_checks_off_loop)
+register_force_exit_stop("MCP server checks", _stop_running_checks)
 
 
 async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
@@ -967,6 +1048,9 @@ async def probe_server(
                 )
             else:
                 proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
+            _RUNNING_CHECKS[proc.pid] = server.name
+            if _CHECKS_CLOSED:
+                _stop_running_checks()
         except BaseException:
             # Spawn failed: the probe never existed, so reclaim its fresh dir
             # here and now -- ownerless-or-provisional dirs are deliberately
@@ -1264,110 +1348,100 @@ async def probe_server(
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
     finally:
-        # When the probe failed, append a redacted tail of the non-JSON stdout
-        # lines the reader skipped. A launcher fronting the server prints why it
-        # could not start it (a missing tool, a refused install step) on stdout
-        # and exits, and without these lines the error reads only "no response"
-        # or "timeout". The same two redactors as stderr below run on every
-        # skipped line, before the tail is taken or any line is cut to its shown
-        # width, so a multi-line key keeps the first line its redactor matches.
-        # A redaction failure leaves the error as it is, so the teardown below
-        # always runs.
-        if server.status == "error" and stdout_skipped:
-            try:
-                if any(len(line) >= _STDOUT_LINE_HELD_CHARS for line in stdout_skipped):
-                    shown = _STDOUT_WITHHELD
-                else:
-                    clean, _ = redact_exfiltration_urls("\n".join(stdout_skipped))
-                    clean, _ = redact_credentials(clean)
-                    tail = clean.splitlines()[-_STDOUT_TAIL_LINES:]
-                    shown = "\n".join(line[:_STDOUT_TAIL_LINE_CHARS] for line in tail)
-                server.error = f"{server.error}\nstdout: {shown[-500:]}"
-            except Exception:
-                logger.debug("MCP probe [%s]: stdout tail unavailable", server.name, exc_info=True)
-        # When the probe failed, drain any stderr the child wrote and append
-        # the redacted END of it to the error message. Most MCP servers print a
-        # useful diagnostic (Python traceback, ModuleNotFoundError,
-        # a build-tool exception, etc.) on startup failure, and they print it
-        # LAST, after whatever they warn about as they start; without this,
-        # callers only see opaque strings like "timeout" or
-        # "no response" with no hint of the underlying cause.
-        #
-        # stderr is untrusted process output that could contain leaked
-        # credentials or exfiltration URLs, so scrub it with the security
-        # redactors before it reaches doctor output / dashboard / Slack. The
-        # redactors get the text from its first byte and it is cut to the shown
-        # width only afterwards: a private key is known by its first line.
-        #
-        # npm prints its error code first and public-registry advice last, so a
-        # registry that refused npm's sign-in is explained from the whole
-        # redacted text, after the teardown below (naming the registry can mean
-        # asking npm, a second spawn).
-        if proc is not None and proc.stderr is not None and server.status == "error":
-            try:
-                stderr_text = await _stderr_text(proc.stderr)
-                if stderr_text:
-                    clean, _ = redact_exfiltration_urls(stderr_text)
-                    clean, _ = redact_credentials(clean)
-                    shown = _last_lines(clean, _STDERR_SHOWN_CHARS)
-                    server.error = f"{server.error}\nstderr: {shown}"
-                    redacted_stderr = clean
-            except (asyncio.TimeoutError, Exception):
-                pass
         # Set once the Windows tree walk ran while its root was still alive, whatever
         # it found, so the reap below does not walk again from a root that is gone.
         tree_walked = False
-        if proc is not None and proc.returncode is None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-                await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
-            except (asyncio.TimeoutError, Exception):
-                if platform_compat.IS_WINDOWS:
-                    # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
-                    # finds a tree by walking down from a live root: once the root is
-                    # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
-                    # cannot be found. So walk the tree first, while the root
-                    # lives. shortcut: a child whose launcher already exited on its
-                    # own is still missed; a job object around the spawn would catch it.
-                    await _reap_windows_tree(proc.pid, server.name)
-                    tree_walked = True
+        try:
+            # When the probe failed, append a redacted tail of the non-JSON stdout
+            # lines the reader skipped. A launcher fronting the server prints why it
+            # could not start it (a missing tool, a refused install step) on stdout
+            # and exits, and without these lines the error reads only "no response"
+            # or "timeout". The same two redactors as stderr below run on every
+            # skipped line, before the tail is taken or any line is cut to its shown
+            # width, so a multi-line key keeps the first line its redactor matches.
+            # A redaction failure leaves the error as it is, so the teardown below
+            # always runs.
+            if server.status == "error" and stdout_skipped:
                 try:
-                    proc.kill()
-                    await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                    if any(len(line) >= _STDOUT_LINE_HELD_CHARS for line in stdout_skipped):
+                        shown = _STDOUT_WITHHELD
+                    else:
+                        clean, _ = redact_exfiltration_urls("\n".join(stdout_skipped))
+                        clean, _ = redact_credentials(clean)
+                        tail = clean.splitlines()[-_STDOUT_TAIL_LINES:]
+                        shown = "\n".join(line[:_STDOUT_TAIL_LINE_CHARS] for line in tail)
+                    server.error = f"{server.error}\nstdout: {shown[-500:]}"
                 except Exception:
-                    # The kill is best effort; the process-tree reap below still runs.
-                    pass
-        if proc is not None and platform_compat.IS_POSIX:
-            # Reap the probe's ENTIRE process group. The child was spawned with
-            # start_new_session=True, so pgid == proc.pid and the group holds
-            # any grandchildren the launcher forked (``npx`` / ``node`` shim ->
-            # real MCP server). A leader-only kill — and even a graceful leader
-            # exit — leaves those grandchildren alive, accumulating one leaked
-            # tree per failed probe per discovery cycle. Race-free even after
-            # the leader was reaped: a PID in use as a pgid cannot be recycled
-            # while any group member lives, so killpg hits only our group or
-            # raises ESRCH on an empty one. The int/>1 guard mirrors
-            # _sync_kill_provider: a mock stand-in pid must never coerce this
-            # into killpg(1) == init.
-            probe_pid = proc.pid
-            if isinstance(probe_pid, int) and probe_pid > 1:
-                try:
-                    os.killpg(probe_pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass  # group already empty — nothing leaked
-                except OSError:
                     logger.debug(
-                        "Probe group reap failed for %s (pgid %s)",
-                        server.name,
-                        probe_pid,
-                        exc_info=True,
+                        "MCP probe [%s]: stdout tail unavailable", server.name, exc_info=True
                     )
-        elif proc is not None and platform_compat.IS_WINDOWS and not tree_walked:
-            # Windows has no process groups; reap the probe's whole tree via
-            # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
-            # server) don't leak one tree per failed probe per discovery cycle.
-            await _reap_windows_tree(proc.pid, server.name)
+            # When the probe failed, drain any stderr the child wrote and append
+            # the redacted END of it to the error message. Most MCP servers print a
+            # useful diagnostic (Python traceback, ModuleNotFoundError,
+            # a build-tool exception, etc.) on startup failure, and they print it
+            # LAST, after whatever they warn about as they start; without this,
+            # callers only see opaque strings like "timeout" or
+            # "no response" with no hint of the underlying cause.
+            #
+            # stderr is untrusted process output that could contain leaked
+            # credentials or exfiltration URLs, so scrub it with the security
+            # redactors before it reaches doctor output / dashboard / Slack. The
+            # redactors get the text from its first byte and it is cut to the shown
+            # width only afterwards: a private key is known by its first line.
+            #
+            # npm prints its error code first and public-registry advice last, so a
+            # registry that refused npm's sign-in is explained from the whole
+            # redacted text, after the teardown below (naming the registry can mean
+            # asking npm, a second spawn).
+            if proc is not None and proc.stderr is not None and server.status == "error":
+                try:
+                    stderr_text = await _stderr_text(proc.stderr)
+                    if stderr_text:
+                        clean, _ = redact_exfiltration_urls(stderr_text)
+                        clean, _ = redact_credentials(clean)
+                        shown = _end_and_cause(clean, _STDERR_SHOWN_CHARS)
+                        server.error = f"{server.error}\nstderr: {shown}"
+                        redacted_stderr = clean
+                except (asyncio.TimeoutError, Exception):
+                    pass
+            if proc is not None and proc.returncode is None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                    await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                except (asyncio.TimeoutError, Exception):
+                    if platform_compat.IS_WINDOWS:
+                        # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
+                        # finds a tree by walking down from a live root: once the root is
+                        # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
+                        # cannot be found. So walk the tree first, while the root
+                        # lives. shortcut: a child whose launcher already exited on its
+                        # own is still missed; a job object around the spawn would catch it.
+                        await _reap_windows_tree(proc.pid, server.name)
+                        tree_walked = True
+                    try:
+                        proc.kill()
+                        await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
+                    except Exception:
+                        # The kill is best effort; the process-tree reap below still runs.
+                        pass
+        finally:
+            # In its own ``finally``: a cancel that lands on a wait above must neither
+            # leave the server running nor leave its pid on the exit's list, where the
+            # number could later belong to another process.
+            if proc is not None:
+                try:
+                    if platform_compat.IS_POSIX:
+                        # The whole group, on every outcome: a launcher's grandchildren
+                        # outlive it.
+                        _reap_posix_group(proc.pid, server.name)
+                    elif platform_compat.IS_WINDOWS and not tree_walked:
+                        # Windows has no process groups; reap the probe's whole tree via
+                        # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
+                        # server) don't leak one tree per failed probe per discovery cycle.
+                        await _reap_windows_tree(proc.pid, server.name)
+                finally:
+                    _RUNNING_CHECKS.pop(proc.pid, None)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
         if probe_tmp is not None:

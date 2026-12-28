@@ -297,6 +297,8 @@ async def test_the_turn_ends_on_the_steers_answer_and_counts_both_answers_usage(
         pytest.param(None, ("end_turn", {"inputTokens": 7}), 1, id="one failed"),
         pytest.param({"inputTokens": 30}, ("cancelled", {"inputTokens": 0}), 1, id="a Stop"),
         pytest.param({}, ("end_turn", {}), 2, id="no counts at all"),
+        # The adapter's answer when Claude Code's stream closed before the result.
+        pytest.param({"inputTokens": 30}, ("end_turn", {"inputTokens": 0}), 1, id="cut off"),
     ],
 )
 async def test_an_answer_without_token_counts_is_counted_as_unbilled(middle, last, unbilled):
@@ -314,6 +316,23 @@ async def test_an_answer_without_token_counts_is_counted_as_unbilled(middle, las
         wire.answer(second, last[0], **last[1])
         end = (await turn.done())[-1]
     assert end.kind == EVENT_COMPLETE
+    assert end.usage.unbilled_answers == unbilled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ended_as", "unbilled"), [("end_turn", 1), ("cancelled", 0)])
+async def test_a_stop_as_the_prompt_ends_leaves_the_queued_answer_uncounted(ended_as, unbilled):
+    """After its normal end the adapter starts the queued prompt; after a cancel it does not."""
+    client = _client()
+    wire = _Wire(client)
+    async with _Tasks() as spawned:
+        turn = await _start(client, spawned)
+        queued = await _steer(client, wire, "one")
+        client._cancelled = True
+        wire.answer(PROMPT_ID, ended_as, inputTokens=10, outputTokens=2)
+        wire.answer(queued, "cancelled", inputTokens=0)
+        end = (await turn.done())[-1]
+    assert end.kind == EVENT_COMPLETE and end.usage.input_tokens == 10
     assert end.usage.unbilled_answers == unbilled
 
 
@@ -531,6 +550,61 @@ def _hold_writes(client: AcpClient, wire: _Wire) -> asyncio.Future[None]:
 
     client._write_request_bounded = _write  # type: ignore[method-assign]
     return drained
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended_by", ["own answer", "steer's answer"])
+@pytest.mark.parametrize("failed", [False, True], ids=["Stop", "failed write"])
+@pytest.mark.parametrize("ended_as", ["end_turn", "max_tokens", "refusal", "cancelled"])
+async def test_a_steer_whose_write_has_not_returned_leaves_the_usage_short(
+    ended_by: str, failed: bool, ended_as: str
+):
+    """The adapter has the frame, so it can run it after the answer that ends this turn."""
+    async with _Tasks() as spawned:
+        client = _client()
+        wire = _Wire(client)
+        turn = await _start(client, spawned)
+        last = PROMPT_ID
+        if ended_by == "steer's answer":
+            last = await _steer(client, wire, "first change")
+            wire.answer(PROMPT_ID, inputTokens=30)
+            await _read_all(wire)
+        before = len(wire.prompts())
+        drained = _hold_writes(client, wire)
+        steering = asyncio.ensure_future(client.steer("late change"))
+        spawned.append(steering)
+        await async_wait_until(lambda: len(wire.prompts()) == before + 1)
+        if failed:
+            drained.set_exception(AcpError("the adapter stopped reading"))
+            with pytest.raises(AcpError):
+                await await_until(steering, what="the steer")
+        else:
+            client._cancelled = True
+        wire.answer(last, ended_as, inputTokens=10)
+        wire.answer(int(wire.prompts()[-1]["id"]), "cancelled", inputTokens=0)
+        end = (await turn.done())[-1]
+        if not failed:
+            drained.set_result(None)
+            await await_until(steering, what="the steer")
+    assert end.kind == EVENT_COMPLETE and end.usage.input_tokens >= 10
+    # Only a Stop's cancel takes the queued prompt with it.
+    dropped = ended_as == "cancelled" and not failed
+    assert end.usage.unbilled_answers == (0 if dropped else 1)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_prompt_leaves_the_queued_answer_uncounted():
+    """The refusal settles the running prompt alone, and the adapter goes on to the next."""
+    client = _client()
+    wire = _Wire(client)
+    async with _Tasks() as spawned:
+        turn = await _start(client, spawned)
+        queued = await _steer(client, wire, "one")
+        wire.answer(PROMPT_ID, "refusal", inputTokens=10, outputTokens=2)
+        wire.answer(queued, inputTokens=20)
+        end = (await turn.done())[-1]
+    assert end.kind == EVENT_COMPLETE and end.usage.input_tokens == 10
+    assert end.usage.unbilled_answers == 1
 
 
 @pytest.mark.asyncio

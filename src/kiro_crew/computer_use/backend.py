@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
     ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
@@ -161,6 +162,14 @@ class ComputerUseBackend(abc.ABC):
     @abc.abstractmethod
     def list_apps(self) -> DriverResult:
         """Applications with an on-screen window, resolved from the window list."""
+
+    def with_windows(self, apps: "tuple[AppRef, ...]") -> "tuple[AppRef, ...]":
+        """*apps* of :meth:`list_apps`, each followed by its windows that ``app`` can name.
+
+        Apart from the list, since it asks each app and only a model that chooses needs it.
+        This default names none.
+        """
+        return apps
 
     @abc.abstractmethod
     def resolve_app(self, query: str) -> DriverResult:
@@ -745,8 +754,10 @@ def _shown_title(app: AppRef) -> str:
 def running_refusal(name: str, running: AppRef) -> RunningResult:
     """The refusal for a launch of *name* while it has the window *running*."""
     fact = (
-        ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
-    ).format(app=name, title=_shown_title(running))
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",

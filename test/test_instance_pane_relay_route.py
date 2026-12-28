@@ -1177,6 +1177,25 @@ def test_a_masked_range_and_an_oversized_text_body_are_refused(tmp_path, monkeyp
     assert status == 502
 
 
+def test_every_scanned_range_is_refused_and_a_media_range_passes(tmp_path, monkeypatch):
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    # A slice holding half a token is one the pass cannot see, so it changes
+    # nothing; the next slice would carry the other half.
+    half = github_classic()[:20].encode()
+    up = _FakeUpstream(status=206, headers={"Content-Type": "text/plain"}, chunks=(half,))
+    status, headers, _m = _run_with_cap(
+        _state_with(_FakeMgr(up)), tmp_path, monkeypatch, tail="api/artifacts/doc1"
+    )
+    assert status == 502 and headers["Cache-Control"] == "no-store"
+
+    up = _FakeUpstream(status=206, headers={"Content-Type": "video/mp4"}, chunks=(half,))
+    status, _h, _m = _run_with_cap(
+        _state_with(_FakeMgr(up)), tmp_path, monkeypatch, tail="api/artifacts/doc1"
+    )
+    assert status == 206
+
+
 # ---- a large request body streams through ------------------------------------
 
 

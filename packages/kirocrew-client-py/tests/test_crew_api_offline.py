@@ -402,6 +402,22 @@ def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() ->
     assert json.loads(seen[0].content) == sent
 
 
+def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
+    seen: list[httpx.Request] = []
+    turn = "resp_" + "0" * 32
+    answer = {"object": "chat.cancel", "chat": "chat_" + "0" * 32, "response_id": turn, "status": "cancelling"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.cancel_chat_turn(crew, "chat_1", {"response_id": turn}).status == "cancelling"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
+    assert json.loads(request.content) == {"response_id": turn}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {
@@ -1240,3 +1256,16 @@ def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
     assert models.CreateScheduleRequest.model_validate(
         {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
     ).schedule
+
+
+@pytest.mark.parametrize("crew_field", [None, models.CreateResponseCrew(max_credits=None)])
+def test_a_turn_cap_of_none_is_not_sent(crew_field: models.CreateResponseCrew | None) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(401, json={})
+
+    with pytest.raises(CrewApiError):
+        api.create_response(_crew(handler), models.CreateResponseRequest(model="kiro", input="hi", crew=crew_field))
+    assert sent == [{"model": "kiro", "input": "hi"}]

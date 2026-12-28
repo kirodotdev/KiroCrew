@@ -345,6 +345,25 @@ describe('the icon: nothing is lost', () => {
     expect(mark()).toBeUndefined()
   })
 
+  it('a run that ends while the microphone is blocked stays an ending nobody has seen', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
+    bridge.getMicStatus.mockResolvedValue('denied')
+    const view = mount(state('idle'))
+    act(() => shortcut())
+    await screen.findByTestId('desktop-agent-allow-mic')
+    act(() => { window.dispatchEvent(new Event('blur')) })
+    await waitFor(() => expect(panel()).toHaveAttribute('data-view', 'orb'))
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await iconRuns()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('Written.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
+    })
+    await waitFor(() => expect(mark()).toBe('done'))
+    onlyTheIcon()
+  })
+
   it('another request with the same words is said again', async () => {
     fx.approval = { approvalLabel: 'Click in Notes', approvalKey: 'ap-1' }
     const view = mount(state('running'))

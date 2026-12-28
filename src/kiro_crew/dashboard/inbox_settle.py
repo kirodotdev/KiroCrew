@@ -278,7 +278,13 @@ def _job_went_on(state: Any, note: Mapping[str, Any]) -> bool:
     only the first ends that wait here (:func:`settle_refused_rule` is an allow).
     """
     crons = getattr(state, "crons", None)
-    if crons is None:
+    if (
+        crons is None
+        or getattr(crons, "_read_held", False) is True
+        or getattr(crons, "_load_failed", False) is True
+    ):
+        # The last read was refused (a hold) or failed (the latch), so neither a
+        # cached job nor its absence is what the store holds.
         return False
     job = crons.get_job(str(note.get("job_id") or note.get("deny_job") or ""))
     if job is None:

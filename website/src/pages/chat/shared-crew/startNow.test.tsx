@@ -151,6 +151,16 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow(messages, true, 'w-c')).toBe(2)
   })
 
+  it('puts no action on a turn queued at send time when the gateway sends no queue ids', () => {
+    const messages = [
+      { role: 'user', content: 'finished turn' },
+      { role: 'assistant', content: 'done' },
+      { role: 'user', content: 'waiting turn' },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-a')).toBe(-1)
+    expect(queuedAdmissionRow(messages, true, 'w-a', [])).toBe(2)
+  })
+
   it('keeps the action on the follow-up its work id names when a later send is parked after the turn end', () => {
     const messages = [
       { role: 'user', content: 'finished turn' },
