@@ -245,6 +245,7 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    _gave_up: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""

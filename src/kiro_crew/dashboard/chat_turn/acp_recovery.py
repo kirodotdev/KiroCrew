@@ -544,6 +544,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP),
         )
+        turn._gave_up = True
         if turn._agent_started:
             turn.died_notice = "chat_stopped_error"
 
@@ -699,6 +700,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
             _retry_msg = gn.GATEWAY_SESSION_BUSY_GIVE_UP_TEXT
             _give_up = gn.GATEWAY_NOTICE_SESSION_BUSY_GIVE_UP
         slot.append("error", _retry_msg, "msg msg-err", meta=gn.gateway_notice_meta(_give_up))
+        turn._gave_up = True
 
 
 async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:

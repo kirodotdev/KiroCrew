@@ -261,3 +261,4 @@ async def _on_app_agent_not_loaded(turn: _ChatTurn, exc) -> None:
     slot.append("error", str(exc), "msg msg-err")
     _crew_log_error = type(exc).__name__
     turn._crew_log_error = _crew_log_error
+    turn._gave_up = True

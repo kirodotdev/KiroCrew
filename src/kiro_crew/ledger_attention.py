@@ -115,6 +115,7 @@ def rows(
             worker_closed=is_closed,
             worker_looping=is_looping,
             worker_loop_held=is_held,
+            not_started=bool(work_ledger.not_started_at(conductor_key, item)),
             now=moment,
         ):
             case, since = STALE, work_ledger.quiet_since(item, wake=not is_held)

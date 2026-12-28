@@ -2920,9 +2920,12 @@ the conductor checks the worker's `session_status`, its item (`work_ledger_read`
 and CI on the forge (`gh pr list --head <branch>`, or `--state all --search` by issue or title
 when no branch is known, then `gh pr checks`), then states what it found; `last_status=(none
 yet)` or an empty `pr`/`branch` only means no report arrived, and a quiet worker may have
-finished and failed to report. The wake also carries `worker=closed` or `worker=idle`, with
+finished and failed to report. The wake also carries `worker=closed`,
+`worker=not_started` (the worker's turn ended in an error before the agent got its prompt; this
+wake skips the quiet window, `work_ledger_undelivered.not_started_at`) or `worker=idle`, with
 `closed_by=person` or `stopped_by=person` when a person ended its work (`worker_ended`: that
-wake skips the quiet window, and the conductor asks before it sends the work again), and for
+wake skips the quiet window, and the conductor asks before it sends the work again; it reads
+`idle`, not `not_started`, when both hold), and for
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still

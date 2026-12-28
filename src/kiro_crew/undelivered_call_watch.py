@@ -58,6 +58,7 @@ __all__ = [
     "record_undelivered_call",
     "tell_person_ended",
     "undelivered_work_tool",
+    "worker_turn_not_started",
 ]
 
 #: The MCP server the worker tools live on.
@@ -264,6 +265,27 @@ def _open_binding(worker_key: str) -> tuple[str, str] | None:
     if item is None or item.is_terminal or item.worker_session_key != key:
         return None
     return binding
+
+
+async def worker_turn_not_started(
+    worker_session_key: str, turn_task: "asyncio.Task[Any] | None"
+) -> None:
+    """Tell *worker_session_key*'s conductor its turn ended before the agent got the prompt.
+
+    Such a worker can say nothing itself, and its silence would read as work in progress
+    until the stall window ends. Any other session records nothing. The push waits for
+    *turn_task*, because the tick it pulls forward passes over a worker still running.
+    """
+    from kiro_crew import conductor_wake, work_ledger
+
+    noted = await asyncio.to_thread(
+        work_ledger.note_undelivered, worker_session_key, work_ledger.NOT_STARTED
+    )
+    if noted is None:
+        return
+    if turn_task is not None:
+        await asyncio.wait({turn_task})
+    conductor_wake.wake_for_undelivered_report(noted["conductor_slot_key"], noted["item_id"])
 
 
 def _answer_of(provider: object) -> UnresolvedToolAnswer | None:

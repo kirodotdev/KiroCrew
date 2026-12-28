@@ -309,8 +309,8 @@ does not, which is what makes a pause cheap: a worker that stops to wait reports
 having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
 `stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
-wake; those also cover a worker whose process died with its session still open.
-A person's Stop or close is the exception, below.
+wake, about 15 minutes after the worker went quiet; those also cover a worker whose process died with its session still open.
+A person's Stop or close and a worker that never started are the exceptions, below.
 A wake names only the item it is about, so the conductor reads its whole open
 board in every turn it gets, and acts on each stale row and each report it has
 not answered in that turn.
@@ -337,6 +337,15 @@ the same work done twice can push, send or pay twice. This lasts until the worke
 next turn, and `work_ledger_read` shows it as `ended_by_person` (`stopped` or `closed`).
 A stop or close by an agent or an app does not do this, and after a gateway
 restart the item waits the usual time again.
+
+**A worker that never started is told at once.** When a worker's turn ends in an
+error before its prompt reached the agent (its agent file could not be read, its
+session could not start), the worker can report nothing. The gateway records it
+beside the item, the item reads `stale` without the wait, and the conductor's watch
+is pulled forward with
+`[work-ledger wake] item=it_1a2b3c4d reason=stall last_status=(none yet) worker=not_started`.
+The error itself is in the worker's chat. Each failed start wakes the conductor once,
+and the worker's next `work_brief` or `work_report` clears the record.
 
 **What still waits on the conductor comes back every turn.** Each report and
 each stall wakes the conductor once, so a conductor busy with other work when

@@ -1017,6 +1017,7 @@ def stall_brief(
     item_id: str,
     status: str | None,
     closed: bool = False,
+    not_started: bool = False,
     background_launch_secs: float | None = None,
     ended_by_person: str = "",
 ) -> str:
@@ -1027,8 +1028,9 @@ def stall_brief(
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    ``worker=`` says which silence it is: the session is gone (``closed``) or still
-    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    ``worker=`` says which silence it is: the session is gone (``closed``), its last
+    turn ended in an error before the agent got its prompt (``not_started``), or it is
+    still open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
     long ago its harness last launched work that runs on after the turn (a
     backgrounded command), so a conductor can tell a worker parked on its own
     command from one that died. It is the newest launch, not proof the work is still
@@ -1043,9 +1045,13 @@ def stall_brief(
     description is left out for the same reason: it is the command the worker ran.
     """
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
-    text = f"{text} worker={'closed' if closed else 'idle'}"
-    if not closed and background_launch_secs is not None and math.isfinite(background_launch_secs):
-        minutes = max(0, int(background_launch_secs // 60))
+    # A person's Stop comes after the start that failed, so it is the newer word.
+    never_ran = not_started and not ended_by_person
+    state = "closed" if closed else "not_started" if never_ran else "idle"
+    text = f"{text} worker={state}"
+    launched = background_launch_secs
+    if state == "idle" and launched is not None and math.isfinite(launched):
+        minutes = max(0, int(launched // 60))
         text = f"{text} background_launched={minutes}m_ago"
     return f"{text} {ended_by_person} {ASK_FIRST}" if ended_by_person else text
 

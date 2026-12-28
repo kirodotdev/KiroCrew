@@ -1205,6 +1205,8 @@ async def _requeue_after_prompt_busy(
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_BUSY_GIVE_UP),
         )
+        if turn is not None:
+            turn._gave_up = True
 
 
 _REFUSAL_CARD_LEAD = "Response declined by the model."
