@@ -255,6 +255,8 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 1. The ask route places a pending-context entry on the desktop slot through `append_pending_context`. The entry is headed `[Desktop agent request]` and holds:
    - the name of the target app: the app in front at the newest summon while the person stayed in the panel and no turn ran since, else the app in front as the request is asked;
    - its front window title;
+   - as built, also the text selected there and the document or page open there, each only when the panel showed it as a chip and the person left it in;
+   - as built, the order of routes to take: a connector, files or a command, the browser, then the app;
    - what is shared ("on-screen text only" or "screenshots on").
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.

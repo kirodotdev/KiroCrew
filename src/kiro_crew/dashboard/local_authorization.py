@@ -480,6 +480,16 @@ def _effective_scopes(grant: Mapping[str, Any]) -> list[str]:
     return [scope for scope in stored if scope in approved]
 
 
+def may_run_bots(grant: Mapping[str, Any]) -> bool:
+    """Whether *grant* is active, its App on, and its ``bots:chat`` given under our terms."""
+    return (
+        grant.get("status") == ACTIVE
+        and not _app_off(grant)
+        and BOTS_CHAT in _effective_scopes(grant)
+        and grant.get("bots_chat_terms") == BOTS_CHAT_TERMS
+    )
+
+
 def _kind(grant: Mapping[str, Any]) -> str:
     # Only the gateway writes the other kinds; any other record is local's.
     kind = grant.get("kind")
@@ -1166,13 +1176,7 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         if grant is not None and grant.get("status") == PAUSED:
             return None
-        if (
-            grant is None
-            or grant.get("status") != ACTIVE
-            or _app_off(grant)
-            or BOTS_CHAT not in _effective_scopes(grant)
-            or grant.get("bots_chat_terms") != BOTS_CHAT_TERMS
-        ):
+        if grant is None or not may_run_bots(grant):
             return []
         return self.bots_in_range(grant_id, now_is)
 

@@ -1008,6 +1008,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    turn._held_after_job_notice = None
     # A terminal directive the applier REFUSED this turn (a quiet end a person's
     # turn may not take). The empty-response continuation then names the
     # refusal, so the model replies in text instead of repeating the call.
@@ -1035,7 +1036,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # it had read the steer — so the post-terminal text drop in _on_text_chunk (stream_chunks)
     # is off for the rest of the turn: a stray bubble is recoverable, a dropped answer is
     # not. The runner's own in-band notices never register in
-    # ``_pending_steers``, so they do not lift it.
+    # ``_pending_steers``, so they do not lift it. A background job's notice lifts it
+    # another way: its output ends the quiet end itself (``leave_quiet_end``).
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
     turn._steer_break_owed = None
@@ -1229,6 +1231,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and

@@ -124,8 +124,8 @@ const PREVIEW_RETRY_MS = 2_000;
  *   a build may ship without it, and Settings then draws no Open button
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
- * @param {(url: string) => boolean} [deps.holdsListener] whether this app's gateway holds
- *   every listener the URL can reach (run-stop.js)
+ * @param {(url: string) => boolean} [deps.holdsListener] whether the files this app's gateway
+ *   wrote cover every listener the URL can reach (run-stop.js)
  * @param {() => Promise<boolean|null>} [deps.previewOn] whether the feature preview
  *   is on, null when unread; the gateway's own answer (run-stop.js) unless given
  * @param {(line: string) => void} [deps.log]
@@ -200,7 +200,17 @@ function init({
   /** The panel was on screen as the tray was last told (`noteOnScreen`). */
   let onScreen = false;
 
-  const stopper = createRunStopper({ backendUrl, mintLocalToken, holdsListener, fetchFn, log });
+  /** The gateway is this app's own, runs, and is what listens now. */
+  const runsOwnGateway = () => ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener);
+  const stopper = createRunStopper({
+    backendUrl,
+    mintLocalToken,
+    // The files say which loopback families it holds and outlive a crash, so the live
+    // listener is asked too, and last.
+    holdsListener: async (url) => holdsListener?.(url) === true && (await runsOwnGateway()) === true,
+    fetchFn,
+    log,
+  });
   const readPreview = previewOn || stopper.previewOn;
 
   /** The face the menu bar item shows: the panel's, except while the
@@ -396,7 +406,7 @@ function init({
 
   async function readOffered() {
     const runsGateway = !disposed && platform === "darwin"
-      && (await ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener)) === true;
+      && (await runsOwnGateway()) === true;
     if (!runsGateway) stopper.signOut();
     const answer = runsGateway ? await readPreview() : false;
     missed = !runsGateway || answer === null ? missed + 1 : 0;

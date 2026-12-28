@@ -336,14 +336,24 @@ plain text: neither is loaded.
 `202` with `{"ok": true, "status": "started"}` or `"status": "queued"`. It means
 the chat has the message, not that the agent has finished. A queued message is
 held in memory: if Kiro Crew restarts before its turn starts, it is lost, so send
-again anything that must arrive. To keep it across a restart, turn on
-`channel_servers.webhook_inbox` in `config.json` and restart Kiro Crew: a message
-answered `queued` is then written to disk first, and runs after the restart. The
-chat shows one waiting webhook message at a time; the others wait on disk, in order.
-Cancelling the card, or a hard Stop of the chat, drops them for good. A message is
-also dropped when its connection is removed, paused or expired before its turn, or
-when you turn webhooks off. If the webhook settings cannot be read at that moment, it
-waits, the chat says so, and it runs once they can be read.
+again anything that must arrive. To keep it across a restart, turn on the webhook
+inbox and restart Kiro Crew:
+
+```bash
+kirocrew config set channel_servers.webhook_inbox true
+```
+
+Use the command: an edit you make to `config.json` yourself is held for review and does
+nothing until you apply it (`kirocrew config pending`). An LTS build has no webhook
+inbox: there, send a queued message again after a restart. With the inbox on, a message
+answered `queued` is then written to disk first, and runs after the restart. If Kiro
+Crew is killed just as such a message's turn starts, the chat shows that turn as
+interrupted and does not run the message again. The chat shows one waiting webhook
+message at a time; the others wait on disk, in order. Cancelling the card, or a hard
+Stop of the chat, drops them for good. A message is also dropped when its connection is
+removed, paused or expired before its turn, or when you turn webhooks off. If the
+webhook settings cannot be read at that moment, it waits, the chat says so, and it runs
+once they can be read.
 
 ### Errors and what to do
 

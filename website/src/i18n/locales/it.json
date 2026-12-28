@@ -1915,6 +1915,19 @@
         "built_in": "Integrato",
         "kirocrew_registry": "Registry {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} chiede nuove autorizzazioni",
+        "lead": "Novità di questa versione",
+        "confirm": "Consenti e aggiorna",
+        "spawn": "Può avviare subagenti che lavorano in background.",
+        "jobs": "Può eseguire attività lunghe in background.",
+        "agent_turns": "Può far lavorare un agente per sé in background.",
+        "propose_crewmate": "Può suggerirti un nuovo Bot.",
+        "expose_to_apps": "Mostra le sue chat e i suoi subagenti a queste app: {{apps}}.",
+        "mcp_tools_all": "I suoi agenti possono usare tutti gli strumenti di {{productName}}, non solo alcuni.",
+        "opens_by_itself": "Una finestra si apre da sola mentre l'app è attiva.",
+        "skipped_in_batch": "{{name}} non è stata aggiornata: la nuova versione chiede nuove autorizzazioni. Apri i dettagli per controllarle."
+      },
       "trustAppModal": {
         "title": "Vuoi autorizzare «{{app}}» a eseguire codice proprio?",
         "on_cancel_granted": "«Annulla» lascia «{{app}}» autorizzata e spenta; puoi accenderla più tardi dalla sua pagina.",
@@ -4463,6 +4476,23 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Impossibile caricare i dati del Bot, quindi il nome e l'avatar di chi l'ha inviata non sono mostrati.",
         "retry": "Riprova"
+      },
+      "noteFeedback": {
+        "next_time": "La prossima volta",
+        "answer_group": "Come ti arriveranno le prossime notifiche come questa",
+        "sooner": "Prima",
+        "later": "Più tardi",
+        "not_needed": "Non serve",
+        "rule_line_now": "D’ora in poi, le notifiche {{source}} di {{bot}} suoneranno.",
+        "rule_line_digest": "D’ora in poi, le notifiche {{source}} di {{bot}} arriveranno senza avvisi.",
+        "rule_line_silent": "D’ora in poi, le notifiche {{source}} di {{bot}} resteranno silenziate.",
+        "tag_now": "In evidenza per la tua regola",
+        "tag_digest": "Senza avvisi per la tua regola",
+        "tag_silent": "Silenziata per la tua regola",
+        "undo": "Annulla",
+        "answer_failed": "Impossibile salvare la tua risposta. Riprova.",
+        "undo_failed": "Impossibile annullare la regola. Riprova.",
+        "read_failed": "Impossibile caricare i pulsanti di risposta per le notifiche dei Bot. Riprova."
       },
       "notificationCard": {
         "from_app": "Da {{name}}"
@@ -10130,6 +10160,7 @@
         "announced_no_action_continuing": "annunciato ma non eseguito · continuazione inviata automaticamente",
         "approval_answered_no": "Rifiutato",
         "approval_answered_yes": "Approvato",
+        "approval_card_closed": "Scheda di approvazione chiusa",
         "backend_error_continuing": "errore del backend · continuazione inviata automaticamente",
         "cancelled_continuing": "chiamata dello strumento bloccata annullata · continuazione inviata automaticamente",
         "command_finished": "Comando terminato",
@@ -14885,7 +14916,7 @@
         "share_refused_other": "{{count}} server che vuoi condividere non sono condivisi: {{names}}. Ogni chat avvia il proprio server MCP.",
         "share_refused_review": "Apri Condivisione",
         "share_status_failed": "Impossibile verificare se i server che vuoi condividere sono approvati.",
-        "unreadable_file": "{{productName}} non è riuscito a leggere {{file}} perché {{reason}}. I server MCP di questo file non sono elencati.",
+        "unreadable_file": "{{productName}} non è riuscito a leggere {{file}} perché {{reason}}. I server MCP di questo file potrebbero mancare da questo elenco.",
         "unreadable_files_failed": "Impossibile verificare quali file di configurazione MCP sono stati saltati.",
         "apply": "Applica",
         "applying": "Applicazione in corso…",
@@ -18259,6 +18290,19 @@
         "channel_crew_api": "App tramite la Crew API",
         "channel_tip_crew_api": "Quando un'app che hai collegato a questo {{productName}} ti invia una notifica. Ognuna mostra il nome dell'app."
       },
+      "notificationsLearnedRules": {
+        "title": "Regole apprese",
+        "toggle_label": "Impara quando avvisarmi dalle mie risposte",
+        "toggle_hint": "Aggiunge Prima, Più tardi e Non serve alle notifiche dei Bot. La stessa risposta due volte di seguito crea una regola per quel Bot e quell’origine.",
+        "rule_now": "Suona",
+        "rule_digest": "Arriva senza avvisi",
+        "rule_silent": "Resta silenziata",
+        "empty": "Dai la stessa risposta a due notifiche dello stesso Bot e della stessa origine per creare una regola.",
+        "load_failed": "Impossibile caricare le regole apprese. Riprova.",
+        "save_failed": "Impossibile salvare questa impostazione. Riprova.",
+        "switch_load_failed": "Impossibile caricare questa impostazione. Riprova.",
+        "owner_check_failed": "Impossibile confermare che questa Crew sia tua. Fino ad allora Annulla resta nascosto."
+      },
       "privacyPanel": {
         "recordMetricsLabel": "Registra le metriche",
         "recordMetricsDescription": "Registra le metriche di prestazione solo su questa macchina.",
@@ -18531,7 +18575,7 @@
         "feature_observe_mode": "Isolamento della modalità di osservazione",
         "feature_observe_mode_description": "Nei canali condivisi registra solo i messaggi tuoi e delle persone consentite.",
         "feature_os_sandbox": "Sandbox a livello di sistema operativo",
-        "feature_os_sandbox_description": "Su Linux e macOS, nasconde le tue cartelle di credenziali ai programmi che gli agenti eseguono.",
+        "feature_os_sandbox_description": "Quando è attiva su Linux o macOS, nasconde i tuoi file delle credenziali Docker, GPG, gcloud e Azure ai programmi che gli agenti eseguono; il livello standard può lasciare leggibili i tuoi file delle credenziali AWS, SSH, kube e GitHub CLI, mentre il livello rigoroso li nasconde.",
         "feature_sel_audit": "Registrazione di audit SEL",
         "feature_sel_audit_description": "Tiene un registro a prova di manomissione degli eventi di sicurezza e maschera le credenziali prima di inoltrare gli eventi.",
         "feature_sensitive_paths": "Blocco dei percorsi sensibili",
@@ -24127,7 +24171,12 @@
       "live_voice_stopped": "Conversazione dal vivo interrotta. Riavvia l’ascolto per usare la trascrizione vocale di Impostazioni → Voce.",
       "listening_ended": "Ascolto interrotto",
       "status_speaking": "Lettura ad alta voce",
-      "voice_failed": "Input vocale non riuscito"
+      "voice_failed": "Input vocale non riuscito",
+      "context": "Va con la tua richiesta",
+      "context_selection": "Testo selezionato",
+      "context_selection_cut": "Inizio del testo selezionato",
+      "context_selection_too_long": "Selezione esclusa: troppo testo",
+      "context_leave_out": "Non includere {{name}}"
     },
     "step": {
       "an_app": "un’app",
@@ -24141,7 +24190,20 @@
       "press_a_key": "Premi un tasto in {{app}}",
       "set_value": "Compila un campo in {{app}}",
       "scroll": "Scorri in {{app}}",
-      "perform_action": "Usa un controllo in {{app}}"
+      "perform_action": "Usa un controllo in {{app}}",
+      "read_file": "Leggi un file",
+      "edit_file": "Modifica un file",
+      "run_command": "Esegui un comando",
+      "search_web": "Cerca sul web",
+      "read_page": "Leggi una pagina web",
+      "browser": "Usa il browser",
+      "helper": "Lavora con un aiutante",
+      "reminder": "Usa i promemoria",
+      "memory": "Usa la memoria",
+      "draw": "Disegna sullo schermo",
+      "own": "Usa {{productName}}",
+      "connector": "Usa {{app}}",
+      "tool": "Usa uno strumento"
     },
     "shortcut": {
       "error_reserved": "Un’altra scorciatoia usa già questa combinazione",

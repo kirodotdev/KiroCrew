@@ -34,6 +34,8 @@ import ErrorNotice from '../ErrorNotice'
 import { Badge, Btn } from '../ui'
 import SessionApprovalModes from './SessionApprovalModes'
 import { chatLaunchLine, chatLaunchScopeLine, type ChatLaunchDeclaration } from './chatLaunch'
+import AddedPermissions from './AddedPermissions'
+import type { UpdateAsk } from './updateAsk'
 import TrustAppDesktopBox from './TrustAppDesktopBox'
 import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
@@ -93,6 +95,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   chatLaunch?: ChatLaunchDeclaration
   /** The `permissions.reachableByUserSessions` verbs: what your chats may do to the sessions it runs. */
   reachableByUserSessions?: string[]
+  /** What the update adds at once. Listed here, so the yes to trust is the yes to it too. */
+  adds?: UpdateAsk
   /** The windows and shortcuts its manifest `desktop` block asks the desktop shell for. */
   desktop?: DesktopRequest
   /** The `permissions.desktopCapabilities`: what its desktop windows may ask the desktop app for. */
@@ -944,6 +948,7 @@ export default function TrustAppModal({
               {i18nT('components.appstore.trustAppModal.local_source_switch', { app: name })}
             </p>
           )}
+          {app.adds && <AddedPermissions app={app.name} added={app.adds.added} />}
           <p className="text-text leading-relaxed">
             {i18nT('components.appstore.trustAppModal.can_heading')}
           </p>

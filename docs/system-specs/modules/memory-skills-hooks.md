@@ -6359,7 +6359,12 @@ owns Apply), in user vocabulary with the three counts kept apart:
 `pending_vectors` is memory entries still waiting for a vector,
 `pending_invalidation` is open STORES still holding old vectors, and
 `deferred_stores` is closed or unavailable stores whose own file does not show
-this rebuild done, rebuilt when next opened. They
+this rebuild done, rebuilt when next opened. `deferred_names` lists them for each
+caller that passes `is_owner_dashboard_request`: the owner, a Shared Crew teammate, and
+an app that asks on the owner's session (`ctx.pods.api`). The page's store list shows
+all of them the same names. Any other caller gets the count alone. While the rebuild is
+`deferred` or `failed`, the card gives each waiting store but the shared one, whose view
+it stands on, an `Open <name>` button, one in a row, in a box that scrolls. The counts
 are never summed, and a state where only the invalidation count is non-zero is
 still shown as pending. Only the non-zero units are named: the sentence
 (`repair_pending`) takes one `{{items}}` slot filled by the surviving clauses
@@ -7542,8 +7547,10 @@ page switch instead of drawing its own control.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through
-`sections.resolve_pinned_memory`, for `dashboard:` chats only), and a bot's member
-section one sentence (`conductor.pinned_memory_item`). Both ride the agent prompt and
+`sections.resolve_pinned_memory`), and a bot's member section one sentence
+(`conductor.pinned_memory_item`). Both are for a chat that may pin only
+(`pinned_memory.is_told`): a channel's session, a scheduled run and a turn an app woke
+get neither. Both ride the agent prompt and
 member section, so every harness gets them on the one path those take: at session start
 and after each compaction. A chat whose prompt was built before the switch went on, or
 by an earlier gateway process, gets the line once on its next turn instead
@@ -8742,6 +8749,15 @@ look, and a restore does not look. Only the marker's presence says a live copy i
 dot folders left by a killed start or a failed removal stay until someone deletes them. Skill
 discovery skips dot folders; the crew packaging plan walks them, and lists a leftover that has
 a `SKILL.md` as one more excluded candidate.
+
+**A deploy skill keeps its Context-budget switch across starts.** The switch lives only in the
+installed `SKILL.md`. When it is off, `_register_core_skills` lists the packaged files, then
+writes each over the installed one with `atomic_write`, `SKILL.md` first with the switch carried
+in. Nothing is removed or moved, so a file the package dropped stays until the switch is on again.
+The folder is held open from its marker check to the last write, and links in it are refused. The
+start and the dashboard toggle share one lock file in the skills folder; a start that cannot take
+it changes nothing. When it cannot, or the switch cannot be read or carried, or a write fails, a
+start warns and the next one tries again; a restore raises.
 
 **The Context-budget switch survives updates.** `inject_on_trigger: false` is the
 one user-mutable setting on a built-in skill, written into the installed

@@ -1069,7 +1069,16 @@ def _handle_app(args: argparse.Namespace) -> None:
         # backend, swaps its tree and restarts it, and re-registers its crons
         # with the running scheduler; from a separate process the backend
         # would keep running the old tree and the scheduler the old jobs.
-        if _run_app_action_through_gateway("update", args.name, payload=payload):
+        # Local: this module's names are served by the ``cli_commands`` facade.
+        from kiro_crew import cli_app_update
+
+        approved = bool(getattr(args, "approve_permissions", False))
+        if _apply_through_gateway(
+            "update",
+            args.name,
+            lambda: cli_app_update.update(args.name, payload, approved=approved),
+            hint=_DASHBOARD_REMEDY_BY_ACTION["update"],
+        ):
             return
         print(
             "❌ No running gateway answered, so nothing was updated. Start it "

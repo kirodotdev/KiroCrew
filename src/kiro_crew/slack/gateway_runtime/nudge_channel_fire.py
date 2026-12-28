@@ -352,6 +352,7 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
+                    restart_reply=_directives.restarts_reply,
                     # The spec PreToolUse hooks of the agent the live session runs, asked first.
                     spec_hooks=SessionSpecGate(client, key),
                 ),
@@ -364,9 +365,12 @@ async def _fire_slack_inner_nudge(
             if _directives.terminal_applied:
                 # A plain wake has no human-steer path. Its accepted quiet end
                 # is the reply, not any text the provider streams around it.
-                # Keep both Slack delivery and replay quiet.
+                # Keep both Slack delivery and replay quiet. A job notice read
+                # after it lifts it and restarts the reply (``restarts_reply``).
                 response = ""
-            elif response.strip():
+            elif not response.strip():
+                response = ""  # blank text is no reply: no post, no history row
+            else:
                 response += _error_after_text_notice(_plain_stop)
         else:
 

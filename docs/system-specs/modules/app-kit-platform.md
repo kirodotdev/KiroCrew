@@ -19980,9 +19980,52 @@ same scope makes `update_app` refuse a source whose version is not newer than th
 installed one (`app_update_not_newer`), so an index row ahead of its source cannot
 downgrade an app, and makes `install_from_registry` refuse a registry entry that has
 turned self-managed (`resources: "app"`), whose registration would bypass
-`update_app`. The
-manual Update path is unchanged: there an added `api`/`events` entry is held back and
-an added `sessionApproval` disables the app until re-consent.
+`update_app`.
+
+**A pressed Update asks once for what works at once** (`apps/update_ask.py`; decision
+[2026-12-27](../../decisions/2026-12-27-an-app-update-that-asks-for-more-lists-it-and-asks-once.md)).
+There an added grant of a staged family (`STAGED_GRANT_FAMILIES`: `api`, `events`, `bots`
+and so on) is held back until the owner approves it on the app's page, and an added
+`sessionApproval` or `memberThreads` turns the app off until re-consent. Everything else
+`widened_permissions` and `widened_desktop` name (`chatLaunch`, `cron`, `spawn`, `mcpTools`,
+the `desktop` block and the rest of `test/fixtures/app_update_added.json`) works the moment
+the version lands, so the update is refused with 409, `code` `app_update_adds_permissions`,
+the new `version`, what is `added` (manifest fragments that hold only the new entries: of a
+known window its id, kind, displays and whether it opens by itself, of a shortcut its keys,
+of a changed `chatLaunch` what changed and, in `gains`, which agents get which memory modes with it)
+and `consent`, a digest over the app, the version and exactly those fields, with a shortcut's keys
+as each platform holds them (one binding has many spellings) and the whole new `chatLaunch`, whose
+agents, modes, key and folder admit a chat only together. The same request with that digest as `permissionsConsent` goes through. Nothing
+stores it. It is compared with the manifest that is about to be registered, under the app's
+lifecycle lock (`settled`): in `update_app` before any file moves, and for a self-managed app
+before `register_external_app`. `update_app` parses `app.json` once and refuses the swap when
+the staged copy has other bytes, since nothing locks the source folder. The question comes
+earlier too, so that a no finds nothing replaced or stopped: a local folder is asked before the
+take-down; a registry app on the prefetched manifest and on the cloned one (a row with no pin
+can answer the prefetch from the installed checkout), then on what the build left (the one read
+that the identity and admission checks judge and `onInstall` is taken from), and on what `onInstall` left, before a dependency is installed or the app is
+taken down. The first two ask only a request without a digest. A no after the clone also removes a checkout
+this update made, since the next prefetch would read the refused manifest from it. A build or a script that adds
+more asks again, and `consent` then holds the digests already given with the new one, joined
+by `.` (at most 8; anything else counts as no consent), so the next request passes each check.
+A version that is another one after 8 answers ends the update with an error and no question
+(`consent` is null). Every refusal, and the yes at the last check, is a `update_permissions`
+row in the security log. The page leaves out the key a new `chatLaunch` stores its chats
+under; the terminal names it. An installed manifest that cannot be read makes all of the
+new version's permissions new, an empty `mcpTools` (every tool) included. The scope is
+`update_ask.asking`, which the Update route and both store install routes enter for an installed app; an automatic update and an adoption
+never do.
+
+The app's page shows the list in the trust prompt's words (`AddedPermissions.tsx`) and
+sends the yes, for a store update and for Sync. When the repository needs trust as well,
+the `app_execution_denied` answer carries the same fields when the new manifest could be
+read first, the trust window lists them, and its one yes covers both. Otherwise the list
+comes after the trust, and a no there leaves the trust given. A row in Library or Discover opens that page, and Update All skips
+the app, names it and links its update. `kirocrew app update` lists it and asks
+(`cli_app_update.py`); `--approve-permissions` stands for the yes where nobody can type
+one, and a command inside the agent's sandbox is refused (the launch mark or
+`agent_confinement_evidence`). This keeps an agent from answering by habit; it is no fence,
+since with the sandbox off a command cannot be told from the person's own.
 
 `auto-app-updates.json` under the data home records, per app, the version last tried
 and its outcome (an app uninstalled while the check ran records nothing and posts
@@ -20390,7 +20433,9 @@ installed grant cannot run a turn now: not active, or its App off or reinstalled
 preview off, or the owner's approval, read and settled, keeps none of its scopes
 (`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
 or record that cannot be read, an update in flight in any process (its marker or its
-open tree swap) and a re-registration that can still roll back stop none. A rollback stops
+open tree swap) and a re-registration that can still roll back stop none. Ticked Bots that
+cannot be read (`bot_grants.read_app_granted_bots` raises) stop a turn a few seconds later,
+unless they can be read again by then and hold its Bot. A rollback stops
 none, and a narrowing that keeps a scope stops only a `POST /v1/responses` turn that lost what it
 needs (`crew_api_response_background.stop_withdrawn`: `responses:write`, `bots:chat` or
 its Bot, and for a local grant also the work folder it runs in), which ends `incomplete` with `grant_unverified`; a local

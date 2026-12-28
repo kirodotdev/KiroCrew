@@ -394,6 +394,8 @@ AX_WINDOW = "AXWindow"
 # "you are looking through the wrong attribute".
 AX_ROWS = "AXRows"
 AX_VISIBLE_CHILDREN = "AXVisibleChildren"
+#: The rows of a table that are scrolled into view.
+AX_VISIBLE_ROWS = "AXVisibleRows"
 #: Child attributes read for every node, in the order they are merged. Duplicates
 #: across collections are dropped (a row is commonly in BOTH ``AXRows`` and
 #: ``AXVisibleChildren``), so the extra reads add coverage, never duplicate nodes.
@@ -421,6 +423,9 @@ AX_FOCUSED_UI_ELEMENT = "AXFocusedUIElement"
 # The user's current text selection inside the focused element. Read once per
 # walk, and NEVER for a secure element (a selected password is still a password).
 AX_SELECTED_TEXT = "AXSelectedText"
+AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
+#: A window's document, as a URL string: the file, a Finder folder, or a page's address.
+AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
@@ -1086,6 +1091,12 @@ class AppRef:
     other_space: bool = False
     #: Why its window is on no desktop at all: an ``OFF_*`` value, or ``""``. macOS only.
     off_screen: str = ""
+    #: What names this one window of its app in ``app`` (``TextEdit#4312``), or ``""``.
+    named: str = ""
+    #: How many more windows its app has on another desktop that cannot be named from this one.
+    more_away: int = 0
+    #: Not all of its windows could be looked at, so some may have no name in the list.
+    windows_cut: bool = False
 
     @property
     def key(self) -> str:
@@ -1259,6 +1270,19 @@ class ElementRec:
 
 
 @dataclass(frozen=True)
+class ListRows:
+    """The rows in view of a list that a macOS walk read no others of (``item_list_macos``)."""
+
+    #: The app's bundle id, and what the list is known by.
+    app: str
+    who: str
+    #: Which rows, counted from 0, and how many there were.
+    start: int
+    stop: int
+    total: int
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """One accessibility walk of one application window, plus optional pixels.
 
@@ -1329,6 +1353,10 @@ class Snapshot:
     #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
     #: here. Only an index in ``elements`` can be named.
     walked: tuple[ElementRec, ...] = ()
+    #: macOS: the rows of a list of which this walk read no others, for ``walk_budget``, and
+    #: how many others there were.
+    rows: "ListRows | None" = None
+    rows_unread: int = 0
     #: The app's name, its bundle id and the window title as a reply shows them, once no
     #: credential is left in them, the rows and the selection (``render.cleaned``).
     heading: "tuple[str, str, str] | None" = None
@@ -1475,6 +1503,9 @@ class SnapshotRequest:
     want_image: bool = DEFAULT_ATTACH_SCREENSHOT
     image_max_px: int = DEFAULT_SCREENSHOT_MAX_PX
     image_quality: int = DEFAULT_SCREENSHOT_JPEG_QUALITY
+    #: macOS: the rows of a list that an earlier walk of the window read alone. ``None`` for a
+    #: walk that decides itself, which every fresh read is.
+    rows: "ListRows | None" = None
 
 
 @dataclass(frozen=True)

@@ -114,6 +114,11 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 128,
                         "description": "Page cursor: the last id seen.",
                     },
+                    "to": {
+                        "type": "string",
+                        "enum": ["self", "bot"],
+                        "description": "With kind=subscriptions: bot lists this Bot's.",
+                    },
                 },
             },
         },

@@ -207,8 +207,8 @@ teammate; an app or an agent gets `403`.
 
 ## Limits
 
-- 50 watches. The shortest interval is 15 seconds for a file, 60 for a command, and the
-  longest is a day.
+- 50 watches. The shortest interval is 15 seconds for a file, 60 for a command, GitHub
+  or GitLab, and 300 for an MCP server. The longest is a day.
 - Watches stop while the webhooks switch in Settings is off, and **Test** does too.
 - One check may bring 1000 items. Of a longer list the first 999 are checked, and one item
   in **Test** says so: narrow the watch to follow the rest.

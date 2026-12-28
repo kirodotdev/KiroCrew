@@ -1770,6 +1770,19 @@
         "path_to_app_directory": "/path/to/app-directory",
         "app_directory_path_label": "앱 디렉터리 경로"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}}에 새 권한이 필요합니다",
+        "lead": "이 버전에서 추가된 권한",
+        "confirm": "허용하고 업데이트",
+        "spawn": "백그라운드에서 작업하는 서브에이전트를 시작할 수 있습니다.",
+        "jobs": "오래 걸리는 작업을 백그라운드에서 실행할 수 있습니다.",
+        "agent_turns": "에이전트가 백그라운드에서 이 앱의 작업을 하게 할 수 있습니다.",
+        "propose_crewmate": "새 Bot을 제안할 수 있습니다.",
+        "expose_to_apps": "자신의 채팅과 서브에이전트를 다음 앱에 보여 줍니다: {{apps}}.",
+        "mcp_tools_all": "이 앱의 에이전트가 지정된 도구뿐 아니라 {{productName}}의 모든 도구를 사용할 수 있습니다.",
+        "opens_by_itself": "앱이 켜져 있는 동안 창이 저절로 열립니다.",
+        "skipped_in_batch": "{{name}}이(가) 업데이트되지 않았습니다. 새 버전에 새 권한이 필요합니다. 세부 정보를 열어 확인하세요."
+      },
       "trustAppModal": {
         "cancel": "취소",
         "capability_backend": "{{productName}}이(가) 열려 있는 동안 백그라운드에서 프로그램을 계속 실행합니다",
@@ -4305,6 +4318,23 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Bot 정보를 불러오지 못해 보낸 사람의 이름과 아바타가 표시되지 않습니다.",
         "retry": "다시 시도"
+      },
+      "noteFeedback": {
+        "next_time": "다음에는",
+        "answer_group": "다음부터 이런 알림을 받는 방식",
+        "sooner": "더 빨리",
+        "later": "나중에",
+        "not_needed": "필요 없음",
+        "rule_line_now": "이제부터 {{bot}}의 {{source}} 알림은 소리로 알립니다.",
+        "rule_line_digest": "이제부터 {{bot}}의 {{source}} 알림은 조용히 도착합니다.",
+        "rule_line_silent": "이제부터 {{bot}}의 {{source}} 알림은 음소거됩니다.",
+        "tag_now": "규칙에 따라 소리로 알림",
+        "tag_digest": "규칙에 따라 조용히 도착",
+        "tag_silent": "규칙에 따라 음소거",
+        "undo": "실행 취소",
+        "answer_failed": "답변을 저장하지 못했습니다. 다시 시도하세요.",
+        "undo_failed": "규칙을 실행 취소하지 못했습니다. 다시 시도하세요.",
+        "read_failed": "Bot 알림의 답변 버튼을 불러오지 못했습니다. 다시 시도하세요."
       },
       "notificationCard": {
         "from_app": "{{name}}에서"
@@ -9742,6 +9772,7 @@
         "announced_no_action_continuing": "예고했지만 실행되지 않음 · 자동으로 후속 요청 전송됨",
         "approval_answered_no": "거부됨",
         "approval_answered_yes": "승인됨",
+        "approval_card_closed": "승인 카드가 닫혔습니다",
         "backend_error_continuing": "백엔드 오류 · 자동으로 후속 요청 전송됨",
         "cancelled_continuing": "중단된 도구 호출 취소됨 · 자동으로 후속 요청 전송됨",
         "command_finished": "명령 완료됨",
@@ -14155,7 +14186,7 @@
         "share_refused_other": "공유하도록 설정한 서버 {{count}}개가 공유되지 않습니다: {{names}}. 채팅마다 MCP 서버를 따로 실행합니다.",
         "share_refused_review": "공유 열기",
         "share_status_failed": "공유하도록 설정한 서버가 승인되었는지 확인하지 못했습니다.",
-        "unreadable_file": "{{productName}}에서 {{file}} 파일을 읽을 수 없습니다. 이유: {{reason}}. 이 파일의 MCP 서버는 목록에 표시되지 않습니다.",
+        "unreadable_file": "{{productName}}에서 {{file}} 파일을 읽을 수 없습니다. 이유: {{reason}}. 이 파일의 MCP 서버가 이 목록에 표시되지 않을 수 있습니다.",
         "unreadable_files_failed": "건너뛴 MCP 구성 파일을 확인할 수 없습니다.",
         "apply": "적용",
         "applying": "적용 중…",
@@ -17407,6 +17438,19 @@
         "channel_crew_api": "Crew API를 통한 앱",
         "channel_tip_crew_api": "이 {{productName}}에 연결한 앱이 알림을 보낼 때. 각 알림에 앱 이름이 표시됩니다."
       },
+      "notificationsLearnedRules": {
+        "title": "학습한 규칙",
+        "toggle_label": "내 답변으로 알림 시점 학습",
+        "toggle_hint": "Bot 알림에 ‘더 빨리’, ‘나중에’, ‘필요 없음’을 추가합니다. 같은 답변을 두 번 연속하면 그 Bot과 소스에 대한 규칙이 만들어집니다.",
+        "rule_now": "소리로 알림",
+        "rule_digest": "조용히 도착",
+        "rule_silent": "음소거",
+        "empty": "같은 Bot과 소스의 알림 두 개에 같은 답변을 하면 규칙이 만들어집니다.",
+        "load_failed": "학습한 규칙을 불러오지 못했습니다. 다시 시도하세요.",
+        "save_failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
+        "switch_load_failed": "이 설정을 불러오지 못했습니다. 다시 시도하세요.",
+        "owner_check_failed": "이 Crew가 내 것인지 확인하지 못했습니다. 확인될 때까지 실행 취소를 표시하지 않습니다."
+      },
       "postureDisclosure": {
         "filter": "{{label}} 필터",
         "show_more_count_other": "{{count}}개 더 보기",
@@ -17619,7 +17663,7 @@
         "feature_observe_mode": "관찰 모드 격리",
         "feature_observe_mode_description": "공유 채널에서는 본인과 허용된 사람의 메시지만 기록합니다.",
         "feature_os_sandbox": "OS 수준 샌드박스",
-        "feature_os_sandbox_description": "Linux와 macOS에서 에이전트가 실행하는 프로그램으로부터 자격 증명 폴더를 숨깁니다.",
+        "feature_os_sandbox_description": "Linux 또는 macOS에서 작동 중일 때, 에이전트가 실행하는 프로그램으로부터 Docker·GPG·gcloud·Azure 자격 증명 파일을 숨깁니다. 표준 수준은 AWS·SSH·kube·GitHub CLI 자격 증명 파일을 해당 프로그램이 읽을 수 있는 상태로 둘 수 있으며, 엄격 수준은 숨깁니다.",
         "feature_sel_audit": "SEL 감사 로깅",
         "feature_sel_audit_description": "변조를 감지할 수 있는 보안 이벤트 로그를 남기고, 이벤트를 전달하기 전에 자격 증명을 가립니다.",
         "feature_sensitive_paths": "민감 경로 차단",
@@ -23067,7 +23111,12 @@
       "live_voice_stopped": "실시간 대화가 중지되었습니다. 듣기를 다시 시작하면 설정 → 음성의 음성 텍스트 변환을 사용합니다.",
       "listening_ended": "듣기가 중지됨",
       "status_speaking": "읽어 주는 중",
-      "voice_failed": "음성 입력 실패"
+      "voice_failed": "음성 입력 실패",
+      "context": "요청과 함께 전송",
+      "context_selection": "선택한 텍스트",
+      "context_selection_cut": "선택한 텍스트의 시작 부분",
+      "context_selection_too_long": "선택 영역 제외: 텍스트가 너무 많음",
+      "context_leave_out": "{{name}} 제외"
     },
     "step": {
       "an_app": "앱",
@@ -23081,7 +23130,20 @@
       "press_a_key": "{{app}}에서 키 누르기",
       "set_value": "{{app}}에서 필드 채우기",
       "scroll": "{{app}}에서 스크롤",
-      "perform_action": "{{app}}에서 컨트롤 사용"
+      "perform_action": "{{app}}에서 컨트롤 사용",
+      "read_file": "파일 읽기",
+      "edit_file": "파일 변경",
+      "run_command": "명령 실행",
+      "search_web": "웹 검색",
+      "read_page": "웹 페이지 읽기",
+      "browser": "브라우저 사용",
+      "helper": "도우미와 작업",
+      "reminder": "미리 알림 사용",
+      "memory": "메모리 사용",
+      "draw": "화면에 그리기",
+      "own": "{{productName}} 사용",
+      "connector": "{{app}} 사용",
+      "tool": "도구 사용"
     },
     "shortcut": {
       "error_reserved": "다른 단축키가 이미 사용 중입니다",

@@ -33,6 +33,7 @@ import time
 from kiro_crew.computer_use import effect, macos_ffi, served_call
 from kiro_crew.computer_use.snapshot_macos import AX_WEB_AREA
 from kiro_crew.computer_use.types import (
+    AX_DOCUMENT,
     AX_ROLE,
     AX_VALUE,
     MAX_TREE_DEPTH_LIMIT,
@@ -53,7 +54,6 @@ READBACK_BUDGET_SECS = 1.0
 #: window, so any element the model was shown reaches its window inside the bound.
 SURFACE_HOPS = MAX_TREE_DEPTH_LIMIT
 _AX_WINDOW_ROLE = "AXWindow"
-_AX_DOCUMENT = "AXDocument"
 #: Surfaces whose readback is the control's own state.
 _OWN_STATE_SURFACES = (SURFACE_NATIVE, SURFACE_DOCUMENT)
 _INCONCLUSIVE = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
@@ -143,7 +143,7 @@ def _window_surface(window: object, deadline: float) -> "str | None":
     """
     if time.monotonic() >= deadline:
         return None
-    with macos_ffi.ax_owned_attr(window, _AX_DOCUMENT) as (raw, err):
+    with macos_ffi.ax_owned_attr(window, AX_DOCUMENT) as (raw, err):
         if err in (macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED, macos_ffi.AX_ERR_NO_VALUE):
             return SURFACE_NATIVE
         if err != macos_ffi.AX_ERR_SUCCESS:

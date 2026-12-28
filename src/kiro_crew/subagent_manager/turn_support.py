@@ -167,14 +167,15 @@ async def late_answer(
     usage: Any,
     ended: Any,
     record: Callable[[Any], None],
-    separate: Callable[[], Awaitable[None]],
+    separate: Callable[[str], Awaitable[None]],
 ) -> str | None:
     """After a prompt that *ended* well, the next one when an approval card of the run was
     answered since, waiting for the cards still open (``LateApprovals.next_prompt``).
 
     A run over its credit budget waits for none. *record* writes the ended prompt's usage
     row, before the wait, which a stop can cut and which is no part of the prompt's time.
-    *separate* starts the answer of the next prompt on its own.
+    *separate* starts the answer of the next prompt on its own, under a heading: the parent
+    reads both answers as one result.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import classify_stop_reason
     from kiro_crew.subagent_manager import limit_bail
@@ -188,7 +189,7 @@ async def late_answer(
     record(ended)
     told = await late.next_prompt()
     if told is not None:
-        await separate()
+        await separate(late.heading)
     return told
 
 

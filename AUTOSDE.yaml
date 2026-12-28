@@ -1304,6 +1304,7 @@ custom-rules:
       - "src/kiro_crew/dashboard/chat_turn/override_card.py"
       - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/approval_defer.py"
+      - "src/kiro_crew/dashboard/approval_news.py"
       - "src/kiro_crew/dashboard/deferred_approvals.py"
       - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
