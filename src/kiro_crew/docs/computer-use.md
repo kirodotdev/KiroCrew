@@ -909,7 +909,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Reading a window or the list of apps never asks you. In the Normal approval mode a
   click or a keystroke does.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. If
+  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  chat you leave frees its memory sooner: its idle timeout is the shorter of
+  `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
+  It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
@@ -1019,7 +1022,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
   window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
   System Settings. A request it is not sure about goes to the agent as usual, about a second
-  later at most. If it gets stuck, the agent goes on from there.
+  later at most. If it gets stuck, the agent goes on from there. It looks at the
+  window once more right before each step: when that shows something else by then, such as the next song or another
+  chat, it does not act and decides anew.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says

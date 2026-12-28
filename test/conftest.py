@@ -476,6 +476,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
+    _forget_page_summary_runs,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
@@ -650,6 +651,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unpersisted_scratch_refusals,
+    _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
     _reset_kept_tree_warnings,

@@ -1787,8 +1787,18 @@ also read for some twenty apps on ordinary desktops.
   (`ERR_WINDOW_UNCONFIRMED`).
 - **Keys go to the window of the call, or nowhere.** They go to the process, which gives them
   to its focused window. `has_keys` asks which that is right before text, a key or a chord, and
-  before each character of a text (0.3 ms): `AXFocusedWindow` has to be the
-  named window, or a sheet on it whose own title may be driven too. The main window does not count, since it can stand behind a panel that has the
+  before each character of a text (0.4 ms): `AXFocusedWindow` has to be the
+  named window, or a sheet on it.
+  A sheet has an id of its own and mostly no title, so `title_now` gives it the title of the
+  window it is on, and its own when that is a refused one: a document with a refused title is
+  not reached through its sheet, in the list, a read, a picture or for keys.
+  An alert or a panel without a title belongs to the app and does not say to which document. It
+  counts as part of a window with a refused title when the app has one, by accessibility or by the
+  window list (`_refused_beside`). A title that cannot be read ends the look and is a no. So is a
+  list of the app's windows that failed or is longer than `MAX_AX_WINDOWS`, and a window whose title
+  nobody gives: the window list has none without the Screen Recording grant. For keys the window is
+  matched by its id first and judged after it, for a sheet the very window it is on, and
+  `AXFocusedWindow` is asked for once more at the end. The main window does not count, since it can stand behind a panel that has the
   keys. When another window has them, the named one is borrowed; when it is not confirmed after
   that, or the call names no element, nothing is sent (`ERR_KEYS_ELSEWHERE`), and a text ends
   there with the count of what went out. So does one that uses up the time of the call. A
@@ -8928,7 +8938,17 @@ later links to the same editor and machine (one SSH host, or local files) until
 the app quits; the choice is held in memory only. A local link whose decoded
 path starts with two slashes and has no drive letter
 (`vscode://file//<host>/<share>/<path>`) names a share on another machine, so it
-is remembered for that one path and no other choice covers it. `isEditorLink`
+is remembered for that one path and no other choice covers it. The handler hands
+the dialog what `editorLinkTarget` read from the link, and for a share the dialog
+(`runtime/window/contents.js`) says so: it asks about a file on the network share
+`\\<host>\<share>`, says that on Windows opening it signs in to that host, and
+its box reads "Don't ask again for this path". The host and the share are named
+only when both are plain names of at most 80 characters (ASCII letters, digits,
+`.`, `_`, `-`, and `$` in the share). Any other spelling, such as a device
+prefix (`//./UNC/…`), an empty segment, a space or a non-ASCII character, gets
+the same warning without a name, so the question never shows a name that hides
+the host the link reaches or reads as another one. The full URL, the buttons and
+the default button are the same for every link. `isEditorLink`
 checks the raw string, requires the host to pass `HOSTNAME_RE`, and refuses a
 `..` segment after decoding. Every
 other editor URL, such as an extension URI handler
@@ -9476,6 +9496,17 @@ session nobody used). On kiro-cli with Tool Search on a saved session is not res
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
 
+**The chat that New leaves is given up soon.** A new chat has an engine and servers of its
+own, and the old ones would wait for `session.timeout_secs`. So the ask that opens it marks
+the old chat's live session (`SessionManager.supersede`): its idle timeout is then the
+shorter of the one it has and five minutes, counted from its last use. The next ordinary
+idle sweep after that, one tick (at most 300 s) later, ends it. A shorter
+`session.timeout_secs` stays the limit, and with 0 no idle session ends, this one
+included. Everything that keeps an idle session keeps this
+one (its running work, a waiting question, an exempt key). The chat stays in the list, a
+message to it before then puts it back on the ordinary timeout, and one after resumes it.
+A chat whose session is still starting as New is used keeps the ordinary timeout.
+
 **Its tools are loaded from the first turn.** On KAS a desktop chat's process keeps the
 `computer_*` tools and the five tools only this chat is given out of Tool Search's deferral
 (`DESKTOP_CHAT_TOOLS`, [mcp](../../architecture/mcp.md)), so no model turn goes to loading
@@ -9810,8 +9841,12 @@ the run's row with the keys still on its orb, and Stop is the next stop: the key
 status, each new step, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
 that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with a name, whose description says that the microphone is on, during a run too.
 
-The icon is alive (`DesktopAgentGhost.tsx`): at rest the ghost floats, blinks and now and then looks
-the other way over a light that breathes and goes around the edge; at work it leans into a quicker
+The icon is alive (`DesktopAgentGhost.tsx`): at rest it stirs for 1.5 s, then nothing moves and no
+frame is drawn for 6 to 8 s (`useStir`). In a stir the ghost leans to each side, lifts and blinks, every third time
+it looks the other way, and the light around the edge swells while a glint goes round once, all drawn in 20
+steps a second. Nothing loops at rest: one endless animation, even one that holds still, has the screen drawn at its full rate, which
+cost 8 % of a processor core. Under a mark of its own (a refused send, a run that stopped) the ghost stands still
+and only the light stirs. At work it leans into a quicker
 move behind which a light follows the arc; done, it jumps once. Every move is one
 `transform` or `opacity` of an HTML element, which the compositor plays, so the page's own thread
 rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
@@ -10955,6 +10990,12 @@ looks an index up (`structured.require`). Another window ends the run with nothi
 each change the live window is read once more, in full (`structured.confirm`): a password field
 in it leaves the rest to the person, a read that was cut hands over, and with another title than
 the judged one (`Window.title_mark`) nothing is done and the window is judged again: it can show another document.
+The same holds when any row says something else than when the move was judged, or the window has
+other rows (`structured.changed`): the button or the field is the same, and what it is about can
+be another song or another chat by then. Letters count, and whether a switch is on. Digits and
+signs do not, so a time that runs on stops nothing. A row that changed once with no move made
+counts as one that changes by itself (`_Run.restless`) and stops no later move, and a run looks
+again at most `MAX_IDLE` times in a row before it hands over.
 
 **The gate.** The driver itself asks last, right before its native
 action: the press, the focus and the text it types, and the start of an app (`structured.gate`).

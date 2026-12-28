@@ -12,7 +12,7 @@ Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_net
 ``_mcp_pre_registered``, ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``,
 ``_mcp_reattempt_phase``, ``_mcp_reattempt_waiting``, ``_mcp_seen_starting``,
 ``_mcp_sign_in_completed``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``,
-``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``,
+``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``, ``_mcp_wire_servers``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
@@ -323,6 +323,7 @@ def record_mcp_launches(self: AcpSessionHandle, spec: Any, wire_servers: Any) ->
         logger.debug("session %s: MCP launch roster not recorded", self._session_id, exc_info=True)
         roster, refused = {}, 0
     self._mcp_launches = roster
+    self._mcp_wire_servers = list(wire_servers) if isinstance(wire_servers, list) else []
     self._mcp_network_urls = mcp_network_urls(spec, wire_servers)
     self._mcp_network_servers = frozenset(self._mcp_network_urls)
     self._mcp_pre_registered = mcp_pre_registered(spec, wire_servers, self._mcp_network_urls)

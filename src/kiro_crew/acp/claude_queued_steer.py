@@ -59,6 +59,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import workflow_steer
+from kiro_crew.acp._dispatch import parse_prompt_token_usage
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_message_id
 from kiro_crew.acp.steering_wire import (
     INVALID_TEXT_ID,
@@ -108,6 +109,19 @@ def _outstanding(turn: _ConcurrentSteerTurn) -> list[int]:
 
 def _result(msg: JsonRpcMessage) -> dict[str, Any]:
     return msg.result if isinstance(msg.result, dict) else {}
+
+
+def _note_unbilled(client: AcpClient, result: dict[str, Any]) -> None:
+    """Count an answer with no token counts (an error, a Stop, a turn settled over its
+    background calls): the other answers' counts are then not all the turn used.
+
+    An ``end_turn`` that counts zeros is whole. The adapter gives one where Claude Code took
+    the next message in, and the result that covers both comes with the later answer.
+    """
+    counts = parse_prompt_token_usage(result)
+    folded = counts is not None and result.get("stopReason") == STOP_REASON_END_TURN
+    if not folded and not any(counts or ()):
+        client.last_prompt_stats.unbilled_answers += 1
 
 
 def _report(turn: _ConcurrentSteerTurn, rid: int, text_id: str = "") -> tuple[AcpEvent, ...]:
@@ -257,6 +271,7 @@ def _own_answer(
     req_id: int,
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
     result = _result(msg)
+    _note_unbilled(client, result)
     reason = result.get("stopReason")
     runs_on = reason in (STOP_REASON_END_TURN, STOP_REASON_MAX_TOKENS)
     if client._cancelled or not runs_on or not _outstanding(turn):
@@ -294,6 +309,7 @@ async def _steer_answer(
         await _writes_settled(client, turn)
     turn.answers[rid] = (msg, False)
     result = _result(msg)
+    _note_unbilled(client, result)
     reason = result.get("stopReason") if msg.error is None else None
     receipt = turn.reported.get(rid)
     if receipt is not None and receipt.message_id:

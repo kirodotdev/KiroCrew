@@ -974,7 +974,9 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    structured.confirm(functools.partial(svc.backend.snapshot, target, req), rec)
+    structured.confirm(
+        functools.partial(svc.backend.snapshot, target, req), rec, text_limit=req.text_limit
+    )
     front = svc.frontmost(target)
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)

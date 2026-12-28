@@ -1118,8 +1118,11 @@ class TestSliceOwnership:
 # ── macOS kernel memory pressure: reported beside the posture, never in it ────
 
 
-def _pressure(monkeypatch: pytest.MonkeyPatch, level: int | None) -> None:
+def _pressure(
+    monkeypatch: pytest.MonkeyPatch, level: int | None, *, swap_headroom: int | None = None
+) -> None:
     monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: level)
+    monkeypatch.setattr(platform_compat, "macos_swap_headroom_bytes", lambda: swap_headroom)
 
 
 def test_probe_carries_the_level_without_moving_the_posture(monkeypatch) -> None:
@@ -1171,19 +1174,45 @@ def test_at_critical_pressure_a_mac_gets_the_lighter_path_and_no_figure(
     assert "macOS reports memory pressure (CRITICAL)" in remote and "GB" not in remote
 
 
-def test_a_critical_pill_at_a_kernel_level_forbids_heavy_work(monkeypatch) -> None:
-    from kiro_crew import resource_status_advice
+@pytest.mark.parametrize("figure", _FIGURES)
+def test_at_critical_pressure_with_no_swap_room_heavy_work_is_forbidden(
+    monkeypatch, figure
+) -> None:
+    from kiro_crew import mcp_core
 
-    monkeypatch.setattr(
-        resource_status_advice,
-        "memory_pill",
-        lambda _s: {"level": "critical", "available_gb": None},
-    )
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: figure)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL, swap_headroom=0)
+    status = rs.probe(_cfg(4.0, 2.0))
+    line = status.context_line()
+    assert line.startswith("[RESOURCES] macOS reports memory pressure (CRITICAL): ")
+    assert "Do NOT start heavy work now" in line and "GB" not in line
+    assert "is CRITICALLY low on memory, so keep" in status.context_line(remote=True)
+    monkeypatch.setattr(rs, "probe", lambda cfg=None: status)
+    guidance = mcp_core._call_tool_inner("resource_status", {}).split("Guidance: ")[1]
+    assert guidance.startswith("memory is critically low")
+
+
+def test_a_snapshot_reads_swap_room_once_and_only_at_critical_pressure(monkeypatch) -> None:
+    # On a Mac the memory figure reads the swap room too, so a host reading would be counted.
     monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
-    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL)
+    reads: list[int] = []
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
+    monkeypatch.setattr(platform_compat, "macos_swap_headroom_bytes", lambda: reads.append(1) or 0)
+    assert rs.probe(_cfg(4.0, 2.0)).swap_headroom_bytes is None and reads == []
+    monkeypatch.setattr(
+        platform_compat, "memory_pressure_level", lambda: platform_compat.MEMORY_PRESSURE_CRITICAL
+    )
     status = rs.probe(_cfg(4.0, 2.0))
     assert "Do NOT start heavy work now" in status.context_line()
-    assert "is CRITICALLY low on memory, so keep" in status.context_line(remote=True)
+    assert "is CRITICALLY low on memory" in status.context_line(remote=True)
+    assert status.swap_headroom_bytes == 0 and reads == [1]
+
+
+def test_no_swap_room_forbids_nothing_with_the_critical_tier_off(monkeypatch) -> None:
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
+    _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_CRITICAL, swap_headroom=0)
+    line = rs.probe(_cfg(4.0, 0.0)).context_line()
+    assert "prefer the lighter path" in line and "Do NOT" not in line
 
 
 @pytest.mark.parametrize("figure,word", [(3.0, "is tight ("), (1.5, "is CRITICALLY low (")])

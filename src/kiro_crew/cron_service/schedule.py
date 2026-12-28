@@ -1197,22 +1197,18 @@ def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzin
     """The start of the cron minute a late timer tick skipped, which is due now, or ``None``.
 
     ``since`` is the previous tick, at most the grace before ``now``. The minute is the
-    latest one after its minute and before ``now``'s that the expression matches, and
-    after the job's creation, its last run's end and any failure backoff. A process's
-    first tick has no ``since``.
+    latest one after its minute and before ``now``'s that the expression matches, after
+    the job's creation and its last run's end, and not before a failure backoff ends. A
+    process's first tick has no ``since``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if since is None or not job.schedule.cron_expr or now - since > _LATE_TICK_GRACE_SECS:
         return None
-    floor = max(
-        since,
-        job.created_ts,
-        job.last_run_ts or 0.0,
-        job.failure_backoff_until() or 0.0,
-    )
+    floor = max(since, job.created_ts, job.last_run_ts or 0.0)
+    backoff_end = job.failure_backoff_until() or 0.0  # often a slot itself, which is due
     minute = (int(now) // 60 - 1) * 60
-    while minute > floor:
+    while minute > floor and minute >= backoff_end:
         if seams.cron_expr_matches(
             job.schedule.cron_expr, seams.datetime.fromtimestamp(minute, tz=tz)
         ):

@@ -1367,6 +1367,9 @@ app.whenReady().then(async () => {
       showDashboardSession: (slotKey, crewId) => openDashboardSession(
         dashboardWindowFor(windows, BACKEND_URL), BACKEND_URL, slotKey, SURFACE_APP, crewId,
       ),
+      openDashboardRoute: (route) => openDashboardRoute(
+        dashboardWindowFor(windows, BACKEND_URL), BACKEND_URL, route, { ...SURFACE_APP, takesRoute },
+      ),
       openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
       // Which crew each app's windows show is this computer's choice, kept by the shell.
       gatewayStore: store,

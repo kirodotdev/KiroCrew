@@ -88,7 +88,7 @@ How the Slack card behaves on main today:
 - **The https return route.** DCR cards already avoid the paste when the
   gateway has a public HTTPS `dashboard.url`: they register
   `https://<host>/api/connections/oauth/callback` instead
-  (`_public_origin` and `redirect_uri` in `connections/crew_oauth_dcr.py`).
+  (`_public_base` and `redirect_uri` in `connections/crew_oauth_dcr.py`).
   Pre-registered cards (Slack, GitHub, Asana, Google) never use it.
 - **Connected.** The card reads Connected as soon as a token pair is in the
   vault (`holds_grant`, `grantPresent` in `connections/status.py`). Nothing

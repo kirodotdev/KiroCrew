@@ -270,11 +270,11 @@ class EventLog:
             stream.flush()
             os.fsync(stream.fileno())
 
-    def _store(self, conversation_id: str, lines: list[dict[str, Any]]) -> None:
+    def _store(self, conversation_id: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Replace the stream's file with *lines*. When they would pass
         ``MAX_FILE_BYTES``, the oldest are dropped until the file holds at most half
         that, so the events after it are added in place (:meth:`_append`) until it is
-        full again. ``ValueError`` for a line too long to keep, ``OSError`` for a write
+        full again. Returns the lines kept. ``ValueError`` for a line too long to keep, ``OSError`` for a write
         that failed."""
         texts = [json.dumps(line) + "\n" for line in lines]
         if any(len(one) > _LINE_MAX for one in texts):
@@ -291,6 +291,7 @@ class EventLog:
         self._ends.pop(conversation_id, None)
         self._write(self._path(conversation_id), "".join(texts[first:]))
         self._ends[conversation_id] = (_number(lines[-1]), size)
+        return lines[first:]
 
     def _append(self, conversation_id: str, events: Sequence[dict[str, Any]]) -> bool:
         """Add *events*, numbered from one above the stream's newest line, to the end of

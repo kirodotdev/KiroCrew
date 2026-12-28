@@ -546,6 +546,8 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_queued?: boolean
   /** The waiting turn's work id, which Start now names; "" when none waits. */
   admission_work_id?: string
+  /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
+  admission_queue_ids?: string[]
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -1033,7 +1035,7 @@ export interface Notification {
   /** A held note's priority from before it was held; with Smart notification off
    *  the note is shown and counted with it again (`restoreHeldPriorities`). */
   held_priority?: string | null
-  /** A waiting note that asks now, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
+  /** A note the crew's own Do Not Disturb spares, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
   asks_now?: boolean
 }
 
