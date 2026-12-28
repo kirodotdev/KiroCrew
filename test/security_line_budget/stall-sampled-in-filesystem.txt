@@ -1,0 +1,2 @@
++24
+PathResolutionStalled carries whether the timeout actually sampled its child waiting in a mapped filesystem syscall (sampled_in_filesystem, set from _sample_shows_filesystem_wait), so a spawn refuses only a stall it saw and not a miss the resolver charged with no sample.

@@ -839,8 +839,8 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
     once the thread is closed, so it starts no worker after the fence is built. A
     scheduled run's session is not fenced: the schedule outlives the delete under the
     same member id, so its later runs are the adopting Bot's. Returns whether the
-    record has dropped them, so the adopt is refused rather than leaving them for the
-    next start.
+    record has dropped them and keeps every fenced key, so the adopt is refused
+    rather than leaving them for the next start.
     """
     from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
 
@@ -861,7 +861,7 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
             for worker, entry in (batch or {}).items()
             if isinstance(entry.get("key"), str) and not worker.startswith("cron:")
         ]
-    _add_fenced_workers(state, fenced)
+    fence_kept = _add_fenced_workers(state, fenced)
     _handed_over(state).add(thread_key)
     counts = _hand_over_counts(state)
     counts[thread_key] = counts.get(thread_key, 0) + 1
@@ -869,11 +869,19 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
         logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
     generation = mate_pending_writer.changed(state)
     try:
-        return await asyncio.wait_for(
+        landed = await asyncio.wait_for(
             mate_pending_writer.written(state, generation), HANDOVER_WRITE_TIMEOUT_SECS
         )
     except asyncio.TimeoutError:
         return False
+    if not fence_kept:
+        # A worker fenced in memory only would report to the adopting Bot after a
+        # restart, so the adopt is refused rather than acknowledged.
+        logger.warning(
+            "the hand-over fence of deleted Bot thread %s does not fit the kept record",
+            thread_key,
+        )
+    return landed and fence_kept
 
 
 def _handed_over(state: Any) -> set[str]:
@@ -917,13 +925,18 @@ def _durable_fenced_workers(state: Any) -> set[str]:
     return fenced
 
 
-def _add_fenced_workers(state: Any, keys: list[str]) -> None:
-    """Fence *keys* in memory and admit each to the independent durable bound."""
+def _add_fenced_workers(state: Any, keys: list[str]) -> bool:
+    """Fence *keys* in memory and admit each to the independent durable bound.
+
+    Returns whether every key is in the kept fence, so it outlives a restart.
+    """
     memory = _fenced_workers(state)
     durable = _durable_fenced_workers(state)
     for key in keys:
-        if key in memory:
+        if key in durable:
             continue
+        # A key fenced in memory only by an earlier, refused hand-over is admitted
+        # again, so a retry can use room the kept fence has gained since.
         memory.add(key)
         if len(key) > mate_pending_reports.MAX_FENCE_KEY_CHARS:
             logger.warning(
@@ -932,14 +945,16 @@ def _add_fenced_workers(state: Any, keys: list[str]) -> None:
             )
             continue
         if len(durable) >= mate_pending_reports.MAX_FENCED_KEYS:
-            # shortcut: the cap fixes the fence's disk size. Upgrade to a compact
-            # indexed record if real hand-overs can leave more live workers than this.
+            # shortcut: the cap fixes the fence's disk size, and the adopt past it is
+            # refused. Upgrade to a compact indexed record if real hand-overs can leave
+            # more live workers than this.
             logger.warning(
                 "hand-over fence reached its kept-key limit: %s stays in memory only",
                 key,
             )
             continue
         durable.add(key)
+    return all(key in durable for key in keys)
 
 
 def _lifted_before_read_back(state: Any) -> set[str]:
@@ -980,16 +995,19 @@ def lift_fence(state: Any, key: str) -> int | None:
 
 
 def _lift_generations(state: Any) -> dict[str, int]:
-    """The write generation that removes each lifted key from the record.
-
-    shortcut: entries stay for the process life, one per lifted worker; bounded by
-    the fence, so no pruning while adopts stay rare.
-    """
+    """The write generation that removes each lifted key from the record, until it lands."""
     generations = getattr(state, "_mate_fence_lift_generations", None)
     if not isinstance(generations, dict):
         generations = {}
         state._mate_fence_lift_generations = generations
     return generations
+
+
+def forget_written_lifts(state: Any, through: int) -> None:
+    """Drop the lift entries a write through generation *through* has kept on disk."""
+    generations = _lift_generations(state)
+    for key in [key for key, wanted in generations.items() if wanted <= through]:
+        del generations[key]
 
 
 def has_pending_report(state: Any, key: str) -> bool:
