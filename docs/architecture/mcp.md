@@ -3808,7 +3808,7 @@ What holds:
   provider error in its lifecycle or in a checks or review read beside it) is reused by
   any poll of the same subject, under the same credential rule, while it is younger than
   that poll's `interval_secs`, and a poll joins the newest read of that subject already
-  running (`ProviderProbe`, at most 512 kept; a GitHub subject in any case). An older read
+  running (`ProviderProbe`, at most 512 kept, keyed by the URL as asked). An older read
   still answers the polls already waiting on it, and never replaces a newer kept read. A new or reset subscription always gets a read
   started for it, so an end before it is `already_ended`. Each read is owned by a task no
   poll can cancel. So two chats on one pull request cost one read per interval. A GitHub

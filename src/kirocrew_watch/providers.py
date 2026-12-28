@@ -70,8 +70,9 @@ _Key = tuple[str, str, bool]
 
 
 def _key(kind: str, subject: str, credentials: bool) -> _Key:
-    """The shared-read key of *subject*: GitHub owners and repositories match in any case."""
-    return (kind, subject.casefold() if kind in _GITHUB_KINDS else subject, credentials)
+    """The shared-read key of *subject*, spelled as asked: the provider's facts carry the
+    owner and repository as written, so two spellings are two reads."""
+    return (kind, subject, credentials)
 
 
 def _rate_limited(result: MonitorProbeResult | None) -> bool:

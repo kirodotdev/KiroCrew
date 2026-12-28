@@ -212,17 +212,7 @@ async def test_a_read_that_fails_first_leaves_the_running_newer_one_to_join() ->
 
 
 def _key_of(subject: str) -> Any:
-    return (KIND, subject.casefold(), True)
-
-
-def test_github_subjects_share_a_read_in_any_case() -> None:
-    now = [1000.0]
-    probe, provider = _probe(now)
-    upper = PR.replace("acme/app", "Acme/App")
-    asyncio.run(probe(KIND, (PR,), 300))
-    answered = asyncio.run(probe(KIND, (upper,), 300))
-    assert provider.reads == [(PR,)]
-    assert upper in answered
+    return (KIND, subject, True)
 
 
 def test_a_failed_read_is_not_shared() -> None:
