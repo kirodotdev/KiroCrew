@@ -2566,8 +2566,6 @@ in-gateway code your app runs.
   or empty segment, no backslash, colon, control character or lone surrogate, no segment
   starting or ending with a space or ending with a dot, at most 240 bytes and 16
   segments. At most 32 entries.
-- On Windows a manifest is also refused when a segment is a device name (`nul`, `con`,
-  `com1` and the like, in any case, with or without an extension).
 - It can only add masks. A listed path outside your data directory is refused, and the
   field never makes anything visible that the sandbox hides.
 - On Linux the mask is placed when a sandboxed process starts, so a file created after
@@ -2635,8 +2633,7 @@ own backend still writes it, and so does any in-gateway code your app runs.
 - An entry follows the `credentialMasks` grammar: a relative path inside your data
   directory, no leading `/`, no `.`, `..` or empty segment, no backslash, colon,
   control character or lone surrogate, no segment starting or ending with a space or
-  ending with a dot, at most 240 bytes and 16 segments. At most 32 entries. On Windows a
-  segment that is a device name is refused too, as for `credentialMasks`.
+  ending with a dot, at most 240 bytes and 16 segments. At most 32 entries.
 - An entry cannot be, or sit beneath, one of your `credentialMasks` entries: a file
   mask names a file, and a directory mask (`"state/"`) already hides everything under
   it, so the manifest is refused. A directory that holds a masked file is fine. A
