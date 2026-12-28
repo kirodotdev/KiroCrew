@@ -585,8 +585,8 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
                 f"memory ({_MAX_REDACTABLE_TEXT_BYTES}); refusing rather than risking an "
                 "out-of-memory kill mid-upload"
             )
-        original = path.read_text(encoding="utf-8")
         raw = path.read_bytes()
+        original = raw.decode("utf-8")
     except UnicodeDecodeError:
         return False
     except _FileTooLarge:
@@ -626,7 +626,7 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
             return False
         if _declares_its_own_extents(original):
             return False
-        path.write_text(cleaned, encoding="utf-8")
+        path.write_bytes(cleaned.encode("utf-8"))
         report.replacements[rel] = report.replacements.get(rel, 0) + hits
     return True
 
