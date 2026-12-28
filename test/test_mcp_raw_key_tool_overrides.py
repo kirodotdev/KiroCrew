@@ -397,13 +397,11 @@ async def test_server_switch_off_of_a_provider_declared_name_beside_a_raw_key_is
     """A provider global declares ``playwright-mcp`` and the Kiro global holds the raw
     key: neither file write is the provider's server alone, so the switch is refused
     and both files stay as they were."""
-    from kiro_crew.dashboard.handlers import mcp_config_entries
-
     provider = tmp_path / "provider-mcp.json"
     _write(provider, {ALIAS: {"url": "https://example.invalid/mcp"}})
     scopes = [SimpleNamespace(id="provider", global_json=provider)]
+    # Through the facade: it sets the name on every module that binds it.
     monkeypatch.setattr(mcp_mod, "_extra_mcp_scopes", lambda: scopes)
-    monkeypatch.setattr(mcp_config_entries, "_extra_mcp_scopes", lambda: scopes)
     _write(home.kiro_global, {RAW: {"command": home.commands["raw"]}})
     before = (home.kiro_global.read_bytes(), provider.read_bytes())
 
