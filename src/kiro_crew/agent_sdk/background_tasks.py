@@ -1267,6 +1267,31 @@ def provider_running_jobs(provider: Any) -> int:
     return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
 
 
+def provider_jobs_held(provider: Any) -> bool:
+    """Whether *provider*'s live session runs a background job or holds or awaits its wake.
+
+    A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
+    a job whose wake never comes stops holding the session then. A turn the agent
+    started and nobody read yet (``agent_turn_pending``) holds it too. What ending
+    that session would lose. Unknown reads as held. Never raises; synchronous, so a
+    caller can read it in a lock hold.
+    """
+    if provider is None:
+        return False
+    try:
+        session_id = provider_session(provider)[0]
+        if session_id and (STORE.running(session_id) or STORE.wake_may_follow(session_id)):
+            return True
+    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
+        return True
+    probe = getattr(provider, "agent_turn_pending", None)
+    try:
+        return callable(probe) and probe() is True
+    except Exception:  # noqa: BLE001 -- unknown: no pending turn, as the runner reads it
+        logger.debug("agent_turn_pending probe failed", exc_info=True)
+        return False
+
+
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
