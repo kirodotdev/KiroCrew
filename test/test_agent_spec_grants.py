@@ -175,8 +175,14 @@ async def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_tool_that_asked_before_still_asks(env, monkeypatch):
-    """Only what ran without a card keeps its grant when one tool is set to Ask."""
+@pytest.mark.parametrize("denied", [[], ["@notes/word"]])
+async def test_a_tool_that_asked_before_still_asks(env, monkeypatch, denied):
+    """Only what ran without a card keeps its grant when one tool is set to Ask, with a
+    deny rule on a third tool too."""
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: [*_TOOLS, "slow"])
+    (env["home"] / "config.json").write_text(
+        json.dumps({"hooks": {"auto_deny_tools": denied}}), encoding="utf-8"
+    )
     _add(env)
     spec = json.loads(env["spec"].read_text(encoding="utf-8"))
     spec["allowedTools"] = ["@notes/add", "@notes/read"]
@@ -185,9 +191,13 @@ async def test_a_tool_that_asked_before_still_asks(env, monkeypatch):
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
         assert resp.status == 200
     assert _allowed(env) == ["@notes/read"]
+    agent_mod.rebuild_agent_config()
+    assert _allowed(env) == ["@notes/read"]
+    if denied:
+        return  # beside a deny rule every rebuild grants what the server gains
     # Nor does a tool the server gains start to run unasked.
     monkeypatch.setattr(
-        "kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: [*_TOOLS, "write"]
+        "kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: [*_TOOLS, "slow", "write"]
     )
     agent_mod.rebuild_agent_config()
     assert _allowed(env) == ["@notes/read"]

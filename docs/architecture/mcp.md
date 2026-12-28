@@ -5250,7 +5250,9 @@ change card, and the server is written to the template's additions record
   off and on, an edit, a deny rule on another tool or a tool the server gains later adds no
   card for a tool nobody set to Ask. A card-added entry has the stamp and no list, and an
   add body cannot carry the key (`_ALLOWED_SPEC_KEYS`). A spec somebody narrowed by hand to
-  some of the server's tools gets the stamp and no list, so it is never widened. With no tool list at all the route
+  some of the server's tools gets the stamp and no list, so it is never widened; beside a
+  deny rule, where a rebuild grants the other tools by name, a tool that asks already joins
+  the list, and the denied one does not. With no tool list at all the route
   writes nothing. Where something else allows the tool, a rebuild would write the grant
   back or the tool would run all the same: the store does not install the server (Kiro
   Crew's own, an app's, one from another config file), or the entry's own `autoApprove`

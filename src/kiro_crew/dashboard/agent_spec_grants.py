@@ -105,6 +105,20 @@ def _granted_by_rebuild(server: str, patterns: list[str]) -> bool:
     return _WHOLE_SERVER in patterns or withheld_by_auto_deny_tools(f"@{mcp_server_alias(server)}")
 
 
+def _asks_already(server: str, patterns: list[str], listed_tools: list[str]) -> list[str]:
+    """The tools of *listed_tools* that ask though nothing but *patterns* makes them. A
+    tool a deny rule withholds is left out: it is the rule's, and goes back with it."""
+    from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.governance import may_skip_gate_now
+
+    alias = mcp_server_alias(server)
+    return [
+        name
+        for name in listed_tools
+        if not covers(patterns, name) and may_skip_gate_now(f"@{alias}/{name}")
+    ]
+
+
 def ask_refusal(server: str, patterns: list[str]) -> str:
     """Why no tool of *server* can be set to Ask, or ``""`` (blocking I/O)."""
     from kiro_crew.dashboard.always_allow_tool import server_is_crew_owned
@@ -210,10 +224,13 @@ def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
         if asked is None and entry.get(MOUNT_ONLY_KEY):
             return
         stamped = {**entry, MOUNT_ONLY_KEY: True}
-        # The rebuild grants every tool that is not on the list. A spec someone narrowed to
-        # some tools never granted that much, so it gets the stamp and keeps its entries.
-        if asked is not None or _granted_by_rebuild(server, patterns):
-            stamped[ASK_TOOLS_KEY] = list(dict.fromkeys([*(asked or []), tool]))
+        # The rebuild grants every tool that is not on the list, so a tool that asks now
+        # goes on it. A spec someone narrowed to some tools, with no deny rule, was never
+        # granted by the rebuild: it gets the stamp alone and keeps its entries.
+        if asked is None and listed_tools and _granted_by_rebuild(server, patterns):
+            asked = _asks_already(server, patterns, listed_tools)
+        if asked is not None:
+            stamped[ASK_TOOLS_KEY] = list(dict.fromkeys([*asked, tool]))
         if not _replace_kirocrew_spec(server, stamped):
             raise OSError(f"the Ask list of {server} could not be written")
 
