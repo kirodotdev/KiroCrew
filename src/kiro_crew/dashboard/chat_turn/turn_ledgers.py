@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
     from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
+        _JOB_WAKE_RETRY_KEY,
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
         _REPLAYS_COMPLETION_KEY,
@@ -447,6 +448,12 @@ def _queue_recovery(
         for _entry in slot._queue:
             if _entry.get("id") == _recovery_qid:
                 _entry[_RECOVERED_WAKE_KEY] = turn._wake_cycle
+                break
+    if turn._job_wake:
+        # A job's wake retried is still that wake: its cards and its mark follow it.
+        for _entry in slot._queue:
+            if _entry.get("id") == _recovery_qid:
+                _entry[_JOB_WAKE_RETRY_KEY] = True
                 break
     if turn._turn_provenance_restored:
         # A restored turn retried is still that turn: the `user` stamped above is

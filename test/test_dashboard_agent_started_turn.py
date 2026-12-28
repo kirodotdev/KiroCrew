@@ -32,12 +32,17 @@ from dashboard_approval_helpers import (
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
 from kiro_crew.acp.types import STOP_REASON_STALE_RECOVER
+from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_turn import turn_ledgers
-from kiro_crew.dashboard.chat_utils import TRANSIENT_GIVE_UP_TEXT, TRANSIENT_RETRY_KIND
+from kiro_crew.dashboard.chat_utils import (
+    SYNTHETIC_RECOVERY_KIND,
+    TRANSIENT_GIVE_UP_TEXT,
+    TRANSIENT_RETRY_KIND,
+)
 from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.hooks import ToolHookResult
 from kiro_crew.providers import acp_turns
@@ -300,6 +305,41 @@ async def test_a_declined_recovery_nobody_announced_posts_no_give_up_row(tmp_pat
 
     assert slot._queue == []
     assert not any(m.get("content") == TRANSIENT_GIVE_UP_TEXT for m in slot.messages)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_job_turn_is_gone_on_from_in_a_hidden_job_wake_turn(tmp_path, monkeypatch):
+    # KAS ends the turn with ``error`` and starts none again; the retry of the turn Kiro
+    # Crew starts instead is a job's wake too.
+    state, client = _make_state(tmp_path)
+    slot = _make_slot()
+    state._slots[slot.key] = slot
+    _agent_turn_client(state, client, [LLMEvent(kind=EVENT_COMPLETE, stop_reason="error")])
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_iter([_text("42"), _complete_event()])
+    )
+    monkeypatch.setattr(background_settle, "FAILED_WAKE_SETTLE_SECS", 0.0, raising=False)
+    turns: list[tuple[bool, bool]] = []
+
+    def _kas_wake(_state, _slot, turn, _client) -> None:
+        turn._kas_wake = True
+
+    def _hook(turn) -> None:
+        turns.append((turn._agent_started, turn._job_wake))
+        if len(turns) == 2:
+            assert turn_ledgers._queue_recovery(turn, 0, "go on", kind=SYNTHETIC_RECOVERY_KIND)
+
+    with (
+        _patch_stats(),
+        patch.object(chat_runner, "_note_kas_wake", new=_kas_wake),
+        patch.object(chat_runner, "_turn_stop_hook", new=AsyncMock(side_effect=_hook)),
+    ):
+        await _run_agent_turn(state, slot)
+        await async_wait_until(lambda: len(turns) == 3 and (slot.task is None or slot.task.done()))
+
+    assert turns == [(True, False), (False, True), (False, True)]
+    assert background_settle.FAILED_WAKE_PROMPT in str(client.stream.call_args_list[0].args[0])
+    assert [m["content"] for m in _rows(slot, "assistant")] == ["42", "42"]
 
 
 @pytest.mark.parametrize(
