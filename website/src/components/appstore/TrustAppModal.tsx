@@ -626,6 +626,47 @@ function admitsApiPath(entry: string, path: string): boolean {
   return path === pattern || path.startsWith(`${pattern}/`)
 }
 
+/** The channel agent approve route, its two ids left open: `/api/channels/<id>/agents/<aid>/approve`. */
+const CHANNEL_APPROVE_ROUTE = ['', 'api', 'channels', null, 'agents', null, 'approve'] as const
+
+/** Whether the gateway's `strip()` takes *ch* off an entry's end. JS `trim()` differs:
+ *  it keeps U+001C to U+001F and U+0085, and only it removes U+FEFF. */
+const gatewayStrips = (ch: string) =>
+  ch !== '\uFEFF' && (ch.trim() === '' || (ch >= '\u001c' && ch <= '\u001f') || ch === '\u0085')
+
+/** The form of the ids the gateway issues for a channel and for an agent (`uuid4().hex[:8]`). */
+const ISSUED_ID = /^[0-9a-f]{8}$/
+
+/**
+ * Whether a declared `permissions.api` entry admits the channel agent approve route for
+ * a channel and an agent the gateway can have, so the grant's box can say what the app
+ * may do in Channels. One path is tried per entry: the route with, in each id's place,
+ * the entry's own part when it is an issued id, the stem of a `*` that ends the entry
+ * filled up to one, else a placeholder of that form. An entry that admits the route only
+ * for another id, such as `/api/channels/presets`, reaches no channel and is not counted.
+ */
+export function callsChannelApprove(paths: string[]): boolean {
+  return paths.some(entry => {
+    let start = 0
+    let end = entry.length
+    while (start < end && gatewayStrips(entry[start])) start++
+    while (end > start && gatewayStrips(entry[end - 1])) end--
+    const pattern = entry.slice(start, end)
+    // `admitsApiPath` trims as JS does. The gateway keeps an end only JS trims, and no
+    // path with issued ids holds one.
+    if (pattern !== pattern.trim()) return false
+    const exact = pattern.startsWith('=')
+    const parts = (exact ? pattern.slice(1) : pattern).split('/')
+    const path = CHANNEL_APPROVE_ROUTE.map((fixed, i) => {
+      if (fixed !== null) return fixed
+      let part = parts[i] ?? ''
+      if (!exact && i === parts.length - 1 && part.endsWith('*')) part = part.slice(0, -1).padEnd(8, '0')
+      return ISSUED_ID.test(part) ? part : '00000000'
+    }).join('/')
+    return admitsApiPath(pattern, path)
+  })
+}
+
 /**
  * Whether a listed host path has a `*` part before its last one, which the gateway
  * reads as exactly one segment of the path there (never inside an `=` exact entry),
@@ -792,6 +833,8 @@ export default function TrustAppModal({
   const name = app ? (app.displayName || app.name) : ''
   // Only the verbs the gateway knows; anything else in a manifest grants nothing.
   const hostApi = app ? hostApiPaths(app.name, app.api) : []
+  // The Channels lines read the declared entries as written, as the app's page and the enable dialog do.
+  const declaredApi = (Array.isArray(app?.api) ? app.api : []).filter((entry): entry is string => typeof entry === 'string')
   const reachVerbs = (Array.isArray(app?.reachableByUserSessions) ? app.reachableByUserSessions : [])
     .filter(verb => verb === 'read' || verb === 'send')
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
@@ -938,6 +981,12 @@ export default function TrustAppModal({
                 <p className="text-text leading-relaxed">
                   {i18nT('components.appstore.trustAppModal.session_approval_member_threads')}
                 </p>
+              )}
+              {callsChannelApprove(declaredApi) && (
+                <>
+                  <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</p>
+                  <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</p>
+                </>
               )}
               <SessionApprovalModes label={i18nT('components.appstore.trustAppModal.session_approval_modes')} />
             </div>

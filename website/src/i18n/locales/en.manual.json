@@ -1094,6 +1094,8 @@
         "mcp_inventory_desc": "It sees the names of your MCP servers and of their tools, never their commands, settings or credentials. It may start a server you turned on to list its tools, and never one you turned off.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",
         "session_approval_member_threads": "This includes your own chats with your Bots. The app can send your Bots messages in your name.",
+        "session_approval_channels": "Where its paths reach Channels, it can approve or deny agents' tool prompts and, when it answers one, trust that command or that program's commands for that agent, or, unless a policy forbids Trust, turn on Trust for that channel.",
+        "session_approval_channels_lasting": "That trust stays after the app is turned off or removed. For a command or a program it ends when {{productName}} restarts, at the latest. For a channel it lasts across restarts.",
         "session_approval_modes": "Chat approval modes it can set",
         "revocable": "Remove it later in Settings → Security → Third-party apps.",
         "source": "Published at",

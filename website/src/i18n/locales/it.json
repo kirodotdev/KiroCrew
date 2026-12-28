@@ -2043,6 +2043,8 @@
         "mcp_inventory_desc": "Vede i nomi dei tuoi server MCP e dei loro strumenti, mai i loro comandi, impostazioni o credenziali. Può avviare un server che hai attivato per elencarne gli strumenti, ma mai uno che hai disattivato.",
         "session_approval_desc": "Inviare messaggi o scegliere opzioni di risposta nelle tue chat, approvare o rifiutare richieste degli strumenti e cambiare la modalità di approvazione di una chat.",
         "session_approval_member_threads": "Questo include anche le chat dei tuoi Bot. L'app può inviare messaggi ai tuoi Bot a tuo nome.",
+        "session_approval_channels": "Dove i suoi percorsi raggiungono Canali, può approvare o rifiutare le richieste degli strumenti degli agenti e, nel rispondere a una di esse, fidarsi di quel comando o dei comandi di quel programma per quell’agente oppure, se nessun criterio vieta Fiducia, attivare Fiducia per quel canale.",
+        "session_approval_channels_lasting": "Questa fiducia resta dopo che l’app è stata disattivata o rimossa. Per un comando o un programma termina al più tardi al riavvio di {{productName}}. Per un canale resta anche dopo i riavvii.",
         "session_approval_modes": "Modalità di approvazione della chat che può impostare",
         "revocable": "Per rimuoverla in seguito: Impostazioni → Sicurezza → App di terze parti.",
         "source": "Pubblicata su",

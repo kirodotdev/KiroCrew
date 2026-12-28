@@ -9,6 +9,7 @@ import type { DesktopCapability } from '../components/appstore/desktopCapabiliti
 import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
+import { callsChannelApprove } from '../components/appstore/TrustAppModal'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn, Card, CardTitle } from '../components/ui'
@@ -301,6 +302,12 @@ export default function AppDetailContent({
                     <div className="mt-1 text-text">
                       {i18nT('pages.appDetailPage.session_approval_member_threads')}
                     </div>
+                  )}
+                  {callsChannelApprove(app.manifest.permissions.api || []) && (
+                    <>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</div>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</div>
+                    </>
                   )}
                   <SessionApprovalModes
                     className="mt-1.5 text-[12px]"

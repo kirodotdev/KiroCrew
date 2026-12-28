@@ -2043,6 +2043,8 @@
         "mcp_inventory_desc": "Elle voit les noms de tes serveurs MCP et de leurs outils, jamais leurs commandes, leurs réglages ni leurs identifiants. Elle peut démarrer un serveur que tu as activé pour lister ses outils, mais jamais un serveur que tu as désactivé.",
         "session_approval_desc": "Envoyer des messages ou choisir des options de réponse dans tes chats, approuver ou refuser les demandes d'outils et changer le mode d'approbation d'un chat.",
         "session_approval_member_threads": "Cela inclut aussi les chats de tes Bots. L'application peut envoyer des messages à tes Bots en ton nom.",
+        "session_approval_channels": "Là où ses chemins atteignent Canaux, elle peut approuver ou refuser les demandes d’outils des agents et, en répondant à l’une d’elles, faire confiance à cette commande ou aux commandes de ce programme pour cet agent, ou, sauf si une politique interdit Confiance, activer Confiance pour ce canal.",
+        "session_approval_channels_lasting": "Cette confiance reste en place après la désactivation ou le retrait de l’application. Pour une commande ou un programme, elle prend fin au plus tard au redémarrage de {{productName}}. Pour un canal, elle persiste après les redémarrages.",
         "session_approval_modes": "Modes d'approbation du chat qu'elle peut définir",
         "revocable": "Pour la retirer plus tard : Paramètres → Sécurité → Applications tierces.",
         "source": "Publié sur",

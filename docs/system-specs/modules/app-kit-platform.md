@@ -4452,6 +4452,19 @@ the one-time import first, so the import's lock is the only lock needed.
 grant is enforced through the enabled flag on several session routes rather
 than at one gate, so it is not folded into the approved set.
 
+**The consent text names Channels for an app that can reach them.** For an app
+that declares `permissions.sessionApproval` and a `permissions.api` entry that
+admits `POST /api/channels/{id}/agents/{aid}/approve` for a channel and an agent
+id of the form the gateway issues (eight lowercase hex digits), the install dialog, the
+app's page, the enable dialog and `kirocrew app enable` add two lines
+(`session_approval_channels`, `session_approval_channels_lasting`): what the
+grant lets the app answer there, the three trust answers included, and how long
+that trust lasts. The path test is `callsChannelApprove` (website) and
+`_calls_channel_approve` (CLI), one rule: pytest holds its rows and sweeps to
+`_api_pattern_matches` by run over ids of that form, takes real ids from
+`ChannelManager.create` and `Channel.add_agent`, and holds the website's id
+pattern to them; the website's test holds its helper to the same rows.
+
 **A session-approval refusal names the missing part.**
 `session_approval_denial_cause` (`apps/permissions.py`) is the one decision
 `app_can_manage_session_approvals` grants from, and it names why a grant is not

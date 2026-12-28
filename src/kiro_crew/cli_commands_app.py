@@ -350,6 +350,56 @@ _MEMBER_THREADS_DESC = (
     "This includes your own chats with your Bots. "
     "The app can send your Bots messages in your name."
 )
+# The dashboard's two lines for an app whose ``permissions.api`` entries admit the channel
+# agent approve route (``components.appstore.trustAppModal.session_approval_channels`` and
+# ``session_approval_channels_lasting``), shown only for such an app.
+_CHANNELS_DESC = (
+    "Where its paths reach Channels, it can approve or deny agents' tool prompts and, "
+    "when it answers one, trust that command or that program's commands for that agent, "
+    "or, unless a policy forbids Trust, turn on Trust for that channel."
+)
+_CHANNELS_LASTING_DESC = (
+    "That trust stays after the app is turned off or removed. For a command or a program "
+    "it ends when Kiro Crew restarts, at the latest. For a channel it lasts across restarts."
+)
+# The channel agent approve route, its two ids left open.
+_CHANNEL_APPROVE_ROUTE = ("", "api", "channels", None, "agents", None, "approve")
+
+
+def _calls_channel_approve(entries: object) -> bool:
+    """Whether a declared ``permissions.api`` entry admits the channel agent approve route.
+
+    The website's ``callsChannelApprove`` is the same rule. It asks for a channel and an
+    agent the gateway can have: both ids are eight lowercase hex digits
+    (``uuid4().hex[:8]``). One path is tried per entry: the route with, in each id's place,
+    the entry's own part when it is such an id, the stem of a ``*`` that ends the entry
+    filled up to one, else a placeholder of that form. An entry that admits the route only
+    for another id, such as ``/api/channels/presets``, reaches no channel and is not counted.
+    """
+    from kiro_crew.dashboard.token_auth_app_scope import (
+        EXACT_API_ENTRY_MARK,
+        _api_pattern_matches,
+    )
+
+    for entry in entries if isinstance(entries, (list, tuple)) else ():
+        if not isinstance(entry, str):
+            continue
+        pattern = entry.strip()
+        exact = pattern.startswith(EXACT_API_ENTRY_MARK)
+        parts = (pattern[len(EXACT_API_ENTRY_MARK) :] if exact else pattern).split("/")
+        segments = []
+        for i, fixed in enumerate(_CHANNEL_APPROVE_ROUTE):
+            if fixed is not None:
+                segments.append(fixed)
+                continue
+            part = parts[i] if i < len(parts) else ""
+            if not exact and i == len(parts) - 1 and part.endswith("*"):
+                part = part[:-1].ljust(8, "0")
+            issued = len(part) == 8 and set(part) <= set("0123456789abcdef")
+            segments.append(part if issued else "0" * 8)
+        if _api_pattern_matches(pattern, "/".join(segments)):
+            return True
+    return False
 
 
 def _refuse_session_approval_from_cli(app_name: str) -> NoReturn:
@@ -375,6 +425,10 @@ def _refuse_session_approval_from_cli(app_name: str) -> NoReturn:
         # A second line of the Chats entry, as the dashboard shows it inside the
         # same box: the scope widens that grant and is not a grant of its own.
         print(f"              {_MEMBER_THREADS_DESC}", file=sys.stderr)
+    if manifest is not None and _calls_channel_approve(manifest.permissions.api):
+        # What the same grant reaches in Channels, for an app whose paths admit that route.
+        print(f"   Channels:  {_CHANNELS_DESC}", file=sys.stderr)
+        print(f"              {_CHANNELS_LASTING_DESC}", file=sys.stderr)
     if manifest is not None:
         # Manifest text is app-authored, so every line goes through the sanitizer.
         for line in format_permissions_summary(manifest).splitlines():

@@ -1725,6 +1725,8 @@
         "session_approval_desc": "Sohbetlerinizde mesaj gönderme veya yanıt seçeneklerini seçme, araç istemlerini onaylama veya reddetme ve bir sohbetin onay modunu değiştirme.",
         "session_approval_heading": "Bu uygulama sohbetlerinizi yönetmek için de izin ister",
         "session_approval_member_threads": "Buna Bot'larınızla yaptığınız kendi sohbetleriniz de dahildir. Uygulama, Bot'larınıza sizin adınıza mesaj gönderebilir.",
+        "session_approval_channels": "Yolları Kanallar'a ulaştığında, ajanların araç istemlerini onaylayabilir veya reddedebilir ve birini yanıtlarken o ajan için o komuta veya o programın komutlarına güvenebilir ya da bir politika Güven'i yasaklamıyorsa yanıtlarken o kanal için Güven'i açabilir.",
+        "session_approval_channels_lasting": "Bu güven, uygulama kapatıldıktan veya kaldırıldıktan sonra da sürer. Bir komut veya program için en geç {{productName}} yeniden başlatıldığında sona erer. Bir kanal için yeniden başlatmalardan sonra da sürer.",
         "session_approval_modes": "Ayarlayabildiği sohbet onay modları",
         "slack_desc": "{{productName}} için ayarladığınız Slack kanallarında kendi mesajlarını gönderip düzenleyebilir ve başlattığı ileti dizilerine yanıt verebilir. Başka bir mesajı asla düzenlemez, başka bir kanala asla gönderi yapmaz ve her gönderi denetim kaydına alınır.",
         "slack_heading": "Bu uygulama Slack'e de gönderi yapar",

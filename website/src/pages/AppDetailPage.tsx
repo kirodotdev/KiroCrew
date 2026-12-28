@@ -24,7 +24,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
-  callsHostsAttach, hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
+  callsChannelApprove, callsHostsAttach, hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
@@ -781,13 +781,17 @@ export default function AppDetailPage() {
           // grant reaches: when the manifest widens it to member threads --
           // which may be the very reason re-consent is pending -- say so here,
           // in the same words as the Permissions box and the trust modal.
+          // The two lines the Permissions box shows for an app whose paths admit the channel approve route.
+          const channels = callsChannelApprove(app.manifest?.permissions?.api ?? [])
           const ok = await confirmConsent({
             title: i18nT('pages.appDetailPage.session_approval_confirm_title', { name: appDisplayName(app) }),
-            body: memberThreads
+            body: memberThreads || channels
               ? (
                 <>
                   <p className="m-0">{i18nT('pages.appDetailPage.session_approval_desc')}</p>
-                  <p className="m-0 mt-1">{i18nT('pages.appDetailPage.session_approval_member_threads')}</p>
+                  {memberThreads && <p className="m-0 mt-1">{i18nT('pages.appDetailPage.session_approval_member_threads')}</p>}
+                  {channels && <p className="m-0 mt-1">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</p>}
+                  {channels && <p className="m-0 mt-1">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</p>}
                 </>
               )
               : i18nT('pages.appDetailPage.session_approval_desc'),

@@ -1965,6 +1965,8 @@
         "mcp_inventory_desc": "它只能看到 MCP 服务器及其工具名称，绝不会看到命令、设置或凭据。它可以启动你已开启的服务器以列出工具，但绝不会启动你已关闭的服务器。",
         "session_approval_desc": "在你的对话中发送消息或选择回复选项，批准或拒绝工具请求，以及切换对话的审批模式。",
         "session_approval_member_threads": "这也包括你的 Bot 自己的对话。该应用能以你的名义给你的 Bot 发消息。",
+        "session_approval_channels": "当其路径可访问频道时，它可以批准或拒绝代理发出的工具请求，并在回应请求时信任此命令或此程序的命令（仅对此代理）。回应工具请求时，如果策略未禁止信任模式，还可以为此频道开启信任模式。",
+        "session_approval_channels_lasting": "停用或移除此应用后，这些信任仍然保留。对命令或程序，信任最迟在 {{productName}} 重启时结束。对频道，信任在重启后仍然有效。",
         "session_approval_modes": "它可以设置的对话审批模式",
         "revocable": "之后可在“设置 → 安全 → 第三方应用”中移除。",
         "source": "发布于",
