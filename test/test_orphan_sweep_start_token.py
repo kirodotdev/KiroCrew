@@ -370,20 +370,26 @@ class TestGatewaydArm:
         monkeypatch: pytest.MonkeyPatch,
         tokens: dict[int, str],
         group: Callable[[int], list[tuple[int, str | None]]],
+        root_token: str = "r",
+        leader_stat: Callable[[int], ProcStat | None] = lambda _pid: None,
+        getpgid: Callable[[int], int] = lambda _pid: 901,
     ) -> int:
         cmdline = _gatewayd_cmdline(tmp_path / "vanished.sock")
         monkeypatch.setattr(sp, "_GATEWAYD_TERM_GRACE_SECONDS", 0)
         with (
             patch_on_this_thread("kiro_crew.platform_compat.pid_exists", return_value=True),
+            patch_on_this_thread(
+                "kiro_crew.platform_compat.read_proc_stat", side_effect=leader_stat
+            ),
             patch("kiro_crew.session_pid.sys") as mock_sys,
             patch("kiro_crew.session_pid.Path", _path_reading(cmdline)),
-            patch_on_this_thread("os.getpgid", return_value=901),
+            patch_on_this_thread("os.getpgid", side_effect=getpgid),
             patch_on_this_thread("os.getpgrp", return_value=1234),
             patch("kiro_crew.session_pid._pid_start_token", side_effect=tokens.get),
             patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=group),
         ):
             mock_sys.platform = "linux"
-            return sp._kill_orphan_gatewayd(901, cmdline, "r")
+            return sp._kill_orphan_gatewayd(901, cmdline, root_token)
 
     def test_a_group_escalation_signals_each_pinned_member_and_never_the_group(
         self,
@@ -424,6 +430,136 @@ class TestGatewaydArm:
         tokens = {901: "r", 905: "m5"}
         assert self._escalate(tmp_path, monkeypatch, tokens, lambda _pgid: [(905, "m5")]) == 1
         assert recorded == [("pinned", 901, signal.SIGTERM)]
+
+    @pytest.mark.parametrize(
+        ("leader", "expected", "method"),
+        [
+            (
+                ProcStat(state="Z", pgrp=901, start_ticks=50),
+                [("pinned", 905, signal.SIGKILL)],
+                "sigterm+sigkill",
+            ),
+            (ProcStat(state="Z", pgrp=901, start_ticks=51), [], "sigterm"),
+            (ProcStat(state="S", pgrp=901, start_ticks=50), [], "sigterm"),
+            (None, [], "sigterm"),
+        ],
+    )
+    def test_a_zombie_leader_that_kept_its_token_still_takes_its_group(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+        leader: ProcStat | None,
+        expected: list[tuple[str, int, int]],
+        method: str,
+    ) -> None:
+        methods: list[str] = []
+        with patch(
+            "kiro_crew.session_pid._sel_orphan_kill",
+            side_effect=lambda _p, _g, _c, m: methods.append(m),
+        ):
+            killed = self._escalate(
+                tmp_path,
+                monkeypatch,
+                {901: "50", 905: "m5"},
+                lambda _pgid: [(905, "m5")],
+                root_token="50",
+                leader_stat=lambda pid: leader if pid == 901 else None,
+            )
+        assert killed == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM), *expected]
+        assert methods == [method]
+
+    def test_the_zombie_leader_is_read_after_its_group(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        leader = {"stat": ProcStat(state="Z", pgrp=901, start_ticks=50)}
+
+        def group(_pgid: int) -> list[tuple[int, str | None]]:
+            leader["stat"] = ProcStat(state="Z", pgrp=901, start_ticks=51)
+            return [(905, "m5")]
+
+        killed = self._escalate(
+            tmp_path,
+            monkeypatch,
+            {901: "50", 905: "m5"},
+            group,
+            root_token="50",
+            leader_stat=lambda pid: leader["stat"] if pid == 901 else None,
+        )
+        assert killed == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
+
+    @pytest.mark.parametrize(
+        ("group_read", "recycled", "refused", "method"),
+        [
+            ([(901, "r"), (905, "m5")], (), (), "sigterm+sigkill"),
+            ([(901, "r"), (905, "m5")], (901,), (), "sigterm+sigkill"),
+            ([(901, "r"), (905, "m5")], (905,), (), "sigterm+sigkill"),
+            ([(901, "r")], (901,), (), "sigterm"),
+            ([(901, "r")], (), (901,), "sigterm"),
+        ],
+    )
+    def test_the_audit_claims_a_sigkill_only_when_one_was_delivered(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        group_read: list[tuple[int, str]],
+        recycled: tuple[int, ...],
+        refused: tuple[int, ...],
+        method: str,
+    ) -> None:
+        methods: list[str] = []
+        sent: list[tuple[int, int]] = []
+        tokens = {901: "r", 905: "m5"}
+
+        def group(_pgid: int) -> list[tuple[int, str | None]]:
+            tokens.update({pid: "recycled" for pid in recycled})
+            return list(group_read)
+
+        def pinned(pid: int, token: str, sig: int) -> bool | None:
+            if sig == signal.SIGKILL and pid in refused:
+                return False
+            if tokens[pid] != token:
+                return None
+            sent.append((pid, sig))
+            return True
+
+        with (
+            patch_on_this_thread("kiro_crew.platform_compat.signal_pid_pinned", side_effect=pinned),
+            patch(
+                "kiro_crew.session_pid._sel_orphan_kill",
+                side_effect=lambda _p, _g, _c, m: methods.append(m),
+            ),
+        ):
+            assert self._escalate(tmp_path, monkeypatch, tokens, group) == 1
+        assert sent[0] == (901, signal.SIGTERM)
+        assert methods == [method]
+
+    def test_a_group_lookup_that_finds_the_daemon_gone_audits_only_the_term(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        methods: list[str] = []
+
+        def gone(_pid: int) -> int:
+            raise ProcessLookupError
+
+        with patch(
+            "kiro_crew.session_pid._sel_orphan_kill",
+            side_effect=lambda _p, _g, _c, m: methods.append(m),
+        ):
+            killed = self._escalate(
+                tmp_path, monkeypatch, {901: "r"}, lambda _pgid: [], getpgid=gone
+            )
+        assert killed == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
+        assert methods == ["sigterm"]
 
     def test_a_term_the_pidfd_refuses_is_logged_and_sends_nothing_else(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

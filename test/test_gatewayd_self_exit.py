@@ -498,9 +498,9 @@ class TestKillOrphanGatewayd:
         sent: list[tuple[int, int]] = []
 
         # The reaper signals and probes through the platform_compat shim, so
-        # the TERM/SIGKILL recording moves onto signal_pid_pinned and the
-        # liveness answer onto pid_exists: TERM delivered, daemon gone on the
-        # first poll, never SIGKILLed.
+        # the TERM/SIGKILL recording is on signal_pid_pinned and the liveness
+        # answer on pid_exists: TERM delivered, daemon gone on the first poll,
+        # never SIGKILLed.
         def fake_signal_pid_pinned(pid: int, _token: str, sig: int) -> bool:
             sent.append((pid, sig))
             return True

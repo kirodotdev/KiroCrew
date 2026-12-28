@@ -61,8 +61,8 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
 
     TERM first so the daemon's graceful stop path drains and reaps its own
     pooled backends. If the process is still alive after
-    :data:`_GATEWAYD_TERM_GRACE_SECONDS`, every member of its group is
-    SIGKILLed — the daemon is its own group leader
+    :data:`_GATEWAYD_TERM_GRACE_SECONDS`, every member a read of its group
+    finds is SIGKILLed — the daemon is its own group leader
     (``start_new_session=True``). Every signal goes through
     ``platform_compat.signal_pid_pinned``: the daemon's to *root_token*, the
     start token the sweep captured first, and each member's to the token read
@@ -78,6 +78,7 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
     if sent is False:
         logger.warning("Orphan gatewayd sweep: pid=%d could not be signalled through a pidfd", pid)
         return 0
+    sigkill_sent = False
     deadline = time.monotonic() + _GATEWAYD_TERM_GRACE_SECONDS
     while time.monotonic() < deadline:
         # platform_compat.pid_exists, not a raw `os.kill(pid, 0)`: on Windows a
@@ -99,18 +100,22 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
         if pgid == pid and pgid != os.getpgrp() and pgid > 1:
             targets = _gatewayd_group_targets(pgid)
             if (pid, root_token) not in targets:
-                _sel_orphan_kill(pid, pid, cmdline, "sigterm")
-                return 1
+                leader = platform_compat.read_proc_stat(pid)
+                if leader is None or leader.state != "Z" or str(leader.start_ticks) != root_token:
+                    _sel_orphan_kill(pid, pid, cmdline, "sigterm")
+                    return 1
         else:
             targets = [(pid, root_token)]
         for member, token in targets:
-            if platform_compat.signal_pid_pinned(member, token, platform_compat.SIGKILL) is False:
+            sent = platform_compat.signal_pid_pinned(member, token, platform_compat.SIGKILL)
+            sigkill_sent = sigkill_sent or sent is True
+            if sent is False:
                 logger.warning(
                     "Orphan gatewayd sweep: SIGKILL of pid=%d could not go through a pidfd", member
                 )
     except (ProcessLookupError, OSError):
         pass
-    _sel_orphan_kill(pid, pid, cmdline, "sigterm+sigkill")
+    _sel_orphan_kill(pid, pid, cmdline, "sigterm+sigkill" if sigkill_sent else "sigterm")
     return 1
 
 
