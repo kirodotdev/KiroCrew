@@ -10,6 +10,7 @@ are tested on a real library and on ``WorkflowService.start_definition`` itself.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 from dataclasses import replace
@@ -731,6 +732,7 @@ async def test_start_definition_starts_an_app_run_only_when_the_revision_is_allo
         "revision": 2,
         "format": "python",
         "source": _SOURCE,
+        "content_hash": hashlib.sha256(_SOURCE.encode("utf-8")).hexdigest(),
         APPS_ALLOWED_KEY: 1,
     }
     svc.get_definition = lambda ref: dict(definition)
@@ -981,6 +983,42 @@ async def test_a_key_whose_run_was_cancelled_by_a_pause_starts_no_second_run(
     again = await _start(world, {"workflow": "nightly"}, credential, headers)
     assert (first[0], first[1]["status"]) == (202, "cancelled")
     assert again == first
+    assert len(world.svc.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["paused", "unreadable"])
+async def test_a_run_that_finished_before_its_start_was_refused_is_answered_finished_and_kept(
+    store, clock, world, monkeypatch, lost
+) -> None:
+    """The run is over when the check after its start refuses the app: the app is told what
+    happened to it, without its result, and the same key finds that run."""
+    credential = _app_credential(store, clock)
+    headers = {"Idempotency-Key": "nightly-1"}
+    real = world.svc.start_definition
+    world.svc.release.set()
+
+    with monkeypatch.context() as refusing:
+
+        async def finishes_first(ref, **kwargs):
+            out = await real(ref, **kwargs)
+            handle = world.svc.registry.get(out["run_id"])
+            await handle.task
+            handle.result = {"answer": "not for this app now"}
+            if lost == "paused":
+                world.ended.add(credential.grant_id)
+            else:
+                refusing.setattr(cw, "_grant_works", _unreadable)
+            return out
+
+        refusing.setattr(world.svc, "start_definition", finishes_first)
+        first = await _start(world, {"workflow": "nightly"}, credential, headers)
+    world.ended.discard(credential.grant_id)
+    again = await _start(world, {"workflow": "nightly"}, credential, headers)
+    assert (first[0], first[1]["status"], first[1]["error"]) == (202, "finished", None)
+    assert "result" not in first[1]
+    assert again == first
+    assert [handle.status for handle in world.svc.registry.handles()] == ["finished"]
     assert len(world.svc.calls) == 1
 
 

@@ -63,17 +63,22 @@ def windows(*, titles: bool = True) -> "tuple[macos_ffi.WindowInfo, ...]":
     from kiro_crew.computer_use import macos_skylight  # it imports ``apps_macos``, which reads us
 
     try:
-        shown = {info.window_id for info in macos_ffi.window_list(titles=False)}
-        rest = [
-            info
-            for info in macos_ffi.all_windows(titles=titles)
-            if info.window_id not in shown and _is_app_window(info)
-        ]
+        rest = app_windows_off_screen(titles=titles)
         elsewhere = macos_skylight.on_other_spaces(info.window_id for info in rest)
         return tuple(info for info in rest if info.window_id in elsewhere)
     except Exception:
         logger.debug("windows of other Spaces could not be read", exc_info=True)
         return ()
+
+
+def app_windows_off_screen(*, titles: bool = True) -> "list[macos_ffi.WindowInfo]":
+    """The app windows the screen does not show: elsewhere, hidden, minimized, or a helper."""
+    shown = {info.window_id for info in macos_ffi.window_list(titles=False)}
+    return [
+        info
+        for info in macos_ffi.all_windows(titles=titles)
+        if info.window_id not in shown and _is_app_window(info)
+    ]
 
 
 def _is_app_window(info: "macos_ffi.WindowInfo") -> bool:
@@ -154,7 +159,7 @@ def handed_out(pid: int, window_ids: "Iterable[int]") -> "tuple[tuple[int, str],
         with (
             macos_ffi.ax_read_scope() as scope,
             macos_ffi.ax_application(pid) as app_elem,
-            closing(_windows_of(app_elem)) as handed,
+            closing(handed_windows(app_elem)) as handed,
         ):
             for window in handed:
                 window_id = macos_ffi.ax_window_id(window)
@@ -176,8 +181,9 @@ def handed_out(pid: int, window_ids: "Iterable[int]") -> "tuple[tuple[int, str],
     return tuple(refused.items())
 
 
-def _windows_of(app_elem: Any) -> "Generator[Any, None, None]":
-    """The app's focused window, its main one and those it lists, each live for its turn."""
+def handed_windows(app_elem: Any) -> "Generator[Any, None, None]":
+    """The app's focused window, its main one and those it lists, each live for its
+    turn. The caller closes it (``contextlib.closing``)."""
     for name in (AX_FOCUSED_WINDOW, AX_MAIN_WINDOW):
         with _window_of(app_elem, name) as window:
             if window is not None:
@@ -245,27 +251,40 @@ def _refused_beside(window: Any) -> "str | None":
 
 
 def _refused_in_the_list(pid: int, seen: "set[int]") -> "str | None":
-    """:func:`_refused_beside` for the windows of *pid* that accessibility did not name, by the
-    window list. Many apps leave out those on another Space."""
+    """:func:`_refused_beside` by the window list, for all windows of *pid*: on the screen, on
+    another Space, hidden and minimized ones.
+
+    A title in this list counts also for a window in *seen*, those that accessibility named
+    with an allowed one: the two can differ. A missing title counts only for one that is not in
+    *seen*, since many apps leave out those on another Space, and only while macOS does not say
+    that the window is on no Space: an app's helper, which nobody can have open."""
+    from kiro_crew.computer_use import macos_skylight  # it imports ``apps_macos``, which reads us
+
     try:
-        listed = [*macos_ffi.window_list(), *windows()]
+        listed = [*macos_ffi.window_list(), *app_windows_off_screen()]
         # Without the Screen Recording grant the list has no titles of other apps.
         titled = macos_ffi.preflight_screen_capture() and any(info.title for info in listed)
     except Exception:
         logger.debug("the windows of pid %s could not be listed", pid, exc_info=True)
         return None
+    unread: list[int] = []
     for info in listed:
-        if info.pid != pid or info.window_id in seen or not _is_app_window(info):
+        if info.pid != pid or not _is_app_window(info):
             continue
         if _allowed(info.title) is not True:
             return info.title
-        if ELIDED in info.title or not (info.title or titled):
-            return None  # its title is not in the list, or not all of it
-    return ""
+        if info.window_id in seen:
+            continue
+        if ELIDED in info.title:
+            return None  # not all of its title is in the list
+        if not (info.title or titled):
+            unread.append(info.window_id)
+    return "" if set(unread) <= macos_skylight.on_no_space(unread) else None
 
 
 def _text_now(window: Any, name: str) -> "str | None":
-    """The text attribute *name* of *window*: ``""`` without one, ``None`` when not read.
+    """The text attribute *name* of *window*: ``""`` without one, ``None`` when not read, also
+    for one that is too long to be.
 
     In a read scope of its own: a timeout earlier in the call would leave it unasked.
     """
@@ -275,7 +294,10 @@ def _text_now(window: Any, name: str) -> "str | None":
         if err != macos_ffi.AX_ERR_SUCCESS:
             return None
         known = macos_ffi.cf_is(value, macos_ffi.type_ids().string)
-        return macos_ffi.cf_string_value(value) if known else ""
+        try:
+            return macos_ffi.cf_string_value(value) if known else ""
+        except macos_ffi.TextTooLong:
+            return None
 
 
 def _allowed(title: "str | None") -> "bool | None":
@@ -314,8 +336,11 @@ def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
 
 
 def owner_may_be_read(element: Any, app: AppRef) -> bool:
-    """Is *element* in a window that is known, and may be read?"""
+    """Is *element* in a window that is known, and may be read? When the call names one window
+    of several, in that one."""
     with _window_of(element, AX_WINDOW) as window:
+        if app.named and (window is None or macos_ffi.ax_window_id(window) != app.window_id):
+            return False
         title = None if window is None else title_now(window)
         if title:
             return _allowed(title) is True
@@ -366,7 +391,9 @@ def placed(snap: Snapshot, before: "bool | None") -> Snapshot:
     then can have drawn more since, such as a password field, than the tree has.
     """
     shown = is_shown(snap.app.window_id, snap.app.pid)
-    app = snap.app if shown is None else replace(snap.app, other_space=not shown)
+    app = snap.app
+    if shown is not None and not app.off_screen:
+        app = replace(app, other_space=not shown)
     return replace(snap, app=app, page_unseen=_unseen(snap, before) or _unseen(snap, shown))
 
 
@@ -394,9 +421,11 @@ __all__ = [
     "ELIDED",
     "MAX_AX_WINDOWS",
     "MIN_EDGE_PT",
+    "app_windows_off_screen",
     "by_attribute",
     "find",
     "handed_out",
+    "handed_windows",
     "has_keys",
     "is_elsewhere",
     "is_shown",

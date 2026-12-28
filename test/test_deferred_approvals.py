@@ -247,6 +247,22 @@ async def test_a_yes_after_the_turn_starts_one_that_can_use_it(prompts: list) ->
 
 
 @pytest.mark.asyncio
+async def test_a_plain_no_after_the_turn_is_told_in_the_next_prompt(prompts: list) -> None:
+    """The agent was told that the card is open: it hears that it is not."""
+    held: list[TurnContext] = []
+    await run_turn(
+        _own_turn(
+            events=[_ask(), Do(held.append), _click_later(20, _click(approved=False)), _DONE],
+            then=_own_turn(events=[Wait(30), _DONE], user_row=False),
+        )
+    )
+    [told] = held[0].slot._pending_subagent_failures or [""]
+    assert told.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX)
+    assert "The person rejected the call" in told and "make deploy" in told
+    assert prompts == [], "no turn starts by itself"
+
+
+@pytest.mark.asyncio
 async def test_a_call_of_several_steps_holds_up_only_the_step_that_waits() -> None:
     record = await run_turn(_own_turn(events=[_ask(), _AFTER, _DONE]))
     [notice] = [call.args[0] for call in record.calls("steer")]
@@ -1154,8 +1170,9 @@ async def test_only_a_turn_of_the_owners_alone_is_told_by_a_steer(
     turn = MagicMock(_over=False, _card_origin=False)
     if theirs == "started":
         chat_runner._leave_open_cards(turn)
+    entry = MagicMock(key="k", asked_by=approval_opener.OpenerMarks(), saves_nothing=False)
     passing = asyncio.ensure_future(
-        chat_runner._pass_on_answer(turn, state, slot, "k", no, "use staging")
+        chat_runner._pass_on_answer(turn, state, slot, entry, no, "use staging")
     )
     asyncio.get_running_loop().call_soon(running.set)
     await passing

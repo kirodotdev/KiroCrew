@@ -86,8 +86,8 @@ SITES: dict[str, str] = {
     # No person's turn rights reach these: Crew's own automation, a channel, a peer.
     "cli.py::main::_run_chat": "no person: the terminal client, the owner's own process",
     "dashboard/chat_turn/agent_started.py::_on_agent_turn::_run_chat": "no person: agent",
-    "dashboard/chat_turn/approval_defer.py::_pass_on_answer::enqueue_or_run_prompt": (
-        "the turn's own: a late answer opens with the asking turn's marks"
+    "dashboard/approval_news.py::start_turn::enqueue_or_run_prompt": (
+        "the turn's own: news of its card opens with the asking turn's marks"
         " (approval_opener.marks_to_reopen, test_approval_opener)"
     ),
     "dashboard/chat_turn/queue_cycle.py::_run_pending_synthesis::_run_chat": "no person: synthesis",

@@ -324,13 +324,17 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
             exc,
             self._cron_runs_in_flight(job),
         )
-        job.clear_carried_result()
-        job.last_error = str(exc)
-        job.last_status = "error"
         # Retention-only marker: a one-shot must not be consumed by a
         # run it never had.  NOT fire_time_denied -- that would also
         # park an at-job disabled and call this a policy denial.
         job.run_never_started = True
+        if await handoff.withdraw_starved(job):
+            # The job was paused or removed during the wait, so no tick of it is
+            # lost: no failure, no alert, and the scheduler files the run.
+            return None
+        job.clear_carried_result()
+        job.last_error = str(exc)
+        job.last_status = "error"
         # Deliberately NOT record_failure(): starvation is a fleet
         # state, not a job defect, exactly as a fire-time governance
         # denial is a policy state.  Counting it would auto-pause the
@@ -1053,11 +1057,13 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             exc,
             self._cron_runs_in_flight(job),
         )
+        # Retention-only marker, then the look at the job: see the command path.
+        job.run_never_started = True
+        if await handoff.withdraw_starved(job):
+            return None
         job.clear_carried_result()
         job.last_error = str(exc)
         job.last_status = "error"
-        # Retention-only marker: see the command path.
-        job.run_never_started = True
         # Deliberately NOT record_failure(): see the command path.
         # Starvation means the script never ran a line, so counting it
         # would auto-pause a healthy job after _AUTO_PAUSE_THRESHOLD

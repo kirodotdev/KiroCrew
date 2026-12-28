@@ -26,6 +26,7 @@
   "patch_v1_crew_chats_chat_id": "updateChat",
   "get_v1_crew_chats_chat_id_items": "listChatItems",
   "get_v1_crew_chats_chat_id_stream": "getChatStream",
+  "post_v1_crew_chats_chat_id_cancel": "cancelChatTurn",
   "post_v1_crew_chats_chat_id_close": "closeChat",
   "post_v1_crew_chats_chat_id_messages": "createChatMessage",
   "post_v1_crew_chats_chat_id_reopen": "reopenChat",

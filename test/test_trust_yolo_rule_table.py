@@ -164,7 +164,7 @@ OWNER_CHAT = Kind("owner_chat", _TYPED)
 TERMINAL_RUN = Kind(
     "terminal_run", {"_turn_actor": "gateway", "_synthetic_payload": True, "_text_injected": True}
 )
-#: A late answer to an approval card (``chat_turn/approval_defer._pass_on_answer``).
+#: A late answer to an approval card (``approval_news.start_turn``).
 APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
 #: A program's message on a webhook connection (``session_deliver.webhook``, drained by
 #: ``chat_turn/queue_drain.py``).

@@ -112,9 +112,20 @@ Write-Step 1 4 "Python"
 $Py32Found = $false
 function Resolve-Python312 {
     $ErrorActionPreference = "Continue"
-    foreach ($candidate in @("python3.12", "python", "python3")) {
+    # `py` comes last, so a Python on PATH stays the choice it was. python.org's
+    # installer leaves python.exe off PATH unless its box is ticked, but adds the
+    # launcher. By name, not by path: the closing hints are pasted into a shell,
+    # and a path can hold a space.
+    foreach ($candidate in @("python3.12", "python", "python3", "py")) {
         if (-not (Have $candidate)) { continue }
+        # The Python Install Manager's `py` downloads a Python when it has none to
+        # run. This look must not install one, so that is off while it asks.
+        if ($candidate -eq "py") {
+            $autoInstall = $env:PYTHON_MANAGER_AUTOMATIC_INSTALL
+            $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = "false"
+        }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($candidate -eq "py") { $env:PYTHON_MANAGER_AUTOMATIC_INSTALL = $autoInstall }
         if ($LASTEXITCODE -ne 0) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.maxsize > 2**32 else 1)" *> $null
         if ($LASTEXITCODE -eq 0) { return $candidate }

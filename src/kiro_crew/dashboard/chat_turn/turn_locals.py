@@ -376,6 +376,9 @@ class _ChatTurn:
     _queued_own_recovery: "bool"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
@@ -446,6 +449,10 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
+    # (``leave_quiet_end``).
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -740,6 +747,19 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> None:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        With no output after the notice the quiet end stands: the model read the
+        notice and ended quietly again. A later quiet end counts anew.
+        """
+        if self._held_after_job_notice is None:
+            return
+        self._held_after_job_notice = None
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
 
     @property
     def has_assistant_text(self) -> bool:

@@ -607,6 +607,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
+from conftest_resets_patrol_shadow import _no_patrol_shadow_left_running  # noqa: E402,F401
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_detached_pod_children,
@@ -699,6 +700,7 @@ from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound f
     _fresh_thread_reply_watermarks,
 )
 from conftest_resets_slack_wake import _no_slack_wake_state_carried  # noqa: E402,F401
+from conftest_resets_slot_close import _no_closing_chat_carried  # noqa: E402,F401
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
 )

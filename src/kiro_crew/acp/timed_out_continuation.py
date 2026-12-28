@@ -112,6 +112,7 @@ async def continue_timed_out_calls(
     with one open is followed, in the same way, by what its answer is
     (``LateApprovals.next_prompt``), after a blank line in the turn's text. The blank line
     comes before the wait, so a consumer that holds the end of a line back shows it first.
+    The text of the answer's prompt opens with ``LateApprovals.heading``.
     """
     prompt = message
     used = 0
@@ -149,6 +150,8 @@ async def continue_timed_out_calls(
                     held = dataclasses.replace(held, stop_reason=STOP_REASON_CANCELLED)
                 yield held if total is None else _with_usage(held, total)
                 return
+            if late.heading:
+                yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"{late.heading}\n\n")
             carried, prompt = total, told
             continue
         if not follow_up:

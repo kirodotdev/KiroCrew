@@ -116,10 +116,12 @@ async def test_delete_handover_of_a_restricted_tail_tightens_a_persistent_line(
         "template",
         "kirocrew",
     )
+    # A store field an earlier release's binding left on the line, for the drain to drop.
+    await asyncio.to_thread(state.conversation_log.update_metadata, HKEY, {"memory_store": ""})
     await asyncio.to_thread(execution_context.bind_session_execution, HKEY, persistent)
     meta = state.conversation_log.get_metadata(HKEY)
     assert meta.get("memory_mode") == "persistent"
-    assert "memory_store" in meta, "the persistent binding wrote no store field to drop"
+    assert "memory_store" in meta, "the line holds no store field to drop"
     assert meta[execution_context.EXECUTION_CONTEXT_KEY]["memory_mode"] == "persistent"
     assert execution_context.read_session_execution(HKEY).memory_mode == "persistent"
     assert not chat_summary._should_summarize(

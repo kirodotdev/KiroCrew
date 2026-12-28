@@ -60,7 +60,7 @@ describe('McpUnreadableFilesNotice', () => {
 
     const line = await screen.findByTestId('mcp-unreadable-file', undefined, WAIT)
     expect(line).toHaveTextContent(
-      'Kiro Crew could not read ~/.kiro/settings/mcp.json because it is saved as UTF-16; re-save it as UTF-8. Its MCP servers are not listed.',
+      'Kiro Crew could not read ~/.kiro/settings/mcp.json because it is saved as UTF-16; re-save it as UTF-8. Its MCP servers may be missing from this list.',
     )
 
     mockApi.mcpUnreadableFiles.mockResolvedValue({ files: [] })

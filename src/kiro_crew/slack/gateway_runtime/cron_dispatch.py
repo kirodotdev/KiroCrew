@@ -410,7 +410,27 @@ class _ClaimHandoff:
 
     def withdraw(self) -> bool:
         """Whether the run's job was paused or removed while the run waited for its worker."""
-        return self._run is not None and self._run.withdraw is not None and self._run.withdraw()
+        if self._run is None or self._run.withdraw is None:
+            return False
+        self._run.withdrawn = self._run.withdraw()
+        return bool(self._run.withdrawn)
+
+    async def withdraw_starved(self, job: CronJob) -> bool:
+        """:meth:`withdraw` for a run that no worker took.
+
+        It gets the time that the run's deadline holds for a worker's check, which is unspent
+        here. Without an answer by then (the store is locked) the run counts as starved: an
+        alert too many is better than a lost one. The answer is put on the claim here, not in
+        the thread, so one that comes after the wait ended counts for nothing.
+        """
+        if self._run is None or self._run.withdraw is None:
+            return False
+        look = asyncio.to_thread(self._run.withdraw)
+        try:
+            self._run.withdrawn = await asyncio.wait_for(look, claim_vet_bound(job))
+        except asyncio.TimeoutError:
+            return False
+        return bool(self._run.withdrawn)
 
     def abandon(self) -> bool:
         """Record that the awaiter gave up; True if the payload had already started.

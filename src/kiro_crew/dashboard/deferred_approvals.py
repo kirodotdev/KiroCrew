@@ -13,7 +13,8 @@ An answer is for one call. It is keyed by whose turn asked (``approval_opener``)
 what that call would run (:func:`call_key`), it is used once, by the same call made again
 in the same chat, and that call passes every gate again before the answer counts. Nothing
 here approves a call no person or mode answered for, and a gateway restart drops both, so
-the call then draws a new card.
+the call then draws a new card. What the agent is told of a card that closed with no yes is
+``approval_news``' to say.
 
 ``chat_turn/approval_defer.py`` owns the flow; spec:
 ``docs/system-specs/modules/learn-cron-dashboard.md`` (Approval prompts).
@@ -94,6 +95,15 @@ class DeferredApproval:
     earlier: list[tuple[str, LateAnswer]] = field(default_factory=list)
     #: What the turn that passes the answer on opens with: the asking turn's own marks.
     asked_by: OpenerMarks = OpenerMarks()
+    #: How the agent is told which call this is (``approval_defer._named_call``).
+    named: str = ""
+    #: The turn that asked (``_ChatTurn``).
+    turn: Any = None
+
+    @property
+    def saves_nothing(self) -> bool:
+        """The asking turn saves nothing to memory: nor does one about its card."""
+        return getattr(self.turn, "_saves_nothing", False) is True
 
 
 @dataclass(eq=False)

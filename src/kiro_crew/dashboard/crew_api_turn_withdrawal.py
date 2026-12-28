@@ -33,6 +33,7 @@ from aiohttp import web
 from kiro_crew.dashboard import crew_api_auth, crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn, TurnRefused
+from kiro_crew.dashboard.crew_api_response_answer import CallerGone, Refusal
 from kiro_crew.dashboard.crew_api_scopes import LAST_CHECK_KEY
 from kiro_crew.dashboard.local_authorization import BOTS_CHAT, LocalCredential
 
@@ -49,14 +50,20 @@ async def turn_refusal(request: web.Request, turn: GrantTurn) -> web.Response | 
     be given the turn: by its scopes, the turn's Bot and the turn's work folder."""
 
     def told() -> bool | None:
-        # ``None`` while it cannot be told (``crew_api_response_background._approval_settled``).
+        # ``None`` while it cannot be told (``crew_api_response_background._may_continue``).
         def holds() -> bool:
             return crew_api_auth.credential_holds(
                 request, STARTS_A_TURN
             ) and crew_api_grant_turn.may_continue(turn)
 
         try:
-            return backgrounds.told_once_settled(holds, turn.grant_id)
+            if (told := backgrounds.told_once_settled(holds, turn.grant_id)) is not False:
+                return told
+            # Ticked Bots that cannot be read do not say that the owner unticked this one.
+            unread = crew_api_auth.credential_holds(
+                request, STARTS_A_TURN
+            ) and crew_api_grant_turn.ticks_unread(turn)
+            return None if unread else False
         except Exception as exc:  # noqa: BLE001 - unverified is a refusal, not a crash
             logger.warning("Crew API turn not judged again: %s", type(exc).__name__)
             return False
@@ -138,6 +145,13 @@ class TurnHold:
                     self._state, self._store, self._turn.grant_id, [self._entry], self._request
                 )
             )
+        )
+
+    def raised(self, refusal: Refusal, failed: dict[str, Any]) -> bool:
+        """Whether the turn, which *refusal* ended, was stopped as unverified: *failed*, its
+        ``Response``, then gets that end. Not for a caller that left, who is told nothing."""
+        return not isinstance(refusal, CallerGone) and backgrounds.raised_unverified(
+            self._entry, failed
         )
 
     def mark(self, *kept: dict[str, Any]) -> None:
