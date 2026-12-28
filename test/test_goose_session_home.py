@@ -339,6 +339,23 @@ def test_rebuilding_a_home_leaves_the_linked_folders_intact(tmp_path) -> None:
     assert (source / "custom.json").read_text(encoding="utf-8") == '{"sentinel": "keep"}'
 
 
+def test_a_rebuild_that_cannot_remove_the_earlier_home_refuses(monkeypatch, tmp_path) -> None:
+    source = tmp_path / "config"
+    source.mkdir()
+    (source / "custom.json").write_text("{}", encoding="utf-8")
+    root = goose_mod._build_goose_root(source, tmp_path / "scratch" / "goose-session-root", {})
+    removed: list[str] = []
+
+    def _stuck(path) -> bool:
+        removed.append(os.fspath(path))
+        return False
+
+    monkeypatch.setattr(goose_mod.platform_compat, "rmtree_force", _stuck)
+    with pytest.raises(OSError, match="could not be removed"):
+        goose_mod._build_goose_root(source, root, {})
+    assert removed == [os.fspath(root)]
+
+
 def test_a_rebuild_removes_a_link_the_session_planted_without_following_it(tmp_path) -> None:
     """The session can write its own home. A folder link it plants deeper than the
     links the build makes, or in place of ``config``, is removed by the rebuild and

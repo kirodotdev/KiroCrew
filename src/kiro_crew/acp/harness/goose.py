@@ -20,7 +20,6 @@ from __future__ import annotations
 import functools
 import logging
 import os
-import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -245,7 +244,8 @@ def _build_goose_root(source_config_dir: Path, root: Path, linked: Mapping[str, 
                 for child in level.iterdir():
                     if platform_compat.is_link_or_junction(child):
                         platform_compat.unlink_link_or_junction(child)
-        shutil.rmtree(root)
+        if not platform_compat.rmtree_force(root):
+            raise OSError(f"the earlier goose home at {root} could not be removed")
     config_dir = root / "config"
     mkdirs_owner_only(root)
     # A fresh ``config`` or none: one already there was not built here. On Windows a

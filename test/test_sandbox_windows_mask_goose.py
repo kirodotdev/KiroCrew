@@ -125,6 +125,23 @@ def test_every_masked_plan_hides_goose_s_key_and_none_exposes_it(
         assert not keys & set(seen[backend]["expose"]), backend
 
 
+@pytest.mark.parametrize("spelling", ["absolute", "relative"])
+def test_every_masked_plan_hides_the_key_under_a_custom_goose_root(
+    monkeypatch, tmp_path, spelling
+) -> None:
+    _host(monkeypatch, windows=True, verdict="")
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    root = tmp_path / "custom-goose"
+    monkeypatch.setenv("GOOSE_PATH_ROOT", str(root) if spelling == "absolute" else "custom-goose")
+    key = str(root / "config" / "secrets.yaml")
+    seen = _plans(monkeypatch)
+    for backend in MASKED:
+        assert (key in seen[backend]["hidden"]) == (spelling == "absolute"), backend
+        assert key not in seen[backend]["expose"], backend
+
+
 def test_the_other_masked_plans_keep_their_own_sign_in_leaves_visible(
     monkeypatch, tmp_path
 ) -> None:

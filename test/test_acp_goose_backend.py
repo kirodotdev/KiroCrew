@@ -1251,7 +1251,9 @@ def test_the_windows_install_command_downloads_into_a_new_folder_and_removes_it(
     order = [
         "New-Item -ItemType Directory -Path $gooseInstall -ErrorAction Stop | Out-Null; try { ",
         "Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; try { ",
-        "-OutFile download_cli.ps1 -ErrorAction Stop; .\\download_cli.ps1 } ",
+        "-OutFile download_cli.ps1 -ErrorAction Stop; "
+        "powershell -NoProfile -ExecutionPolicy Bypass -File .\\download_cli.ps1; ",
+        'if ($LASTEXITCODE -ne 0) { throw "the goose installer exited $LASTEXITCODE" } } ',
         "finally { Pop-Location } } ",
         "finally { Remove-Item -Recurse -Force -LiteralPath $gooseInstall }",
     ]
