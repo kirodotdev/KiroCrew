@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
+from app_bridges_helpers import _make_app_source, app_env_fixture  # noqa: F401 -- ``app_env``
 from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _body,
     _chat_state,
@@ -308,6 +309,41 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path
     return agents
 
 
+#: What each installed app ships: an agent file's stem and the ``name`` it declares, if any.
+_SHIPPED = {"exampleapp": {"helper": None, "named": "named"}, "otherapp": {"x": "x", "nb": None}}
+
+
+@pytest.fixture
+def installed_apps(app_env, app_agents: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The agents folder after the real app bridge installed ``exampleapp`` and ``otherapp``."""
+    from taskrunner_switch_helpers import turn_task_runner_on
+
+    from kiro_crew.apps import bridges
+    from kiro_crew.apps.manager import enable_app, install_app
+
+    turn_task_runner_on()  # ``app_env`` moved the data home, and the switch lives there
+    monkeypatch.setattr(bridges, "KIRO_AGENTS_DIR", app_agents)
+    for stale in app_agents.glob("*--*.json"):
+        stale.unlink()  # only what the bridge files below is an app's
+    for app, shipped in _SHIPPED.items():
+        paths = [f"agents/{stem}.json" for stem in shipped]
+        src = _make_app_source(app_agents.parent, name=app, agents=paths, crons=[])
+        for path, name in zip(paths, shipped.values(), strict=True):
+            (src / path).write_text(json.dumps({"name": name} if name else {}), encoding="utf-8")
+        install_app(src)
+        enable_app(app)
+        bridges.register_app(app)
+    by_hand = {
+        "ownerbot": "ownerbot",
+        "exampleapp--notes": "notes",
+        "exampleapp--secret": "topsecret",
+    }
+    for stem, name in {**by_hand, "exampleapp--handmade": None}.items():  # the owner's own files
+        spec = json.dumps({"name": name} if name else {})
+        (app_agents / f"{stem}.json").write_text(spec, encoding="utf-8")
+    return app_agents
+
+
 def _app_route_request(
     tmp_path: Path, match_info: dict[str, str], body: dict[str, Any], app: str = "exampleapp"
 ) -> tuple[Any, Any]:
@@ -539,16 +575,72 @@ async def test_an_app_that_names_no_agent_is_served_as_before(
 @_agent_routes
 @pytest.mark.parametrize("internal", [False, True], ids=["dashboard-owner", "internal-as-person"])
 async def test_a_caller_with_no_app_claim_names_any_agent(
-    tmp_path, app_agents, handler, match_info, body, method, internal
+    tmp_path, app_agents, handler, match_info, body, method, internal, monkeypatch
 ):
     """The owner's dashboard holds an empty claim; an internal caller acting as the person holds none."""
     req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "x"}, app="")
     if internal:
         del req["app"]
         req["internal_auth"] = True
+        # The person's own CLI, on the host: main holds a caller the kernel places off it to its runs.
+        on_host = "kiro_crew.dashboard.token_auth_sessionless._caller_on_host"
+        monkeypatch.setattr(on_host, lambda request: True)
     resp = await handler(req)
     assert resp.status == 200
     assert getattr(runner, method).await_args.kwargs["agent"] == "x"
+
+
+#: Names ``exampleapp`` sends, and whether each is its own. ``helper`` is the nameless spec's
+#: bare stem: the resolver picks no file for it, so only the filed stem reaches that agent.
+_STEMS = dict.fromkeys(["named", "exampleapp--named", "exampleapp--helper"], True) | dict.fromkeys(
+    "helper x nb otherapp--x otherapp--nb exampleapp--x exampleapp--otherapp--x "
+    "exampleapp--exampleapp--helper EXAMPLEAPP--helper exampleapp--Helper exampleapp--helper.json "
+    "exampleapp/helper ownerbot exampleapp--ownerbot exampleapp--notes exampleapp--secret topsecret "
+    "exampleapp--handmade".split(),
+    False,
+)
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("agent", _STEMS)
+async def test_an_app_names_its_own_agent_by_the_stem_the_bridge_filed_and_no_other(
+    tmp_path, installed_apps, allows, denials, handler, match_info, body, method, agent
+):
+    """Another app's file, the owner's, and a hand-made file under the app's prefix stay refused."""
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": agent})
+    resp, own = await handler(req), _STEMS[agent]
+    assert (resp.status, _body(resp).get("code")) == (
+        (200, None) if own else (403, "not_own_agent")
+    )
+    call = getattr(runner, method).await_args
+    assert (call and call.kwargs["agent"]) == (agent if own else None)
+    assert (allows.call_count, denials.call_count) == ((1, 0) if own else (0, 1))
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize(
+    "case", ["owner-file-declares-the-stem", "no-install-record", "lookup-fails"]
+)
+async def test_a_filed_stem_that_cannot_be_proved_is_refused(
+    tmp_path, installed_apps, denials, handler, match_info, body, method, case, monkeypatch
+):
+    """The resolver must pick the filed file and the app's install must list it; a fault is a no."""
+    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
+
+    if case == "owner-file-declares-the-stem":  # a declared name wins over a stem
+        spec = json.dumps({"name": "exampleapp--helper"})
+        (installed_apps / "mine.json").write_text(spec, encoding="utf-8")
+    elif case == "no-install-record":
+        (app_dir("exampleapp") / INSTALLED_META_FILENAME).unlink()
+    else:
+        monkeypatch.setattr(manager_lookup, "_declared_agents", MagicMock(side_effect=OSError()))
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "exampleapp--helper"})
+    resp = await handler(req)
+    assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
+    assert getattr(runner, method).await_args is None and denials.call_count == 1
 
 
 @pytest.mark.asyncio

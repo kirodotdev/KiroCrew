@@ -351,6 +351,33 @@ def _kept_agent(runner: Any, task_id: str) -> str | None:
     return None if run is None or run.status == "planned" else str(run.agent or "")
 
 
+def _own_filed_stem(app: str, agent: str) -> bool:
+    """Whether *agent* is the ``<app>--<name>`` stem the app bridge filed an agent of *app* under.
+
+    The only name of a spec that declares none: the session resolver picks its file by stem.
+    Own only when *app*'s manifest lists the stem, read where registration reads it, and the
+    resolver picks ``<agent>.json`` in the user agents folder. Blocking; a fault is not own.
+    """
+    from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.apps.manager import app_dir
+    from kiro_crew.apps.manager_lookup import _declared_agents
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    try:
+        declared = _declared_agents(app_dir(app)) if agent.startswith(f"{app}--") else None
+        if declared is None or agent not in declared[2]:
+            return False
+        path = session_agent_spec_path(agent)
+        return (
+            path is not None
+            and path.parent.resolve() == kiro_agents_dir().resolve()
+            and path.name == f"{agent}.json"
+        )
+    except Exception:  # noqa: BLE001 - a proof that cannot run is not the app's own agent
+        logger.warning("%s: filed agent stem unresolved; not own", app, exc_info=True)
+        return False
+
+
 def _foreign_agent_reason(
     agent: object, app: str, operation: str, kept: str | None = None, defer_allow: bool = False
 ) -> str:
@@ -362,12 +389,15 @@ def _foreign_agent_reason(
     resolver a step session starts from (``agent.spec_pins`` applied) must pick the
     file the app bridge wrote for this app and this name. The agents roster is not
     asked: it keeps one row per name, so it cannot say which file a pin chose.
+    A name that proof refuses is still own as that file's stem (:func:`_own_filed_stem`).
     Either answer files its :func:`_agent_row` here, the allow unless *defer_allow*.
     """
     from kiro_crew.apps.agent_turn_sdk import _not_own_denial
 
     if isinstance(agent, str):
         reason = _not_own_denial(app, agent) or ""
+        if reason and _own_filed_stem(app, agent):
+            reason = ""
         if not reason and kept not in (None, agent):
             reason = f"app {app!r} named {agent!r} on a run that keeps agent {kept!r}"
     else:
