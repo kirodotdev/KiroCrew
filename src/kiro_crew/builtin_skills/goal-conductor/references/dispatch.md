@@ -19,6 +19,11 @@ refused `no_ledger`. A reply with
 `outcome=outcome_unknown` lost a reply rather than being refused: read the board
 and the sidebar (or, for a lost seed, the session) before dispatching again.
 
+**A review your memory must not colour goes to a temporary worker.** Pass
+`memory_mode: "temporary"`: the worker reads and saves no memory. The seed is all it ever
+gets, since you cannot send to it, read it or stop it, so put every fact and path in it.
+Its result comes by `work_report`; then `session_close` it.
+
 ## Seed details
 
 **A seed stays short.** Leave out what the worker's prompt, memory and lessons carry: how to code, test, open a pull request or report. About 500 characters does most tasks; each 100 more cost the worker a second.

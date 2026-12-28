@@ -1507,7 +1507,10 @@ def _report_to_creator(state: Any, slot: Any, reply_text: object) -> bool:
 
     A crewmate whose thread is still coming back after a restart gets the report once it is
     there. It is kept on disk from now on like any other, so a stop before that loses nothing.
+    A temporary worker answers through ``work_report`` alone.
     """
+    if getattr(slot, "memory_mode", "persistent") == "temporary":
+        return False
     creator = reporting_creator(state, slot)
     creator_key = _attested_creator_key(slot) if creator is None else creator.key
     if creator is None and not (

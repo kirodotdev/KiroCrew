@@ -101,6 +101,9 @@ def _refuse_unattested(request: web.Request, operation: str) -> web.Response | N
     return _refuse_403("session_unattested", "caller session is not attested")
 
 
+_WORKER_OPS = ("work_brief", "work_report")
+
+
 async def _caller_key(
     request: web.Request, operation: str
 ) -> tuple[str, None] | tuple[None, web.Response]:
@@ -120,12 +123,18 @@ async def _caller_key(
         return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
-    refusal = await _recognize_session(
-        state, sk, operation, blocks_persisted_mode=is_incognito_transcript
-    )
-    if refusal is not None:
-        return None, refusal
-    if _is_restricted_session(state, request):
+    # An open temporary worker reads its brief and reports; its binding still decides.
+    slot = state._slots.get(session_ledger.ledger_key(sk)) if operation in _WORKER_OPS else None
+    temporary_worker = getattr(slot, "memory_mode", "persistent") == "temporary"
+    if temporary_worker:
+        _audit(sk, operation, "allowed", resources="temporary_worker")
+    else:
+        refusal = await _recognize_session(
+            state, sk, operation, blocks_persisted_mode=is_incognito_transcript
+        )
+        if refusal is not None:
+            return None, refusal
+    if not temporary_worker and _is_restricted_session(state, request):
         _audit(
             sk,
             operation,

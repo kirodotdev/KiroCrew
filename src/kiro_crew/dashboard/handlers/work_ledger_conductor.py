@@ -553,16 +553,22 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     )
 
 
-async def _work_ledger_record(request: web.Request) -> web.Response:
-    """:func:`api_work_ledger_record` for one post, run once per ``request_id``."""
+async def _work_ledger_record(
+    request: web.Request, body: dict[str, Any] | None = None
+) -> web.Response:
+    """:func:`api_work_ledger_record` for one post, run once per ``request_id``.
+
+    *body* stands in for the request's own: the temporary create binds its worker with it.
+    """
     key, refusal = await _caller_key(request, "work_ledger_record")
     if refusal is not None:
         return refusal
     assert key is not None
 
-    body, bad = await _json_object(request)
-    if bad is not None:
-        return bad
+    if body is None:
+        body, bad = await _json_object(request)
+        if bad is not None:
+            return bad
     assert body is not None
     # The tool's resend id, which ``once`` has read; the schema refuses an unknown key.
     body = session_control_replay.without_request_fields(body)

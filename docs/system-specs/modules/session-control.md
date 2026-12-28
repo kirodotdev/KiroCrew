@@ -41,7 +41,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_release` | `POST /api/session-control/release` | Let a session the caller holds, or the caller itself, out from under its parent; the released session keeps its own subtree |
 | `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself |
 | `session_summary` | `GET /api/session-control/summary` | Read another session's cached intent summary + the same liveness fields as `session_read_message`, authorized as that verb is; never generates one |
-| `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved |
+| `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved. With `memory_mode: "temporary"` it posts `create/temporary` in place of the last three ([A temporary worker](#a-temporary-worker)) |
 | `session_queue` | `POST /api/session-control/queue` | List or move queue entries on a session the caller manages (its creator until `session_handoff` names another manager; with `agent.session_manager_chain` on, any manager up the line); move reaches only entries the caller queued (sender stamp), and a move earlier may pass only the caller's own entries |
 | `session_run_queued` | `POST /api/session-control/run-queued` | Run one entry the caller queued on a session it manages now, through the queue card's Run-now path: a running target is stopped cooperatively with the entry promoted and marked chosen (the turn's end drains exactly it, past the sub-agent hold) and the rest of the queue kept; an idle one dispatches it, refused `queue_held` while an edit or teardown hold is on. Same manager fence as `session_queue` and its rule for which entries qualify, but unlike a move it puts the caller's entry ahead of a person's waiting message |
 
@@ -1183,6 +1183,36 @@ difference from `spawn_run`: an unset `include_memory` keeps memory here, where
 What the switches do at each turn is in
 [context-management](../../architecture/context-management.md).
 
+### A temporary worker
+
+`work_dispatch` with `memory_mode: "temporary"` opens a worker that reads and saves no
+memory, for a review the conductor's memory must not colour. `temporary` is the only
+value; any other, `null` included, is refused before an item is created.
+`session_create` does not take it.
+
+A temporary session cannot be addressed, so it gets its task at birth or never.
+`POST /api/session-control/create/temporary` is the create route with a required
+`message` and `bind_item`: it opens the session, binds the caller's item to it through
+the record route's own `bind`, and only then starts it on `message` through
+`send_to_target`. That send passes the created slot object as `newborn`, which is what
+`authorize_target` exempts from `ephemeral_target`; no later request holds it. The path
+is separate so that a gateway older than the MCP server answers 404 and opens nothing. A
+failed bind or start comes back as `delivery_error`, and the tool closes the session and
+the item. When every reply is lost, the item stays open, because the worker may be
+running on it. A gateway restart ends a temporary worker; close its item and dispatch
+again.
+
+Three rules follow the worker for life, each read from its own `memory_mode`:
+
+- Only its creator may close it. Every other verb, and every other caller, gets
+  `ephemeral_target`, the worker's own close included.
+- `work_brief` and `work_report` admit it while it is open, and its binding decides which
+  item it reaches. Every other ledger route refuses it `restricted_session`.
+- Its turn ends are not forwarded to a creating Bot (`mate_thread_wakes`), whether that
+  Bot's thread is open or still being restored. Its result travels by `work_report` alone.
+
+Its transcript is kept in History, as any temporary session's is.
+
 ### A conductor's ready worker
 
 A conductor records its goal, then dispatches. When a goal write is recorded
@@ -1560,7 +1590,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller changes history key, agent or memory store during creation | 400 | `caller_memory_changed`; the live caller must still match the identity checked before awaited preparation |
 | Target is the caller | 403 | A session controlling itself has no exit |
 | Target is unattended (`cron-*`, `workflow-*`) | 403 | A `workflow-<run_id>` slot is display-only and a cron's turns are driven by a schedule. Not exempted for a cron CALLER: a cron may create and drive its own children, never another job's tab |
-| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions` |
+| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions`, but for the two cases in [A temporary worker](#a-temporary-worker) |
 | Target is app-scoped | 403 | App sessions are the app's, not a peer's. **Exception:** see "App sessions the owner's chats may reach" below |
 | Target is channel-linked (`linked_session_key` set) | 403 | Its conversation is mirrored to Slack/Telegram, so reaching it crosses a surface boundary both ways — and its stop cannot be honoured, because the stop path addresses `dashboard:<slot>` while a linked slot's turns run under its linked key |
 | Target or caller has an outbound channel mirror (`get_mirror_link`) | 403 | The same boundary reached by the other mechanism. `linked_session_key` marks a channel-BORN slot; a dashboard-born slot given a mirror link republishes its turns to a channel just as surely, and the link lives in the session store rather than on the slot, so the slot-side check reads empty on exactly the session that mirrors. **Caller-side exception, two shapes:** an owner DM whose mirror IS its own conversation, and a dashboard-born caller whose outbound mirror IS the owner's own 1:1 DM (the conductor tab the operator linked to their phone) — the same audience either way, established by `owner_dm_refusal` before either caller-side channel refusal runs; the threadless Slack row every unlinked channel session carries reads as no mirror from the store itself (`SessionMap.get_mirror_link` never synthesizes a Slack mirror without a thread), and a Slack thread bound beside the mirror row (`get_slack_link`) counts as a second audience. **A paused mirror refuses exactly like a live one.** `_has_channel_mirror` reads the binding, never `mirror_paused`: the dashboard's Disconnect row mutes outbound delivery and keeps the binding, inbound from that conversation still routes into the session (`SessionBinder.resolve_inbound` does not read the flag either), and one click on the same row resumes delivery — so a paused binding is a latent audience that returns without any further authorization, and admitting the session while it stands would let a session control peers between two clicks of the same toggle. Fail-closed here means the way back into session control is to **sever** the binding: the menu's `Unlink from X` item (`mirror-unlink` / `slack-unlink`) or an in-channel `/unlink`, both of which drop the row and the pause flag with it (pinned in `test_session_control_boundaries.py::test_a_paused_mirror_still_refuses`). The exemption reads the binding the same way, so a paused mirror to the owner's own DM is admitted exactly as a live one is — the audience did not change. A dashboard-born session mirroring to the owner's OWN DM is that contained audience, on the same clauses, with the peer read off the transport's own record of the DM (see "Owner-DM channel callers" below) |

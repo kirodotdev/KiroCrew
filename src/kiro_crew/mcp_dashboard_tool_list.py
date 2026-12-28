@@ -1322,6 +1322,14 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
                 },
+                "memory_mode": {
+                    "type": "string",
+                    "enum": ["temporary"],
+                    "description": (
+                        "temporary: the worker reads and saves no memory, gets only `seed`, "
+                        "and answers only by work_report."
+                    ),
+                },
                 "guidance": {
                     "type": "string",
                     "description": (

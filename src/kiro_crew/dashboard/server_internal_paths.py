@@ -291,6 +291,7 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # and the handler's own internal_auth re-assert then refuses it -- the
         # tool is unreachable in production while handler-level tests still pass.
         "/api/session-control/create",
+        "/api/session-control/create/temporary",
         "/api/session-control/fork",
         "/api/session-control/stop",
         "/api/session-control/end-wait",

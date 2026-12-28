@@ -768,6 +768,7 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         # in every edition, so an LTS build answers a call carrying it with the typed
         # ``guidance_off_in_lts`` rather than this schema's unknown-field error.
         FieldSpec("guidance", str, required=False, max_len=64),
+        FieldSpec("memory_mode", str, required=False, allowed=frozenset({"temporary"})),
     ],
 )
 

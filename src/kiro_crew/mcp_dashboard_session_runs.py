@@ -340,6 +340,12 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    # Set by ``work_dispatch`` alone, for a temporary worker.
+    temporary = bool(args.get("bind_item"))
+    route, look = "/api/session-control/create", "session_status"
+    if temporary:
+        payload["bind_item"] = args["bind_item"]
+        route, look = f"{route}/temporary", "work_ledger_read"
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -347,6 +353,11 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             payload[switch] = False
 
     def _refused(refused: DashboardError, suffix: str) -> str:
+        if temporary and not refused.code and str(refused.error).startswith("404"):
+            return (
+                "could not create a session: the running gateway predates memory_mode"
+                f"{suffix}. Restart Kiro Crew, then retry."
+            )
         return redact(
             f"could not create a session: {refused.error}{suffix}"
             f"{_create_refusal_remedy(refused, payload)}"
@@ -366,7 +377,7 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         if deepest_id:
             probe["folder_id"] = deepest_id
         try:
-            walk_ctx.client.post("/api/session-control/create", probe, session_key=ctx.caller_key)
+            walk_ctx.client.post(route, probe, session_key=ctx.caller_key)
         except DashboardError as refused:
             return _refused(refused, " (no folder was created)")
         return None
@@ -389,14 +400,14 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             # the child's project the caller's instead of the folder's.
             payload["folder_inherited"] = True
     try:
-        created = _post_once(ctx, "/api/session-control/create", payload)
+        created = _post_once(ctx, route, payload)
     except DashboardError as refused:
         if refused.body.get("transport_error"):
             lost = redact(
                 lost_reply_error(
                     "create",
                     "session may still have been opened",
-                    "look for it with session_status",
+                    f"look for it with {look}",
                     refused,
                 )
                 + made_note
@@ -404,7 +415,9 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             return _Created(None, "", made_note, lost, refused)
         return _Created(None, "", made_note, f"Error: {_refused(refused, made_note)}", refused)
     if created.resent_unprotected:
-        made_note += f" Warning: {possible_double('a second session may have been opened')}; check session_status."
+        made_note += (
+            f" Warning: {possible_double('a second session may have been opened')}; check {look}."
+        )
     if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""
@@ -1587,7 +1600,8 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     """Create, open, bind and seed one work item, in that order (rfc-work-dispatch.md).
 
     Each step is the route the four-call path uses, called as the caller. The seed
-    goes only to the key step 2 returned, and only after ``bind`` succeeded.
+    goes only to the key step 2 returned, and only after ``bind`` succeeded. The
+    create of a temporary worker also binds and seeds it: nothing reaches it later.
     """
     from kiro_crew import worker_guidance
     from kiro_crew.session_harness_preview import mcp_refusal
@@ -1596,6 +1610,9 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
+    if "memory_mode" in args and args["memory_mode"] is None:
+        return "Error: memory_mode must be temporary, or omitted."
+    temporary = args.get("memory_mode") == "temporary"
     not_sent = "seed: not sent"
     look = (
         "seed: not sent. Read your board (work_ledger_read) and sidebar (session_status) "
@@ -1640,6 +1657,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
                 if args.get(k)
             },
             **({"skills": args["skills"]} if args.get("skills") is not None else {}),
+            **({"message": args["seed"], "bind_item": item_id} if temporary else {}),
         },
         ctx,
         keep_walk=True,
@@ -1657,9 +1675,29 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
+        if temporary and outcome == "outcome_unknown":
+            left = "The item was left open: a worker may be running on it. Read your board first."
+            tail = [left, *created_notes]
+            return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
         cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "")
         tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
+
+    created = opened.resp or {}
+    if temporary:
+        failed = created.get("delivery_error")
+        if failed:
+            cleanup = _dispatch_cleanup(ctx, "seed", item_id, target)
+            tail = [not_sent, *created_notes, *cleanup]
+            code, error = str(failed.get("code") or ""), failed.get("error")
+            return _dispatch_failed("seed", "refused", code, error, (item_id, target), tail)
+        started = (created.get("delivery") or {}).get("started")
+        delivery = "started a turn" if started else "queued"
+        caps = _worker_capabilities_line(created)
+        return _dispatched(item_id, opened, created, delivery, caps) + (
+            "\nIt is temporary: it reads and saves no memory, and you can only close it "
+            "(session_close). Its result comes by work_report."
+        )
 
     # Step 3: bind the item to the key step 2 returned.
     bind = {"action": "bind", "item_id": item_id, "worker_session_key": target}
@@ -1690,11 +1728,19 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     delivery = "started a turn" if sent.get("started") else "queued"
     if seeded.resent_unprotected:
         delivery += f"; {possible_double('the seed may have been delivered twice')}"
-    created = opened.resp or {}
-    crew_mode = bool(created.get("crew_mode") or created.get("folder_ignored"))
-    filed = f" filed in `{opened.folder_label}`" if opened.folder_label and not crew_mode else ""
     # The create and the seed each carry the same note; the seed's is the newer.
     caps = _worker_capabilities_line(sent) or _worker_capabilities_line(created)
+    return _dispatched(item_id, opened, bound, delivery, caps)
+
+
+def _dispatched(
+    item_id: str, opened: _Created, bound: dict[str, Any], delivery: str, caps: str = ""
+) -> str:
+    """The reply for a dispatch whose every step landed."""
+    created = opened.resp or {}
+    target = str(created.get("target") or "")
+    crew_mode = bool(created.get("crew_mode") or created.get("folder_ignored"))
+    filed = f" filed in `{opened.folder_label}`" if opened.folder_label and not crew_mode else ""
     return redact(
         f"\U0001f4cc Dispatched item `{item_id}` to `{target}`{filed}: created, opened, "
         f"bound, and seeded ({delivery}).{opened.made_note}\n"

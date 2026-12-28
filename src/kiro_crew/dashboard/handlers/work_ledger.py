@@ -80,6 +80,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.work_ledger_caller import (  # noqa: F401
         _CODE_CHANNEL_CALLER,
+        _WORKER_OPS,
         _caller_key,
         _code_channel_caller,
         _contained_channel_caller,

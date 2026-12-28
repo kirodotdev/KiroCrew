@@ -235,6 +235,7 @@ POST /api/update-message api_update_message
 POST /api/notifications/agent api_notification_agent_push
 POST /api/notifications/agent/dismiss api_notification_agent_dismiss
 POST /api/session-control/create api_session_control_create
+POST /api/session-control/create/temporary api_session_control_create
 POST /api/session-control/fork api_session_control_fork
 POST /api/session-control/stop api_session_control_stop
 POST /api/session-control/end-wait api_session_control_end_wait

@@ -542,6 +542,7 @@ POST /api/session-control/broadcast
 POST /api/session-control/close
 POST /api/session-control/continue
 POST /api/session-control/create
+POST /api/session-control/create/temporary
 POST /api/session-control/end-wait
 POST /api/session-control/fork
 POST /api/session-control/generate-title

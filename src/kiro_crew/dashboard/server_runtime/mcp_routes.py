@@ -714,6 +714,10 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/session-control/create", _deferred("session_control", "api_session_control_create")
     )
     app.router.add_post(
+        "/api/session-control/create/temporary",
+        _deferred("session_control", "api_session_control_create"),
+    )
+    app.router.add_post(
         "/api/session-control/fork", _deferred("session_control", "api_session_control_fork")
     )
     app.router.add_post(

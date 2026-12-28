@@ -74,6 +74,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/webhooks/tokens/{token_id}/rotate"): RouteAccess(
         "webhooks.tokens.rotate", UNSTABLE
     ),
+    # A strict internal path: ``work_dispatch`` with ``memory_mode: temporary``.
+    ("POST", "/api/session-control/create/temporary"): RouteAccess(
+        "session_control.create_temporary", UNSTABLE
+    ),
     # The owner gate, which a Shared Crew teammate passes too (handlers/event_watches.py).
     # A watch may hold a command the gateway runs, so no agent or app reaches these.
     ("GET", "/api/watches"): RouteAccess("watches.list", UNSTABLE),

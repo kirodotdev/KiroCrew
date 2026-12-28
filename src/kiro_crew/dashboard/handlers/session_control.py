@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -357,7 +358,11 @@ async def _refuse_unprompted_seed(state: DashboardState, caller_key: str) -> Non
 
 
 async def _deliver_first_message(
-    request: web.Request, state: DashboardState, created: dict, message: str
+    request: web.Request,
+    state: DashboardState,
+    created: dict,
+    message: str,
+    bind_item: str | None = None,
 ) -> dict:
     """Seed the session a create just opened, through session_send's own path.
 
@@ -365,10 +370,16 @@ async def _deliver_first_message(
     caller that could not session_send to the new session cannot seed it here),
     the same size limit, provenance line, sanitizing and audit trail. The create
     has already committed, so a failed delivery is REPORTED next to the key and
-    never rolls the session back: the caller can still session_send to it.
+    never rolls the session back: the caller can still session_send to it, or close
+    a temporary one. *bind_item* is bound to the session first.
     """
     target = str(created.get("target") or "")
     try:
+        if bind_item is not None:
+            bind = {"action": "bind", "item_id": bind_item, "worker_session_key": target}
+            bound = await work_ledger_routes._work_ledger_record(request, bind)
+            if bound.status != 200:
+                return {"delivery_error": json.loads(bound.text or "{}")}
         receipt = await sc.send_to_target(
             state,
             caller_session_key=_read_session_key(request),
@@ -377,6 +388,7 @@ async def _deliver_first_message(
             caller_fenced=_carried_fence(request),
             via="session_create",
             sender_clean=_carried_clean(request),
+            newborn=state.get_slot(target) if bind_item is not None else None,
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -469,6 +481,11 @@ def _counted(op: str) -> Callable[[_Route], _Route]:
 async def api_session_control_create(request: web.Request) -> web.Response:
     """POST /api/session-control/create — open a session this caller will own.
 
+    ``create/temporary`` is ``work_dispatch``'s temporary worker: it also binds
+    ``bind_item`` before starting on ``message``, because nothing can reach the session
+    afterwards. A separate path, so a gateway that predates it answers 404 instead of
+    dropping an unknown field and opening the worker with memory.
+
     A resend of the same ``request_id`` gets the first create's reply rather than a
     second session (``session_control_replay``).
     """
@@ -481,6 +498,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
 
 
 async def _create(request: web.Request) -> web.Response:
+    temporary = request.path.endswith("/create/temporary")
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -554,7 +572,14 @@ async def _create(request: web.Request) -> web.Response:
         if backend_refusal is not None:
             return backend_refusal
         first_message = _first_message(body)
-        if first_message is not None:
+        bind_item = body.get("bind_item") if temporary else None
+        if temporary:
+            # work_dispatch's own approval covers this message.
+            if first_message is None or not isinstance(bind_item, str):
+                raise sc.SessionControlError(
+                    "message and bind_item are required", code="invalid_field_type"
+                )
+        elif first_message is not None:
             await _refuse_unprompted_seed(state, _read_session_key(request))
         title = str(body.get("title") or "")
         asked: dict[str, Any] = {
@@ -578,6 +603,7 @@ async def _create(request: web.Request) -> web.Response:
             # Typed and checked against the child's scope by `create_session`.
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
+            **({"temporary": True} if temporary else {}),
         }
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
@@ -617,7 +643,7 @@ async def _create(request: web.Request) -> web.Response:
     if first_message is not None and not dry_run and isinstance(result, dict):
         result = {
             **result,
-            **await _deliver_first_message(request, state, result, first_message),
+            **await _deliver_first_message(request, state, result, first_message, bind_item),
         }
     if not dry_run and isinstance(result, dict):
         # A create is a dispatch, and a dispatch needs a patrol reading what

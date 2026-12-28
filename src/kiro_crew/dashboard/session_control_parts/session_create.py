@@ -164,6 +164,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    temporary: bool = False,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -846,6 +847,8 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
+        if temporary:
+            child_execution = child_execution.with_mode("temporary")
         bindings = replace(
             bindings,
             execution_context=child_execution,
