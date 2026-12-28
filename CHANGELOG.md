@@ -12,7 +12,7 @@ The desktop app now loads your chat list and your open chat first. In our test w
 
 ### The agent keeps working while you decide
 
-When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. A request from a helper agent (sub-agent) can expire sooner, some after 10 minutes.
+When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. Some approval requests from helper agents (sub-agents) expire after 10 minutes by default.
 
 To make the agent wait two minutes for you in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
 
@@ -50,7 +50,7 @@ Kiro Crew now keeps earlier versions of its main settings, your Bots included. I
 ### Start work from a script or a change
 
 - **From your script**: under Settings > Webhooks, press New connection, enter a name, choose a chat or a Bot, and press Create. Copy the token now, because you see it only once. A script on the Kiro Crew computer uses it as a password to send messages to that chat or Bot.
-- **From a change**: for GitLab or a private GitHub project, first run `glab auth login` or `gh auth login` on the Kiro Crew computer. Then, under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, pick the chat or Bot that gets the message, and press Create.
+- **From a change**: first, on the Kiro Crew computer, run `glab auth login` for GitLab or `gh auth login` for a private GitHub repository. Then, under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, pick the chat or Bot that gets the message, and press Create.
 - **What a watch does**: the first check only notes what is already there. After that, the agent starts work when something is new or changed. The checks use no credits, but the agent's work does.
 
 ### Bots and scheduled jobs
@@ -92,7 +92,7 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 ### Notable fixes
 
-**MCP servers.** Kiro Agent can use the tools of a server you add without asking you, and the MCP Servers page now shows Always allow for them. To approve a tool each time in Normal mode, open the server there and choose Ask for that tool. When you restore a backup or import a Crew, new or changed servers on that page arrive switched off, so turn on only the ones you trust.
+**MCP servers.** When you add a server on the MCP Servers page, its tools now show Always allow, which means Kiro Agent can use them without asking you first. To approve a tool each time in Normal mode, open the server there and choose Ask for that tool. When you restore a backup or import a Crew, new or changed servers on that page arrive switched off, so turn on only the ones you trust.
 
 **Settings to check after the update.** The agent may now see Docker, gcloud, `gh`, kubectl or AWS as signed out if you moved that tool's sign-in files with a setting such as `DOCKER_CONFIG`. If you use Decisions (Preview), two of its sharing switches are off again: one for the chats and pull requests a loop watches, and one for pieces of your memories. Under Settings > Developer > Feature Previews, read what each one sends and turn on only what you want.
 
