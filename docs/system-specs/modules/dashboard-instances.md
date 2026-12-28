@@ -531,7 +531,9 @@ that goes stale (`stale_after_seconds` above 0) and whose name says a fold or a 
 script could feed it (`stale_prone_fields`, a word table that only suggests). The hint
 rides the Heartbeat's own turn, with no wake or model call of its own, while the Crew
 Dashboard is on and the operator has not switched `kirocrew-panel` off for that Bot,
-whole or one tool, as the panel mount does (`member_has_page_tools`). It asks the Bot to leave the page as it is and ask its owner
+whole or one tool, as the panel mount does (`member_has_page_tools`), and while no
+Slack thread or DM mirrors the Heartbeat's reply (`mate_thread_wakes._mirrored`): the
+question is the owner's, in the Bot chat. It asks the Bot to leave the page as it is and ask its owner
 once in its chat, with an `[OPTIONS: ...]` line, whether to make one new page version;
 only their yes leads to a save and apply, which one `dashboard_rollback` undoes. So it has
 no switch. A default page never adopted (version 0) and a page that changed during the

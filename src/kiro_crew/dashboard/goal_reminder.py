@@ -1105,11 +1105,15 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
-        # Only with the page tools the hint's yes needs, in this Bot's own chat; else
-        # it stays owed (nothing is noted) for a later Heartbeat.
+        # Only with the page tools the hint's yes needs, and while no Slack thread or
+        # DM mirrors the reply: the question is the owner's, in this chat. Else it
+        # stays owed (nothing is noted) for a later Heartbeat.
+        from kiro_crew.dashboard.mate_thread_wakes import _mirrored
         from kiro_crew.member_mate_tools import member_has_page_tools
 
-        if await asyncio.to_thread(lambda: _page_tools_on() and member_has_page_tools(member)):
+        if not _mirrored(state, slot) and await asyncio.to_thread(
+            lambda: _page_tools_on() and member_has_page_tools(member)
+        ):
             from kiro_crew.dashboard import page_upgrade
 
             upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)

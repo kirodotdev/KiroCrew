@@ -1060,15 +1060,24 @@ def test_a_thread_wake_waits_for_sendable_entries_and_not_for_held_cards() -> No
 
 
 @pytest.mark.parametrize(
-    "tools,started,said", [(True, True, True), (True, False, True), (False, True, False)]
+    "tools,mirrored,started,said",
+    [
+        (True, False, True, True),
+        (True, False, False, True),
+        (False, False, True, False),
+        (True, True, True, False),
+    ],
 )
 def test_a_wake_carries_the_upgrade_hint_and_notes_it_only_once_started(
-    _floor_monkeypatch, tools: bool, started: bool, said: bool
+    _floor_monkeypatch, tools: bool, mirrored: bool, started: bool, said: bool
 ) -> None:
     """The hint rides the Heartbeat (no wake or model call of its own), only for a Bot
-    whose chat has the page tools, and is noted only for a wake that began."""
+    whose chat has the page tools and whose reply no Slack thread or DM mirrors (the
+    question is the owner's), and is noted only for a wake that began."""
     from kiro_crew import member_mate_tools
-    from kiro_crew.dashboard import page_upgrade
+    from kiro_crew.dashboard import mate_thread_wakes, page_upgrade
+
+    _floor_monkeypatch.setattr(mate_thread_wakes, "_mirrored", lambda _s, _sl: mirrored)
 
     state = FakeState()
     slug, _slot = _armed(state)

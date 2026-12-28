@@ -507,8 +507,8 @@ def member_has_page_tools(member: str) -> bool:
     session unless the operator switched it off for that agent, whole or one tool
     (``runtime_session_setup._mount_member_panel``'s withholds; ``agent.crew_panel``
     is the caller's). An unreadable config answers False. Blocking IO."""
-    from kiro_crew.acp.session_mcp import (
-        session_mcp_disabled_tools,
+    from kiro_crew.agent_sdk.agent_specs import (
+        disabled_tools_for,
         session_mcp_server_is_disabled,
     )
     from kiro_crew.config.loader import KiroCrewConfig
@@ -519,7 +519,7 @@ def member_has_page_tools(member: str) -> bool:
         agent = getattr(binding, "kiro_agent", "") or member
         if binding is None or session_mcp_server_is_disabled(MEMBER_PANEL_SERVER, agent):
             return False
-        narrowed = session_mcp_disabled_tools(agent)
+        narrowed = disabled_tools_for(agent)
     except Exception:
         logger.debug("panel switch unreadable; no page-tools step", exc_info=True)
         return False

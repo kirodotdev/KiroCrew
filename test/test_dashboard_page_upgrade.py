@@ -154,12 +154,12 @@ def test_the_page_tools_follow_the_panel_mount_of_the_bots_own_chat(
     from types import SimpleNamespace
 
     from kiro_crew import member_mate_tools
-    from kiro_crew.acp import session_mcp
+    from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import loader
 
     cfg = SimpleNamespace(agents={"ada": SimpleNamespace(kiro_agent="ada")})
     _floor_monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _c: cfg))
-    _floor_monkeypatch.setattr(session_mcp, "session_mcp_server_is_disabled", lambda *_a: whole)
-    _floor_monkeypatch.setattr(session_mcp, "session_mcp_disabled_tools", lambda *_a: narrowed)
+    _floor_monkeypatch.setattr(agent_specs, "session_mcp_server_is_disabled", lambda *_a: whole)
+    _floor_monkeypatch.setattr(agent_specs, "disabled_tools_for", lambda *_a: narrowed)
     assert member_mate_tools.member_has_page_tools("ada") is has
     assert member_mate_tools.member_has_page_tools("nobody") is False
