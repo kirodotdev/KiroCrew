@@ -339,9 +339,9 @@ def _load_steering_resources(
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     off = {strip_extended_length_prefix(p) for p in excluded}
-    parts = [
-        body
-        for _path, resolved, body in steering_resource_documents(
+    documents = [
+        (path, body)
+        for path, resolved, body in steering_resource_documents(
             project,
             harness_reads_agents_md=harness_reads_agents_md,
             claude_memory=claude_memory,
@@ -351,7 +351,18 @@ def _load_steering_resources(
         )
         if body is not None and str(resolved) not in off
     ]
-    if parts:
+    from kiro_crew import steering_budget
+
+    parts, omitted = steering_budget.budget_steering_documents(documents)
+    if omitted:
+        logger.info(
+            "steering resources over budget: %d document(s) left out (limits: %d documents, "
+            "%d characters)",
+            len(omitted),
+            steering_budget.STEERING_RESOURCES_MAX_DOCUMENTS,
+            steering_budget.STEERING_RESOURCES_MAX_CHARS,
+        )
+    elif parts:
         logger.debug(
             "loaded %d steering bytes from %d files", sum(len(p) for p in parts), len(parts)
         )
