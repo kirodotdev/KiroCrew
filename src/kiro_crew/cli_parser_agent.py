@@ -1606,6 +1606,11 @@ The app.json keys (permissions, their consent, contributes.*):
             "(default: the recorded source, where it was installed or last updated from)"
         ),
     )
+    app_update.add_argument(
+        "--approve-permissions",
+        action="store_true",
+        help="Allow what the new version adds without being asked (it is still listed)",
+    )
     app_config = app_sub.add_parser(
         "config",
         help="Read or set an installed app's config (needs a running gateway; not on "

@@ -1915,6 +1915,19 @@
         "built_in": "Integrado",
         "kirocrew_registry": "Registro do {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} quer novas permissões",
+        "lead": "Novo nesta versão",
+        "confirm": "Permitir e atualizar",
+        "spawn": "Ele pode iniciar subagentes que trabalham em segundo plano.",
+        "jobs": "Ele pode executar tarefas longas em segundo plano.",
+        "agent_turns": "Ele pode fazer um agente trabalhar para ele em segundo plano.",
+        "propose_crewmate": "Ele pode sugerir um novo Bot para você.",
+        "expose_to_apps": "Ele mostra os chats e subagentes dele a estes apps: {{apps}}.",
+        "mcp_tools_all": "Os agentes dele podem usar todas as ferramentas do {{productName}}, não só algumas.",
+        "opens_by_itself": "Uma janela se abre sozinha enquanto o app está ativado.",
+        "skipped_in_batch": "{{name}} não foi atualizado: a nova versão quer novas permissões. Abra os detalhes para conferir."
+      },
       "trustAppModal": {
         "title": "Confiar no “{{app}}” para executar o próprio código?",
         "on_cancel_granted": "“Cancelar” deixa o “{{app}}” confiável e desligado; você pode ligá-lo depois na página dele.",

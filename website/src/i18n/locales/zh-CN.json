@@ -1837,6 +1837,19 @@
         "built_in": "内置",
         "kirocrew_registry": "{{productName}} 注册表"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} 需要新权限",
+        "lead": "这个版本新增的权限",
+        "confirm": "允许并更新",
+        "spawn": "它可以启动在后台工作的子代理。",
+        "jobs": "它可以在后台运行耗时较长的任务。",
+        "agent_turns": "它可以让代理在后台为它工作。",
+        "propose_crewmate": "它可以向你推荐新的 Bot。",
+        "expose_to_apps": "它会向这些应用显示自己的对话和子代理：{{apps}}。",
+        "mcp_tools_all": "它的代理可以使用 {{productName}} 的所有工具，不再限于指定工具。",
+        "opens_by_itself": "应用开启期间，会有窗口自动打开。",
+        "skipped_in_batch": "{{name}} 未更新：新版本需要新权限。请打开它的详情查看。"
+      },
       "trustAppModal": {
         "title": "信任“{{app}}”运行它自己的代码？",
         "on_cancel_granted": "点击“取消”会让“{{app}}”保持受信任且处于已关闭状态，你之后可以在它的页面上再打开它。",
