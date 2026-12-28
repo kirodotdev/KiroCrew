@@ -114,7 +114,6 @@ def test_a_read_refused_for_an_app_is_not_sent_and_says_what_it_reads(
     job = _host_job(state, pods=(POD,))
     sdk = _sdk(state)
     sent = len(host.parameters)
-    assert len(APP_REFUSED_READS) == 7
     for (_method, canonical), kind in sorted(APP_REFUSED_READS.items()):
         path = re.sub(r"\{[^{}]*\}", "x", canonical)
         short = path.removeprefix("/api")
@@ -128,5 +127,15 @@ def test_a_read_refused_for_an_app_is_not_sent_and_says_what_it_reads(
     assert {(row["outcome"], row["error"]) for row in rows} == {
         ("denied", pods_sdk.CREDENTIAL_ROUTE)
     }
+    # A token the pod's router reads as a dot segment is one segment of the route.
+    for path, detail in (
+        ("/api/chat/slots/../export", "a chat's export is the owner's to read"),
+        ("/api/c%68at/slots/%2e%2e/export", "a chat's export is the owner's to read"),
+        ("/api/skills/../-/file", ""),
+    ):
+        with pytest.raises(hosts.AppHostRefused) as caught:
+            _run(sdk.pod_api(job.id, POD, "GET", path))
+        assert (caught.value.code, caught.value.detail) == (pods_sdk.CREDENTIAL_ROUTE, detail)
+    assert len(host.parameters) == sent
     assert _run(sdk.pod_api(job.id, POD, "HEAD", "/api/health")) == {"status": 200, "body": ""}
     assert host.verbs[-1] == ["api", POD, "HEAD", "/api/health"]

@@ -600,10 +600,28 @@ def _loose_pattern(canonical: str) -> re.Pattern[str]:
     return re.compile(rf"\A{body}\Z", re.IGNORECASE)
 
 
-def _loose_patterns(
-    routes: frozenset[tuple[str, str]],
-) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    return tuple((method, _loose_pattern(canonical)) for method, canonical in sorted(routes))
+#: Listed routes whose ``{token}`` the router lets span segments (``{name:.+}``). Every
+#: other token on the lists is one segment; ``test_pane_route_class`` pins both to the
+#: live router.
+_SPANNING_TOKEN_ROUTES = frozenset({"/api/skills/{name}/-/file"})
+
+
+def _routed_pattern(canonical: str) -> re.Pattern[str]:
+    """*canonical* as the pod's router matches it: case kept, each ``{token}`` one
+    segment (any run of characters for a route in :data:`_SPANNING_TOKEN_ROUTES`)."""
+    token = ".+" if canonical in _SPANNING_TOKEN_ROUTES else "[^{}/]+"
+    literals = re.split(r"\{[^{}]*\}", canonical)
+    return re.compile(r"\A" + token.join(re.escape(part) for part in literals) + r"\Z")
+
+
+_Patterns = tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...]
+
+
+def _loose_patterns(routes: frozenset[tuple[str, str]]) -> _Patterns:
+    return tuple(
+        (method, _loose_pattern(canonical), _routed_pattern(canonical))
+        for method, canonical in sorted(routes)
+    )
 
 
 #: Reads an app's pod call (``ctx.pods.api``, ``ctx.hosts.pod_api``) is refused beside the
@@ -641,13 +659,26 @@ def _path_forms(path: str) -> set[str]:
     return forms
 
 
-def _may_reach(patterns: tuple[tuple[str, re.Pattern[str]], ...], method: str, path: str) -> bool:
+def _as_routed(path: str) -> str:
+    """*path* as the pod's router reads it: query and fragment dropped, percent-decoded
+    once except an encoded slash or percent sign, no dot segment resolved, no slash
+    merged, a backslash kept."""
+    bare = path.split("#", 1)[0].split("?", 1)[0]
+    return unquote(re.sub(r"%(?=2[Ff]|25)", "%25", bare))
+
+
+def _may_reach(patterns: _Patterns, method: str, path: str) -> bool:
     verb = method.upper()
     lookup = "GET" if verb == "HEAD" else verb
     forms = _path_forms(path)
+    # The forms resolve dot segments, which the pod's router does not: a ``{token}``
+    # that is itself ``.`` or ``..`` is one segment to it, so the path is also matched
+    # the way the router matches it.
+    routed = _as_routed(path)
     return any(
-        listed in (lookup, "*") and any(pattern.match(form) for form in forms)
-        for listed, pattern in patterns
+        listed in (lookup, "*")
+        and (any(loose.match(form) for form in forms) or strict.match(routed) is not None)
+        for listed, loose, strict in patterns
     )
 
 

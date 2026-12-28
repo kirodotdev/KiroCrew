@@ -15609,7 +15609,11 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   code is a credential no text pass can see). The gateway holds no router of the pod, so
   `is_credential_route` matches that set erring toward a match: the path as sent and
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
-  and each `{token}` matching any run of characters. A read the pane keeps but whose
+  and each `{token}` matching any run of characters. The pod's router resolves no dot
+  segment, so the path is also matched as that router reads it (decoded once, an encoded
+  slash kept, nothing resolved or merged) against the route as the router matches it,
+  each `{token}` one segment; `test_pane_route_class.py` pins that reading to the live
+  router. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
   (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the

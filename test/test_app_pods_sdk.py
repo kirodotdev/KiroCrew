@@ -1202,7 +1202,6 @@ def test_every_app_refused_read_is_refused_through_the_seam_and_says_why(
     of the pod's memory, chats, knowledge or prompts are refused as a credential route
     with nothing minted and nothing sent, for both reads and any spelling. The refusal
     and its audit row name the read and the owner's own command."""
-    assert len(APP_REFUSED_READS) == 7
     for (_method, canonical), kind in sorted(APP_REFUSED_READS.items()):
         path = re.sub(r"\{[^{}]*\}", "x", canonical)
         said = f"{pods.CREDENTIAL_ROUTE}: {kind} is the owner's to read, with `kirocrew pod api`"
@@ -1220,6 +1219,34 @@ def test_every_app_refused_read_is_refused_through_the_seam_and_says_why(
     assert str(caught.value) == pods.CREDENTIAL_ROUTE
     assert rows.pop()["error"] == pods.CREDENTIAL_ROUTE
     assert events == [] and rows == []
+
+
+_EXPORT_SAID = "a chat's export is the owner's to read, with `kirocrew pod api`"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "detail"),
+    [
+        ("GET", "/api/chat/slots/../export", _EXPORT_SAID),
+        ("HEAD", "/chat/slots/./export?format=md", _EXPORT_SAID),
+        ("GET", "/api/c%68at/slots/%2e%2e/export", _EXPORT_SAID),
+        ("GET", "/api/skills/../-/file", ""),
+        ("GET", "/api/outbox/..", ""),
+        ("DELETE", "/api/connections/oauth-clients/..", ""),
+    ],
+)
+def test_a_route_reached_through_a_dot_token_is_refused_as_that_route_is(
+    granted, rows, events, checkout, minted, method: str, path: str, detail: str
+) -> None:
+    """The pod's router resolves no dot segment, so a token written ``.`` or ``..`` is one
+    segment of the route. Such a path gets the refusal every other spelling of the
+    route gets, a write included, with nothing minted and nothing sent."""
+    said = f"{pods.CREDENTIAL_ROUTE}: {detail}" if detail else pods.CREDENTIAL_ROUTE
+    with pytest.raises(pods.AppPodRefused) as caught:
+        _run(_api(checkout, method, path))
+    assert (caught.value.code, str(caught.value)) == (pods.CREDENTIAL_ROUTE, said)
+    assert events == []
+    assert [(row["outcome"], row["error"]) for row in rows] == [("denied", said)]
 
 
 @pytest.mark.parametrize(

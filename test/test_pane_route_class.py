@@ -33,6 +33,10 @@ from kiro_crew.dashboard.instance_pane_route_class import (
     _DENY_LISTED,
     APP_REFUSED_READS,
     OWNER_ONLY_READS,
+    _as_routed,
+    _canonical_path,
+    _resource_matches,
+    _routed_pattern,
     app_refused_read,
     is_credential_route,
     is_owner_only_read,
@@ -1248,3 +1252,111 @@ def test_a_read_beside_an_app_refused_one_is_read_as_before(path: str) -> None:
         assert not is_owner_only_read(read, path), (read, path)
         assert not is_credential_route(read, path), (read, path)
         assert app_refused_read(read, path) == "", (read, path)
+
+
+# ── the path as the pod's router reads it ──
+
+#: What a caller may write where a route has a ``{token}``: plain, a dot segment, an
+#: encoded one, an encoded slash or percent sign, a backslash, more than one segment,
+#: a brace, a byte no text decodes.
+_TOKEN_SPELLINGS = (
+    "x",
+    ".",
+    "..",
+    "a.b",
+    "%2e",
+    "%2E%2e",
+    "a%2Fb",
+    "a%2fb",
+    "..%2F..",
+    "a%25b",
+    "a%2525b",
+    "a\\..",
+    "%5C..",
+    "a/b",
+    "a/../b",
+    "a{b}",
+    "%7Bb%7D",
+    "a%20b",
+    "a;b=1",
+    "%E9",
+    "",
+)
+
+
+@pytest.mark.asyncio
+async def test_the_routed_match_is_the_live_routers_own(tmp_path: Path, monkeypatch: Any) -> None:
+    """For every route on the three lists, ``_routed_pattern`` on ``_as_routed`` says what
+    the live router's own resource says of the path the router reads
+    (``rel_url.path_safe``), token spelling by token spelling. A token whose shape
+    changes in the router, or a new token that spans segments, fails here."""
+    from test_dashboard_server_startup_coverage import _dashboard
+    from yarl import URL
+
+    from kiro_crew.dashboard import server
+
+    monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
+    async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
+        live: dict[str, list[Any]] = {}
+        for resource in runner.app.router.resources():
+            live.setdefault(_canonical_path(resource) or "", []).append(resource)
+    listed = {route[1] for route in _DENY_LISTED | OWNER_ONLY_READS | set(APP_REFUSED_READS)}
+    with_token = 0
+    for canonical in sorted(listed):
+        assert live.get(canonical), f"{canonical} is on a list and no live route"
+        pattern = _routed_pattern(canonical)
+        literals = re.split(r"\{[^{}]*\}", canonical)
+        with_token += len(literals) > 1
+        for token in _TOKEN_SPELLINGS if len(literals) > 1 else ("",):
+            written = token.join(literals)
+            for spelled in (written, written + "/", "/api/" + written[4:], written.upper()):
+                read = URL.build(path=spelled, encoded=True).path_safe
+                routed = _as_routed(spelled + "?a=b#c")
+                # The two differ only in how they write what stays inside a token: the
+                # router upper-cases a kept ``%2f`` and keeps a byte it cannot decode.
+                if "%2f" not in spelled and "%E9" not in spelled:
+                    assert routed == read, spelled
+                served = any(_resource_matches(resource, read) for resource in live[canonical])
+                assert (pattern.match(routed) is not None) == served, (canonical, spelled)
+    assert with_token, "no route with a token on any list: the test checks nothing"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/chat/slots/../export"),
+        ("HEAD", "/api/chat/slots/./export"),
+        ("GET", "/api/c%68at/slots/%2e%2e/export"),
+        ("GET", "/api/chat/slots/a\\../export"),
+        ("GET", "/api/skills/../-/file"),
+        ("GET", "/api/skills/x/../../y/-/file"),
+        ("GET", "/api/outbox/.."),
+        ("DELETE", "/api/connections/oauth-clients/.."),
+    ],
+)
+def test_a_token_the_router_reads_as_a_dot_segment_reaches_its_route(
+    method: str, path: str
+) -> None:
+    """The router resolves no dot segment, so a ``{token}`` written ``.`` or ``..`` (or so
+    once decoded, or behind a backslash) is one segment of the listed route, and the
+    match says so."""
+    assert is_credential_route(method, path) or is_owner_only_read(method, path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/chat/slots/..%2Fexport",
+        "/api/chat/slots///export",
+        "/api/chat/slots/x/../../y/z/export",
+        "/api/chat/slots/../EXPORT",
+        "/api/x/../health",
+        "/api/health/..",
+        "/api/sessions/../health",
+    ],
+)
+def test_a_dot_path_the_router_serves_as_no_listed_route_is_read_as_before(path: str) -> None:
+    for read in ("GET", "HEAD"):
+        assert not is_credential_route(read, path), (read, path)
+        assert not is_owner_only_read(read, path), (read, path)
