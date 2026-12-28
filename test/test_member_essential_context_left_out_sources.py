@@ -10,7 +10,6 @@ Lifecycle injection, member identity and the basic reads are pinned in
 
 import json
 import os
-import re
 from pathlib import Path
 
 import member_essential_context_helpers
@@ -315,53 +314,6 @@ def test_folder_steering_is_fitted_against_the_native_form(env, tmp_path):
     assert "FOLDER_RULES_HEAD" not in envelope
     assert context_omissions.FOLDER_STEERING not in omitted
     assert context_omissions.MEMBER_GUIDES not in omitted
-
-
-def test_a_core_that_fits_only_beside_held_headers_still_runs(env):
-    """The complete form cannot fit even its short notice; the native form can."""
-    from kiro_crew.context_assembly.member import _essential_part_cost
-    from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
-
-    # The held guide is the only guide, so leaving it out frees no other room.
-    (env.project / "AGENTS.md").unlink()
-    (env.project / ".kiro" / "steering" / "always.md").unlink()
-    (env.project / "context").mkdir()
-    guide = env.project / "context" / "held.md"
-    guide.write_text("", encoding="utf-8")
-    spec = env.project / ".kiro" / "agents" / "writer-template.json"
-    data = json.loads(spec.read_text(encoding="utf-8"))
-    prompt = data["prompt"]
-    data["resources"] = ["file://context/held.md"]
-    data["prompt"] = prompt + "p" * ESSENTIAL_MAX_CHARS
-    spec.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(MemberEssentialContextError) as refused:
-        env.builder._build_v2_essentials(env.store, member=env.member, project=str(env.project))
-    # The cap with Kiro Crew's own identity text on top, as the refusal names it.
-    cap = int(re.search(r"exceeds (\d+) characters", str(refused.value)).group(1))
-    data["prompt"] = prompt
-    spec.write_text(json.dumps(data), encoding="utf-8")
-    # The guide's header alone, with five characters to spare: no room for the
-    # count-only notice once the body is back.
-    header_only = env.builder._build_v2_essentials(
-        env.store, member=env.member, project=str(env.project)
-    )
-    data["prompt"] = prompt + "p" * (cap - len(header_only) - 5)
-    spec.write_text(json.dumps(data), encoding="utf-8")
-    guide.write_text("HELD_HEAD\n" + "h" * 1_000, encoding="utf-8")
-    notice = _essential_part_cost(ESSENTIAL_OMISSION_SOURCE, "x" * 200)
-    assert notice > 5 + _essential_part_cost(str(guide), "")
-    with pytest.raises(MemberEssentialContextError):
-        env.builder._build_v2_essentials(env.store, member=env.member, project=str(env.project))
-    native_out: list[str] = []
-    envelope = env.builder._build_v2_essentials(
-        env.store,
-        member=env.member,
-        project=str(env.project),
-        native_documents={str(guide): guide.read_text(encoding="utf-8")},
-        native_envelope_out=native_out,
-    )
-    assert f"[Essential source: {guide}]" in native_out[0]
-    assert "HELD_HEAD" not in native_out[0] and envelope == native_out[0]
 
 
 def test_held_headers_leave_silently_when_even_they_do_not_fit():

@@ -5148,8 +5148,8 @@ receives is fitted apart, on their source headers only: those guides leave only
 after every other guide, are never named or counted in the notice, and folder
 steering gets the room they leave. The complete form, sent to a session that does
 not hold them, is still fitted on full bodies, and its drops are logged at debug
-and not recorded; when even its short notice does not fit beside the core, the
-native form stands in for it rather than refusing the turn. The delivery receipt
+and not recorded; a core that does not fit beside even its short notice still
+refuses the turn, since a replacement session may hold none of them. The delivery receipt
 digests both forms, so an edit only the native form carries is sent again. Only a core that alone exceeds the envelope, or a refused
 source, aborts context construction with a named reason; nothing is truncated
 mid-document. Ordinary session context yields space

@@ -1120,15 +1120,7 @@ def build_v2_essentials(
         native_envelope = render_essentials(
             _header_only(native_form), identity=identity, allowance=native_allowance
         )
-    try:
-        envelope = render_essentials(complete, identity=identity, allowance=allowance)
-    except MemberEssentialContextError:
-        if not native_fit:
-            raise
-        # The core fits only beside header-only guides. A session that does not
-        # hold them gets the native form too: its engine loads the same
-        # declared resources when it starts.
-        envelope = native_envelope
+    envelope = render_essentials(complete, identity=identity, allowance=allowance)
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
