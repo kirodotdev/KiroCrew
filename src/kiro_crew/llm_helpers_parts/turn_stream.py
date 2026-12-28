@@ -203,9 +203,10 @@ def _without_retried_stalls(
     return [(entry[:5], entry[6]) for k, entry in enumerate(decisions) if k not in stalls]
 
 
-def _join_continued(before: str, after: str) -> str:
-    """A timed-out prompt's text and its continuation's, as one reply."""
-    return f"{before}\n\n{after}" if before and after else before + after
+def _join_continued(before: str, after: str, heading: str = "") -> str:
+    """A prompt's text and its continuation's, as one reply; *heading* opens the second."""
+    between = f"\n\n{heading}\n\n" if heading else "\n\n"
+    return f"{before}{between}{after}" if before and after else before + after
 
 
 async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
@@ -564,6 +565,8 @@ async def stream_and_collect(
     # followed, and the continuation the next pass sends instead of the message.
     timed_out_sent = 0
     continued_text = ""
+    # What opens the text of the prompt that runs now, after the earlier ones' (``late``).
+    heading = ""
     continuation = ""
     # The gate decisions of the prompts an open card's answer continued: reported with
     # the turn's last ones, as a call made again after its yes was not lost.
@@ -867,7 +870,7 @@ async def stream_and_collect(
                         except Exception:
                             logger.debug("on_complete callback failed", exc_info=True)
                     unfinished = unfinished_turn_error(
-                        event, _join_continued(continued_text, result_text)
+                        event, _join_continued(continued_text, result_text, heading)
                     )
                     if unfinished is not None:
                         raise unfinished
@@ -884,13 +887,14 @@ async def stream_and_collect(
                     except Exception:
                         logger.debug("on_complete callback failed", exc_info=True)
             if continuing:
-                continued_text = _join_continued(continued_text, result_text)
+                continued_text = _join_continued(continued_text, result_text, heading)
+                heading = late.heading if late is not None and waits_after is not None else ""
                 refused_kept = refusal.kept
                 continue
             # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
             from kiro_crew.messaging.driver import strip_steering_markers
 
-            return strip_steering_markers(_join_continued(continued_text, result_text))
+            return strip_steering_markers(_join_continued(continued_text, result_text, heading))
         except AcpError as exc:
             msg = str(exc)
             if is_context_overflow_error(exc):

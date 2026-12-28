@@ -10322,6 +10322,7 @@
         "announced_no_action_continuing": "объявлено, но не выполнено · продолжение отправлено автоматически",
         "approval_answered_no": "Отклонено",
         "approval_answered_yes": "Одобрено",
+        "approval_card_closed": "Карточка одобрения закрыта",
         "backend_error_continuing": "ошибка бэкенда · продолжение отправлено автоматически",
         "cancelled_continuing": "зависший вызов инструмента отменён · продолжение отправлено автоматически",
         "command_finished": "Команда завершена",

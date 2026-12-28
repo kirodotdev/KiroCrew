@@ -10128,6 +10128,7 @@
         "announced_no_action_continuing": "anunciado mas não realizado · continuação enviada automaticamente",
         "approval_answered_no": "Rejeitado",
         "approval_answered_yes": "Aprovado",
+        "approval_card_closed": "Cartão de aprovação fechado",
         "backend_error_continuing": "erro de backend · continuação enviada automaticamente",
         "cancelled_continuing": "chamada de ferramenta paralisada cancelada · continuação enviada automaticamente",
         "command_finished": "Comando concluído",

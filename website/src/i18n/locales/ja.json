@@ -9740,6 +9740,7 @@
         "announced_no_action_continuing": "宣言のみで未実行 · 継続を自動送信しました",
         "approval_answered_no": "拒否済み",
         "approval_answered_yes": "承認済み",
+        "approval_card_closed": "承認カードが閉じられました",
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
         "command_finished": "コマンドが終了しました",
