@@ -223,20 +223,26 @@ def test_a_changed_key_gets_no_owned_launch(offered: None) -> None:
 
 def test_only_this_backend_gets_the_gh_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
     import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
 
-    monkeypatch.setattr(
-        runner, "prevalidated_gh_env", lambda: {runner.GH_PREVALIDATED_ENV: "x|1:2"}
-    )
-    inherited = {runner.GH_PREVALIDATED_ENV: "stale", owned_targets.OFFER_ENV: WATCH, "A": "b"}
+    handoff = {runner.GH_PREVALIDATED_ENV: "x|1:2", provider_cli.GH_PREVALIDATED_RULE_ENV: "strict"}
+    monkeypatch.setattr(provider_cli, "prevalidated_monitor_gh_env", lambda: dict(handoff))
+    inherited = {
+        runner.GH_PREVALIDATED_ENV: "stale",
+        provider_cli.GH_PREVALIDATED_RULE_ENV: "relaxed",
+        owned_targets.OFFER_ENV: WATCH,
+        "A": "b",
+    }
     env = owned_targets.owned_env(WATCH, inherited)
-    assert env == {runner.GH_PREVALIDATED_ENV: "x|1:2", "A": "b"}
+    assert env == {**handoff, "A": "b"}
     assert inherited[runner.GH_PREVALIDATED_ENV] == "stale"  # the daemon's own is untouched
 
 
 def test_no_handoff_when_no_gh_passes_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
     import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
 
-    monkeypatch.setattr(runner, "prevalidated_gh_env", lambda: {})
+    monkeypatch.setattr(provider_cli, "prevalidated_monitor_gh_env", lambda: {})
     env = owned_targets.owned_env(WATCH, {runner.GH_PREVALIDATED_ENV: "stale"})
     assert runner.GH_PREVALIDATED_ENV not in env
 
@@ -244,7 +250,7 @@ def test_no_handoff_when_no_gh_passes_the_check(monkeypatch: pytest.MonkeyPatch)
 def test_an_ordinary_backend_never_gets_the_handoff(
     offered: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
     from kiro_crew.mcp_gateway.daemon import launch
 
     calls: list[str] = []
@@ -253,8 +259,130 @@ def test_an_ordinary_backend_never_gets_the_handoff(
         calls.append("x")
         return {}
 
-    monkeypatch.setattr(runner, "prevalidated_gh_env", handoff)
+    monkeypatch.setattr(provider_cli, "prevalidated_monitor_gh_env", handoff)
     monkeypatch.setattr(launch, "_target_spec", lambda key: "")
     other = SimpleNamespace(**{**vars(_key()), "server_name": "other"})
     assert launch.env_target_resolver(other) is None  # type: ignore[arg-type]
     assert calls == []
+
+
+@pytest.mark.parametrize("owned", [True, False])
+def test_a_register_says_whether_it_is_the_owned_one(owned: bool) -> None:
+    frame = owned_targets.owned_register(WATCH, "dash:s1", "")
+    if not owned:
+        frame["command_args_hash"] = "users-own-launch"
+    assert owned_targets.is_owned_register(frame) is owned
+    assert owned_targets.is_owned_register({**frame, "server_name": "other"}) is False
+
+
+# -- the gh handoff ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def gh_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    import kiro_crew.github_runner as runner
+
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\n")
+    gh.chmod(0o755)
+    monkeypatch.delenv(runner.GH_PREVALIDATED_ENV, raising=False)
+    return gh
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_handoff_validates_the_file_now_under_the_rule_in_force(
+    gh_file: Path, monkeypatch: pytest.MonkeyPatch, strict: bool
+) -> None:
+    import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
+
+    checked: list[tuple[str, Any]] = []
+    monkeypatch.setattr(provider_cli, "monitors_require_system_cli", lambda: strict)
+
+    def fresh(*, cache: bool = True, **kw: Any) -> str:
+        checked.append(("relaxed", cache))
+        return str(gh_file)
+
+    def strict_check(candidate: str, *, require_protected: bool = False) -> str:
+        checked.append(("strict", require_protected))
+        return str(gh_file)
+
+    monkeypatch.setattr(provider_cli, "resolve_gh", fresh)
+    monkeypatch.setattr(provider_cli, "validate_provider_executable", strict_check)
+    monkeypatch.setattr(provider_cli, "provider_executable_candidates", lambda name: [str(gh_file)])
+    env = provider_cli.prevalidated_monitor_gh_env()
+    st = gh_file.stat()
+    assert env == {
+        runner.GH_PREVALIDATED_ENV: f"{gh_file}|{st.st_dev}:{st.st_ino}",
+        provider_cli.GH_PREVALIDATED_RULE_ENV: "strict" if strict else "relaxed",
+    }
+    assert checked == [("strict", True)] if strict else [("relaxed", False)]
+
+
+def test_a_process_holding_a_handoff_passes_none_on(
+    gh_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
+
+    monkeypatch.setenv(runner.GH_PREVALIDATED_ENV, f"{gh_file}|1:2")
+    assert provider_cli.prevalidated_monitor_gh_env() == {}
+
+
+@pytest.mark.parametrize(
+    "rule, strict_now, takes",
+    [("strict", True, True), ("relaxed", True, False), (None, True, False)],
+)
+def test_the_child_takes_a_handoff_only_under_its_rule(
+    gh_file: Path, monkeypatch: pytest.MonkeyPatch, rule: Any, strict_now: bool, takes: bool
+) -> None:
+    import kiro_crew.github_runner as runner
+    import kiro_crew.monitoring.provider_cli as provider_cli
+
+    monkeypatch.setenv(runner.GH_PREVALIDATED_ENV, f"{gh_file}|1:2")
+    if rule is None:
+        monkeypatch.delenv(provider_cli.GH_PREVALIDATED_RULE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(provider_cli.GH_PREVALIDATED_RULE_ENV, rule)
+    monkeypatch.setattr(provider_cli, "monitors_require_system_cli", lambda: strict_now)
+    monkeypatch.setattr(provider_cli, "resolve_gh", lambda **kw: "consumed")
+    monkeypatch.setattr(provider_cli, "provider_executable_candidates", lambda name: [])
+    monkeypatch.delenv(runner.PROVIDER_CLI_OVERRIDE_ENV["gh"], raising=False)
+    if takes:
+        assert provider_cli.resolve_provider_cli("gh") == "consumed"
+    else:
+        with pytest.raises(runner.SetupError):
+            provider_cli.resolve_provider_cli("gh")
+
+
+# -- the offer across a target swap ------------------------------------------------------
+
+
+def test_a_target_swap_keeps_the_offer_for_a_respawned_daemon() -> None:
+    import asyncio
+    import dataclasses
+
+    from kiro_crew.mcp_gateway import target_replace
+
+    @dataclasses.dataclass(frozen=True)
+    class _Spec:
+        mcp_target_env: dict[str, str]
+
+    class _Manager:
+        def __init__(self) -> None:
+            self._spec = _Spec({"KIROCREW_MCP_TARGET_FAKE": "old", owned_targets.OFFER_ENV: WATCH})
+
+        async def _control_roundtrip(self, frame: dict[str, Any]) -> dict[str, Any]:
+            return {"type": "targets-replaced"}
+
+    manager = _Manager()
+    reply = asyncio.run(
+        target_replace.replace_targets(
+            manager, ["fake"], {"KIROCREW_MCP_TARGET_FAKE": "new"}  # type: ignore[arg-type]
+        )
+    )
+    assert reply == {"type": "targets-replaced"}
+    assert manager._spec.mcp_target_env == {
+        "KIROCREW_MCP_TARGET_FAKE": "new",
+        owned_targets.OFFER_ENV: WATCH,
+    }

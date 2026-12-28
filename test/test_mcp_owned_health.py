@@ -130,7 +130,17 @@ async def test_the_watch_reads_the_daemon_only_while_an_owned_server_is_held(
     monkeypatch.setattr(mcp_owned_health, "read_owned_deaths", read)
     seen: list[Any] = []
     health = SimpleNamespace(observe=lambda deaths: seen.append(deaths))
-    holders = SimpleNamespace(_holders={("dash:s1", "eventsfake"): object()})
+
+    class _Registry(dict):  # type: ignore[type-arg]
+        """Counts the watch's looks at the holders, so a test can wait for one."""
+
+        looks = 0
+
+        def __iter__(self) -> Any:
+            _Registry.looks += 1
+            return super().__iter__()
+
+    holders = SimpleNamespace(_holders=_Registry({("dash:s1", "eventsfake"): object()}))
     task = asyncio.ensure_future(
         mcp_owned_health.watch_owned_servers(
             health,  # type: ignore[arg-type]
@@ -140,11 +150,12 @@ async def test_the_watch_reads_the_daemon_only_while_an_owned_server_is_held(
             poll_secs=0.01,
         )
     )
-    await asyncio.sleep(0.1)
-    assert reads == []
-    holders._holders[("dash:s1", WATCH)] = object()
     from kiro_crew.testing.wait import async_wait_until
 
+    # Two looks with no holder of an owned server: neither read the daemon.
+    await async_wait_until(lambda: _Registry.looks >= 2)
+    assert reads == []
+    holders._holders[("dash:s1", WATCH)] = object()
     await async_wait_until(lambda: bool(seen))
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)

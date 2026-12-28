@@ -1,9 +1,10 @@
 """``kirocrew-watch`` shares reads across subscriptions and waits out GitHub's rate limit.
 
 Two chats watching one pull request through the one server the gateway runs cost one
-provider read per interval (``providers.ProviderProbe``), and a rate-limited read stops
-GitHub reads in this process until its cooldown ends, each poll answered with
-``retryAfterMs`` so a subscriber waits.
+provider read per interval (``providers.ProviderProbe``). A new subscription gets a read
+of now. A read belongs to a task no poll can cancel. A partial read is never shared. A
+rate-limited read opens one cooldown window that queued reads also wait out, each poll
+answered with ``retryAfterMs`` so a subscriber waits.
 """
 
 from __future__ import annotations
@@ -13,12 +14,22 @@ import threading
 from collections.abc import Sequence
 from typing import Any
 
+import pytest
+from test_kirocrew_watch import EXTRA, PR, pr_result
+
 from kiro_crew.monitoring.models import ProviderErrorKind
 from kiro_crew.monitoring.pull_request import provider_error_result
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 from kirocrew_watch import providers
 from kirocrew_watch.providers import ProviderProbe
-from kirocrew_watch.watch import PR_CHANGED, PROVIDER_ERROR, Watch, WatchError
-from test_kirocrew_watch import PR, pr_result
+from kirocrew_watch.watch import (
+    ALREADY_ENDED,
+    PR_CHANGED,
+    PR_ENDED,
+    PROVIDER_ERROR,
+    Watch,
+    WatchError,
+)
 
 KIND = "github_pull_request"
 
@@ -32,7 +43,7 @@ class _Provider:
     def probe(self, subjects: Sequence[str], **kw: Any) -> dict[str, Any]:
         self.reads.append(tuple(subjects))
         if self.gate is not None:
-            self.gate.wait(10)
+            assert self.gate.wait(FALLBACK_TIMEOUT_SECS)
         return {s: self.answer or pr_result("a") for s in subjects}
 
 
@@ -41,6 +52,15 @@ def _probe(now: list[float]) -> tuple[ProviderProbe, _Provider]:
     provider = _Provider()
     probe._providers[KIND] = provider  # type: ignore[assignment]
     return probe, provider
+
+
+def _waiting_in_shared(task: asyncio.Task[Any]) -> bool:
+    """Whether *task* is parked on a shared read (its stack holds ``_shared``)."""
+    return any(frame.f_code.co_name == "_shared" for frame in task.get_stack())
+
+
+def _limited() -> Any:
+    return provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
 
 
 def test_a_read_younger_than_the_interval_answers_another_poll() -> None:
@@ -58,27 +78,43 @@ def test_a_read_younger_than_the_interval_answers_another_poll() -> None:
 def test_with_no_interval_every_poll_reads() -> None:
     now = [1000.0]
     probe, provider = _probe(now)
-    asyncio.run(probe(KIND, (PR,)))
+    asyncio.run(probe(KIND, (PR,), 300))
     asyncio.run(probe(KIND, (PR,)))
     assert len(provider.reads) == 2
 
 
-def test_two_polls_at_once_wait_on_one_read() -> None:
+@pytest.mark.asyncio
+async def test_a_poll_joins_a_read_already_running() -> None:
     now = [1000.0]
     probe, provider = _probe(now)
     provider.gate = threading.Event()
-
-    async def both() -> list[Any]:
-        first = asyncio.ensure_future(probe(KIND, (PR,), 300))
-        await asyncio.sleep(0.05)
-        second = asyncio.ensure_future(probe(KIND, (PR,), 300))
-        await asyncio.sleep(0.05)
-        provider.gate.set()  # type: ignore[union-attr]
-        return list(await asyncio.gather(first, second))
-
-    first, second = asyncio.run(both())
+    first = asyncio.ensure_future(probe(KIND, (PR,), 300))
+    await async_wait_until(lambda: provider.reads == [(PR,)])
+    second = asyncio.ensure_future(probe(KIND, (PR,), 300))
+    await async_wait_until(lambda: _waiting_in_shared(second))
+    # Past the interval: a poll not already joined would read again, not hit the cache.
+    now[0] += 1000
+    provider.gate.set()
+    a, b = await asyncio.gather(first, second)
     assert provider.reads == [(PR,)]
-    assert first[PR] is second[PR]
+    assert a[PR] is b[PR]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_poll_ends_neither_the_read_nor_the_other_poll() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    provider.gate = threading.Event()
+    first = asyncio.ensure_future(probe(KIND, (PR,), 300))
+    await async_wait_until(lambda: provider.reads == [(PR,)])
+    second = asyncio.ensure_future(probe(KIND, (PR,), 300))
+    await async_wait_until(lambda: _waiting_in_shared(second))
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    provider.gate.set()
+    answered = await second
+    assert answered[PR].observation.provider_error is None
+    assert provider.reads == [(PR,)]
 
 
 def test_a_failed_read_is_not_shared() -> None:
@@ -90,10 +126,23 @@ def test_a_failed_read_is_not_shared() -> None:
     assert len(provider.reads) == 2
 
 
+def test_a_partial_read_is_not_shared_and_its_rate_limit_counts() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    provider.answer = pr_result("x", supplemental=ProviderErrorKind.RATE_LIMITED)
+    asyncio.run(probe(KIND, (PR,), 300))
+    assert probe.retry_at(KIND, now[0]) == now[0] + providers.RATE_LIMIT_FIRST_SECS
+    now[0] += providers.RATE_LIMIT_FIRST_SECS
+    provider.answer = pr_result("x", supplemental=ProviderErrorKind.TRANSIENT)
+    asyncio.run(probe(KIND, (PR,), 300))
+    asyncio.run(probe(KIND, (PR,), 300))
+    assert len(provider.reads) == 3
+
+
 def test_a_rate_limit_stops_github_reads_until_it_ends() -> None:
     now = [1000.0]
     probe, provider = _probe(now)
-    provider.answer = provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
+    provider.answer = _limited()
     asyncio.run(probe(KIND, (PR,), 15))
     assert probe.retry_at(KIND, now[0]) == 1000.0 + providers.RATE_LIMIT_FIRST_SECS
     now[0] += 30
@@ -107,10 +156,10 @@ def test_a_rate_limit_stops_github_reads_until_it_ends() -> None:
     assert probe.retry_at(KIND, now[0]) is None
 
 
-def test_the_wait_doubles_while_the_limit_holds() -> None:
+def test_the_wait_doubles_per_window_while_the_limit_holds() -> None:
     now = [1000.0]
     probe, provider = _probe(now)
-    provider.answer = provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
+    provider.answer = _limited()
     waits = []
     for _ in range(6):
         asyncio.run(probe(KIND, (PR,), 15))
@@ -122,22 +171,67 @@ def test_the_wait_doubles_while_the_limit_holds() -> None:
     assert max(waits) == providers.RATE_LIMIT_MAX_SECS
 
 
+@pytest.mark.asyncio
+async def test_reads_refused_in_one_window_move_the_wait_once() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    provider.answer = _limited()
+    provider.gate = threading.Event()
+    both = [
+        asyncio.ensure_future(probe(KIND, (PR,), 15)),
+        asyncio.ensure_future(probe(KIND, (EXTRA,), 15)),
+    ]
+    await async_wait_until(lambda: len(provider.reads) == 2)
+    provider.gate.set()
+    await asyncio.gather(*both)
+    assert probe.retry_at(KIND, now[0]) == now[0] + providers.RATE_LIMIT_FIRST_SECS
+    assert probe._github_wait == providers.RATE_LIMIT_FIRST_SECS * 2
+
+
+@pytest.mark.asyncio
+async def test_a_read_queued_for_a_worker_checks_the_cooldown_when_it_runs() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    probe._capacity = asyncio.Semaphore(1)
+    provider.answer = _limited()
+    provider.gate = threading.Event()
+    first = asyncio.ensure_future(probe(KIND, (PR,), 15))
+    await async_wait_until(lambda: len(provider.reads) == 1)
+    queued = asyncio.ensure_future(probe(KIND, (EXTRA,), 15))
+    await async_wait_until(lambda: _waiting_in_shared(queued))
+    provider.gate.set()
+    await first
+    answered = await queued
+    assert provider.reads == [(PR,)]
+    assert answered[EXTRA].observation.provider_error is ProviderErrorKind.RATE_LIMITED
+
+
 def test_a_rate_limited_poll_tells_the_subscriber_when_to_come_back() -> None:
     now = [1000.0]
     probe, provider = _probe(now)
     watch = Watch(probe, clock=lambda: now[0], retry_at=probe.retry_at, share_reads=True)
     cursor = asyncio.run(watch.poll(PR_CHANGED, {"url": PR, "interval_secs": 15}, None))["cursor"]
-    provider.answer = provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
+    provider.answer = _limited()
     now[0] += 20
-    try:
+    with pytest.raises(WatchError) as raised:
         asyncio.run(watch.poll(PR_CHANGED, {"url": PR, "interval_secs": 15}, cursor))
-    except WatchError as exc:
-        assert exc.code == PROVIDER_ERROR
-        data = exc.data or {}
-        assert data["kind"] == "rate_limited"
-        assert data["retryAfterMs"] == int(providers.RATE_LIMIT_FIRST_SECS * 1000)
-    else:  # pragma: no cover - the poll must fail
-        raise AssertionError("a rate-limited poll answered")
+    assert raised.value.code == PROVIDER_ERROR
+    data = raised.value.data or {}
+    assert data["kind"] == "rate_limited"
+    assert data["retryAfterMs"] == int(providers.RATE_LIMIT_FIRST_SECS * 1000)
+
+
+def test_a_new_subscription_reads_now_and_sees_an_end_before_it() -> None:
+    now = [1000.0]
+    probe, provider = _probe(now)
+    watch = Watch(probe, clock=lambda: now[0], retry_at=probe.retry_at, share_reads=True)
+    asyncio.run(watch.poll(PR_CHANGED, {"url": PR, "interval_secs": 300}, None))
+    provider.answer = pr_result("m", state="merged", ended_at="2026-12-27T10:00:00Z")
+    now[0] += 10
+    with pytest.raises(WatchError) as raised:
+        asyncio.run(watch.poll(PR_ENDED, {"url": PR, "interval_secs": 300}, None))
+    assert raised.value.code == ALREADY_ENDED
+    assert len(provider.reads) == 2
 
 
 def test_two_subscriptions_to_one_pull_request_cost_one_read_per_interval() -> None:
@@ -153,8 +247,8 @@ def test_two_subscriptions_to_one_pull_request_cost_one_read_per_interval() -> N
         a = asyncio.run(watch.poll(PR_CHANGED, args, a))["cursor"]
         now[0] += 20
         b = asyncio.run(watch.poll(PR_CHANGED, args, b))["cursor"]
-    # Twelve polls, six from each subscription: the six reads are the first one's alone.
-    assert len(provider.reads) == 6
+    # Twelve polls: each new subscription's own read, then one read per interval.
+    assert len(provider.reads) == 7
 
 
 def test_without_sharing_the_probe_is_called_as_before() -> None:

@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import hazards, socketsec
+from kiro_crew.mcp_gateway import hazards, owned_targets, socketsec
 from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
 from kiro_crew.mcp_gateway.backend import (
     INTERNAL_STUB_PREFIXES,
@@ -72,11 +72,10 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _StubProbe,
     _write_json_line,
 )
-from kiro_crew.mcp_gateway import owned_targets
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
-from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 

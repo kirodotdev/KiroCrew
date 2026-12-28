@@ -13,14 +13,17 @@ server has none of, so it never applies here. Which chats may reach this server 
 all is the gateway's question, asked before each request it sends
 (``dashboard.mcp_owned_watch``); the server keeps no credential of its own.
 
-Reads are shared. A subject read for one subscription is reused by any other poll of
-the same subject under the same credential rule while it is younger than that poll's
-own ``interval_secs``, and two polls that ask at once wait on one read. So two chats
-watching one pull request cost one read per interval, not two. A GitHub rate limit
-starts a cooldown in this process (:data:`RATE_LIMIT_FIRST_SECS`, doubling to
-:data:`RATE_LIMIT_MAX_SECS`, ended by a read that is not rate limited): no GitHub read
-runs while it lasts, and each poll is answered ``rate_limited`` with ``retryAfterMs``,
-so a subscriber waits it out.
+Reads are shared. A whole read of a subject (no provider error, in its lifecycle or in a
+checks or review read beside it) is reused by any other poll of the same subject under
+the same credential rule while it is younger than that poll's own ``interval_secs``, and
+a poll joins a read of that subject already running. A new or reset subscription always
+gets a read started for it. Each read runs in a task of its own, so a cancelled poll ends
+no read and no other poll's answer. So two chats watching one pull request cost one read
+per interval, not two. A GitHub rate limit, in any part of a read, opens a cooldown window
+in this process (:data:`RATE_LIMIT_FIRST_SECS`, doubling per window to
+:data:`RATE_LIMIT_MAX_SECS`, reset by a whole read): a read checks it when it gets a
+worker, no GitHub read runs while it lasts, and each poll is answered ``rate_limited``
+with ``retryAfterMs``, so a subscriber waits it out.
 """
 
 from __future__ import annotations
@@ -67,21 +70,26 @@ _Key = tuple[str, str, bool]
 
 
 def _rate_limited(result: MonitorProbeResult | None) -> bool:
+    """Whether GitHub refused any part of *result* for its rate limit: the lifecycle read
+    or a checks or review read beside it."""
     observation = getattr(result, "observation", None)
+    if observation is None:
+        return False
     return (
-        observation is not None
-        and observation.status is MonitorObservationStatus.PROVIDER_ERROR
+        observation.status is MonitorObservationStatus.PROVIDER_ERROR
         and observation.provider_error is ProviderErrorKind.RATE_LIMITED
-    )
+    ) or observation.supplemental_provider_error is ProviderErrorKind.RATE_LIMITED
 
 
 def _usable(result: object) -> bool:
-    """Whether *result* is a read worth sharing: a result, and not a provider error."""
+    """Whether *result* is a whole read worth sharing: a result with no provider error,
+    in its lifecycle or in a read beside it. A partial read is never shared."""
     observation = getattr(result, "observation", None)
     return (
         isinstance(result, MonitorProbeResult)
         and observation is not None
         and observation.status is not MonitorObservationStatus.PROVIDER_ERROR
+        and observation.supplemental_provider_error is None
     )
 
 
@@ -89,9 +97,9 @@ class ProviderProbe:
     """Reads one kind's subjects in a worker thread, at most
     :data:`MAX_MONITOR_PROVIDER_CONCURRENCY` reads at a time, as the controller does.
 
-    The bound is the executor's own worker count, not a semaphore: a poll cancelled
-    while its read runs leaves that worker busy until the read ends, so a retry
-    cannot start a fifth read beside it.
+    The bound is the executor's own worker count, and a semaphore of the same size taken
+    by the task that owns a read: no poll can cancel that task, so a worker is busy only
+    while its read runs.
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
@@ -105,19 +113,29 @@ class ProviderProbe:
         self._pool = ThreadPoolExecutor(
             max_workers=MAX_MONITOR_PROVIDER_CONCURRENCY, thread_name_prefix="kirocrew-watch"
         )
+        #: Taken by a read before its last cooldown check, so a read queued behind a full
+        #: pool checks the cooldown when it can run, not when it was asked for.
+        self._capacity = asyncio.Semaphore(MAX_MONITOR_PROVIDER_CONCURRENCY)
         self._clock = clock
-        #: Last usable read per (kind, subject, owner credentials), oldest first.
+        #: Last whole read per (kind, subject, owner credentials), oldest first.
         self._reads: OrderedDict[_Key, tuple[float, MonitorProbeResult]] = OrderedDict()
-        #: Reads running now, so a second poll of the same subject waits on the first.
+        #: Reads running now, so a later poll of the same subject waits on the first.
         self._running: dict[_Key, asyncio.Future[MonitorProbeResult]] = {}
+        #: The tasks that own the running reads; no caller can end one.
+        self._owners: set[asyncio.Task[None]] = set()
         #: GitHub's rate limit as this process saw it: no read before ``_github_until``.
+        #: ``_window_opened`` is when that window opened; a refusal from a read started
+        #: before it belongs to the window already open and moves nothing.
         self._github_until = 0.0
+        self._window_opened = float("-inf")
         self._github_wait = RATE_LIMIT_FIRST_SECS
 
     async def __call__(
         self, kind: str, subjects: Sequence[str], fresh_secs: float = 0.0
     ) -> Mapping[str, MonitorProbeResult]:
-        """One result per subject. A usable read younger than *fresh_secs* is reused."""
+        """One result per subject. With *fresh_secs* above 0, a whole read younger than it,
+        or one running now, answers; with 0 (a new or reset subscription) only a read
+        started for this call does."""
         if kind == GITHUB_WORKFLOW_RUN:
             if not _channel_owner_credentials(GITHUB_PULL_REQUEST):
                 refused = provider_error_result(
@@ -152,68 +170,105 @@ class ProviderProbe:
         for subject in subjects:
             key = (kind, subject, credentials)
             kept = self._reads.get(key)
-            if kept is not None and now - kept[0] < fresh_secs:
+            if fresh_secs > 0 and kept is not None and now - kept[0] < fresh_secs:
                 out[subject] = kept[1]
-            elif key in self._running:
+            elif fresh_secs > 0 and key in self._running:
                 waits[subject] = self._running[key]
             else:
                 missing.append(subject)
         if missing:
-            if kind in _GITHUB_KINDS and self._github_until > now:
-                limited = provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
-                out.update({subject: limited for subject in missing})
-            else:
-                out.update(await self._read(kind, tuple(missing), credentials, read))
+            waits.update(self._start_read(kind, tuple(missing), credentials, read))
         for subject, future in waits.items():
+            # Shielded: a caller cancelled here leaves the read and its other waiters be.
             out[subject] = await asyncio.shield(future)
         return out
 
-    async def _read(
+    def _start_read(
         self,
         kind: str,
         subjects: tuple[str, ...],
         credentials: bool,
         read: Callable[[tuple[str, ...]], Mapping[str, MonitorProbeResult]],
-    ) -> dict[str, MonitorProbeResult]:
+    ) -> dict[str, asyncio.Future[MonitorProbeResult]]:
+        """Start one read of *subjects* in a task of its own, which publishes each result
+        to its future; a running read of a subject keeps its place for later joiners."""
         loop = asyncio.get_running_loop()
-        futures: dict[str, asyncio.Future[MonitorProbeResult]] = {}
-        for subject in subjects:
-            futures[subject] = loop.create_future()
-            self._running[(kind, subject, credentials)] = futures[subject]
-        answered: Mapping[str, MonitorProbeResult] = {}
-        try:
-            answered = await loop.run_in_executor(self._pool, read, subjects)
-        finally:
-            now = self._clock()
-            limited = False
-            for subject, future in futures.items():
-                key = (kind, subject, credentials)
-                self._running.pop(key, None)
-                result = answered.get(subject) if isinstance(answered, Mapping) else None
-                if not isinstance(result, MonitorProbeResult):
-                    result = provider_error_result(
-                        ProviderErrorKind.TRANSIENT, "provider_transient"
-                    )
-                limited = limited or _rate_limited(result)
-                if _usable(result):
-                    self._keep(key, now, result)
-                if not future.done():
-                    future.set_result(result)
-            if kind in _GITHUB_KINDS:
-                self._note_github(now, limited, bool(answered))
-        return {subject: future.result() for subject, future in futures.items()}
+        futures = {subject: loop.create_future() for subject in subjects}
+        for subject, future in futures.items():
+            self._running.setdefault((kind, subject, credentials), future)
+        task = asyncio.ensure_future(self._own_read(kind, credentials, read, futures))
+        self._owners.add(task)
+        task.add_done_callback(self._owners.discard)
+        return futures
 
-    def _keep(self, key: _Key, now: float, result: MonitorProbeResult) -> None:
-        self._reads[key] = (now, result)
+    async def _own_read(
+        self,
+        kind: str,
+        credentials: bool,
+        read: Callable[[tuple[str, ...]], Mapping[str, MonitorProbeResult]],
+        futures: dict[str, asyncio.Future[MonitorProbeResult]],
+    ) -> None:
+        subjects = tuple(futures)
+        answered: Mapping[str, MonitorProbeResult] = {}
+        started: float | None = None
+        try:
+            async with self._capacity:
+                if kind in _GITHUB_KINDS and self._github_until > self._clock():
+                    limited = provider_error_result(ProviderErrorKind.RATE_LIMITED, "rate_limited")
+                    answered = {subject: limited for subject in subjects}
+                else:
+                    started = self._clock()
+                    loop = asyncio.get_running_loop()
+                    answered = await loop.run_in_executor(self._pool, read, subjects)
+        finally:
+            self._publish(kind, credentials, futures, answered, started)
+
+    def _publish(
+        self,
+        kind: str,
+        credentials: bool,
+        futures: dict[str, asyncio.Future[MonitorProbeResult]],
+        answered: object,
+        started: float | None,
+    ) -> None:
+        now = self._clock()
+        limited = False
+        whole = False
+        for subject, future in futures.items():
+            key = (kind, subject, credentials)
+            if self._running.get(key) is future:
+                del self._running[key]
+            result = answered.get(subject) if isinstance(answered, Mapping) else None
+            if not isinstance(result, MonitorProbeResult):
+                result = provider_error_result(ProviderErrorKind.TRANSIENT, "provider_transient")
+            limited = limited or _rate_limited(result)
+            if _usable(result) and started is not None:
+                whole = True
+                self._keep(key, started, result)
+            if not future.done():
+                future.set_result(result)
+        if kind in _GITHUB_KINDS and started is not None:
+            self._note_github(started, now, limited, whole)
+
+    def _keep(self, key: _Key, read_at: float, result: MonitorProbeResult) -> None:
+        kept = self._reads.get(key)
+        if kept is not None and kept[0] > read_at:
+            return  # A read started later already answered.
+        self._reads[key] = (read_at, result)
         self._reads.move_to_end(key)
         while len(self._reads) > SHARED_READS_MAX:
             self._reads.popitem(last=False)
 
-    def _note_github(self, now: float, limited: bool, answered: bool) -> None:
+    def _note_github(self, started: float, now: float, limited: bool, whole: bool) -> None:
+        """Move the cooldown once per window: a refusal of a read started after the open
+        window opened opens the next one, with the wait doubled; a whole read resets it."""
         if limited:
+            if started <= self._window_opened:
+                return  # Started before the open window: that window already counts it.
+            self._window_opened = now
             self._github_until = now + self._github_wait
             self._github_wait = min(self._github_wait * 2, RATE_LIMIT_MAX_SECS)
-        elif answered:
+        elif whole:
             self._github_wait = RATE_LIMIT_FIRST_SECS
 
     def retry_at(self, kind: str, now: float) -> float | None:

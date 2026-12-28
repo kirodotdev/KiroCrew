@@ -71,8 +71,6 @@ def signed_event(
 def _permitted_for(
     state: Callable[[], Any], owned: frozenset[str] = frozenset()
 ) -> Callable[..., Any]:
-    from kiro_crew.mcp_gateway.owned_targets import OWNED_TARGETS
-
     async def permitted(
         session_key: str, server: str, binding: Any, *, audit: bool = False
     ) -> Optional[bool]:
@@ -101,18 +99,13 @@ def _permitted_for(
                 tool_name="mcp_event_subscription",
             )
         )
-        if not allowed or server not in OWNED_TARGETS:
+        if not allowed or server not in owned:
             return allowed
-        # A server the gateway owns reads with the owner's ``gh``: only a chat that may
-        # start a pull request watch today may use it (``mcp_owned_watch``). Asked for
-        # any name of the owned table, offered by this gateway or not, so a daemon that
-        # still offers a name this gateway no longer lists cannot reach ``gh`` past it;
-        # a name not offered passes only for an agent that defines that server itself.
+        # A server this gateway owns and offers reads with the owner's ``gh``: only a chat
+        # that may start a pull request watch today may use it (``mcp_owned_watch``).
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
-        return await owned_watch_permitted(
-            state(), session_key, server, agent, app, audit=audit, offered=server in owned
-        )
+        return await owned_watch_permitted(state(), session_key, server, agent, app, audit=audit)
 
     return permitted
 

@@ -3805,14 +3805,18 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
-- **Reads are shared, and a rate limit is waited out.** A subject's read is reused by
-  any poll of the same subject, under the same credential rule, while it is younger
-  than that poll's `interval_secs`, and two polls at once wait on one read
-  (`ProviderProbe`, at most 512 kept). So two chats on one pull request cost one read
-  per interval. A failed read is not kept. A GitHub `rate_limited` read starts a
-  cooldown in this process (60 s, doubling to 900 s, reset by a read that is not rate
-  limited): no GitHub read runs while it lasts, and each poll answers `rate_limited`
-  with `retryAfterMs`, which the holder waits out.
+- **Reads are shared, and a rate limit is waited out.** A whole read of a subject (no
+  provider error in its lifecycle or in a checks or review read beside it) is reused by
+  any poll of the same subject, under the same credential rule, while it is younger than
+  that poll's `interval_secs`, and a poll joins a read of that subject already running
+  (`ProviderProbe`, at most 512 kept). A new or reset subscription always gets a read
+  started for it, so an end before it is `already_ended`. Each read is owned by a task no
+  poll can cancel. So two chats on one pull request cost one read per interval. A GitHub
+  rate limit in any part of a read opens a cooldown window in this process (60 s,
+  doubling per window to 900 s, reset by a whole read; refusals of reads started before
+  the window opened move nothing); a read checks it once it has a worker, no GitHub
+  read runs while it lasts, and each poll answers `rate_limited` with `retryAfterMs`,
+  which the holder waits out.
 - **`timestamp` is when it happened upstream.** A merge or close carries the
   provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
   and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
@@ -3896,25 +3900,35 @@ is in no agent spec:
 - **Launch.** `isolated_python_argv -P -m kirocrew_watch` on the daemon's interpreter, a
   code constant, so no launch approval is asked. The env is the daemon's, scrubbed as for
   any backend, with its Python settings kept (Kiro Crew's own code) and, for this backend
-  only, `_KIROCREW_GH_PREVALIDATED` from `github_runner.prevalidated_gh_env()` computed at
-  each spawn outside the sandbox. Without a `gh` that passes the check it is left out and
-  the server answers the provider's setup error, as today. It runs in the shared
-  backend sandbox like any pooled server.
-- **Rights.** Before discovery and before each request a holder sends,
-  `mcp_event_sink._permitted_for` asks, after the server's own `mcp` ceiling,
-  `mcp_owned_watch.owned_watch_permitted`: the chat may host a loop
-  (`autonudge_authz.loop_hosting_refusal`), its agent's spec reaches
-  `@kirocrew-core/monitor_watch` or `monitor_start` (every spec the name resolves to, in
-  the agents and the crewmates folder) with no `excludedTools` entry or tool `deny` rule
-  that may name it in any spelling (a glob, an `mcp_` form, the server with case and
-  `-`/`_` folded, the bare tool) and defines no server of that name, and the governance
-  ceiling permits `@kirocrew-core/<tool>` as the PreToolUse gate asks it. So only a chat
-  that may start a pull request watch today reaches the owner's `gh`; any other is
-  refused and sees no entry in `list(kind=sources)`. A name of the table this gateway
-  does not offer passes only for an agent that defines that server itself, so a daemon
-  still offering it cannot be reached past the check. The answer is reused for 30 s
-  like every server's (`mcp_source.CHECK_SECS`). No credential is passed or stored:
-  `gh` reads its own sign-in.
+  only, the `gh` handoff from `provider_cli.prevalidated_monitor_gh_env()`: at each spawn,
+  outside the sandbox and with no cached path, the file is validated under the monitor
+  rule in force (`monitoring.require_system_cli`), and its device:inode
+  (`_KIROCREW_GH_PREVALIDATED`) is passed with that rule
+  (`_KIROCREW_GH_PREVALIDATED_RULE`). The child takes it only under that rule or a looser
+  one. Without a `gh` that passes it is left out and the server answers the provider's
+  setup error, as today. It runs in the shared backend sandbox like any pooled server.
+  The resident ceiling counts it beside the routed servers, and a target swap keeps the
+  offer in the daemon's spawn map (`target_replace.replace_targets`), so a respawned
+  daemon still serves it.
+- **Rights.** Before discovery and before each request a holder sends, for a name this
+  gateway offers, `mcp_event_sink._permitted_for` asks, after the server's own `mcp`
+  ceiling, `mcp_owned_watch.owned_watch_permitted`. First, which server it is: the
+  chat's holder's Register (or, with no holder yet, the daemon's `describe-session`
+  answer to the gateway) that is not the owned constants is the user's own server, and
+  keeps the server's own answer. Otherwise the chat may host a loop
+  (`autonudge_authz.loop_hosting_refusal`); the spec the session runs, as KAS is handed
+  it (`kas_spec_projection.resolve_projected_spec`: the pinned file, approved additions,
+  Crew's default servers, a checkout's switch-offs), leaves `@kirocrew-core/monitor_watch`
+  or `monitor_start` in its projected `tools` and `excludedTools`
+  (`kas_agents.projected_tools`, `projected_excluded_tools`, with `disabledTools`
+  folded in; a grant read strictly by `entry_grants`, an exclusion widely by
+  `entry_reaches` and the engine's `mcp_<server>_<tool>` and `@mcp` forms), with no
+  `deny` rule that may reach the server; and the governance ceiling permits
+  `@kirocrew-core/<tool>` as the PreToolUse gate asks it. Anything unread is a no, or no
+  answer while the slot or the daemon cannot be read. A name this gateway does not offer
+  keeps the server's own answer. The answer is reused for 30 s like every server's
+  (`mcp_source.CHECK_SECS`). No credential is passed or stored: `gh` reads its own
+  sign-in.
 - **Life.** The daemon restarts a dead backend like any pooled one (often by a
   transparent respawn no holder sees) and each row goes on from its stored cursor. The
   daemon counts each death of an owned backend it did not cause

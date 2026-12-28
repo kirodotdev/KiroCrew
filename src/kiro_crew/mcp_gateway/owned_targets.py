@@ -138,6 +138,18 @@ def is_owned_pool_key(pool_key: Any, env: Mapping[str, str] | None = None) -> bo
     )
 
 
+def is_owned_register(register: Mapping[str, Any]) -> bool:
+    """Whether *register* is a Register this module builds (:func:`owned_register`), in
+    the gateway too, where nothing is offered: the user's own server of an owned name
+    registers with its own launch hashes."""
+    return (
+        register.get("server_name") in OWNED_TARGETS
+        and register.get("command_args_hash") == _COMMAND_ARGS_HASH
+        and register.get("effective_env_hash") == _EFFECTIVE_ENV_HASH
+        and register.get("binary_version") == _BINARY_VERSION
+    )
+
+
 def owned_register_refusal(
     register: Mapping[str, Any], pool_key: Any, *, holder: bool, from_owner: bool
 ) -> str:
@@ -165,16 +177,22 @@ def owned_launch(name: str) -> tuple[str, list[str]]:
 
 def owned_env(name: str, env: dict[str, str]) -> dict[str, str]:
     """*env* for owned server *name*'s backend: with the validated ``gh`` handoff for a
-    server that runs ``gh``, and never the offer list. The handoff is computed at each
-    spawn, so a respawn after a ``gh`` upgrade pins the new file. When no ``gh`` passes the
-    check, the handoff is left out and the server's own read answers the setup error."""
-    out = dict(env)
-    out.pop(OFFER_ENV, None)
-    from kiro_crew.github_runner import GH_PREVALIDATED_ENV, prevalidated_gh_env
+    server that runs ``gh``, and never the offer list. The handoff is validated at each
+    spawn, outside the sandbox, with no cached path, under the monitor rule in force
+    (``monitoring.provider_cli.prevalidated_monitor_gh_env``), so a respawn after a ``gh``
+    upgrade checks and pins the new file. When no ``gh`` passes, the handoff is left out
+    and the server's own read answers the setup error."""
+    from kiro_crew.github_runner import GH_PREVALIDATED_ENV
+    from kiro_crew.monitoring.provider_cli import (
+        GH_PREVALIDATED_RULE_ENV,
+        prevalidated_monitor_gh_env,
+    )
 
-    out.pop(GH_PREVALIDATED_ENV, None)
+    out = dict(env)
+    for key in (OFFER_ENV, GH_PREVALIDATED_ENV, GH_PREVALIDATED_RULE_ENV):
+        out.pop(key, None)
     if OWNED_TARGETS[name].gh:
-        out.update(prevalidated_gh_env())
+        out.update(prevalidated_monitor_gh_env())
     return out
 
 

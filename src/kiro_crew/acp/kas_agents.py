@@ -688,6 +688,42 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     return []
 
 
+def projected_excluded_tools(spec: dict[str, Any], agent_id: str) -> list[str]:
+    """The ``excludedTools`` KAS is handed for *spec*: its own entries in KAS's ids, then
+    ``@server/tool`` for each tool a launched server's ``disabledTools`` turns off.
+
+    Raises :class:`KasAgentTranslationError` for a ``disabledTools`` that is not a list
+    of tool names, which KAS cannot carry.
+    """
+    out: list[str] = []
+    excluded = spec.get("excludedTools")
+    if isinstance(excluded, list):
+        entries = [t for t in excluded if isinstance(t, str) and t]
+        if entries:
+            # Same vocabulary gap as ``tools``, in the restricting direction, and
+            # with the restricting direction's polarity: a spec that excludes
+            # ``fs_read`` for kiro-cli must not leave ``read_file`` mounted here,
+            # and one that excludes ``fs_write`` must not leave ``delete_file``.
+            out = _kas_mcp_wildcard(expand_kiro_cli_tool_exclusions(entries))
+    switched_off, unusable = _disabled_tool_exclusions(spec)
+    if unusable:
+        raise KasAgentTranslationError(
+            f"agent {agent_id!r} sets disabledTools on {', '.join(unusable)} to something "
+            "other than a list of tool names, so those tools cannot be switched off on KAS. "
+            "Make each disabledTools a list of tool names, or remove it"
+        )
+    if switched_off:
+        # A server's ``disabledTools`` has no effect on the wire, so its tools are
+        # withheld here instead (see ``kas_tool_limits.disabled_tool_exclusions``).
+        out = list(dict.fromkeys([*out, *switched_off]))
+    return out
+
+
+def projected_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
+    """The ``tools`` KAS is handed for *spec* (:func:`_project_tools`)."""
+    return _project_tools(spec, agent_id)
+
+
 #: What a kiro-cli ``excludedTools`` entry of ``@*`` (every MCP server) is on KAS.
 #: KAS matches an exclusion against each tool's tags too, and its built-ins carry
 #: ``@builtin``, so ``@*`` there withholds every tool, the built-ins the spec's
@@ -1209,26 +1245,9 @@ def to_client_custom_agent(
     if isinstance(description, str) and description:
         out["description"] = description
 
-    excluded = spec.get("excludedTools")
-    if isinstance(excluded, list):
-        entries = [t for t in excluded if isinstance(t, str) and t]
-        if entries:
-            # Same vocabulary gap as ``tools``, in the restricting direction, and
-            # with the restricting direction's polarity: a spec that excludes
-            # ``fs_read`` for kiro-cli must not leave ``read_file`` mounted here,
-            # and one that excludes ``fs_write`` must not leave ``delete_file``.
-            out["excludedTools"] = _kas_mcp_wildcard(expand_kiro_cli_tool_exclusions(entries))
-    switched_off, unusable = _disabled_tool_exclusions(spec)
-    if unusable:
-        raise KasAgentTranslationError(
-            f"agent {agent_id!r} sets disabledTools on {', '.join(unusable)} to something "
-            "other than a list of tool names, so those tools cannot be switched off on KAS. "
-            "Make each disabledTools a list of tool names, or remove it"
-        )
-    if switched_off:
-        # A server's ``disabledTools`` has no effect on the wire, so its tools are
-        # withheld here instead (see ``kas_tool_limits.disabled_tool_exclusions``).
-        out["excludedTools"] = list(dict.fromkeys([*out.get("excludedTools", []), *switched_off]))
+    excluded_tools = projected_excluded_tools(spec, agent_id)
+    if excluded_tools:
+        out["excludedTools"] = excluded_tools
 
     welcome = spec_welcome_message(spec)
     if welcome:

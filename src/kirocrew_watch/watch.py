@@ -499,9 +499,11 @@ class Watch:
             seen = state.get("x", {}) if state is not None else {}
             subjects += tuple(e for e in sub.extras if seen.get(_digest(e), "open") == "open")
         if self._share_reads:
-            # Another subscription's read of the same subject, younger than this one's
-            # own interval, answers it: it would have read no sooner by itself.
-            answered = await self._probe(sub.kind, subjects, sub.interval_secs)  # type: ignore[call-arg]
+            # A going subscription takes another's read of the same subject younger than
+            # its own interval: it would have read no sooner by itself. A new or reset one
+            # (no state) needs a read of now, or an end before it would read as news.
+            fresh_secs = sub.interval_secs if state is not None else 0
+            answered = await self._probe(sub.kind, subjects, fresh_secs)  # type: ignore[call-arg]
         else:
             answered = await self._probe(sub.kind, subjects)
         results: dict[str, MonitorProbeResult] = {}

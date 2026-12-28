@@ -617,6 +617,7 @@ async def _init_mcp_gateway(
     # event subscriptions on and when no spec or mcp.json of the user takes the name.
     # Nothing starts here: the daemon starts one at the first holder that asks for it.
     owned_offer: dict[str, str] = {}
+    offered_names: frozenset[str] = frozenset()
     self._mcp_owned_servers = frozenset()
     if getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is True:
         from kiro_crew.mcp_gateway import owned_targets
@@ -624,8 +625,10 @@ async def _init_mcp_gateway(
         taken = await asyncio.to_thread(owned_targets.user_defined_names)
         offered = frozenset(n for n in owned_targets.OWNED_TARGETS if n not in taken | stubs)
         owned_offer = owned_targets.offer_env(offered)
+        offered_names = offered
         self._mcp_owned_servers = offered
-    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs))
+    # One resident slot per server the daemon may start: the routed ones and the owned.
+    max_backends = derive_resident_ceiling(cfg_gw.max_backends, len(stubs | offered_names))
     if max_backends > cfg_gw.max_backends:
         logger.info(
             "mcp gateway: max_backends %d raised to %d, one backend per stubbed server",
