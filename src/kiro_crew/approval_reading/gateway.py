@@ -114,7 +114,8 @@ def build(command: str, cwd: str) -> dict[str, Any]:
     for index, path in enumerate(files_run(command)):
         files[path] = read_script(path, cwd) if index < MAX_SCRIPTS else Script(None, "too_many")
     reading = analyze(command, files, shutil.which)
-    reading["host_files"] = bool(files)
+    # A teammate's copy: made from the command alone, with nothing looked up on this host.
+    reading["shared"] = analyze(command)
     return reading
 
 

@@ -4594,8 +4594,8 @@ The in-turn accumulator (`_record_turn_snapshot`) holds every distinct path of t
 A shell approval carries `reading_id` on its permission row, coordinator record and
 slot card mark. The gateway keeps the reading in memory (newest 200) and serves it
 at `GET /api/approvals/reading/{id}`, to the owner's dashboard; app callers get
-404. A Shared Crew teammate gets a reading made from the command alone, and 404 for one
-that looked at a host file. A reading is display only: it never affects allow or
+404. A Shared Crew teammate gets a second reading made from the command alone, with
+nothing looked up on this host. A reading is display only: it never affects allow or
 deny, and on any failure the card shows the command as before.
 
 `analyzer.py` is pure: command, script texts and a program lookup in; steps,

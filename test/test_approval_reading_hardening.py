@@ -223,9 +223,14 @@ def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
     assert gateway.read_script(str(script), "").text is None
 
 
-def test_a_reading_says_whether_it_looked_at_a_host_file(tmp_path) -> None:
-    assert gateway.build("git status", str(tmp_path))["host_files"] is False
-    assert gateway.build("bash task.sh", str(tmp_path))["host_files"] is True
+def test_a_teammates_copy_holds_nothing_read_from_this_host(tmp_path) -> None:
+    (tmp_path / "task.sh").write_text("echo host-only-text\n")
+
+    reading = gateway.build("bash task.sh", str(tmp_path))
+
+    assert "host-only-text" in str(reading["steps"])
+    assert "host-only-text" not in str(reading["shared"])
+    assert reading["shared"]["unchecked"]
 
 
 @pytest.mark.parametrize(

@@ -70,7 +70,8 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     """GET /api/approvals/reading/{id} — what a waiting card's command does.
 
     Read by the card of a native or a state-level approval. A Shared Crew teammate
-    gets a reading made from the command alone, never one that looked at a host file.
+    gets the reading made from the command alone, with nothing looked up on this host
+    (``approval_readings.host_files`` in the teammate rules).
     """
     if str(request.get("app") or ""):
         return web.json_response(
@@ -80,11 +81,14 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     reading = kept_reading(request.match_info["id"])
-    if reading is None or (reading.get("host_files") and is_shared_crew_teammate(request)):
+    if reading is None:
         return web.json_response(
             {"error": "not found", "code": "approval_reading_not_found"}, status=404
         )
-    return web.json_response(reading)
+    body = {key: value for key, value in reading.items() if key != "shared"}
+    if "shared" in reading and is_shared_crew_teammate(request):
+        body = {**reading["shared"], "why": reading["why"]}
+    return web.json_response(body)
 
 
 async def _resolve_app_approval(
