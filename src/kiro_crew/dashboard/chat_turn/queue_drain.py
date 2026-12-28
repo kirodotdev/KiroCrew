@@ -292,8 +292,10 @@ def read_tab_notices(
     them off the front and writes their delivery debts, so a turn that never landed,
     or never settled, leaves them for the next one. ``None`` when nothing is queued.
     The tab is the open one showing the session (``_displaying_slot``), so a Task
-    Runner result chat and a workflow result tab drain their notices too.
+    Runner result chat and a workflow result tab drain their notices too. A note about an
+    approval card says nothing of the call: the reader is the channel's sender.
     """
+    from kiro_crew.dashboard.approval_news import for_turn
     from kiro_crew.messaging.link import channel_driver
     from kiro_crew.owner_actions import notes
 
@@ -302,7 +304,8 @@ def read_tab_notices(
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
     if not isinstance(pending, list):
-        return notes.take_held(state, keys)
+        held = notes.take_held(state, keys)
+        return held and (for_turn(held[0], chats_own=False), held[1])
     for key in keys:
         notes.adopt(state, slot, key)
     if not pending:
@@ -315,7 +318,7 @@ def read_tab_notices(
             del pending[: len(notices)]
             settle_drained_subagent_notices(state, slot, notices)
 
-    return notices, _settle
+    return for_turn(notices, chats_own=False), _settle
 
 
 #: Where a requeue stamps the actor of the turn it is retrying. Re-exported from

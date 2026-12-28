@@ -9934,6 +9934,7 @@
         "announced_no_action_continuing": "angekündigt, aber nicht ausgeführt · Fortsetzung automatisch gesendet",
         "approval_answered_no": "Abgelehnt",
         "approval_answered_yes": "Genehmigt",
+        "approval_card_closed": "Freigabekarte geschlossen",
         "backend_error_continuing": "Backend-Fehler · Fortsetzung automatisch gesendet",
         "cancelled_continuing": "Festgefahrener Tool-Aufruf abgebrochen · Fortsetzung automatisch gesendet",
         "command_finished": "Befehl beendet",

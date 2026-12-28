@@ -11469,6 +11469,7 @@
         "announced_no_action_continuing": "duyuruldu ama yapılmadı · devam mesajı otomatik gönderildi",
         "approval_answered_no": "Reddedildi",
         "approval_answered_yes": "Onaylandı",
+        "approval_card_closed": "Onay kartı kapandı",
         "backend_error_continuing": "arka uç hatası · devam mesajı otomatik gönderildi",
         "cancelled_continuing": "takılan araç çağrısı iptal edildi · devam mesajı otomatik gönderildi",
         "command_finished": "Komut tamamlandı",

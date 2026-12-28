@@ -9934,6 +9934,7 @@
         "announced_no_action_continuing": "घोषित किया गया लेकिन नहीं किया गया · जारी रखने का अनुरोध अपने-आप भेज दिया गया",
         "approval_answered_no": "अस्वीकृत",
         "approval_answered_yes": "स्वीकृत",
+        "approval_card_closed": "अनुमोदन कार्ड बंद हो गया",
         "backend_error_continuing": "बैकएंड त्रुटि · जारी रखने का अनुरोध अपने-आप भेज दिया गया",
         "cancelled_continuing": "अटकी हुई टूल कॉल रद्द कर दी गई · जारी रखने का अनुरोध अपने-आप भेज दिया गया",
         "command_finished": "कमांड पूरी हुई",

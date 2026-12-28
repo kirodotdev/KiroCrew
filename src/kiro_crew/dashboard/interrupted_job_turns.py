@@ -40,6 +40,7 @@ from typing import Any, Iterable, NamedTuple
 
 from kiro_crew import kept_grants
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import owed_tabs, restart_resume
 
@@ -405,6 +406,9 @@ async def record_stop(state: Any, *, restart: bool) -> None:
         # only to this process.
         waiting = _waiting_chats(state)
         dash_bt.gateway_stopping(state)
+        # The open approval cards end with the gateway too. A chat in *waiting* hears of its
+        # own in the turn it gets here.
+        await approval_news.record_stop(state, restart=restart, woken=waiting)
         # Not before this start has read the last stop's file and record: that would
         # erase them. shortcut: jobs interrupted in that short window are not saved;
         # merge them into the old file if a stop that early ever matters.

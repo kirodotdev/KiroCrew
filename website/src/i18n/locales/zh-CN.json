@@ -9740,6 +9740,7 @@
         "announced_no_action_continuing": "已声明但未执行 · 已自动发送续接指令",
         "approval_answered_no": "已拒绝",
         "approval_answered_yes": "已批准",
+        "approval_card_closed": "审批卡片已关闭",
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
         "command_finished": "命令已结束",
