@@ -1751,8 +1751,11 @@ describe('MarkdownPanel — view options', () => {
    *  revamp): the header bar carries only mode toggles now. */
   const checkbox = (name: RegExp) => screen.getByRole('menuitemcheckbox', { name })
 
+  // A code file: the rendered Markdown preview offers no Line numbers row (#61011).
+  const CODE = { filePath: '/tmp/app.py', content: 'print(1)\n' }
+
   it('persists each view toggle so it survives a remount', () => {
-    const { unmount } = mountPanel()
+    const { unmount } = mountPanel(CODE)
     openPanelMenu()
     const wrap = checkbox(/Word wrap/)
     const nums = checkbox(/Line numbers/)
@@ -1772,7 +1775,7 @@ describe('MarkdownPanel — view options', () => {
     expect(localStorage.getItem('mc-file-collapse-unchanged')).toBe('1')
     unmount()
 
-    mountPanel()
+    mountPanel(CODE)
     openPanelMenu()
     expect(checkbox(/Word wrap/)).toHaveAttribute('aria-checked', 'false')
     expect(checkbox(/Line numbers/)).toHaveAttribute('aria-checked', 'false')
@@ -1780,12 +1783,19 @@ describe('MarkdownPanel — view options', () => {
   })
 
   it('keeps the menu open across a toggle, so several can be set in one visit', () => {
-    mountPanel()
+    mountPanel(CODE)
     openPanelMenu()
     fireEvent.click(checkbox(/Word wrap/))
     expect(screen.getByRole('menu')).toBeInTheDocument()
     fireEvent.click(checkbox(/Line numbers/))
     expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('offers no Line numbers row in the rendered Markdown preview (#61011)', () => {
+    mountPanel()
+    openPanelMenu()
+    expect(checkbox(/Word wrap/)).toBeInTheDocument()
+    expect(screen.queryByRole('menuitemcheckbox', { name: /Line numbers/ })).toBeNull()
   })
 
   it('returns to the preview from source mode via the same toggle', () => {

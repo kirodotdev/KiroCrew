@@ -28,7 +28,7 @@ import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
 import { codePassagePosition, codeQuoteRange, shadowSelectionRange, watchText } from '../utils/pierreShadow'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn } from './MarkdownPanelHeader'
+import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn, lineNumsApply } from './MarkdownPanelHeader'
 import { printPreview } from './markdownPanelPrint'
 import { useFileKnowledgeState, useFileArtifactState, type ReportError } from './useMarkdownPanelFileState'
 import { useCommentHint } from './useCommentHint'
@@ -1564,7 +1564,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onPopout={onPopout} popoutDisabled={dirty}
               onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
-              lineNums={lineNums} onToggleLineNums={() => setLineNums(!lineNums)}
+              {...(lineNumsApply({ diffMode: diffViewShown, showsEditor, isRichType, isMarkdown, truncated: partial === 'truncated', fileType }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
               diffSplit={diffSplit} onToggleDiffSplit={diffMode ? () => setDiffSplit(!diffSplit) : undefined}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}

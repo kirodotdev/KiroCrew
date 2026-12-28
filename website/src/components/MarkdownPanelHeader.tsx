@@ -31,6 +31,15 @@ import { useFileArtifactState, useFileKnowledgeState, type ReportError } from '.
  *  only the last three segments are shown), and whether it is the file itself. */
 export interface BreadcrumbSegment { seg: string; path: string; isFile: boolean }
 
+/** Whether the line-number setting changes what the panel shows. The rendered
+ *  Markdown preview and the rich viewers ignore it, so the menu hides the item
+ *  there instead of offering a checked toggle with no effect. */
+export function lineNumsApply({ diffMode, showsEditor, isRichType, isMarkdown, truncated, fileType }: { diffMode: boolean; showsEditor: boolean; isRichType: boolean; isMarkdown: boolean; truncated: boolean; fileType: string }): boolean {
+  // ContentRenderer shows a truncated json/excalidraw file as plain code, not a viewer.
+  const richViewer = isRichType && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
+  return diffMode || showsEditor || (!richViewer && !isMarkdown)
+}
+
 /**
  * Split a file path into the last three breadcrumb segments, each carrying its
  * own absolute path. The final segment is the open file (never a folder target);
