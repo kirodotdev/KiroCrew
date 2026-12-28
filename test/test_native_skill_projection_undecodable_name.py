@@ -51,8 +51,14 @@ def test_an_undecodable_agent_file_name_does_not_fail_the_projection(native_tree
     except (OSError, UnicodeEncodeError):
         pytest.skip("this filesystem refuses a non-UTF-8 file name")
 
-    prepared = projection.prepare_native_skill_projection(project, lease_agents=("alpha",))
+    raised: UnicodeError | None = None
+    prepared = None
+    try:
+        prepared = projection.prepare_native_skill_projection(project, lease_agents=("alpha",))
+    except UnicodeError as exc:
+        raised = exc
 
+    assert raised is None, f"one bad file name failed the projection for every agent: {raised}"
     assert prepared is not None
     assert set(prepared.aliases) >= {"alpha", "cafe"}
     assert (agents / f"{prepared.aliases['alpha']}.json").exists()
