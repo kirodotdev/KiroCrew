@@ -1,9 +1,9 @@
 """A run of empty separators costs the chunker linear work, not quadratic.
 
-The merge loops in ``chunk()`` and ``chunk_code()`` once re-counted the whole
-accumulated text for every empty piece or blank line, so one file with a long
-blank run pinned an ingestion worker for seconds to minutes (#59681). The
-work is measured as characters handed to the token counters, which is
+If the merge loops in ``chunk()`` and ``chunk_code()`` re-count the whole
+accumulated text for every empty piece or blank line, one file with a long
+blank run pins an ingestion worker for seconds to minutes. The work is
+measured as characters handed to the token counters, which is
 deterministic, rather than as wall time.
 """
 

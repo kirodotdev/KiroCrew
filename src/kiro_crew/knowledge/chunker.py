@@ -314,36 +314,38 @@ class HeadingAwareChunker:
         pieces = text.split(sep)
 
         # Merge small pieces, split large ones. Every separator is whitespace,
-        # so the merged text's cost is the running sum of its pieces' costs and
-        # its parts are joined only when it is flushed: a run of empty pieces
-        # adds no cost and stays linear instead of re-reading the whole text.
+        # so the merged text's cost is the running sum of its pieces' costs.
+        # The merged text is a contiguous span of *text* from the first
+        # non-empty piece it holds, so it is sliced out only when flushed: a run
+        # of empty pieces adds no cost and stays linear in time and memory.
         chunks = []
-        parts: list[str] = []
-        length = 0
+        start, end = -1, 0
         cur_words, cur_extra = 0, 0.0
 
         def flush() -> None:
-            current = "".join(parts).strip()
+            current = text[start:end].strip() if start >= 0 else ""
             if current:
                 chunks.append(current)
 
+        pos = 0
         for piece in pieces:
+            at, pos = pos, pos + len(piece) + len(sep)
             piece_words, piece_extra = _cost(piece)
             if _price(cur_words + piece_words, cur_extra + piece_extra) <= self.target_size:
-                if length:
-                    parts.append(sep)
-                    length += len(sep)
-                parts.append(piece)
-                length += len(piece)
+                if start < 0 and piece:
+                    start = at
+                end = at + len(piece)
                 cur_words, cur_extra = cur_words + piece_words, cur_extra + piece_extra
                 continue
             flush()
             # If this single piece exceeds target, recurse with finer separator
             if _price(piece_words, piece_extra) > self.target_size:
                 chunks.extend(self._recursive_split(piece, remaining_seps))
-                parts, length, cur_words, cur_extra = [], 0, 0, 0.0
+                start, cur_words, cur_extra = -1, 0, 0.0
             else:
-                parts, length, cur_words, cur_extra = [piece], len(piece), piece_words, piece_extra
+                start = at if piece else -1
+                end = at + len(piece)
+                cur_words, cur_extra = piece_words, piece_extra
         flush()
         return chunks
 
