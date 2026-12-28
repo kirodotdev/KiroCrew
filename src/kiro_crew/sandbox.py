@@ -590,6 +590,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _configured_kiro_hooks_dirs,
         _default_kiro_hooks_dirs,
         _delete_file_command,
+        _fd_mount_id,
         _is_link_or_junction,
         _linked_kiro_hook_files,
         _materialize_configured_kiro_hooks_dir,
