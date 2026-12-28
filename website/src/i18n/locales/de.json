@@ -1249,6 +1249,13 @@
       "owned_by": "Einige {{productName}}-Dateien in {{home}} gehören {{owner}}, deshalb kann {{productName}} sie nicht lesen.",
       "unusable": "Einige {{productName}}-Dateien in {{home}} kann dieses Konto nicht nutzen, deshalb kann {{productName}} sie nicht lesen."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Datenträger voll: Neue Nachrichten werden nicht gespeichert",
+      "title_quota": "Speicherkontingent erreicht: Neue Nachrichten werden nicht gespeichert",
+      "title_read_only": "Datenordner ist schreibgeschützt: Neue Nachrichten werden nicht gespeichert",
+      "message_free_space": "Gib Speicherplatz auf dem Datenträger mit dem {{productName}}-Datenordner frei. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird.",
+      "message_read_only": "Mach den Datenträger mit dem {{productName}}-Datenordner wieder beschreibbar. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird."
+    },
     "mateWorkers": {
       "approvals_label": "Tool-Freigaben aus den Sitzungen dieses Bot: {{n}}",
       "trust": "Dieser Sitzung vertrauen",

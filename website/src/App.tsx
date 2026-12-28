@@ -83,6 +83,7 @@ import { preloadTerminalOnIntent } from './components/terminalSessions'
 import { mainStackingClass } from './utils/terminalFullscreen'
 import MigrationCheck from './components/MigrationCheck'
 import CrashReportNotice from './components/CrashReportNotice'
+import DataHomeNotSavingNotice from './components/DataHomeNotSavingNotice'
 import { relayPaneBridge } from './lib/relayCrewPanes'
 // Only in a desktop shell with the relay pane calls, so its code stays out of the first load elsewhere.
 const RelayCrewPaneHost = lazy(() => import('./components/RelayCrewPaneHost'))
@@ -833,6 +834,9 @@ export default function App() {
               the app, not of the page, and the launch after a crash rarely lands
               on the page the user was on when it happened. */}
           <CrashReportNotice />
+          {/* Route-independent: while the data folder cannot save, no chat's
+              new messages are kept, whatever page is open. */}
+          <DataHomeNotSavingNotice />
           <AfterFirstScreen>
           {/* Route-independent for the same reason: a lapsed Kiro sign-in
               stops every KAS agent, whatever page is open. It hides itself

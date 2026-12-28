@@ -1216,6 +1216,13 @@
       "owned_by": "{{home}} 里部分 {{productName}} 文件属于 {{owner}}，所以 {{productName}} 无法读取它们。",
       "unusable": "{{home}} 里部分 {{productName}} 文件无法被当前账户使用，所以 {{productName}} 无法读取它们。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "磁盘已满：新消息未保存",
+      "title_quota": "已达到磁盘配额：新消息未保存",
+      "title_read_only": "数据文件夹为只读：新消息未保存",
+      "message_free_space": "请在存放 {{productName}} 数据文件夹的磁盘上释放空间。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。",
+      "message_read_only": "请让存放 {{productName}} 数据文件夹的磁盘重新可写。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。"
+    },
     "mateWorkers": {
       "approvals_label": "来自此 Bot 会话的工具批准：{{n}}",
       "trust": "信任此会话",

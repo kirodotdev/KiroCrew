@@ -323,3 +323,91 @@ async def test_real_probe_enosys_message_is_classified_restartable(
     # The real probe formatted the real OSError; the classifier read ENOSYS.
     assert result.restartable is True
     assert ("[Errno 38]" in result.reason) or ("Function not implemented" in result.reason)
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_disk_full_tells_the_page_until_a_probe_passes() -> None:
+    """The page is told only once a failure is re-confirmed, keeps being told while
+    it lasts, and stops being told on the next probe that passes."""
+    shutdown = _Event()
+    full = pw.ProbeResult("[Errno 28] No space left", restartable=False, cause="disk_full")
+    seen: list[str | None] = []
+    # Tick 1: fail + confirm. Tick 2: fail + confirm. Tick 3: pass. Tick 4: pass, stop.
+    values = [full, full, full, full, _ok(), _ok()]
+    calls = {"n": 0}
+
+    async def _probe() -> pw.ProbeResult | None:
+        seen.append(pw.not_saving_cause())
+        i = calls["n"]
+        calls["n"] += 1
+        if i >= len(values) - 1:
+            shutdown.set()
+        return values[min(i, len(values) - 1)]
+
+    fired = await await_until(
+        asyncio.ensure_future(
+            pw.run_persistence_watchdog(shutdown, _probe, interval=0.0, confirm_delay=0.0)
+        ),
+        what="watchdog to exit after the scripted probes",
+    )
+    assert fired is False
+    # Before each probe: nothing on the first fail and its confirm, the cause from
+    # then on while the disk stays full, and nothing after the passing probe.
+    assert seen == [None, None, "disk_full", "disk_full", "disk_full", None]
+    assert pw.not_saving_cause() is None  # a stopped watchdog claims nothing
+
+
+@pytest.mark.asyncio
+async def test_a_failure_with_no_named_cause_does_not_tell_the_page() -> None:
+    """A probe that could not run (no worker thread) is no proof the disk is full."""
+    shutdown = _Event()
+    other = pw.ProbeResult("cannot run the persistence probe: no threads", restartable=False)
+    seen: list[str | None] = []
+    calls = {"n": 0}
+
+    async def _probe() -> pw.ProbeResult | None:
+        seen.append(pw.not_saving_cause())
+        calls["n"] += 1
+        if calls["n"] >= 4:
+            shutdown.set()
+        return other
+
+    await await_until(
+        asyncio.ensure_future(
+            pw.run_persistence_watchdog(shutdown, _probe, interval=0.0, confirm_delay=0.0)
+        ),
+        what="watchdog to exit after the scripted probes",
+    )
+    assert seen == [None, None, None, None]
+
+
+@pytest.mark.parametrize(
+    ("errname", "cause"),
+    [("ENOSPC", "disk_full"), ("EDQUOT", "quota"), ("EROFS", "read_only"), ("EACCES", None)],
+)
+@pytest.mark.asyncio
+async def test_real_probe_names_the_cause_from_the_errno(
+    tmp_path: Path, monkeypatch, errname: str, cause: str | None
+) -> None:
+    """Over the REAL ``probe_file_persistence``: the errno a file call fails with
+    becomes the cause the page names, and an errno it does not name stays None.
+    It patches ``mkstemp`` like the ENOSYS test above, so the probe's own message
+    formatting runs."""
+    import errno
+    import os
+
+    from kiro_crew import platform_lock_compat
+
+    code = getattr(errno, errname, None)
+    if code is None:
+        pytest.skip(f"{errname} does not exist on this platform")
+
+    def _failing_mkstemp(*_a, **_k):
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(platform_lock_compat.tempfile, "mkstemp", _failing_mkstemp)
+
+    result = await pw.probe_data_home(tmp_path)()
+    assert result is not None
+    assert result.restartable is False
+    assert result.cause == cause

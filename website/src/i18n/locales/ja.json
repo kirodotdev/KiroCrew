@@ -1216,6 +1216,13 @@
       "owned_by": "{{home}} にある一部の {{productName}} ファイルは {{owner}} の所有なので、{{productName}} は読み取れません。",
       "unusable": "{{home}} にある一部の {{productName}} ファイルはこのアカウントでは使えないため、{{productName}} は読み取れません。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "ディスクがいっぱいです：新しいメッセージは保存されていません",
+      "title_quota": "ディスククォータに達しました：新しいメッセージは保存されていません",
+      "title_read_only": "データフォルダーが読み取り専用です：新しいメッセージは保存されていません",
+      "message_free_space": "{{productName}} のデータフォルダーがあるディスクの空き容量を増やしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。",
+      "message_read_only": "{{productName}} のデータフォルダーがあるディスクを再び書き込み可能にしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。"
+    },
     "mateWorkers": {
       "approvals_label": "この Bot のセッションからのツール承認: {{n}}",
       "trust": "このセッションを信頼",

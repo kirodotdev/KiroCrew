@@ -1282,6 +1282,13 @@
       "owned_by": "Alguns arquivos do {{productName}} em {{home}} pertencem a {{owner}}, por isso o {{productName}} não consegue lê-los.",
       "unusable": "Alguns arquivos do {{productName}} em {{home}} não podem ser usados por esta conta, por isso o {{productName}} não consegue lê-los."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco cheio: as novas mensagens não estão sendo salvas",
+      "title_quota": "Cota de disco atingida: as novas mensagens não estão sendo salvas",
+      "title_read_only": "A pasta de dados é somente leitura: as novas mensagens não estão sendo salvas",
+      "message_free_space": "Libere espaço no disco que contém a pasta de dados do {{productName}}. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar.",
+      "message_read_only": "Torne o disco que contém a pasta de dados do {{productName}} gravável de novo. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar."
+    },
     "mateWorkers": {
       "approvals_label": "Aprovações de ferramentas das sessões deste Bot: {{n}}",
       "trust": "Confiar nesta sessão",
