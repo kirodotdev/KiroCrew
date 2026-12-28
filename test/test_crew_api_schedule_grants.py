@@ -65,6 +65,25 @@ async def test_a_schedule_whose_grant_was_revoked_does_not_run_at_its_first_fire
 
 
 @pytest.mark.asyncio
+async def test_a_damaged_grant_fails_the_run_and_keeps_its_schedule(
+    client,  # noqa: F811
+    monkeypatch,
+) -> None:
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+
+    def unreadable(_grant_id: str) -> None:
+        raise ValueError("damaged")
+
+    monkeypatch.setattr(client.grants, "grant", unreadable)
+    assert await client.state.crons.run_job(job_id)
+    assert client.turn.entered == []
+    await asyncio.gather(*runs.runs_of(client.state)._tasks)  # a removal is one of these
+    job = client.state.crons.get_job(job_id)
+    assert job is not None and job.last_error == "the app's access could not be read"
+
+
+@pytest.mark.asyncio
 async def test_a_paused_grant_skips_the_run_and_an_ended_one_fails_it(client) -> None:  # noqa: F811
     _, created = await _create(client)
     job_id = created["id"].removeprefix("sch_")

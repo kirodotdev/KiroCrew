@@ -14,6 +14,7 @@ from typing import Any, Optional
 import pytest
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard import resource_event_sink as sink
 from kiro_crew.events.api import TYPE_MATCH
 from kiro_crew.events.local import LocalEvents
@@ -120,7 +121,7 @@ def _update(server: str, uri: str, **kw: Any) -> SimpleNamespace:
 @pytest.mark.asyncio
 async def test_a_change_wakes_the_chat_once_in_its_own_mode(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     try:
@@ -146,7 +147,7 @@ async def test_a_change_wakes_the_chat_once_in_its_own_mode(home: Path, chat: Ch
 @pytest.mark.asyncio
 async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     await _hold(source, holders, "files", "file:///a", "rs1")
@@ -158,7 +159,7 @@ async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: 
     await wakes.stop()
     assert chat.taken == []
     # The gateway comes back: the stored wake comes, once.
-    again = ChatWakes(_orch(), ENTRY)
+    again = build(_orch(), ENTRY)
     await again.start()
     later = await _start(home, holders, again)
     try:
@@ -172,7 +173,7 @@ async def test_a_wake_waiting_in_the_inbox_survives_a_restart(home: Path, chat: 
 @pytest.mark.asyncio
 async def test_one_broken_server_stops_only_its_own_rows(home: Path, chat: Chat) -> None:
     holders = Holders()
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     source = await _start(home, holders, wakes)
     try:
@@ -222,7 +223,7 @@ async def test_the_inbox_cleanup_deletes_nothing_while_the_subscriptions_cannot_
 
     orch = _orch()
     orch.dashboard_state._resource_events = CannotTell()
-    wakes = ChatWakes(orch, ENTRY)
+    wakes = build(orch, ENTRY)
     wakes.cron = object()  # type: ignore[assignment]
 
     def never_opened() -> Any:

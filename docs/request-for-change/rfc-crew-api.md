@@ -358,8 +358,20 @@ machine owner only; no scope serves these to an app.
    id nobody made.
 9. When the saved chats cannot all be read, or a start is still opening them, and the chat was
    not found, a close or a reopen is `503 instance_unavailable` and nothing changes: the id may
-   be that of a chat that was not read. One permanently damaged record makes every unknown id `503`. A chat that was found
-   still closes and reopens.
+   be that of a chat that was not read.
+
+   A damaged file is one whose first line cannot be read as JSON in UTF-8. For such a file:
+
+   - (a) When the file name alone says which chat it is, the file makes only that chat's id
+     `503`. When it does not, the file makes every unknown id `503`.
+   - (b) Until https://github.com/kirodotdev/KiroCrew/issues/60731 is fixed, the file may go
+     unnoticed when the chat also has a copy under an older version's file name. It then makes
+     no id `503`, and the chat's id can be `404 not_found`.
+
+   A file whose first line is empty, or is JSON but not a chat's metadata, is not a saved chat.
+   It makes no id `503`.
+
+   A chat that was found still closes and reopens when another chat's file cannot be read.
 10. `GET /v1/crew/capabilities` reports the two as `chat_close`.
 
 #### 3.2 Scopes and entitlements
