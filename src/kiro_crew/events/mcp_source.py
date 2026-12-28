@@ -146,8 +146,13 @@ BuildEvent = Callable[[dict[str, Any], str, str, dict[str, Any], float], dict[st
 Binding = Optional[tuple[str, str]]
 #: Whether the policy lets *session_key*, bound as *binding*, use *server* now; None when
 #: that cannot be told (no binding and no tab to read one from). Called with ``audit=True``
-#: for a fresh decision, which then goes to the SEL trail.
+#: for a fresh decision, which then goes to the SEL trail, and with ``row=`` the stored row
+#: when the question is about a row that exists (its ``source.stamp`` included).
 Permitted = Callable[..., Awaitable[Optional[bool]]]
+#: What a new row of *session_key* on *server* stores beside it (``source.stamp``): the
+#: answer the gateway gave at subscribe time, for :data:`Permitted` to read while no live
+#: answer exists. Written by the gateway only; None stores nothing.
+Stamp = Callable[[str, str], Awaitable[Optional[dict[str, Any]]]]
 #: Whether the conversation an address names is gone for good.
 Gone = Callable[[str], Awaitable[bool]]
 
@@ -159,9 +164,18 @@ def unsigned_event(
 
 
 async def _always(
-    session_key: str, server: str, binding: Binding, *, audit: bool = False
+    session_key: str,
+    server: str,
+    binding: Binding,
+    *,
+    audit: bool = False,
+    row: Optional[dict[str, Any]] = None,
 ) -> Optional[bool]:
     return True
+
+
+async def _no_stamp(session_key: str, server: str) -> Optional[dict[str, Any]]:
+    return None
 
 
 def _binding_of(row: dict[str, Any]) -> Binding:
@@ -438,6 +452,7 @@ class McpSource:
         *,
         build_event: BuildEvent = unsigned_event,
         permitted: Permitted = _always,
+        stamp: Stamp = _no_stamp,
         gone: Gone = _never_gone,
         wakes_per_day: int = WAKES_PER_DAY,
         now: Callable[[], float] = time.time,
@@ -449,6 +464,7 @@ class McpSource:
         self._async_send = async_send
         self._build = build_event
         self._permitted = permitted
+        self._stamp = stamp
         self._gone = gone
         self._limit = wakes_per_day
         self._now = now
@@ -664,7 +680,9 @@ class McpSource:
             # Its chat was deleted while the gateway was down: nothing to wake.
             await self._end(current)
             return None
-        allowed = await self._permitted(session_key, server, _binding_of(current), audit=True)
+        allowed = await self._permitted(
+            session_key, server, _binding_of(current), audit=True, row=current
+        )
         if allowed is False:
             async with self._lock(current["id"]):
                 await self._stop(
@@ -968,6 +986,8 @@ class McpSource:
         push = "push" in (entry.get("delivery") or [])
         row_id = row_id_of(session_key, to, server, event, digest)
         holder = await self._held().ensure(session_key, server)
+        # Asked after the call's own policy check said yes, so it stamps that answer.
+        stamp = await self._stamp(session_key, server)
         try:
             # Saved before the row polls, so an answered subscribe registers again after
             # a restart; nothing about an existing row changes when this fails.
@@ -994,6 +1014,7 @@ class McpSource:
                             "digest": digest,
                             "instruction": redacted(instruction),
                             "binding": list(binding) if binding is not None else None,
+                            **({"stamp": stamp} if stamp is not None else {}),
                         },
                     },
                 ),
@@ -1186,9 +1207,13 @@ class McpSource:
         renew = (
             fresh or checked is None or now - self._audited.get(row_id, -1e18) >= AUDIT_RENEW_SECS
         )
-        allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=renew)
+        allowed = await self._permitted(
+            row["made_by"], server, _binding_of(row), audit=renew, row=row
+        )
         if not renew and checked is not None and allowed != checked[1]:
-            allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=True)
+            allowed = await self._permitted(
+                row["made_by"], server, _binding_of(row), audit=True, row=row
+            )
             renew = True
         if renew:
             self._audited[row_id] = now

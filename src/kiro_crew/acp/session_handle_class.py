@@ -953,6 +953,9 @@ class AcpSessionHandle:
         # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
         # reference. None on a host that follows its agent file.
         self.started_servers: StartedServers | None = None
+        # What this start was handed (``agent_sdk.session_tool_record``), set with the
+        # record above. This is its one reference. None on a host that sends no batch.
+        self.session_tools: Any = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None

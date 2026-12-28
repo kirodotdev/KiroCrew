@@ -1,9 +1,10 @@
 """Who may use ``kirocrew-watch`` through MCP events (``dashboard.mcp_owned_watch``).
 
-Only a chat that may start a pull request watch today, judged on what the session runs:
-which server its connection is (the owned one or the user's own), whether its slot may
-host a loop, the tools the spec KAS is handed leaves it, and the governance ceiling for
-that tool. Asked only for a name this gateway offers; any other keeps the server's answer.
+Only a chat that may start a pull request watch today, judged on what the session's live
+start was handed (``agent_sdk.session_tool_record``): which server its connection is, whether
+its slot may host a loop, the monitor tools its start has (or, with no live start, the tools
+stamped on an existing row at subscribe time), and the governance ceiling, asked live.
+Asked only for a name this gateway offers; any other keeps the server's answer.
 """
 
 from __future__ import annotations
@@ -11,106 +12,32 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Iterator
 
 import pytest
 
+from kiro_crew.agent_sdk.session_tool_record import record_session_tools
 from kiro_crew.dashboard import mcp_owned_watch
-from kiro_crew.dashboard.mcp_owned_watch import tool_granted
 from kiro_crew.mcp_gateway import owned_targets
 
 WATCH = "kirocrew-watch"
 CORE = "kirocrew-core"
-
-
-@pytest.mark.parametrize(
-    "tools, excluded, granted",
-    [
-        ("*", [], True),
-        (["@kirocrew-core"], [], True),
-        (["@kirocrew-core/monitor_watch"], [], True),
-        (["@kirocrew-core/monitor_*"], [], True),
-        (["@kirocrew-core/skill_search"], [], False),
-        (["@other"], [], False),
-        ([], [], False),
-        ("nothing", [], False),
-        ("*", ["@kirocrew-core/monitor_watch"], False),
-        ("*", ["@kirocrew-core"], False),
-        ("*", ["@kirocrew-core/monitor_*"], False),
-        ("*", ["mcp_kirocrew_core_monitor_watch"], False),
-        ("*", ["mcp_kirocrew-core_monitor_watch"], False),
-        ("*", ["mcp_*"], False),
-        ("*", ["@mcp"], False),
-        ("*", ["*"], False),
-        ("*", ["monitor_watch"], False),
-        ("*", ["@kirocrew-core/skill_search"], True),
-        ("*", ["mcp_kirocrew_core_skill_search"], True),
-        ("*", ["@other/monitor_*"], True),
-    ],
-)
-def test_the_projected_tools_leave_the_watch_tool(
-    tools: Any, excluded: list[str], granted: bool
-) -> None:
-    assert tool_granted(tools, excluded, CORE, "monitor_watch") is granted
-
-
-def test_a_servers_disabled_tools_take_the_watch_away(monkeypatch: pytest.MonkeyPatch) -> None:
-    import kiro_crew.acp.harness.kas_spec_projection as projection
-
-    spec = {
-        "name": "a",
-        "tools": ["*"],
-        "mcpServers": {
-            CORE: {"command": "kirocrew", "disabledTools": ["monitor_watch", "monitor_start"]}
-        },
-    }
-    asked: list[Any] = []
-
-    def resolve(agents_dir: Path, agent: str, work_dir: Any, **kw: Any) -> Any:
-        asked.append((agent, work_dir))
-        return spec, agents_dir
-
-    monkeypatch.setattr(projection, "resolve_projected_spec", resolve)
-    limits = mcp_owned_watch._session_tool_limits("a", "/work")
-    assert limits is not None
-    tools, excluded, denied = limits
-    assert asked == [("a", "/work")]
-    assert not denied
-    assert not tool_granted(tools, excluded, CORE, "monitor_watch")
-    assert not tool_granted(tools, excluded, CORE, "monitor_start")
-
-
-def test_a_spec_the_session_cannot_resolve_grants_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import kiro_crew.acp.harness.kas_spec_projection as projection
-
-    def refuse(*args: Any, **kw: Any) -> Any:
-        raise ValueError("two specs declare 'a' and no pin chooses")
-
-    monkeypatch.setattr(projection, "resolve_projected_spec", refuse)
-    assert mcp_owned_watch._session_tool_limits("a", None) is None
-
-
-def test_a_deny_rule_on_the_server_takes_it_away(monkeypatch: pytest.MonkeyPatch) -> None:
-    import kiro_crew.acp.harness.kas_spec_projection as projection
-
-    spec = {"tools": ["*"], "permissions": {"rules": [{"effect": "deny", "capability": "mcp"}]}}
-    monkeypatch.setattr(projection, "resolve_projected_spec", lambda *a, **k: (spec, Path()))
-    limits = mcp_owned_watch._session_tool_limits("a", None)
-    assert limits is not None and limits[2] is True
+KEY = "dash:k1"
+WIRE = [{"name": CORE}]
 
 
 @pytest.fixture
-def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Which server, the slot, the tool limits and the ceiling, each settable by a test."""
+def wired(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """Which server, the slot and the ceiling, each settable by a test."""
     import kiro_crew.channel_host.auto_boot as auto_boot
     import kiro_crew.channel_host.deliver as deliver
 
     knobs: dict[str, Any] = {
         "owned": True,
-        "slot": SimpleNamespace(key="dash:k1", memory_mode="persistent", project=""),
-        "limits": (["@kirocrew-core/monitor_watch"], [], False),
+        "slot": SimpleNamespace(key=KEY, memory_mode="persistent"),
         "ceiling": {f"{CORE}/monitor_watch": True, f"{CORE}/monitor_start": True},
         "asked": [],
+        "records": [],
     }
 
     async def registers(state: Any, session_key: str, server: str) -> Any:
@@ -126,26 +53,38 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(mcp_owned_watch, "_registers_owned", registers)
     monkeypatch.setattr(deliver, "_resolve_slot", resolve)
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", ceiling)
-    monkeypatch.setattr(mcp_owned_watch, "_session_tool_limits", lambda a, w: knobs["limits"])
-    return knobs
+    yield knobs
+    record_session_tools(KEY, "a", None, ())
 
 
-def _ask(audit: bool = False) -> Any:
+def _start(knobs: dict[str, Any], entry: dict[str, Any], wire: Any = WIRE) -> None:
+    """A live start of the chat handed *entry*; kept alive as a session handle keeps it."""
+    knobs["records"].append(record_session_tools(KEY, "a", [{"id": "a", **entry}], wire))
+
+
+def _ask(row: Any = None, audit: bool = False) -> Any:
     return asyncio.run(
         mcp_owned_watch.owned_watch_permitted(
-            SimpleNamespace(), "dash:k1", WATCH, "agent", "", audit=audit
+            SimpleNamespace(), KEY, WATCH, "slot-name", "", audit=audit, row=row
         )
     )
 
 
+def _row(tools: Any) -> dict[str, Any]:
+    source: dict[str, Any] = {"server": WATCH}
+    if tools is not None:
+        source["stamp"] = {mcp_owned_watch.STAMP_KEY: tools}
+    return {"id": "evs_1", "source": source}
+
+
 def test_a_chat_that_may_watch_a_pull_request_may_use_it(wired: dict[str, Any]) -> None:
+    _start(wired, {"tools": ["@kirocrew-core/monitor_watch"]})
     assert _ask(audit=True) is True
     assert wired["asked"] == [(f"{CORE}/monitor_watch", True)]
 
 
 def test_the_users_own_server_of_that_name_keeps_its_answer(wired: dict[str, Any]) -> None:
     wired["owned"] = False
-    wired["limits"] = None  # would refuse, but is never asked
     assert _ask() is True
     assert wired["asked"] == []
 
@@ -156,7 +95,8 @@ def test_an_unread_connection_sends_nothing_and_asks_again(wired: dict[str, Any]
 
 
 def test_a_chat_that_cannot_host_a_loop_is_refused(wired: dict[str, Any]) -> None:
-    wired["slot"] = SimpleNamespace(key="dash:k1", memory_mode="incognito", project="")
+    _start(wired, {"tools": "*"})
+    wired["slot"] = SimpleNamespace(key=KEY, memory_mode="incognito")
     assert _ask() is False
     assert wired["asked"] == []
 
@@ -166,21 +106,64 @@ def test_an_unread_slot_sends_nothing_and_asks_again(wired: dict[str, Any]) -> N
     assert _ask() is None
 
 
-def test_tools_that_leave_the_watch_out_are_refused(wired: dict[str, Any]) -> None:
-    wired["limits"] = (["@kirocrew-core/skill_search"], [], False)
+def test_f1_tools_star_with_the_core_server_muted_is_refused(wired: dict[str, Any]) -> None:
+    _start(wired, {"tools": "*"}, wire=[{"name": "eventsfake"}])
     assert _ask() is False
-    wired["limits"] = None
+
+
+def test_f2_the_switch_offs_the_start_was_handed_refuse(wired: dict[str, Any]) -> None:
+    _start(
+        wired,
+        {"tools": "*", "excludedTools": [f"@{CORE}/monitor_watch", f"@{CORE}/monitor_start"]},
+    )
     assert _ask() is False
-    wired["limits"] = ("*", [], True)
+
+
+def test_f3_the_agent_the_start_runs_decides_not_the_slot_name(wired: dict[str, Any]) -> None:
+    # The slot binds "slot-name"; the start ran template "a", which has the tool.
+    _start(wired, {"tools": [f"@{CORE}"]})
+    assert _ask() is True
+
+
+def test_f4_an_mcp_tag_grant_and_a_tag_glob_exclusion(wired: dict[str, Any]) -> None:
+    _start(wired, {"tools": ["@mcp"]})
+    assert _ask() is True
+    _start(wired, {"tools": "*", "excludedTools": ["@mc?"]})
     assert _ask() is False
 
 
 def test_the_ceiling_decides_for_the_watch_tool(wired: dict[str, Any]) -> None:
-    wired["limits"] = (["@kirocrew-core"], [], False)
+    _start(wired, {"tools": [f"@{CORE}"]})
     wired["ceiling"] = {f"{CORE}/monitor_watch": False, f"{CORE}/monitor_start": True}
     assert _ask() is True  # monitor_start also watches a pull request
     wired["ceiling"] = {}
     assert _ask() is False
+
+
+def test_after_a_restart_a_row_keeps_its_stamp_until_the_next_start(
+    wired: dict[str, Any],
+) -> None:
+    # No live start since the gateway started: a new subscription is refused...
+    assert _ask() is False
+    # ...a row stamped at subscribe time keeps that answer, the ceiling still asked live...
+    assert _ask(row=_row(["monitor_watch"])) is True
+    assert wired["asked"] == [(f"{CORE}/monitor_watch", False)]
+    wired["ceiling"] = {}
+    assert _ask(row=_row(["monitor_watch"])) is False
+    wired["ceiling"] = {f"{CORE}/monitor_watch": True}
+    # ...a row with no stamp, or a stamp naming no monitor tool, never passes...
+    assert _ask(row=_row(None)) is False
+    assert _ask(row=_row(["skill_search"])) is False
+    # ...and once the chat starts again it is judged on that start: a no ends it.
+    _start(wired, {"tools": [f"@{CORE}/skill_search"]})
+    assert _ask(row=_row(["monitor_watch"])) is False
+
+
+@pytest.mark.asyncio
+async def test_a_new_row_is_stamped_from_the_live_start(wired: dict[str, Any]) -> None:
+    assert await mcp_owned_watch.stamp_for(KEY) is None
+    _start(wired, {"tools": [f"@{CORE}/monitor_start"]})
+    assert await mcp_owned_watch.stamp_for(KEY) == {mcp_owned_watch.STAMP_KEY: ["monitor_start"]}
 
 
 def _holders(holder: Any = None, path: Any = Path("gw.sock")) -> Any:

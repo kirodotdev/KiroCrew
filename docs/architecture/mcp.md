@@ -3805,18 +3805,6 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
-- **Reads are shared, and a rate limit is waited out.** A whole read of a subject (no
-  provider error in its lifecycle or in a checks or review read beside it) is reused by
-  any poll of the same subject, under the same credential rule, while it is younger than
-  that poll's `interval_secs`, and a poll joins a read of that subject already running
-  (`ProviderProbe`, at most 512 kept). A new or reset subscription always gets a read
-  started for it, so an end before it is `already_ended`. Each read is owned by a task no
-  poll can cancel. So two chats on one pull request cost one read per interval. A GitHub
-  rate limit in any part of a read opens a cooldown window in this process (60 s,
-  doubling per window to 900 s, reset by a whole read; refusals of reads started before
-  the window opened move nothing); a read checks it once it has a worker, no GitHub
-  read runs while it lasts, and each poll answers `rate_limited` with `retryAfterMs`,
-  which the holder waits out.
 - **`timestamp` is when it happened upstream.** A merge or close carries the
   provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
   and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
@@ -3916,19 +3904,23 @@ is in no agent spec:
   chat's holder's Register (or, with no holder yet, the daemon's `describe-session`
   answer to the gateway) that is not the owned constants is the user's own server, and
   keeps the server's own answer. Otherwise the chat may host a loop
-  (`autonudge_authz.loop_hosting_refusal`); the spec the session runs, as KAS is handed
-  it (`kas_spec_projection.resolve_projected_spec`: the pinned file, approved additions,
-  Crew's default servers, a checkout's switch-offs), leaves `@kirocrew-core/monitor_watch`
-  or `monitor_start` in its projected `tools` and `excludedTools`
-  (`kas_agents.projected_tools`, `projected_excluded_tools`, with `disabledTools`
-  folded in; a grant read strictly by `entry_grants`, an exclusion widely by
-  `entry_reaches` and the engine's `mcp_<server>_<tool>` and `@mcp` forms), with no
-  `deny` rule that may reach the server; and the governance ceiling permits
-  `@kirocrew-core/<tool>` as the PreToolUse gate asks it. Anything unread is a no, or no
-  answer while the slot or the daemon cannot be read. A name this gateway does not offer
-  keeps the server's own answer. The answer is reused for 30 s like every server's
-  (`mcp_source.CHECK_SECS`). No credential is passed or stored: `gh` reads its own
-  sign-in.
+  (`autonudge_authz.loop_hosting_refusal`), the session has
+  `@kirocrew-core/monitor_watch` or `monitor_start`, and the governance ceiling permits
+  that tool, asked live every time as the PreToolUse gate asks it. The tools are judged
+  on what the session's live start was handed (`agent_sdk.session_tool_record`, written
+  by `HarnessAdapter.note_mcp_servers` from the agent batch and the `mcpServers` array:
+  the agent that runs, following a mode switch; its `tools`, `excludedTools` and `deny`
+  rules; the servers it mounts, a muted one never sent), with one matcher on the tool's
+  id and its tags `@<server>/<tool>`, `@<server>` and `@mcp`. A new subscription needs
+  that live record to say yes; the row then stores the tools it had
+  (`source.stamp` in `events.db`, written by the gateway, hidden from every sandbox). A
+  row that exists keeps that stamp while no live record exists (a gateway restart, the
+  chat idle since), so an idle chat still gets its wakes; once the chat starts again it
+  is judged on that start, and a no ends the row. Only a harness that sends an agent
+  batch with a `tools` list is recorded (`session_tool_record.hands_agent_batch`, KAS
+  today); a chat on kiro-cli, Claude or Codex has no record and is refused. A name this
+  gateway does not offer keeps the server's own answer. No credential is passed or
+  stored: `gh` reads its own sign-in.
 - **Life.** The daemon restarts a dead backend like any pooled one (often by a
   transparent respawn no holder sees) and each row goes on from its stored cursor. The
   daemon counts each death of an owned backend it did not cause

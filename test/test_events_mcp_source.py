@@ -394,7 +394,7 @@ async def test_the_policy_is_asked_with_the_makers_own_binding(tmp_path: Path) -
     asked: list[Any] = []
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         asked.append(binding)
         return True
@@ -451,7 +451,7 @@ async def test_a_restart_judges_each_row_by_its_own_maker(tmp_path: Path) -> Non
     answers = {"ok": True, "later": None}
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         return answers[binding[0]]
 
@@ -531,7 +531,7 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -564,7 +564,7 @@ async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) ->
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -627,7 +627,7 @@ async def test_a_revoked_policy_starts_nothing_on_subscribe_or_lookup(tmp_path: 
     """Subscribe and a lookup by name ask the policy before any holder."""
 
     async def denied(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         return False
 
@@ -652,7 +652,7 @@ async def test_a_start_asks_the_policy_fresh_not_the_cached_answer(tmp_path: Pat
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -672,7 +672,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -688,7 +688,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
 
 
 async def _always_true(
-    session_key: str, server: str, binding: Any, *, audit: bool = False
+    session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
 ) -> Optional[bool]:
     return True
 
@@ -699,7 +699,7 @@ async def test_a_row_records_one_policy_read_an_hour_and_every_change(tmp_path: 
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -810,7 +810,7 @@ async def test_a_lookup_asks_the_policy_again_before_each_further_page(tmp_path:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -1080,7 +1080,7 @@ async def test_the_policy_is_asked_before_each_request(tmp_path: Path) -> None:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -1363,7 +1363,7 @@ def test_only_servers_whose_both_checks_said_yes_are_ever_named() -> None:
 
 def _policy(answers: dict[str, Any]) -> Any:
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, row: Any = None
     ) -> Optional[bool]:
         said = answers.get(server, True)
         if isinstance(said, Exception):

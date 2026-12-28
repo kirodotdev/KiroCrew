@@ -394,6 +394,9 @@ def _handle_kas_update(
             )
 
             self.kas_projected_agent = crew_id
+            from kiro_crew.agent_sdk.session_tool_record import switch_session_agent
+
+            switch_session_agent(getattr(self, "session_tools", None), crew_id)
             self.kas_auto_approved = switched_auto_approved(registered, mode_id)
             self.kas_crew_answered = switched_crew_answered(registered, mode_id)
             from kiro_crew.acp.kas_hook_coverage import switched_hook_held

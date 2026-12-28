@@ -72,7 +72,12 @@ def _permitted_for(
     state: Callable[[], Any], owned: frozenset[str] = frozenset()
 ) -> Callable[..., Any]:
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str,
+        server: str,
+        binding: Any,
+        *,
+        audit: bool = False,
+        row: Optional[dict[str, Any]] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -105,9 +110,23 @@ def _permitted_for(
         # that may start a pull request watch today may use it (``mcp_owned_watch``).
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
-        return await owned_watch_permitted(state(), session_key, server, agent, app, audit=audit)
+        return await owned_watch_permitted(
+            state(), session_key, server, agent, app, audit=audit, row=row
+        )
 
     return permitted
+
+
+def _stamp_for(owned: frozenset[str]) -> Callable[[str, str], Any]:
+    async def stamp(session_key: str, server: str) -> Optional[dict[str, Any]]:
+        """The answer a new row on a server the gateway owns keeps (``mcp_owned_watch``)."""
+        if server not in owned:
+            return None
+        from kiro_crew.dashboard.mcp_owned_watch import stamp_for
+
+        return await stamp_for(session_key)
+
+    return stamp
 
 
 async def _binding_of_session(state: Any, session_key: str) -> Optional[tuple[str, str]]:
@@ -193,6 +212,7 @@ async def start_mcp_events(
         events,
         build_event=signed_event,
         permitted=_permitted_for(lambda: orch.dashboard_state, owned),
+        stamp=_stamp_for(owned),
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
     )
