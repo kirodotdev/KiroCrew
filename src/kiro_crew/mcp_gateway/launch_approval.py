@@ -156,7 +156,7 @@ def approvals_path(home: str | os.PathLike[str] | None = None) -> Path:
     if home is not None:
         return Path(home) / APPROVALS_LEAF
     env_home = os.environ.get("KIROCREW_HOME")
-    return (Path(env_home) if env_home else config_dir()) / APPROVALS_LEAF
+    return (Path(env_home).expanduser() if env_home else config_dir()) / APPROVALS_LEAF
 
 
 def target_stem(name: str) -> str:
