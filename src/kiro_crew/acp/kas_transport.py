@@ -172,13 +172,13 @@ KAS_BUNDLE_AUTH_ARG = "--auth=acp-callback"
 KAS_BUNDLE_CLOUD_CONFIG_FLAG = "--cloud-config-endpoint"
 
 
-#: Preload that makes the engine's PowerShell write UTF-8 (#61190).
+#: Preload that makes the engine's PowerShell write UTF-8.
 KAS_UTF8_SHELL_PRELOAD = Path(__file__).with_name("kas_utf8_shell.cjs")
 
 
-def _utf8_shell_preload_args(*, windows: bool | None = None) -> list[str]:
+def _utf8_shell_preload_args() -> list[str]:
     """``--require <preload>`` on Windows, where PowerShell 5.1 answers in the console page."""
-    if not (platform_compat.IS_WINDOWS if windows is None else windows):
+    if not platform_compat.IS_WINDOWS:
         return []
     return ["--require", str(KAS_UTF8_SHELL_PRELOAD)]
 

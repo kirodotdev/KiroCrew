@@ -7684,7 +7684,7 @@ after a bundle failure would make a bundle problem look like a kiro-cli one. The
 --auth=acp-callback --cloud-config-endpoint=<bff>`. On Windows `--require
 <kas_utf8_shell.cjs>` follows `node`: the engine runs PowerShell 5.1, which writes the
 console code page, so the preload prefixes each `-Command` with a UTF-8
-`[Console]::OutputEncoding` (#61190). The shared builder resolves
+`[Console]::OutputEncoding`. The shared builder resolves
 `<bff>` from the launch environment for both the harness and diagnostic argv.
 `KIRO_AUTH_PORTAL_URL` selects gamma or beta when its trimmed, trailing-slash-free
 value is that stage's exact HTTPS portal; every other portal selects production.

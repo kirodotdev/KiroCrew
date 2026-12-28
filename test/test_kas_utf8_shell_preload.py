@@ -1,4 +1,4 @@
-"""#61190: the KAS engine's PowerShell must write UTF-8 so non-ASCII output survives."""
+"""The KAS engine's PowerShell must write UTF-8 so non-ASCII output survives."""
 
 from __future__ import annotations
 
@@ -24,15 +24,19 @@ const cases = [
   {file: 'C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe', args: ['powershell.exe', '-NoProfile', '-Command', 'ls']},
   {file: 'pwsh.exe', args: ['pwsh.exe', '-NoProfile', '-Command', 'ls']},
   {file: 'cmd.exe', args: ['cmd.exe', '/c', 'dir']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-Command', '-']},
+  {file: 'pwsh.exe', args: ['pwsh.exe', '-File', 's.ps1', '-c', 'settings.json']},
 ];
 for (const c of cases) new ChildProcess().spawn(c);
 console.log(JSON.stringify(seen.map((o) => o.args)));
 """
 
 
-def test_preload_is_only_on_the_windows_argv():
-    assert _utf8_shell_preload_args(windows=False) == []
-    assert _utf8_shell_preload_args(windows=True) == ["--require", str(KAS_UTF8_SHELL_PRELOAD)]
+def test_preload_is_only_on_the_windows_argv(monkeypatch):
+    monkeypatch.setattr("kiro_crew.acp.kas_transport.platform_compat.IS_WINDOWS", False)
+    assert _utf8_shell_preload_args() == []
+    monkeypatch.setattr("kiro_crew.acp.kas_transport.platform_compat.IS_WINDOWS", True)
+    assert _utf8_shell_preload_args() == ["--require", str(KAS_UTF8_SHELL_PRELOAD)]
     assert KAS_UTF8_SHELL_PRELOAD.is_file()
 
 
@@ -49,11 +53,14 @@ def test_preload_sets_utf8_output_for_powershell_only():
         ["node", "-e", _HARNESS, str(KAS_UTF8_SHELL_PRELOAD)],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=60,  # flake-ok: bounds the node child, not a wait on state
         check=True,
     )
-    ps, pwsh, cmd = json.loads(done.stdout)
+    ps, pwsh, cmd, stdin_form, script_form = json.loads(done.stdout)
     for args in (ps, pwsh):
-        assert args[3].startswith("try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }")
+        assert "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)" in args[3]
+        assert "FullLanguage" in args[3]
         assert args[3].endswith("; ls")
     assert cmd == ["cmd.exe", "/c", "dir"]
+    assert stdin_form == ["pwsh.exe", "-Command", "-"]
+    assert script_form == ["pwsh.exe", "-File", "s.ps1", "-c", "settings.json"]
