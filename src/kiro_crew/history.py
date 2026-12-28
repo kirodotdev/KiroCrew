@@ -468,6 +468,9 @@ class ConversationLog:
             max_weight=_METADATA_CACHE_MAX_BYTES,
             weigh=metadata_entry_weight,
         )
+        #: The stems whose damaged first line ``crew_api_closed_chats`` has put in the log,
+        #: at most its ``MAX_DAMAGED_TOLD``.
+        self._damaged_told: set[str] = set()
         #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
         #: first-user-message title ``list_sessions`` derives for a session whose
         #: metadata line carries no title, and what the same head read says about
