@@ -684,7 +684,8 @@ def test_an_ended_pauses_owed_cap_notice_is_forgotten():
 
 
 @pytest.mark.asyncio
-async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake):
+async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake, monkeypatch):
+    monkeypatch.setattr(dash_bt.stop_notices, "_tell", told := AsyncMock())  # to the model
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
     w.count_on(cap=1, spent=1)
@@ -694,12 +695,12 @@ async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wak
     w.sessions.stops += 1  # Stop on the first over-cap wake
     w.sessions.permit.release()
     await fired
-    assert "the most Kiro Crew allows" not in _thread_text(w.slack)
+    assert "the most Kiro Crew allows" not in _thread_text(w.slack) and not told.await_count
     provider = _Provider([LLMEvent(kind="text_chunk", text="also never shown")])
     w.sessions.provider = provider
     assert wake_turns.watch(provider, **_watch_kwargs(w.slack, w.sessions, w.log)) is True
     await w.fire()
-    assert _thread_text(w.slack).count("the most Kiro Crew allows") == 1
+    assert _thread_text(w.slack).count("the most Kiro Crew allows") == 1 == told.await_count
 
 
 @pytest.mark.asyncio
@@ -924,8 +925,7 @@ async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, mon
         await expire(key)
 
     monkeypatch.setattr(wake_turns, "_expire_options", _expire)
-    told = AsyncMock()  # the note that tells the model Kiro Crew, not a person, cut its turn
-    monkeypatch.setattr(dash_bt.stop_notices, "tell_model_turns_paused", told)
+    monkeypatch.setattr(dash_bt.stop_notices, "_tell", told := AsyncMock())  # to the model
     await w.fire()
     for _ in range(2):
         w.sessions.provider = provider = _Provider([LLMEvent(kind="text_chunk", text="late")])

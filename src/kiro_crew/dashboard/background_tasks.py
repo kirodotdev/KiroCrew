@@ -1511,11 +1511,10 @@ def wake_allowed(state: Any, slot_key: str) -> bool:
         return True
     gateway, ends = past
     cap, notice = (GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE) if gateway else (WAKE_CAP, _WAKE_NOTICE)
-    left = ends - time.monotonic()
-    until_iso = _now_iso(left)
-    reg["paused_until"][slot_key] = (ends, until_iso, False)  # the model is not told yet
+    until_iso = _now_iso(ends - time.monotonic())
+    reg["paused_until"][slot_key] = (ends, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
-    _notice(state, slot_key, notice.format(cap=cap, minutes=max(1, int(left // 60))))
+    _notice(state, slot_key, notice.format(cap=cap, minutes=stop_notices.minutes_left(ends)))
     return False
 
 

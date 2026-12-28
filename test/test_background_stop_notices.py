@@ -345,44 +345,91 @@ def test_a_note_that_cannot_be_sent_holds_the_stop_up_no_longer_than_its_limit(
     assert not held_job_notices._HELD.get(SID)
 
 
-def test_past_the_hourly_limit_the_model_is_told_once_a_pause_who_cut_its_turn(
-    make_state, provider, monkeypatch
-):
+@pytest.fixture
+def cut_turns(make_state, provider, monkeypatch):
+    """A chat with room for one job turn an hour. ``run(...)`` runs its next one, which the
+    limit cuts, to its end and its note; ``seen`` has the notes sent by each turn's end."""
     from kiro_crew.dashboard import chat_runner
 
     monkeypatch.setattr(dash_bt, "WAKE_CAP", 1)
-    state = make_state("chat-1")
-    seen: list[tuple[bool, int]] = []
+    chat = SimpleNamespace(state=make_state("chat-1"), seen=[])
+    slot = chat.state.get_slot("chat-1")
+    assert dash_bt.wake_allowed(chat.state, slot.key) is True
+    stopped: set[int] = set()
+    ended: list[Any] = []
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: id(turn) in stopped)
 
-    async def cut_turn(stopped: bool) -> None:
-        turn = SimpleNamespace(_kas_wake=False, _agent_cancel_owed=False)
-        chat_runner._note_kas_wake(state, state.get_slot("chat-1"), turn, provider)
-        assert turn._agent_cancel_owed is stopped
-        for _ in range(5):  # the turn goes on until its cancel lands
-            await asyncio.sleep(0)
-        seen.append((stopped, len(provider.notes())))
+    async def run(*, stop: bool = False, landed: bool = False) -> None:
+        async def cut_turn() -> None:
+            turn = SimpleNamespace(_kas_wake=False, _agent_cancel_owed=False, _turn_landed=False)
+            chat_runner._note_kas_wake(chat.state, slot, turn, provider)
+            assert turn._agent_cancel_owed is True
+            for _ in range(5):  # the turn goes on until its cancel lands
+                await asyncio.sleep(0)
+            turn._turn_landed = landed
+            if stop:
+                stopped.add(id(turn))
+                ended.append(turn)  # kept, so no later turn takes its id
+            chat.seen.append(len(provider.notes()))
 
-    async def scenario() -> None:
-        async def run(stopped: bool) -> None:
-            await asyncio.create_task(cut_turn(stopped))
-            while pending := [t for t in state._background_tasks if not t.done()]:
-                await asyncio.wait_for(asyncio.gather(*pending), 30)
+        await asyncio.create_task(cut_turn())
+        while pending := [t for t in chat.state._background_tasks if not t.done()]:
+            await asyncio.wait_for(asyncio.gather(*pending), 30)
 
-        for stopped in (False, True, True):
-            await run(stopped)
-        assert len(provider.notes()) == 1
-        dash_bt._registry(state)["paused_until"].clear()  # that pause is over
-        await run(True)
+    chat.run = run
+    return chat
 
-    asyncio.run(scenario())
+
+@pytest.mark.asyncio
+async def test_past_the_hourly_limit_the_model_is_told_once_a_pause_who_cut_its_turn(
+    cut_turns, provider
+):
+    await cut_turns.run()
+    await cut_turns.run()
     # The first cut turn is over before the note goes out: read in it, it starts one more.
-    assert seen == [(False, 0), (True, 0), (True, 1), (True, 1)]
-    assert len(provider.notes()) == 2 and len(state.rows) == 2
+    assert cut_turns.seen == [0, 1] and len(provider.notes()) == 1
+    pauses = dash_bt._registry(cut_turns.state)["paused_until"]
+    pauses["chat-1"] = (pauses["chat-1"][0] + 60, pauses["chat-1"][1])  # the next pause
+    await cut_turns.run()
+    assert len(provider.notes()) == 2
     [note] = set(provider.notes())
     assert note.startswith("[notification/warning] Kiro Crew stopped the turn")
     assert "No person interrupted that turn" in note and "still to do" in note
     # The person reads how long it lasts, never a raw UTC time.
-    assert "For the next 59 min" in state.rows[0][1] or "For the next 60 min" in state.rows[0][1]
+    assert ["For the next 60 min" in text for _s, text, _m in cut_turns.state.rows] == [True]
+
+
+@pytest.mark.parametrize("own_end", [{"stop": True}, {"landed": True}], ids=["stop", "landed"])
+@pytest.mark.asyncio
+async def test_a_turn_the_limit_did_not_cut_leaves_the_note_to_the_next(
+    cut_turns, provider, own_end
+):
+    await cut_turns.run(**own_end)
+    assert provider.notes() == []
+    await cut_turns.run()
+    assert len(provider.notes()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_paused_chats_next_session_and_a_note_not_queued_are_told_again(
+    cut_turns, provider, monkeypatch
+):
+    provider.answers[bt.METHOD_STEER] = {"queued": False}
+    await cut_turns.run()
+    provider.answers[bt.METHOD_STEER] = {"queued": True}
+    await cut_turns.run()
+    await cut_turns.run()
+    assert len(provider.notes()) == 2
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-2", bt.BACKEND_KAS))
+    await cut_turns.run()  # a fresh conversation in the same chat
+    assert len(provider.notes()) == 3
+
+
+def test_the_minutes_a_notice_names_are_never_fewer_than_are_left(monkeypatch):
+    from kiro_crew.dashboard import background_stop_notices as notices
+
+    monkeypatch.setattr(notices.time, "monotonic", lambda: 1000.0)
+    assert [notices.minutes_left(1000.0 + s) for s in (0, 1, 60, 119, 3600)] == [1, 1, 1, 2, 60]
 
 
 def test_a_note_ends_no_wait_for_a_job(make_state, provider):

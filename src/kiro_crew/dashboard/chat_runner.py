@@ -1974,7 +1974,13 @@ def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
             _bg_dash.wake_origin_lost(state, slot.key)
         if not _bg_dash.wake_allowed(state, slot.key):
             turn._agent_cancel_owed = True
-            _bg_dash.stop_notices.wake_turn_cut(state, slot.key, client, session_id)
+            _bg_dash.stop_notices.wake_turn_cut(
+                state,
+                slot.key,
+                client,
+                session_id,
+                lambda: not (turn._turn_landed or _stop_pressed(turn)),
+            )
         else:
             _bg_dash.wake_turn_started(state, slot.key, session_id)
     except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
