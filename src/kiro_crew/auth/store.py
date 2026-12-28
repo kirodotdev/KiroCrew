@@ -717,6 +717,27 @@ class TokenStore:
         stored = set(self._vault.list_names())
         return not any(identity in stored for identity in _PRIORITY)
 
+    def never_written(self) -> bool:
+        """Whether ``secrets.enc`` has never existed on this data home. Raises on a linked vault.
+
+        Stronger than :meth:`holds_no_identity`: a sign-out empties the entry map
+        but leaves the file, so a vault that held a sign-in once, before either
+        generation marker existed, still reads as written. Only a missing file is
+        True; any other answer of the ``lstat`` is False.
+        """
+        self._assert_unlinked()
+        try:
+            os.lstat(self._vault._store_path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def kas_dir(self) -> Path:
+        """``<data_home>/kas``, where the generation markers live."""
+        return self._kas_dir
+
     def write_stamp(self) -> str:
         """An opaque value that changes whenever the vault file is rewritten.
 

@@ -147,12 +147,16 @@ def _crew_holds_usable_sign_in() -> bool:
     without reading the vault: its JWT-SVID is the Crew's sign-in. So does a pod
     given its host's socket (:mod:`kiro_crew.pod_host_sign_in`): its engine
     borrows the host's Crew sign-in.
+
+    Reads the vault alone (``lts_sign_in.vault_selection``): kiro-cli's sign-in
+    can never be the answer, and each read of its store writes an SEL row.
     """
     from kiro_crew import pod_host_sign_in, workload_identity
 
     if pod_host_sign_in.active() or workload_identity.active():
         return True
-    return sign_in.resolve(policy=sign_in.OSS).source is sign_in.Source.VAULT
+    chosen = sign_in.vault_selection(warn=False)
+    return chosen is not None and chosen.problem is None
 
 
 def resolve_kas_route(
@@ -179,8 +183,8 @@ def crew_sign_in_starts_spawn(
     """Whether the next KAS spawn starts on Kiro Crew's own usable sign-in.
 
     The engine takes no other sign-in (``agent.kas_api_key_sign_in`` aside, which
-    :func:`bundle_route_lacks_sign_in` names). The vault entry must resolve
-    (``lts_sign_in.resolve``): a lapsed one answers False. Blocking (vault read);
+    :func:`bundle_route_lacks_sign_in` names). The vault entry must be usable
+    (``lts_sign_in.vault_selection``): a lapsed one answers False. Blocking (vault read);
     never raises.
     """
     del environ, home

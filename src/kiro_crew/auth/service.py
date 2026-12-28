@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -26,6 +25,7 @@ import aiohttp
 
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
+    AWS_REGION_RE,
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
     USER_AGENT,
@@ -307,10 +307,7 @@ def _clean_external_idp_start_url(value: str) -> str:
         raise InvalidExternalIdpInputError("not a Kiro start URL") from err
 
 
-# AWS region names: two-letter partition, one or more dash-joined words, numeric
-# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
-# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
-_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+_REGION_RE = AWS_REGION_RE
 
 
 @dataclass

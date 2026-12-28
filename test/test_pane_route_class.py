@@ -95,6 +95,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # So is the banner about the kiro-cli sign-in a gateway start copied.
+        ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss"),
         # The saved session list a page draws before its gateway is up. Only a top-level
         # page asks for it (``website/index.html``), and a relayed pane is a frame.
         ("GET", "/api/chat/short-list"),

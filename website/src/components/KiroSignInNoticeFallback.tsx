@@ -12,13 +12,14 @@ import { useState } from 'react'
 
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 export default function KiroSignInNoticeFallback({ error }: { error: Error }) {
   const [dismissed, setDismissed] = useState(false)
   if (dismissed) return null
   return (
     <ErrorNotice
-      className="mx-3 md:mx-6 mt-4 mb-2"
+      className={APP_NOTICE_CLASS}
       title={i18nT('components.kiroSignInNotice.load_failed')}
       message={error.message || i18nT('components.kiroSignInNotice.load_failed')}
       messagePlacement="below"

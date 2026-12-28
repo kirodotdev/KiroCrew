@@ -11,6 +11,7 @@ import ErrorNotice from './ErrorNotice'
 import StatusNotice from './StatusNotice'
 import { Btn } from './ui'
 import { settingsPath } from './settingsPath'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 /**
  * The one-time notice for an owner who had the old YOLO on: it is now Trust on
@@ -32,7 +33,7 @@ export default function YoloMigrationNotice() {
   if (failed) {
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         message={i18nT('components.yoloMigrationNotice.dismiss_failed')}
         askAgent
         onDismiss={() => setFailed(false)}
@@ -49,7 +50,7 @@ export default function YoloMigrationNotice() {
   }
   return (
     <StatusNotice
-      className="mx-3 md:mx-6 mt-4 mb-2"
+      className={APP_NOTICE_CLASS}
       tone="warn"
       testId="yolo-migration-notice"
       message={keptNormal ? i18nT('components.yoloMigrationNotice.message_normal') : i18nT('components.yoloMigrationNotice.message')}

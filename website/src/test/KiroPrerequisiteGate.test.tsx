@@ -1268,7 +1268,7 @@ describe('KiroPrerequisiteGate', () => {
     expect(await screen.findByText(/temporary resource limit/)).toBeInTheDocument()
     expect(screen.getByText(/do not disable the sandbox/)).toBeInTheDocument()
     // The aside must not contradict the headline by still saying "Install Kiro CLI".
-    expect(screen.queryByText(/Install Kiro CLI, sign in once/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Install Kiro CLI and sign in to it/)).not.toBeInTheDocument()
     expect(screen.queryByText(/provides no OS-level sandbox/)).not.toBeInTheDocument()
     // A momentary failure identifies nothing to reconfigure, so the host
     // remedies must stay hidden — they would be advice to break a working setup.
