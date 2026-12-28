@@ -169,6 +169,7 @@ class _ChatSlot:
         "_credit_stopped",
         "_request_credits",
         "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -577,6 +578,7 @@ class _ChatSlot:
     _credit_stopped: bool
     _request_credits: float
     _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
