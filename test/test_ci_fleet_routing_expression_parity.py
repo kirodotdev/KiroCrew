@@ -856,7 +856,7 @@ def test_new_test_stability_sets_each_legs_own_limit() -> None:
     ]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes || 60 }}"
     caps = {leg["os"]: leg.get("timeout_minutes") for leg in job["strategy"]["matrix"]["include"]}
-    assert caps == {"ubuntu-latest": 120, "windows-latest": 180}
+    assert caps == {"ubuntu-latest": 120, "windows-latest": 170}
 
 
 def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> None:

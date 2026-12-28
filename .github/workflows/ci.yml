@@ -3413,7 +3413,7 @@ jobs:
             timeout_minutes: 120
           - os: windows-latest
             pytest_timeout: "180"
-            timeout_minutes: 180
+            timeout_minutes: 170
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"
       LEAF_REPEAT: "3"
