@@ -33,15 +33,17 @@ def test_explicit_device_slug_is_refused_by_name(store: ArtifactStore, stem: str
 def test_existing_device_slug_stays_readable_and_deletable(
     store: ArtifactStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Plant an artifact stored before the gate existed.
-    monkeypatch.setattr(artifacts_disk, "WINDOWS_DEVICE_STEMS", frozenset())
-    store.create(name="t", content="<p>x</p>", slug="con", kind="html")
-    monkeypatch.setattr(artifacts_disk, "WINDOWS_DEVICE_STEMS", WINDOWS_DEVICE_STEMS)
+    # A portable slug stands in for a stored device name, so the planted
+    # directory is real on every host; the reserved set then grows to cover it.
+    store.create(name="t", content="<p>x</p>", slug="legacy", kind="html")
+    monkeypatch.setattr(artifacts_disk, "WINDOWS_DEVICE_STEMS", WINDOWS_DEVICE_STEMS | {"legacy"})
+    with pytest.raises(ArtifactValidationError, match=r"^invalid slug 'legacy': reserved"):
+        store.create(name="t", content="<p>x</p>", slug="legacy", kind="html")
 
-    assert store.get_meta("con").slug == "con"
-    store.delete("con")
+    assert store.get_meta("legacy").slug == "legacy"
+    store.delete("legacy")
     with pytest.raises(ArtifactNotFoundError):
-        store.get_meta("con")
+        store.get_meta("legacy")
 
 
 def test_ordinary_explicit_slug_still_works(store: ArtifactStore) -> None:
