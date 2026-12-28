@@ -272,7 +272,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _fake_computer_use_backend,
     _forget_app_declared_row_listings,
     _forget_app_turn_approver,
-    _forget_approval_readings,
     _forget_crew_api_grant_request_counts,
     _forget_declared_mcp_not_ready_notes,
     _forget_enterprise_profile_pin,
@@ -386,6 +385,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_token_refusal_streaks,
 )
+from conftest_resets_approval_reading import _forget_approval_readings  # noqa: E402,F401
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
