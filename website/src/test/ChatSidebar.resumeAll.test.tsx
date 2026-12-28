@@ -65,11 +65,13 @@ vi.mock('../pages/chat/ChatSettings', () => ({
 }))
 
 const resumeAll = vi.fn()
+const continueSlot = vi.fn()
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
   api: new Proxy({} as Record<string, unknown>, {
     get: (_t, name: string) => {
       if (name === 'chatSlotsResumeAll') return resumeAll
+      if (name === 'continueSlot') return continueSlot
       if (name === 'kirocrewConfig') return vi.fn().mockResolvedValue({ dashboard: {} })
       return vi.fn().mockResolvedValue([])
     },
@@ -86,7 +88,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
-import { RESUME_ALL_BENIGN_SKIPS, RESUME_ALL_CONFIRM_ABOVE, RESUME_ALL_MAX_RUNNING, RESUME_ALL_NAMES_CLASS, RESUME_ALL_RESULT_MS, interruptedIdleSlots, resumeAllProblemText, resumeAllProblems, resumeAllResultText, resumeAllSkipText, resumeAllSkips } from '../pages/chat-sidebar/resumeAll'
+import { RESUME_ALL_BENIGN_SKIPS, RESUME_ALL_CONFIRM_ABOVE, RESUME_ALL_MAX_RUNNING, RESUME_ALL_NAMES_CLASS, RESUME_ALL_RESULT_MS, RESUME_ONE_BACKSTOP_MS, interruptedIdleSlots, resumeAllProblemText, resumeAllProblems, resumeAllResultText, resumeAllSkipText, resumeAllSkips, resumeOneProblem } from '../pages/chat-sidebar/resumeAll'
 import type { ResumeAllBenignSkipCode } from '../pages/chat-sidebar/resumeAll'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { RESUME_ALL_DISMISSED_KEY } from '../lib/resumeAllDismissed'
@@ -98,15 +100,18 @@ import type { Slot } from '../pages/chat-sidebar/types'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 import { turnOffCrewModeAsLts } from './crewModeOff'
+import en from '../i18n/locales/en.manual.json'
 
 function slot(key: string, extra: Partial<ChatSlot> = {}): ChatSlot {
   return { key, title: key, running: false, messages: 2, created: '2026-10-15T00:00:00Z', last_ts: '2026-10-15T00:00:00Z', ...extra } as ChatSlot
 }
 
-function renderSidebar(slots: ChatSlot[], connected = true) {
+/** `firstSocketPending`: the page's first socket is still opening, the state
+ *  the sidebar describes as connecting rather than offline. */
+function renderSidebar(slots: ChatSlot[], connected = true, firstSocketPending = false) {
   const store = createTestStore({
     dashboard: {
-      status: {}, connected, slots, approvalMode: 'normal',
+      status: {}, connected, firstSocketPending, slots, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       slotsLoaded: true,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},
@@ -137,7 +142,7 @@ function renderSidebar(slots: ChatSlot[], connected = true) {
   return { ...view, setSlots }
 }
 
-beforeEach(() => { localStorage.clear(); resumeAll.mockReset() })
+beforeEach(() => { localStorage.clear(); resumeAll.mockReset(); continueSlot.mockReset() })
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks() })
 
 // Drains pending promise callbacks and the React updates they schedule (the
@@ -147,6 +152,12 @@ async function settle(): Promise<void> {
   await act(async () => {
     for (let i = 0; i < 10; i += 1) await Promise.resolve()
   })
+}
+
+/** Each line of a names list as it reads without its own Resume: the title,
+ *  and the skip reason under it when there is one. */
+function nameLines(list: HTMLElement): (string | null)[] {
+  return Array.from(list.querySelectorAll('li')).map(li => li.querySelector('[data-resume-all-name]')!.textContent)
 }
 
 describe('interruptedIdleSlots', () => {
@@ -208,6 +219,22 @@ describe('resumeAllProblems', () => {
   })
 })
 
+describe('resumeOneProblem', () => {
+  it('makes every refusal of one session\'s press a problem, a benign code with the run\'s skip reason', () => {
+    for (const code of RESUME_ALL_BENIGN_SKIPS) {
+      const problem = resumeOneProblem('a', code)
+      expect(problem).toEqual({ slot: 'a', reason: 'skipped', code })
+      expect(resumeAllProblemText([problem], () => 'Audit')).toBe(`Audit: ${resumeAllSkipText(code as ResumeAllBenignSkipCode)}`)
+    }
+    expect(resumeOneProblem('a', 'slot_approval_pending')).toEqual({ slot: 'a', reason: 'approval' })
+    expect(resumeOneProblem('a', 'slot_empty')).toEqual({ slot: 'a', reason: 'empty' })
+    expect(resumeOneProblem('a', 'session_start_repeat')).toEqual({ slot: 'a', reason: 'start_repeat' })
+    expect(resumeOneProblem('a', 'some_new_code')).toEqual({ slot: 'a', reason: 'other' })
+    // No code: the request itself failed.
+    expect(resumeOneProblem('a', '')).toEqual({ slot: 'a', reason: 'error' })
+  })
+})
+
 describe('chat sidebar — Resume all interrupted sessions', () => {
   it('draws no row when nothing is interrupted', async () => {
     const { queryByTestId } = renderSidebar([slot('a'), slot('b', { running: true })])
@@ -240,19 +267,17 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     await settle()
     const names = getByTestId('resume-all-names')
     // An untitled session falls back to its key, as the problems notice does.
-    expect(Array.from(names.querySelectorAll('li')).map(li => li.textContent)).toEqual(['Fix the login page', 'b'])
-    expect(names.querySelector('li')).toHaveAttribute('title', 'Fix the login page')
+    expect(nameLines(names)).toEqual(['Fix the login page', 'b'])
+    expect(names.querySelector('[data-resume-all-name]')).toHaveAttribute('title', 'Fix the login page')
   })
 
-  it('names the sessions up to the threshold, and leaves it to the confirmation above it', async () => {
-    const few = Array.from({ length: RESUME_ALL_CONFIRM_ABOVE }, (_, i) => slot(`s${i}`, { interrupted: true }))
-    const first = renderSidebar(few)
+  it('names the sessions above the confirmation threshold too, each with its own Resume', async () => {
+    const many = Array.from({ length: RESUME_ALL_CONFIRM_ABOVE + 1 }, (_, i) => slot(`s${i}`, { interrupted: true }))
+    const { getByTestId } = renderSidebar(many)
     await settle()
-    expect(first.getByTestId('resume-all-names').querySelectorAll('li')).toHaveLength(RESUME_ALL_CONFIRM_ABOVE)
-    first.unmount()
-    const many = renderSidebar([...few, slot('extra', { interrupted: true })])
-    await settle()
-    expect(many.queryByTestId('resume-all-names')).toBeNull()
+    const names = getByTestId('resume-all-names')
+    expect(names.querySelectorAll('li')).toHaveLength(RESUME_ALL_CONFIRM_ABOVE + 1)
+    expect(within(names).getAllByTestId('resume-one-button')).toHaveLength(RESUME_ALL_CONFIRM_ABOVE + 1)
   })
 
   it('one press is one POST; the row is pending until the run outcome arrives', async () => {
@@ -502,7 +527,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     })
     await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('Resumed 1 session · 3 not resumed'))
     const skipped = getByTestId('resume-all-skipped')
-    const lines = Array.from(skipped.querySelectorAll('li')).map(li => Array.from(li.children).map(el => el.textContent))
+    const lines = Array.from(skipped.querySelectorAll('[data-resume-all-name]')).map(el => Array.from(el.children).map(c => c.textContent))
     // A closed session is no longer in the payload, so its key stands in for its title.
     expect(lines).toEqual([
       ['Release notes', 'Not resumed. It has queued messages waiting.'],
@@ -535,7 +560,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     await act(async () => { vi.advanceTimersByTime(RESUME_ALL_RESULT_MS) })
     await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('2 interrupted sessions'))
     expect(queryByTestId('resume-all-skipped')).toBeNull()
-    const reasons = () => Array.from(getByTestId('resume-all-names').querySelectorAll('li')).map(li => li.textContent)
+    const reasons = () => nameLines(getByTestId('resume-all-names'))
     expect(reasons()).toEqual([
       'Parser refactorNot resumed. It was stopping.',
       'Release notesNot resumed. Its sub-agents were still running.',
@@ -570,7 +595,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     await waitFor(() => expect(getByTestId('resume-all-skipped')).toBeTruthy())
     await act(async () => { vi.advanceTimersByTime(RESUME_ALL_RESULT_MS) })
     await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
-    const reasons = () => Array.from(getByTestId('resume-all-names').querySelectorAll('li')).map(li => li.textContent)
+    const reasons = () => nameLines(getByTestId('resume-all-names'))
     const queued = 'Release notesNot resumed. It has queued messages waiting.'
     expect(reasons()).toEqual([queued])
     // A push with a message still queued keeps the reason.
@@ -596,7 +621,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     await waitFor(() => expect(getByTestId('resume-all-skipped').textContent).toContain('Not resumed. It was closed.'))
     await act(async () => { vi.advanceTimersByTime(RESUME_ALL_RESULT_MS) })
     await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
-    expect(Array.from(getByTestId('resume-all-names').querySelectorAll('li')).map(li => li.textContent)).toEqual(['Parser refactor'])
+    expect(nameLines(getByTestId('resume-all-names'))).toEqual(['Parser refactor'])
     vi.useRealTimers()
   })
 
@@ -614,7 +639,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     await waitFor(() => expect(getByTestId('resume-all-skipped').textContent).toBe('Parser refactorNot resumed. Its last turn had already ended.'))
     await act(async () => { vi.advanceTimersByTime(RESUME_ALL_RESULT_MS) })
     await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
-    expect(Array.from(getByTestId('resume-all-names').querySelectorAll('li')).map(li => li.textContent)).toEqual(['Parser refactor'])
+    expect(nameLines(getByTestId('resume-all-names'))).toEqual(['Parser refactor'])
     vi.useRealTimers()
   })
 
@@ -639,6 +664,186 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     expect(button.getAttribute('title')).toBe('Gateway offline — reconnect to resume sessions')
     expect(button.getAttribute('aria-label')).toBe('Resume 2 sessions disabled — gateway offline')
     expect(button.getAttribute('aria-disabled')).toBe('true')
+  })
+})
+
+/** A refusal as the API client throws it: the status, and the JSON body. */
+function refusal(status: number, code: string): Error {
+  return Object.assign(new Error(code), { status, body: JSON.stringify({ error: code, code }) })
+}
+
+describe('chat sidebar — each listed session\'s own Resume', () => {
+  const two = () => [
+    slot('a', { interrupted: true, title: 'Parser refactor' }),
+    slot('b', { interrupted: true, title: 'Release notes' }),
+  ]
+  const buttonFor = (names: HTMLElement, title: string) => within(names).getByRole('button', { name: `Resume “${title}”` })
+
+  it('gives each named session a Resume named for it, and none to a lone session', async () => {
+    const first = renderSidebar(two())
+    await settle()
+    const names = first.getByTestId('resume-all-names')
+    const buttons = within(names).getAllByTestId('resume-one-button')
+    expect(buttons.map(b => b.textContent)).toEqual(['Resume', 'Resume'])
+    expect(buttons.map(b => b.getAttribute('aria-label'))).toEqual(['Resume “Parser refactor”', 'Resume “Release notes”'])
+    expect(buttons[0]).toHaveAttribute('title', 'Resume “Parser refactor”')
+    expect(buttons[0]).not.toBeDisabled()
+    first.unmount()
+    // One session: the button under the list already resumes exactly that one.
+    const lone = renderSidebar([slot('a', { interrupted: true, title: 'Parser refactor' })])
+    await settle()
+    expect(lone.queryByTestId('resume-one-button')).toBeNull()
+  })
+
+  it('posts continue for that session alone, and waits until its turn runs', async () => {
+    continueSlot.mockResolvedValue({ ok: true })
+    const { getByTestId, setSlots } = renderSidebar(two())
+    await settle()
+    const names = getByTestId('resume-all-names')
+    // A second click before the turn starts posts nothing more.
+    await act(async () => {
+      fireEvent.click(buttonFor(names, 'Parser refactor'))
+      fireEvent.click(buttonFor(names, 'Parser refactor'))
+    })
+    expect(continueSlot).toHaveBeenCalledTimes(1)
+    expect(continueSlot).toHaveBeenCalledWith('a')
+    expect(resumeAll).not.toHaveBeenCalled()
+    const busy = buttonFor(names, 'Parser refactor')
+    expect(busy.textContent).toBe('Resuming…')
+    expect(busy).toBeDisabled()
+    expect(busy.className).toContain('disabled:opacity-100')
+    // The other session keeps its own Resume; the bulk press waits.
+    expect(buttonFor(names, 'Release notes')).not.toBeDisabled()
+    expect(getByTestId('resume-all-button')).toBeDisabled()
+    // The slots push showing the turn running takes it off the list.
+    act(() => setSlots([slot('a', { interrupted: true, running: true, title: 'Parser refactor' }), slot('b', { interrupted: true, title: 'Release notes' })]))
+    await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
+    expect(nameLines(getByTestId('resume-all-names'))).toEqual(['Release notes'])
+    expect(getByTestId('resume-all-button')).not.toBeDisabled()
+  })
+
+  it('keeps the last waiting session\'s Resuming… after the other session starts', async () => {
+    continueSlot.mockResolvedValue({ ok: true })
+    const { getByTestId, queryByTestId, setSlots } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Parser refactor')) })
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    // The first turn runs; the second press is still waiting on its own.
+    act(() => setSlots([slot('a', { interrupted: true, running: true, title: 'Parser refactor' }), slot('b', { interrupted: true, title: 'Release notes' })]))
+    await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
+    const busy = buttonFor(getByTestId('resume-all-names'), 'Release notes')
+    expect(busy.textContent).toBe('Resuming…')
+    expect(busy).toBeDisabled()
+    expect(getByTestId('resume-all-button')).toBeDisabled()
+    // Its own turn running takes the row away.
+    act(() => setSlots([slot('a', { interrupted: true, running: true, title: 'Parser refactor' }), slot('b', { interrupted: true, running: true, title: 'Release notes' })]))
+    await waitFor(() => expect(queryByTestId('resume-all-row')).toBeNull())
+  })
+
+  it('takes the lone session\'s link away once its waiting press is refused', async () => {
+    let refuseB: (e: Error) => void = () => {}
+    continueSlot.mockResolvedValueOnce({ ok: true })
+    continueSlot.mockImplementationOnce(() => new Promise((_r, reject) => { refuseB = reject }))
+    const { getByTestId, queryByTestId, setSlots } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Parser refactor')) })
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    act(() => setSlots([slot('a', { interrupted: true, running: true, title: 'Parser refactor' }), slot('b', { interrupted: true, title: 'Release notes' })]))
+    await waitFor(() => expect(getByTestId('resume-all-text').textContent).toBe('1 interrupted session'))
+    await act(async () => { refuseB(refusal(409, 'slot_approval_pending')) })
+    await waitFor(() => expect(getByTestId('resume-all-problems').textContent).toContain('Release notes: It is waiting for an approval.'))
+    expect(queryByTestId('resume-one-button')).toBeNull()
+    expect(getByTestId('resume-all-button')).not.toBeDisabled()
+  })
+
+  it('reports a refusal with a benign code in the problems notice, not under the name', async () => {
+    continueSlot.mockRejectedValue(refusal(409, 'slot_stopping'))
+    const { getByTestId, queryByTestId } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    const notice = await waitFor(() => getByTestId('resume-all-problems'))
+    expect(notice).toHaveAttribute('role', 'alert')
+    expect(notice.textContent).toContain('Release notes: Not resumed. It was stopping.')
+    expect(nameLines(getByTestId('resume-all-names'))).toEqual(['Parser refactor', 'Release notes'])
+    expect(buttonFor(getByTestId('resume-all-names'), 'Release notes').textContent).toBe('Resume')
+    expect(getByTestId('resume-all-button')).not.toBeDisabled()
+    // Pressing it again takes its line out of the notice while the new press is out.
+    continueSlot.mockResolvedValue({ ok: true })
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    expect(queryByTestId('resume-all-problems')).toBeNull()
+  })
+
+  it('reports a session that is not found in the problems notice as closed', async () => {
+    continueSlot.mockRejectedValue(refusal(404, 'slot_not_found'))
+    const { getByTestId } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    const notice = await waitFor(() => getByTestId('resume-all-problems'))
+    expect(notice.textContent).toContain('Release notes: Not resumed. It was closed.')
+    expect(nameLines(getByTestId('resume-all-names'))).toEqual(['Parser refactor', 'Release notes'])
+  })
+
+  it('names the session in the problems notice for any other refusal, both presses in flight at once', async () => {
+    // Both refusals land after both presses, so each in-flight press reports its own.
+    let refuseA: (e: Error) => void = () => {}
+    let refuseB: (e: Error) => void = () => {}
+    continueSlot.mockImplementationOnce(() => new Promise((_r, reject) => { refuseA = reject }))
+    continueSlot.mockImplementationOnce(() => new Promise((_r, reject) => { refuseB = reject }))
+    const { getByTestId } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Parser refactor')) })
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Release notes')) })
+    expect(continueSlot.mock.calls).toEqual([['a'], ['b']])
+    await act(async () => {
+      refuseA(refusal(409, 'slot_approval_pending'))
+      refuseB(new Error('Failed to fetch'))
+    })
+    const notice = await waitFor(() => getByTestId('resume-all-problems'))
+    expect(notice.textContent).toContain('Parser refactor: It is waiting for an approval.')
+    // No code: the request itself failed, never the raw error text.
+    expect(notice.textContent).toContain('Release notes: An error stopped it.')
+    expect(notice.textContent).not.toContain('Failed to fetch')
+    expect(getByTestId('resume-all-row').contains(notice)).toBe(false)
+  })
+
+  it('gives the button back after the backstop when the press neither starts the turn nor is refused', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    continueSlot.mockResolvedValue({ ok: true })
+    const { getByTestId } = renderSidebar(two())
+    await settle()
+    await act(async () => { fireEvent.click(buttonFor(getByTestId('resume-all-names'), 'Parser refactor')) })
+    expect(buttonFor(getByTestId('resume-all-names'), 'Parser refactor').textContent).toBe('Resuming…')
+    await act(async () => { vi.advanceTimersByTime(RESUME_ONE_BACKSTOP_MS) })
+    await waitFor(() => expect(buttonFor(getByTestId('resume-all-names'), 'Parser refactor').textContent).toBe('Resume'))
+    expect(getByTestId('resume-all-button')).not.toBeDisabled()
+    vi.useRealTimers()
+  })
+
+  it('withholds each session\'s Resume while the dashboard is offline', async () => {
+    const { getByTestId } = renderSidebar(two(), false)
+    await settle()
+    const buttons = within(getByTestId('resume-all-names')).getAllByTestId('resume-one-button')
+    expect(buttons.every(b => (b as HTMLButtonElement).disabled)).toBe(true)
+    expect(buttons[0].getAttribute('aria-label')).toBe('Resume “Parser refactor” disabled — gateway offline')
+    fireEvent.click(buttons[0])
+    expect(continueSlot).not.toHaveBeenCalled()
+  })
+
+  it('says it is connecting, not offline, while the first socket opens', async () => {
+    const { getByTestId } = renderSidebar(two(), false, true)
+    await settle()
+    const [first] = within(getByTestId('resume-all-names')).getAllByTestId('resume-one-button')
+    expect(first).toBeDisabled()
+    expect(first).toHaveAttribute('title', en.app.gateway_connecting)
+    expect(first).toHaveAttribute('aria-label', 'Resume “Parser refactor”')
+  })
+
+  it('offers no session\'s own Resume while a run is in flight', async () => {
+    resumeAll.mockResolvedValue({ ok: true, total: 2, run_id: 'run-o' })
+    const { getByTestId, queryByTestId } = renderSidebar(two())
+    await act(async () => { fireEvent.click(getByTestId('resume-all-button')) })
+    await waitFor(() => expect(getByTestId('resume-all-button')).toBeDisabled())
+    expect(queryByTestId('resume-one-button')).toBeNull()
   })
 })
 
@@ -692,7 +897,7 @@ describe('chat sidebar — closing the interrupted-sessions banner', () => {
     view.setSlots([slot('a', { interrupted: true }), slot('b', { interrupted: true })])
     await settle()
     expect(view.getByTestId('resume-all-row').getAttribute('data-resume-all-count')).toBe('1')
-    expect(Array.from(view.getByTestId('resume-all-names').querySelectorAll('li')).map(li => li.textContent)).toEqual(['b'])
+    expect(nameLines(view.getByTestId('resume-all-names'))).toEqual(['b'])
     await act(async () => { fireEvent.click(view.getByTestId('resume-all-button')) })
     expect(resumeAll).toHaveBeenCalledWith(true, ['b'])
   })
