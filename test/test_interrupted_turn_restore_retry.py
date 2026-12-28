@@ -20,7 +20,6 @@ from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 
 from kiro_crew.dashboard.chat_utils import _MANUAL_CONTINUE_MSG, _MANUAL_RESUME_MSG
 from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
-from kiro_crew.dashboard.cut_turn import settle_cut_turn
 
 _CUT = "Reply with exactly MSG-2"
 
@@ -155,6 +154,8 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
     ],
 )
 def test_what_drops_the_owed_turn(carried, landed, retry_waits, kept):
+    from kiro_crew.dashboard.cut_turn import settle_cut_turn
+
     slot = MagicMock(_owed_cut_turn="the cut turn")
     slot._queue = [{"kind": SYNTHETIC_RECOVERY_KIND}] if retry_waits else [{"content": "hi"}]
 
