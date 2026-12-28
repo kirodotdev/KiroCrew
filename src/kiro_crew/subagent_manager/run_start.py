@@ -130,49 +130,55 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
     ):
         info._placement_reason = "a codex parent process a sub-agent has left"
         return False
-    if self._masked_host_cannot_write_cwd(info, host):
-        info._placement_reason = "a cwd the parent's masked Windows process cannot write"
+    masked = self._masked_host_refusal(info, host)
+    if masked:
+        info._placement_reason = masked
         return False
     return eligible
 
 
-def _masked_host_cannot_write_cwd(self: RunEventCoordinator, info: SubagentInfo, host: Any) -> bool:
-    """True when the Windows harness mask keeps the shared host out of *info*'s cwd.
+def _masked_host_refusal(self: RunEventCoordinator, info: SubagentInfo, host: Any) -> str:
+    """Why the Windows harness mask keeps *info* off the shared host, ``""`` if it does not.
 
     The mask labels only the folders the host process was spawned with writable
     for its Low-integrity child (``launch.wrap_harness_session``), once, at spawn.
-    A session opened later on that process with another cwd cannot write there.
+    A session opened later on that process in another folder cannot write there.
     Such a run takes a process of its own, whose spawn labels its cwd. An
     ``isolate`` run always does: admission prices it before its worktree exists,
     so deciding it by the worktree's place would price one process and start
     another. With no host started yet the run would open a companion, whose spawn
     folder is the data home's ``bg-runtime``, so it takes its own process too.
     Lexical: no filesystem read, so safe on the event loop.
+
+    shortcut: a run with no ``cwd`` of its own keeps today's placement, because
+    a dedicated start would move it from the pool workspace to a folder of its
+    own; give such a run its pool workspace on a dedicated start if it needs one.
     """
     from kiro_crew.context_assembly.tool_names import windows_write_limit
     from kiro_crew.messaging.outbound_files import lexically_within
 
+    if not info.cwd:
+        return ""
     if host is None:
         provider = self._manager._sessions.get_provider(info.parent_session_key)
         client = getattr(provider, "client", None) or getattr(provider, "_client", None)
         backend = getattr(client, "backend", None)
-        return isinstance(backend, str) and windows_write_limit(backend)
+        if isinstance(backend, str) and windows_write_limit(backend):
+            return "a masked Windows parent with no process started to share"
+        return ""
     backend = getattr(host, "acp_backend", None)
     if not isinstance(backend, str) or not windows_write_limit(backend):
-        return False
+        return ""
     if getattr(host, "_sandbox_wrapped_by_crew", False) is not True:
-        return False
+        return ""
     if info.isolate:
-        return True
-    cwd = info.cwd or str(getattr(self._manager._sessions, "_pool_cwd", "") or "")
+        return "an isolate run under a masked Windows parent"
     writable = getattr(host, "_spawn_write_dirs", ())
-    if not cwd:
-        return False
-    if not isinstance(writable, tuple):
-        return True
-    return not any(
-        lexically_within(cwd, root) for root in writable if isinstance(root, str) and root
-    )
+    if isinstance(writable, tuple) and any(
+        lexically_within(info.cwd, root) for root in writable if isinstance(root, str) and root
+    ):
+        return ""
+    return "a cwd the parent's masked Windows process cannot write"
 
 
 #: Most sub-agents of one parent placed on its KAS process at once; the next one

@@ -84,14 +84,22 @@ class TestWindowsMaskedHostCwd:
         # even when the worktree lands inside a spawn folder.
         worktree = SimpleNamespace(cwd=os.path.join(self.REPO, "wt")) if made else None
         cwd = worktree.cwd if worktree else self.REPO
-        shared, _ = self._decide(
+        shared, reason = self._decide(
             self._manager(), monkeypatch, cwd=cwd, isolate="worktree", worktree=worktree
         )
         assert shared is False
+        # The log names isolation, not a write denial, for a worktree that may be writable.
+        assert reason == "an isolate run under a masked Windows parent"
 
     def test_no_started_host_on_a_masked_harness_takes_its_own_process(self, monkeypatch):
         shared, _ = self._decide(self._manager(host=False), monkeypatch, cwd=self.REPO)
         assert shared is False
+
+    @pytest.mark.parametrize("host", [True, False])
+    def test_a_run_with_no_cwd_of_its_own_keeps_its_placement(self, host, monkeypatch):
+        # A dedicated start would move it out of the pool workspace it shares in.
+        shared, _ = self._decide(self._manager(host=host), monkeypatch)
+        assert shared is True
 
     @pytest.mark.parametrize(
         "cwd", [REPO, os.path.join(REPO, "src"), os.path.join(SCRATCH, "brief")]

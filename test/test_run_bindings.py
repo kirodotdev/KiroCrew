@@ -403,9 +403,9 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', child_aws_profile: 'ResolvedAwsProfile | None') -> 'bool'",
         "run_start",
     ),
-    "_masked_host_cannot_write_cwd": (
+    "_masked_host_refusal": (
         "function",
-        "(self, info: 'SubagentInfo', host: 'Any') -> 'bool'",
+        "(self, info: 'SubagentInfo', host: 'Any') -> 'str'",
         "run_start",
     ),
     "_kas_shared_slot_taken": (
