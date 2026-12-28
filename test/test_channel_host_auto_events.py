@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -682,7 +683,7 @@ def test_home_placeholders_expand_and_loader_keys_go_inside(monkeypatch: Any) ->
 
     monkeypatch.setenv("HOME", "/home/someone")
     entry = {
-        "command": "/bin/sh",
+        "command": sys.executable,
         "args": ["${HOME}/srv.py"],
         "env": {"PYTHONPATH": "${HOME}/lib", "B": "2"},
     }
@@ -770,7 +771,7 @@ async def test_declared_env_survives_the_wrap(monkeypatch: Any) -> None:
     import kiro_crew.sandbox_rlimit as sandbox_rlimit
 
     monkeypatch.setattr(sandbox_rlimit, "create_subprocess_limited", spawn)
-    entry = {"command": "/bin/sh", "env": {"AWS_REGION": "declared"}}
+    entry = {"command": sys.executable, "env": {"AWS_REGION": "declared"}}
     with pytest.raises(OSError):
         await mcp_stdio.McpStdioClient(entry)._spawn()
     assert seen["AWS_REGION"] == "declared"
@@ -1299,7 +1300,7 @@ def test_a_governance_row_carries_its_app_in_metadata(monkeypatch: Any) -> None:
     import kiro_crew.sel as sel_module
 
     events: list[Any] = []
-    log = sel_module.SecurityEventLog.__new__(sel_module.SecurityEventLog)
+    log = object.__new__(sel_module.SecurityEventLog)
     monkeypatch.setattr(
         log, "log", lambda event, critical=False: events.append(event), raising=False
     )
