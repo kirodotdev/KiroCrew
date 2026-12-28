@@ -44,6 +44,7 @@ from kiro_crew.computer_use.types import (
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
     ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
@@ -745,8 +746,10 @@ def _shown_title(app: AppRef) -> str:
 def running_refusal(name: str, running: AppRef) -> RunningResult:
     """The refusal for a launch of *name* while it has the window *running*."""
     fact = (
-        ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
-    ).format(app=name, title=_shown_title(running))
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
