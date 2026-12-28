@@ -4022,7 +4022,7 @@ view: a stage opened for another of its sessions closes the older one.
   `last_accessed_at`, or on V2 any kind with a `memory_usage` entry, which also gives
   `uses`). A page that would render past the 100,000-character tool cut keeps the rows
   that fit and answers `has_more` true with `next_offset` at the first row left out
-  (`mcp_page_fit.fit_page_reply`). The card carries up to 20 changes, each `delete` or `edit`
+  (`mcp_page_fit.fit_page_reply`; a session on KAS has a lower cut, `mcp_reply_limit`). The card carries up to 20 changes, each `delete` or `edit`
   of one memory by id with a one-line reason, and is raised only from a turn the
   user sent. The gateway fills `member` and `store` from the Bot's own thread: the
   store its configuration binds (`member_memory_records.own_store`), never the

@@ -1865,7 +1865,7 @@ also read for some twenty apps on ordinary desktops.
   `point_verdict` would award it a point over what the person has there now. A drawing over
   such a window is refused too (`drawing.OTHER_DESKTOP`), and the desktop agent never takes
   such an app for the one in front of the person.
-- **Not covered.** A minimized or hidden window is on no list, as before. A window an action
+- **Not covered.** A window an action
   opens there is not named as opened, and when it takes the focus the reply says neither that
   the first one closed nor that it stayed; the next `computer_get_state` reads it, as the app's
   focused window. An app that makes no window while it is launched in the background is not
@@ -1873,14 +1873,94 @@ also read for some twenty apps on ordinary desktops.
 
 `test_computer_use_other_space_macos.py` pins these.
 
+### A hidden or minimized window (macOS)
+
+A person hides an app (Cmd-H) or puts its window in the Dock, and for them it is still open.
+`window_state_macos` finds such a window, and the agent works in it as it is where macOS
+allows that. Measured on macOS 26 with TextEdit, PowerPoint, Chrome and Electron 44, Finder
+in front, each result judged by the document or the page and not by the call's answer:
+
+| | hidden app | minimized window |
+|---|---|---|
+| tree and values | complete | complete |
+| `AXPress`, `AXValue` | arrive | arrive |
+| keys | arrive in a text field and a page, lost on a slide | lost |
+| `sky_click` | lost | lost |
+| picture | none | none |
+
+A lost click or key is answered as a success, so the driver never sends one there.
+
+- **Listing.** `apps_macos.list_apps` adds, after every other app, one whose only windows
+  are hidden or minimized (`AppRef.off_screen`, `render.OFF_SCREEN_MARKS`). The candidates
+  are the app windows off the screen that belong to the current Space
+  (`macos_skylight.on_current_space`), which leaves out the helpers most apps keep on none.
+  The app then says itself that it is hidden (`AXHidden`) or that the window is minimized
+  (`AXMinimized`); a window that is neither is not listed. An app with another window to
+  show is represented by that one. A denied title, from the window list or from
+  accessibility, leaves the window out in every state, and nothing is asked of an app the
+  target policy refuses. A window without a title counts the titles of all windows of its
+  app, the ones off the screen too, by accessibility and by the window list, which can differ
+  (`other_space_macos.title_now`). One whose title is in neither makes the answer unknown,
+  which is a no, unless macOS says that it is on no Space (`macos_skylight.on_no_space`): an
+  app's helper. A hidden app whose window is on another Space reads as hidden,
+  and a minimized window of a hidden app as minimized, which is the narrower state.
+- **By its name.** A usable window on some desktop is taken first. Else a full name is
+  looked for among all windows, hidden, minimized and refused ones included, then among the
+  apps without a window, and only then a part of a name. A match that is refused is answered
+  with the refusal (`ERR_APP_REFUSED_OFF_SCREEN`), never with another app. An app that has a
+  denied window on another desktop is still reached by the window of it that is listed.
+- **An app with no window at all** is listed by `computer_list_apps` alone, last
+  (`OFF_NO_WINDOW`): an application of its own with a place in the Dock
+  (`apps_macos.has_dock_icon`) that answers accessibility and hands out no window. Reading
+  one is refused with what opens a window. A launch of it goes ahead. A launch of an app
+  whose only window is hidden or minimized and refused is refused too (`runs_unusable`).
+- **As it is.** A read, a press, `computer_set_value`, an accessibility action, a scroll
+  through accessibility, and keys to a text field or a page of a hidden app leave the
+  window where it is.
+- **Shown for the work.** `as_it_was` puts the window on the screen for `app_post` and
+  `sky_click`, for a drag with `app_post`, for keys to a minimized window or to something
+  a hidden app draws itself, and once for the first press on
+  a page whose app has not switched its accessibility on yet (`show_now`): the switch takes
+  hold of a page only while it is drawn, and lasts when the app is hidden again. It writes
+  `AXHidden` or `AXMinimized` false, waits until the window stands still on the screen, and
+  writes the old state back when the work has ended. Neither write brings the app forward or
+  switches the Space. Nothing is sent when the window does
+  not come up, or, for a point, when it comes up in another place than the snapshot read.
+  A window out of the Dock takes keys only as the key window, so it is borrowed for a web
+  page too.
+- **No window is shown for a picture** (`OMITTED_OFF_SCREEN`): most reads ask for one, and
+  the window would come up on the person's desktop for each. The reply says so, and that
+  the tree is complete. What is refused anyway shows nothing either: `global`
+  (`ERR_POINTER_OFF_SCREEN`), a toolkit that takes no such point, a point outside the window
+  (each one on the way of a drag),
+  a changed element, a drawing.
+- **Stop is asked last** (`served_call.check`): right before each native write and press, once
+  the window is up and the waits for it and for a page are over.
+- **Read before each write.** `AXHidden` false written to an app that is visible brings it
+  to the front, so each write is sent only when the state read right before it asks for it.
+- **Put back in every case**, after an error and after Stop too, and also when the app
+  showed the window by itself: PowerPoint does on Save. When the action closed the window,
+  the app is still hidden again, since its other windows came up with that one; of an app
+  that quit with it nothing is said. A window counts as closed only when the app named
+  all its windows and it is none of them: an app that is busy, or has more than are read, is
+  asked again for
+  `SHOW_WAIT_SECS`, and then the result says that the window is on the screen. It stays only when its app came to the front meanwhile, or does not say whether it
+  did, since the person may have taken it.
+- **The result says it**: that the window was shown and is hidden or minimized again, or
+  that it is still on the screen and why.
+- One call at a time does this, and an app is looked up once the window is back, so that no
+  call takes a window from under another or trusts one that is shown for a moment.
+
+Not covered: a window of a kind that was not measured (Catalyst, full screen and hidden); a
+gateway that ends while a window is shown leaves it there. `test_computer_use_window_state_macos.py` pins the rest.
+
 ### A macOS launch does not ask to come forward
 
 `launch_macos.spawn_detached` passes `-g` to `/usr/bin/open`, which starts the app
 without activating it. Without the flag, LaunchServices brings the new app forward. That
 moves the user's keyboard focus into it and puts its window over their work, so their
-next keystrokes go to an app they did not pick. `-j` (launch hidden) is never used: the
-window list holds no hidden window, so a hidden app's is never found, and
-unhiding it later brings it forward anyway.
+next keystrokes go to an app they did not pick. `-j` (launch hidden) is never used: a click
+at a point and a picture would have to show the app first.
 `test_computer_use_launch_behind.py` pins the argv.
 
 What the flag does not do:
@@ -3735,7 +3815,7 @@ owner or could not be read around its capture, in both tries, is dropped (`captu
 missing or unconvertible PNG, `service._persist_image`'s spool failure). A snapshot
 returned unchanged from any of them renders as the tree, no screenshot and no reason —
 the retry loop again. The exits that know why stamp a specific `OMITTED_*` code
-(`OMITTED_BLANK_FRAME`, `OMITTED_MINIMIZED`, `OMITTED_LAYERED`, `OMITTED_CAPTURE_FAILED`, `OMITTED_WINDOW_CHANGED`) on the snapshot
+(`OMITTED_BLANK_FRAME`, `OMITTED_MINIMIZED`, `OMITTED_OFF_SCREEN`, `OMITTED_LAYERED`, `OMITTED_CAPTURE_FAILED`, `OMITTED_WINDOW_CHANGED`) on the snapshot
 they return, and `service.snapshot` fills in `OMITTED_CAPTURE_FAILED` at the seam every
 backend passes when a requested, permitted capture arrives with no image and no code,
 so a backend that stamps nothing cannot produce the silent shape for a permitted
@@ -11968,7 +12048,7 @@ spoken line (`5 sessions, 4 idle. Waiting for you: "Fix login page". 1 private
 session was not read.`), the
 count per state, at most 50 rows and how many more there are. Of more than 50 sessions the
 rows are those that wait for the person, then the newest, and the line says so ("This
-report names 50 of them, ..."). For an engine that cuts a long tool result (`kas_read_budget`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
+report names 50 of them, ..."). For an engine that cuts a long tool result (the tool names the room it has, `mcp_reply_limit`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
 The line names up to three sessions that wait for the person right after the counts,
 because the panel's small bubble cuts its end. When it names them all it does not count them too. The last sentences are the left-out count, so the line agrees with the sidebar, and the number of named sessions whose saved summary could not be read, each there only when it is not zero; such a row has `summary_unread`. The
 tool's description asks for the line in the person's language with titles unchanged, titles in quotes and a blank line between sessions the reply names: the open

@@ -364,24 +364,16 @@ async def test_a_find_reads_the_summaries_and_the_chats_under_one_limit(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_a_report_for_an_engine_that_cuts_results_fits_its_limit(monkeypatch) -> None:
-    from kiro_crew import skills_body_reads
-
-    asked: list[Any] = []
-
-    def _budget(_sessions: Any, key: str) -> dict[str, int]:
-        asked.append(key)
-        return {"read_budget": 500}
-
-    monkeypatch.setattr(skills_body_reads, "kas_read_budget", _budget)
+async def test_a_report_for_an_engine_that_cuts_results_fits_its_limit() -> None:
     who, state = _Who(), _State()
     client = await _client(who, state)
     try:
-        _status, answer = await _call(client, who, "GET", routes.OVERVIEW_PATH)
+        _status, answer = await _call(client, who, "GET", f"{routes.OVERVIEW_PATH}?room=500")
+        _status, whole = await _call(client, who, "GET", f"{routes.OVERVIEW_PATH}?room=x")
     finally:
         await client.close()
-    assert asked == [DESK]
     assert [r["target"] for r in answer["sessions"]] == [_target("login")] and answer["more"] == 1
+    assert whole["more"] == 0
 
 
 # ── the open ──
