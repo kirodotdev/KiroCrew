@@ -93,10 +93,19 @@ INFLIGHT_MAX = 64
 
 #: ``0.0.0.0/8``: a connect to ``0.0.0.0`` reaches this computer.
 _THIS_NETWORK = ipaddress.IPv4Network("0.0.0.0/8")
-#: Cloud metadata services outside the link-local ranges: AWS over IPv6, Alibaba
-#: Cloud (inside CGNAT), GCP over IPv6. No ordinary name answers these.
+#: Cloud metadata services outside the link-local ranges: AWS over IPv6 (instance
+#: metadata and EKS Pod Identity), Alibaba Cloud (inside CGNAT), GCP over IPv6, the
+#: Azure wire server and OCI's. No ordinary name answers these.
 _METADATA = frozenset(
-    ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "fd20:ce::254")
+    ipaddress.ip_address(a)
+    for a in (
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "100.100.100.200",
+        "fd20:ce::254",
+        "168.63.129.16",
+        "192.0.0.192",
+    )
 )
 
 

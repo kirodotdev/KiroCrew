@@ -210,7 +210,6 @@ DECLARED_SITES = frozenset(
         ("mcp_gateway/mate_overlays.py", "mate_dir_refused"),
         ("mcp_gateway/overlay_prune.py", "reclaim_set_aside_overlays"),
         ("mcp_gateway/spill.py", "cleanup_old_spill_files"),
-        ("mcp_gateway/spill.py", "maybe_spill_response"),
         ("mcp_gateway/temp_result_copy.py", "_open_spill_dir"),
         ("mcp_gateway/temp_result_copy.py", "_windows_path"),
         ("mcp_gateway/temp_result_copy.py", "cleanup_old_copy_folders"),

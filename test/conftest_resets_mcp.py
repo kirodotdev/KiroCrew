@@ -432,3 +432,34 @@ def _no_call_meta_provider_kept(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)
+
+
+@per_test_guard
+def _no_inherited_reply_limit(_floor_monkeypatch):
+    """Keep the reply limit of the process that started pytest out of every test.
+
+    ``mcp_reply_limit`` reads ``KIROCREW_TOOL_REPLY_LIMIT`` on every call of a tool, so
+    an inherited value would page and trim answers a test expects whole. A test of a
+    limit sets the variable itself.
+    """
+    _floor_monkeypatch.delenv("KIROCREW_TOOL_REPLY_LIMIT", raising=False)
+
+
+@per_test_guard
+def _reset_saved_answer_sweep():
+    """Start each test with no sweep of old saved answers done.
+
+    ``mcp_reply_limit`` looks for them at most hourly per process, so a sweep in one
+    test would keep the next from doing its own.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_reply_limit")
+        if module is not None:
+            module._swept_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

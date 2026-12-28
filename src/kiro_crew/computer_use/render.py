@@ -38,6 +38,9 @@ from kiro_crew.computer_use.types import (
     NO_APPS_NOTE,
     NO_CAPTURE_ROUTE_CUT_NOTE,
     NO_CAPTURE_ROUTE_NOTE,
+    OFF_HIDDEN,
+    OFF_MINIMIZED,
+    OFF_NO_WINDOW,
     OMITTED_NO_CAPTURE_ROUTE,
     PAGE_UNSEEN_NOTES,
     SCREENSHOT_NOTE,
@@ -176,6 +179,12 @@ class RenderedTree(str):
 
 #: Follows an app or a window header whose window the person does not have on the screen.
 OTHER_SPACE_MARK = " (not on the user's screen now)"
+#: The same for an app without a window to see, by ``AppRef.off_screen``.
+OFF_SCREEN_MARKS = {
+    OFF_HIDDEN: " (hidden, not on the user's screen)",
+    OFF_MINIMIZED: " (minimized, not on the user's screen)",
+    OFF_NO_WINDOW: " (running, with no window open)",
+}
 #: Added when that window holds a web page. Measured with Chromium: the page takes text,
 #: keys and ``sky_click`` at once, its picture stands still and its tree comes seconds late.
 PAGE_ELSEWHERE_NOTE = (
@@ -183,6 +192,11 @@ PAGE_ELSEWHERE_NOTE = (
     "the text below can be some seconds old, so read again before you decide that something "
     'did not work. Click in the page with click_method "sky_click"; typing works'
 )
+
+
+def where_mark(app: AppRef) -> str:
+    """What says that the person does not see *app*'s window, or ``""``."""
+    return OFF_SCREEN_MARKS.get(app.off_screen) or (OTHER_SPACE_MARK if app.other_space else "")
 
 
 def render_apps(apps: "tuple[AppRef, ...]") -> str:
@@ -194,7 +208,7 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     """
     if not apps:
         return policy.redact_result(NO_APPS_NOTE)
-    kind = "open" if any(app.other_space for app in apps) else "on-screen"
+    kind = "open" if any(where_mark(app) for app in apps) else "on-screen"
     lines = [f"{len(apps)} application(s) with {kind} windows:"]
     texts = credential_fields.clean_rows(
         [(app.name, app.bundle_id, app.window_title) for app in apps]
@@ -211,9 +225,7 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
             line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
-        if app.other_space:
-            line += OTHER_SPACE_MARK
-        lines.append(line)
+        lines.append(line + where_mark(app))
     ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
     keep = len(apps)
     while True:
@@ -816,8 +828,8 @@ def _window_header(snap: Snapshot, *, text_limit: int) -> str:
         parts.append(f'Window: "{_clip(snap.window_title, text_limit)}"')
     if snap.app.name:
         parts.append(f"App: {_clip(snap.app.name, text_limit)}")
-    if parts and snap.app.other_space:
-        parts[-1] += OTHER_SPACE_MARK
+    if parts and where_mark(snap.app):
+        parts[-1] += where_mark(snap.app)
         if snap.page_unseen:
             return ", ".join(parts) + "." + PAGE_ELSEWHERE_NOTE + "."
     return ", ".join(parts) + "." if parts else ""

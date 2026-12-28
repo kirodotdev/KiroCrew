@@ -28,6 +28,7 @@ from kiro_crew.sandbox_precreate import (
     _CREW_PRECREATE_READONLY_DIR_LEAVES,
     _CREW_PRECREATE_READONLY_FILE_LEAVES,
     _EMPTY_CEILING_DOCUMENT,
+    _move_into_place,
 )
 from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
@@ -897,10 +898,10 @@ def _materialize_kiro_mcp_registry() -> list[str]:
     link is read once with ``readlink`` and the referent comes from that value, so no
     link screen is followed by a second resolve of the same name.
 
-    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, then ``os.link``),
+    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, moved into place),
     so the name appears only once the whole document is in it: a full disk, a short write
     or a kill mid-write leaves no file rather than an empty one that every later spawn
-    would skip and every reader would call corrupt. ``os.link`` never overwrites and never
+    would skip and every reader would call corrupt. That move never overwrites and never
     follows the target name, so an existing file, or a link the person put there, is
     never touched.
 
@@ -1513,7 +1514,7 @@ def _require_real_file_nofollow(
 def _publish_empty_ceiling(
     target: str, parent: str, content: bytes = _EMPTY_CEILING_DOCUMENT
 ) -> bool:
-    """Write *content* (default: the empty document) to a sibling temp, then link it in.
+    """Write *content* (default: the empty document) to a temp, then move it into place.
 
     Two steps rather than ``open(target, O_CREAT | O_EXCL)`` followed by a write,
     because the one-step form publishes the NAME before the BYTES: a crash, a full
@@ -1521,10 +1522,10 @@ def _publish_empty_ceiling(
     zero length is not valid JSON — the reader would see corrupt where this function
     means absent. Here the target only ever appears once its content is complete.
 
-    ``os.link`` is the publish because it is the no-clobber one: unlike ``os.replace``
-    it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or an operator
-    writing the real document in the same instant — keeps its file. That is also why
-    the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
+    :func:`_move_into_place` is the publish because it is the no-clobber one: unlike
+    ``os.replace`` it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or
+    an operator writing the real document in the same instant — keeps its file. That is
+    also why the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
 
     ``mkstemp`` creates the temp file 0o600 before the first byte, so no separate
     lockdown call is needed (and none may be added: a lockdown applied after content
@@ -1553,7 +1554,7 @@ def _publish_empty_ceiling(
             view = view[written:]
         os.close(fd)
         fd = -1
-        os.link(tmp, target)
+        _move_into_place(tmp, target)
         return True
     except OSError:
         return False
