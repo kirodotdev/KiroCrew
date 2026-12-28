@@ -147,19 +147,22 @@ def worker_servers(spec: dict[str, Any]) -> tuple[tuple[str, str], ...]:
 def gateway_only_servers(spec: dict[str, Any]) -> tuple[str, ...]:
     """The servers this gateway has switched on that *spec*'s worker lacks, sorted. Blocking.
 
-    ``mate_capability_catalog.gateway_lacks``, the list a card is raised from, with the
-    names held to the same rules as :func:`worker_servers`.
+    ``mate_capability_catalog.gateway_lacks``, the list a card is raised from. A card
+    finds a server by its exact name, so a name that :func:`clean_name` would change is
+    left out: a cut one could name another server.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.mate_capability_catalog import clean_name, gateway_lacks
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
-    names = {
-        clean_name(row["name"])
-        for row in gateway_lacks(spec, {})["servers"]
-        if row["switched_on"] and row["name"] not in KIROCREW_BIN_MCP_SERVERS
-    }
-    return tuple(sorted(n for n in names if n and not ctx.contains_injection(n)))
+    names = [row["name"] for row in gateway_lacks(spec, {})["servers"] if row["switched_on"]]
+    return tuple(
+        name
+        for name in names
+        if name not in KIROCREW_BIN_MCP_SERVERS
+        and clean_name(name) == name
+        and not ctx.contains_injection(name)
+    )
 
 
 def render(servers: tuple[tuple[str, str], ...], *, bot: bool, lacks: tuple[str, ...] = ()) -> str:

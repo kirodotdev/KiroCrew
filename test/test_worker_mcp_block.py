@@ -184,13 +184,15 @@ class TestWhatTheGatewayHas:
         return servers
 
     def test_a_bot_is_told_the_ones_its_worker_lacks(self, builder, bot, monkeypatch):
-        _gateway_has(monkeypatch, "jira", "pc", "kirocrew-core", "bad<x>[y]", off=("quiet",))
+        names = ("jira", "pc", "kirocrew-core", "bad<x>[y]", "n" * 49)
+        _gateway_has(monkeypatch, *names, off=("quiet",))
 
         block = _block(builder, MATE_CONDUCTOR_AGENT, member="briar")
 
         assert _fenced(block) == ["jira"]
         rest = block.split("This gateway also has", 1)[1]
-        assert _fenced(rest) == ["badxy", "pc"]
+        # Only a name the card can look up as it is written.
+        assert _fenced(rest) == ["pc"]
         assert "request_capabilities" in rest
         assert split_blocks(block).get("worker_mcp", 0) == len(block)
 
