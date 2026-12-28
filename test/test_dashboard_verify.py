@@ -747,7 +747,11 @@ def test_a_missing_library_that_the_page_caught_and_logged_is_recognised_too():
     v = _verdict(c)
 
     assert v.status == STATUS_FAILED
-    assert any("'Chart is not defined'" in note for note in v.notes)
+    assert (
+        "The page reported 'Chart is not defined', most likely because that CDN "
+        "script did not load."
+    ) in v.notes
+    assert all("stopped" not in note for note in v.notes)
 
 
 def test_the_names_a_library_left_undefined_are_listed_three_at_most():

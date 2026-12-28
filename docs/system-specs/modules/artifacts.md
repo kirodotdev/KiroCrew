@@ -1815,8 +1815,8 @@ tab's, in both directions, and a page the tab would mount without script is not 
 page's script runs on the gateway host, so every way out is closed: the page's policy, a
 request filter that answers only the page, no name resolution, a proxy at a closed port
 and no WebRTC. A library the page loads from the CDN allowlist is therefore not fetched,
-and a page whose script stops at that library's undefined name is `skipped` and not
-`failed` (any other error is still `failed`).
+and a page whose script stops at that library's undefined name is `failed`: the Dashboard
+tab loads no CDN script either, so the library has to ship in `view.html` as inline script.
 
 A `skipped` result carries a `note` saying in words that nothing was run or
 checked (`dashboard_page_checks.VERIFICATION_SKIPPED`). The reply also lists

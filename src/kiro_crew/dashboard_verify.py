@@ -91,11 +91,12 @@ rather than on every save.
 A library the page loads
 ------------------------
 Because nothing is fetched, a page that loads Chart.js or D3 from a CDN runs here without
-the library, and its script stops at the library's name (``ReferenceError: Chart is not
-defined``) with the rest of that script unrun. The Dashboard tab loads no script from any
-origin either (see :mod:`kiro_crew.dashboard_frame`), so the page stops there in the same
-place: the error is the page's own and the result is ``failed``, with a note that the
-library has to ship as inline script (see :func:`_missing_library`).
+the library. An uncaught error at the library's name (``ReferenceError: Chart is not
+defined``) stops that script with the rest unrun; a page can also catch and log the error
+and render a fallback. The Dashboard tab loads no script from any origin either (see
+:mod:`kiro_crew.dashboard_frame`), so either reported error is the page's own and the result
+is ``failed``, with a note that the library has to ship as inline script (see
+:func:`_missing_library`).
 
 Which browser
 -------------
@@ -124,8 +125,8 @@ Result
 ------
 :class:`Verification` has a status of ``passed``, ``failed``, ``timed_out`` or
 ``skipped``. A skip is not a failure and says why in ``reason``: no browser, an
-unsupported platform, a check already running, a machine short of memory, a browser that
-would not start, or a page whose script stopped at a library the run could not fetch.
+unsupported platform, a check already running, a machine short of memory, or a browser
+that would not start.
 Nothing in here raises: the caller is a save that must not fail because a check could not
 run.
 """
@@ -1314,10 +1315,11 @@ def _notes(collector: _Collector) -> tuple[str, ...]:
 def _missing_library(collector: _Collector) -> list[str]:
     """The names an unfetched CDN library left undefined, each once, in order.
 
-    A page that loads Chart.js or D3 from a CDN origin stops at the library's name, here
-    and on the Dashboard tab alike, since neither loads a script from any origin. The
-    error stays the page's own; the names only let the note say why it was raised. The
-    test is narrow on purpose: a script request to one of those origins was refused, the
+    A page that loads Chart.js or D3 from a CDN origin can report an undefined library
+    name, here and on the Dashboard tab alike, since neither loads a script from any
+    origin. The error stays the page's own; the names only let the note say why it was
+    raised, not whether the page caught it and continued. The test is narrow on purpose:
+    a script request to one of those origins was refused, the
     error is an undefined name raised as the first thing in an uncaught error or a
     ``console.error``, and a refused URL suggests that name (:func:`_defined_by`). With
     errors omitted there are too many distinct ones to attribute any of them.
@@ -1384,7 +1386,7 @@ def _verdict(
         )
     if missing:
         notes += (
-            f"The page stopped at {_undefined(missing)}, most likely because that CDN "
+            f"The page reported {_undefined(missing)}, most likely because that CDN "
             "script did not load.",
         )
     status = STATUS_FAILED if errors else STATUS_PASSED
