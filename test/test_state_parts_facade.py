@@ -471,6 +471,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_credit_stopped": ("value", "False"),
     "_request_credits": ("value", "0.0"),
     "_request_error": ("value", "None"),
+    "_request_unstarted_row": ("value", "None"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),

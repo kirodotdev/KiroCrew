@@ -739,7 +739,13 @@ its `submit` runs on the `-inline` pool, which has two workers more than the poo
 children, one per app-row listing kind (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. The loop also submits to an in-process app's own
+waits on it. Its `shutdown()` shuts both down. Three more take the loop's work, and the
+first call that needs one builds it on a `subprocess_executor()` worker, so the loop
+starts none of their threads: `cron_tools_pool.cron_tools_executor()` (each
+`POST /api/crons/tools` call, whose start wait covers the build),
+`subagent_replay_scope.replay_executor()` (the reads behind a chat's sub-agent cards)
+and `chat_history_cached._builds()`'s one worker (a search inside a chat starts its
+cache build). The loop also submits to an in-process app's own
 pool: the backend SDK's `blocking_pool` (App Kit seam level 68,
 [app-kit-platform](../modules/app-kit-platform.md) §40) builds a new one of the class
 below on each call, which the app owns and shuts down. Other stdlib
@@ -814,16 +820,16 @@ forced exit), which runs neither hook, so this governs the processes that exit
 normally: CLI commands, child processes and tests.
 
 Every other pool keeps the stdlib executor: those built outside `kiro_crew.executors`,
-the spawn pool, the three one-worker writers and the two inside
-`subprocess_pool.SubprocessPoolExecutor` above aside. A loop-thread `run_in_executor`
-on one of them still takes the process-wide lock.
+the spawn pool, the three one-worker writers and the pools named after them above aside.
+A loop-thread `run_in_executor` on one of them still takes the process-wide lock.
 
 The guards are `test/test_loop_thread_pool_lock.py` (with that lock held by another
 thread, `asyncio.to_thread`, a gateway-loop `create_subprocess_exec` (the child's exit
 status arrives, on the Windows CI shards through a real Proactor loop) and a
 loop-thread `run_in_executor` on every `kiro_crew.executors` pool, a task-store call,
-a notification write, a member event-log append, a resolver pool `submit` and a
-resolver read where `select` cannot watch the pipe complete; a built
+a notification write, a member event-log append, a resolver pool `submit`, a
+resolver read where `select` cannot watch the pipe, and a cron tool call, a sub-agent
+replay read and a chat search's cache build, its pool's first one too, complete; a built
 pool's getter returns while another thread holds `executors._lock`, as a first build
 does across its starts), `test/test_executors.py` (a getter whose first worker cannot
 start raises, and the next call builds the pool), `test/test_push_branch_gate.py`

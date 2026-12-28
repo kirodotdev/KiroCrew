@@ -1542,6 +1542,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CallerGone,
         _as_data,
         _client_gone,
+        _look_secs,
         _settled,
         _stop_took_effect,
     )
