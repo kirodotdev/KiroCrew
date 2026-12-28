@@ -391,6 +391,7 @@
    "kiro_crew.history_derivation",
    "kiro_crew.history_files",
    "kiro_crew.history_index",
+   "kiro_crew.history_line_writes",
    "kiro_crew.history_listing_index",
    "kiro_crew.history_listing_memo",
    "kiro_crew.history_listing_store",
