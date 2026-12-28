@@ -67,7 +67,9 @@ from kiro_crew.computer_use.point_guard_macos import (
 from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
     ERR_APP_REFUSED,
+    ERR_APP_REFUSED_OFF_SCREEN,
     ERR_APP_SILENT,
+    OFF_HIDDEN,
     TOOL_LIST_APPS,
     AppRef,
     ComputerUseError,
@@ -210,8 +212,16 @@ def listing() -> Listing:
     point only to a layer-0 window. The layer holds only while the app is frontmost:
     with the app in the background AppKit shows the dialog as an untitled layer-0
     window, which the titled-first order ranks behind the app's titled window.
+
+    **A hidden app and one whose window is minimized come last** (``AppRef.off_screen``,
+    :mod:`window_state_macos`), an app with another window to show for itself not among them.
     """
-    return _asked(_unasked())
+    from kiro_crew.computer_use import window_state_macos  # it reads identities here
+
+    seen = _unasked()
+    parked = window_state_macos.parked({app.pid for app in seen.apps})
+    drawn = _asked(seen)
+    return drawn._replace(apps=(*drawn.apps, *parked.apps))
 
 
 class _Unasked(NamedTuple):
@@ -285,13 +295,7 @@ def _unasked() -> _Unasked:
             ),
         )
         chosen = floors.representative_window(ordered, bot_name=cfg.bot_name) or ordered[0]
-        identity = resolve_identity(pid)
-        app = replace(
-            chosen,
-            bundle_id=identity.bundle_id,
-            program_bundle_id=_program_bundle_id(identity.executable),
-        )
-        apps.append(app)
+        apps.append(identified(chosen))
     denied = frozenset(w.pid for w in everything if policy.title_is_refused(w.title, cfg))
     return _Unasked(tuple(apps), tuple(refused), elsewhere, cfg, denied)
 
@@ -319,6 +323,28 @@ def _asked(seen: _Unasked) -> Listing:
     # An app the person can see comes before one elsewhere that matches a request as well.
     kept.sort(key=lambda app: app.other_space)
     return Listing(tuple(kept), tuple(silent), tuple(refused))
+
+
+def identified(app: AppRef) -> AppRef:
+    """*app* with the ids the target policy judges it by, as macOS has them for its pid."""
+    identity = resolve_identity(app.pid)
+    return replace(
+        app,
+        bundle_id=identity.bundle_id,
+        program_bundle_id=_program_bundle_id(identity.executable),
+    )
+
+
+def has_dock_icon(pid: int) -> bool:
+    """Is *pid* an application of its own, and no agent or helper? Never raises."""
+    bundle = bundle_of(pid)
+    if not bundle or BUNDLE_SUFFIX + "/" in bundle:
+        return False  # inside another app: one of its helpers
+    info = read_bundle_plist(bundle)
+    return bool(info) and not any(
+        str(info.get(key, "")).lower() in ("1", "true", "yes")
+        for key in ("LSUIElement", "LSBackgroundOnly")
+    )
 
 
 def _is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
@@ -352,16 +378,40 @@ def resolve_app(query: str) -> AppRef:
     Within a tier the frontmost window wins (window-list order). The tiers matter
     for a real ambiguity: a query of ``"notes"`` should reach ``com.apple.Notes``
     rather than an app whose window title happens to contain the word.
+
+    An app that runs without a window comes after those with one, but its full name comes
+    before a part of another app's. Reading one says that it has no window.
     """
     needle = (query or "").strip().lower()
     if not needle:
         raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
-    seen = _unasked()
+    from kiro_crew.computer_use import window_state_macos
 
+    window_state_macos.await_put_back()
+    seen = _unasked()
     # Ranked together: a request for one that cannot be used is not met by an app whose name
-    # only contains its own. No answer changes a name, so only the matches are asked, and
-    # none of them when one is on the screen: an app that hangs elsewhere delays nobody else.
-    pids = {app.pid for app in _matches((*seen.apps, *seen.refused), needle)}
+    # only contains its own.
+    drawn = (*seen.apps, *seen.refused)
+    matched = _exact(seen.apps, needle)
+    parked = bare = window_state_macos.Found()
+    if not matched:
+        # A hidden app can take seconds to answer, so only one that can be meant is asked.
+        def meant(app: AppRef) -> bool:
+            return bool(_near((app,), needle))
+
+        parked = window_state_macos.parked({app.pid for app in seen.apps}, meant)
+        known = (*drawn, *parked.apps, *parked.refused)
+        bare = window_state_macos.without_window({app.pid for app in known}, meant)
+        without = (*bare.apps, *bare.refused)
+        matched = (
+            _exact(known, needle)
+            or _exact(without, needle)
+            or _near(known, needle)
+            or _near(without, needle)
+        )
+    # No answer changes a name, so only the matches are asked, and none of them when one is on
+    # the screen: an app that hangs elsewhere delays nobody else.
+    pids = {app.pid for app in matched}
     apps = tuple(app for app in seen.apps if app.pid in pids)
     here = next((app for app in apps if not app.other_space), None)
     if here is not None:
@@ -370,23 +420,35 @@ def resolve_app(query: str) -> AppRef:
         seen._replace(apps=apps, refused=tuple(app for app in seen.refused if app.pid in pids))
     )
     if found.apps:
-        return found.apps[0]
+        app = found.apps[0]
+        asks = app.other_space and _may_be_asked(app, seen.cfg)
+        hidden = asks and window_state_macos.is_hidden(app.pid)
+        if hidden is None:
+            raise ComputerUseError(ERR_APP_SILENT.format(app=app.name))
+        return replace(app, off_screen=OFF_HIDDEN) if hidden else app
+    unseen = next((app for app in (*parked.apps, *bare.apps) if app.pid in pids), None)
+    if unseen is not None:
+        return unseen
     if found.silent:
         raise ComputerUseError(ERR_APP_SILENT.format(app=found.silent[0].name))
+    off = next((app for app in (*parked.refused, *bare.refused) if app.pid in pids), None)
+    if off is not None:
+        raise ComputerUseError(ERR_APP_REFUSED_OFF_SCREEN.format(app=off.name))
     if found.refused:
         raise ComputerUseError(ERR_APP_REFUSED.format(app=found.refused[0].name))
     raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
 
 
-def _matches(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
-    """Those of *apps* that :func:`resolve_app`'s closest tier finds for *needle*."""
-    tiers = (
-        [app for app in apps if app.bundle_id.lower() == needle],
-        [app for app in apps if app.name.lower() == needle],
-        [app for app in apps if needle in app.bundle_id.lower()],
-        [app for app in apps if needle in app.name.lower()],
-    )
-    return next((tier for tier in tiers if tier), [])
+def _exact(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
+    return [app for app in apps if app.bundle_id.lower() == needle] or [
+        app for app in apps if app.name.lower() == needle
+    ]
+
+
+def _near(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
+    return [app for app in apps if needle in app.bundle_id.lower()] or [
+        app for app in apps if needle in app.name.lower()
+    ]
 
 
 def _may_be_asked(app: AppRef, cfg: PolicyConfig) -> bool:
@@ -461,12 +523,18 @@ def is_launched(who: LaunchIdentity, name: str, bundle_id: str) -> bool:
 
 
 def runs_unusable(who: LaunchIdentity) -> bool:
-    """Does *who* run with a window on another Space? For a launch that found none to drive:
-    that tells an app whose windows may not be driven from one that has none."""
-    return any(
+    """Does *who* run with a window on another Space, or with a hidden or minimized one? For a
+    launch that found none to drive: that tells an app whose windows may not be driven from one
+    that has none."""
+    from kiro_crew.computer_use import window_state_macos
+
+    if any(
         is_launched(who, w.owner_name, resolve_identity(w.pid).bundle_id)
         for w in other_space_macos.windows()
-    )
+    ):
+        return True
+    found = window_state_macos.parked((), lambda app: is_launched(who, app.name, app.bundle_id))
+    return bool(found.refused)
 
 
 def resolve_identity(pid: int) -> AppIdentity:
@@ -863,6 +931,8 @@ __all__ = [
     "WINDOW_UNCONFIRMED",
     "bundle_identity_at",
     "bundle_of",
+    "has_dock_icon",
+    "identified",
     "identity_for",
     "is_frontmost",
     "is_launched",

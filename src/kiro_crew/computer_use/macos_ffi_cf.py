@@ -167,6 +167,11 @@ def cf_true() -> c_void_p:
     return c_void_p.in_dll(_frameworks().cf, "kCFBooleanTrue")
 
 
+def cf_false() -> c_void_p:
+    """``kCFBooleanFalse``, read as :func:`cf_true` is."""
+    return c_void_p.in_dll(_frameworks().cf, "kCFBooleanFalse")
+
+
 def _cf_type_dict() -> c_void_p:
     """Create an empty mutable CFDictionary with the standard CFType callbacks.
 

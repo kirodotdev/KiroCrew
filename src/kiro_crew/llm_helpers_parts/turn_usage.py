@@ -15,6 +15,7 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     merge_request_ids,
     resolve_billing_stats,
 )
+from kiro_crew.credit_math import add_credits
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -256,13 +257,17 @@ def crew_api_usage(usage: Any) -> dict[str, int | float] | None:
 
 
 def _sum_usage(left: TurnUsage, right: TurnUsage) -> TurnUsage:
-    """Add two attempts' billing. Never raises; unknown fields stay at zero."""
+    """Add two attempts' billing. Never raises; unknown fields stay at zero.
+
+    Credits are added in decimal (:func:`add_credits`), so attempts of 0.7 and 0.1 bill
+    0.8, and a sum past float range keeps the left side's credits.
+    """
     try:
         request_ids, cut = merge_request_ids(
             getattr(left, "request_ids", ()), getattr(right, "request_ids", ())
         )
         return TurnUsage(
-            credits=float(left.credits or 0.0) + float(right.credits or 0.0),
+            credits=add_credits(float(left.credits or 0.0), float(right.credits or 0.0)),
             input_tokens=int(getattr(left, "input_tokens", 0) or 0)
             + int(getattr(right, "input_tokens", 0) or 0),
             output_tokens=int(getattr(left, "output_tokens", 0) or 0)
