@@ -474,6 +474,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": None,
     # Every member: kiro-cli and KAS credits, claude/opencode/goose prompt-result tokens.
     "ACP_BACKENDS_REPORT_USAGE": None,
+    # kiro-cli 2.32.0 meteringUsage and KAS 0.66.70 promptTurnSummaries, both unit=credit.
+    "ACP_BACKENDS_BILL_CREDITS": None,
     # Strands CLI 0.2.3: the -32603 a disposed backend answers, then a load in a
     # second process.
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": None,

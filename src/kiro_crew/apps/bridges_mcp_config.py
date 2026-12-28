@@ -202,8 +202,28 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
     if already_written(path, payload) and crew_write_on_record(path, hooks, payload):
         return True
     path.parent.mkdir(parents=True, exist_ok=True)
-    rewrite_spec(path, hooks, payload=payload, write=lambda: atomic_write(path, payload))
+    rewrite_spec(path, hooks, payload=payload, write=lambda: write_owner_only(path, payload))
     return True
+
+
+def write_owner_only(path: Path, payload: bytes) -> None:
+    """Replace the agent spec at *path* by *payload*, owner-only.
+
+    The spec carries MCP credentials, and outside the data home ``atomic_write``'s
+    default is the umask mode (0644). The mode rule is the spec rebuild's
+    (``agent_parts/spec_files._atomic_json_write``): on POSIX an existing file keeps
+    its owner bits and loses every group/other bit, a new one is 0600; on Windows the
+    temp file gets an owner-only DACL before any content is written. Also used by
+    ``kirocrew doctor``'s MCP Tools auto-fix, which rewrites the same file.
+    """
+    if not platform_compat.IS_POSIX:
+        atomic_write(path, payload, restrict_to_owner=True)
+        return
+    try:
+        mode = path.stat().st_mode & 0o700
+    except FileNotFoundError:
+        mode = 0o600
+    atomic_write(path, payload, mode=mode)
 
 
 #: One app writer's change to the agent config: it edits the dict it is given and answers
