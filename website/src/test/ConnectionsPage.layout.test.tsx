@@ -532,6 +532,18 @@ describe('the panel', () => {
     expect(within(details).getAllByRole('switch').map(item => item.getAttribute('aria-label'))).toEqual(['On in Kiro Crew'])
   })
 
+  it('checks a token connection with the token, not through the Kiro CLI', async () => {
+    setServers([row('github')])
+    setStatus([{ slug: 'github', status: 'connected', grantPresent: true, authKind: 'token', accessTokenSupported: true }])
+    gateway.mcpProbeOne.mockResolvedValue(row('github', { status: 'error', error: 'HTTP 401' }))
+    mount()
+    fireEvent.click(within(await openPanel('github')).getByRole('button', { name: 'Check now' }))
+    await waitFor(() => expect(gateway.mcpProbeOne).toHaveBeenCalledWith('github'))
+    expect(gateway.connectionsTest).not.toHaveBeenCalled()
+    await waitFor(() => expect(statusOf('github')).toHaveTextContent('Sign in needed'))
+    expect(card('github')).not.toHaveTextContent('Action failed')
+  })
+
   it('names no sign-in date while the sign-in does not work', async () => {
     setServers([row('notion', { status: 'needs_auth', connectedSince: '2026-03-04T10:00:00Z' })])
     setStatus([{ slug: 'notion' }])

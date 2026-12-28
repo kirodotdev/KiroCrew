@@ -137,7 +137,10 @@ and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
 The explicit **Check now** action is the opt-in liveness check and does not change the
-badge's polling contract. Owner-only `POST /api/connections/test` starts a
+badge's polling contract. On a card that uses an access token it runs the gateway's own
+check of that one server (`POST /api/mcp/probe/{name}`), the same as **Retry**: Kiro Crew
+holds the token, and kiro-cli, which may not be installed, is not asked. A refused token
+then shows as **Sign in needed** at once. For every other card, owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
 `tools/list`; native `/tools` then identifies which of that provider's tools the
@@ -1411,7 +1414,8 @@ agent session, so a runtime-custody provider still tops out at `GRANT_HELD` and
 stops before `tools/list`. That verdict continues to mean only that a grant
 artifact exists and the live endpoint still issues a valid challenge.
 
-The Connections card's owner-only `POST /api/connections/test` closes the
+The Connections card's owner-only `POST /api/connections/test` (a card that uses an
+access token checks through `POST /api/mcp/probe/{name}` instead) closes the
 listing gap through the runtime instead of widening this harness. It starts a
 promptless kiro-cli ACP session under the real `kirocrew` agent and executes two
 native commands, with no model turn:

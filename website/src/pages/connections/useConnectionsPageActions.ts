@@ -11,7 +11,7 @@ import type { McpApplyChange, McpServer } from '../../types'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { onlyInAgentConfig } from '../overview/mcpServerModel'
 import { saveAccessToken, type ConnectionServerRow, type ConnectionStatusRow } from './connectionsPageApi'
-import { uninstallOnCancel, type ConnectionAction, type Feedback } from './connectionsPageCardState'
+import { errorIndicatesProviderRejection, uninstallOnCancel, type ConnectionAction, type Feedback } from './connectionsPageCardState'
 import { disconnectOutcome, notAppliedFeedback } from './connectionsPageOutcomes'
 import { CONNECTION_PROVIDERS, serverForConnection, type ConnectionProvider } from './registry'
 import { without, type ConnectionsPageState } from './useConnectionsPageState'
@@ -317,7 +317,8 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
   const retry = (provider: ConnectionProvider, server: ConnectionServerRow) => run(provider, 'test', async () => {
     const row = await checkSaved(server.name, server.probeFailing === true)
     if (row.status === 'ok') say(provider.slug, { kind: 'success', text: i18nT('pages.connectionsPage.connection_healthy') })
-    else if (row.status === 'error') throw new Error(row.error || i18nT('pages.connectionsPage.test_failed'))
+    // A refused token is no failed check: the card now asks for another one.
+    else if (row.status === 'error' && !errorIndicatesProviderRejection(row.error)) throw new Error(row.error || i18nT('pages.connectionsPage.test_failed'))
   })
 
   const relay = (provider: ConnectionProvider, returnAddress: string, minted: boolean) => run(provider, 'relay', async () => {
