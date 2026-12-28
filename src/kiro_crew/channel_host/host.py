@@ -252,6 +252,18 @@ class ServerProcess:
         self._started_keys = 0
         #: Set by :meth:`replace`: a wait before the next start ends now.
         self._wake = asyncio.Event()
+        #: The restart's stop-and-reap task, awaited before the next start.
+        self._restart_reap: asyncio.Task[None] | None = None
+        self._restart_reap_proc: asyncio.subprocess.Process | None = None
+
+    def _schedule_restart_reap(self, proc: asyncio.subprocess.Process) -> asyncio.Task[None]:
+        """Stop *proc*'s whole tree for a restart, once per running process."""
+        task = self._restart_reap
+        if task is None or task.done() or self._restart_reap_proc is not proc:
+            task = asyncio.create_task(self._reap(proc))
+            self._restart_reap = task
+            self._restart_reap_proc = proc
+        return task
 
     def add_bot(self, bot: BotSpec) -> None:
         """Mint *bot*'s keys and restart the server so it knows them."""
@@ -263,7 +275,7 @@ class ServerProcess:
             # run() respawns it on the same port with the new keys. Not ready
             # from here, so no call reaches the process that is going away.
             self.ready.clear()
-            self.proc.terminate()
+            self._schedule_restart_reap(self.proc)
 
     async def remove_bot(self, name: str) -> None:
         """Take *name*'s keys away: tell the running server it may not post, drop its
@@ -301,7 +313,7 @@ class ServerProcess:
         self.keys_version += 1
         if self.proc is not None and self.proc.returncode is None:
             self.ready.clear()
-            self.proc.terminate()
+            await self._schedule_restart_reap(self.proc)
 
     async def replace(self, spec: ServerSpec) -> None:
         """Run *spec* from the next start, which is asked for now.
@@ -655,6 +667,12 @@ class ServerProcess:
         delay = RESPAWN_FIRST_SECS
         try:
             while True:
+                pending = self._restart_reap
+                if pending is not None:
+                    self._restart_reap = None
+                    self._restart_reap_proc = None
+                    with contextlib.suppress(Exception):
+                        await pending
                 asked = self.keys_version
                 if self.permitted is not None and not await self.permitted(self.spec.policy_member):
                     logger.warning(
@@ -717,6 +735,12 @@ class ServerProcess:
                 delay = min(max(delay * 2, RESPAWN_FIRST_SECS), RESPAWN_CAP_SECS)
         finally:
             self.ready.clear()
+            pending = self._restart_reap
+            self._restart_reap = None
+            self._restart_reap_proc = None
+            if pending is not None and not pending.done():
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(pending)
             try:
                 if self.proc is not None:
                     await asyncio.shield(self._reap(self.proc))
