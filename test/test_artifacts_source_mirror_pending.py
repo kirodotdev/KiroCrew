@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -547,26 +548,69 @@ def test_a_failed_rewrite_of_an_ended_hold_still_serves_the_read(
     assert "source_mirror_pending" not in _record(store)
 
 
-def test_a_same_size_edit_in_the_same_write_time_tick_is_never_written_over(linked, holder):
+_TICK_START_NS = 1_700_000_000_000_000_000  # an even second
+
+
+@pytest.fixture
+def same_tick(monkeypatch) -> None:
+    """Pin the clock half a second after ``_TICK_START_NS``, inside one FAT tick."""
+    from kiro_crew import artifacts_source_link as source_link
+
+    now = _TICK_START_NS + 500_000_000
+    monkeypatch.setattr(source_link, "time", SimpleNamespace(time_ns=lambda: now))
+
+
+def _write_in_the_tick(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(_TICK_START_NS, _TICK_START_NS))
+
+
+def test_a_same_size_edit_in_the_same_write_time_tick_is_never_written_over(
+    linked, holder, same_tick
+):
     """FAT keeps a 2 s write-time tick: a same-size edit leaves ``mtime_ns:size`` as it was."""
     store, src = linked
-    src.write_text("# text v1 abcd", encoding="utf-8")  # written just now: stamp unsettled
+    _write_in_the_tick(src, "# text v1 abcd")
     holder.held = True
     store.update("doc", content="# saved in Kiro\n")
-    stamp = os.stat(src)
     holder.held = False
-    src.write_text("# text v2 wxyz", encoding="utf-8")  # same size, as a FAT slot would stamp it
-    os.utime(src, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    _write_in_the_tick(src, "# text v2 wxyz")  # the stamp reads as it did
     art = store.get("doc")
     assert src.read_text(encoding="utf-8") == "# text v2 wxyz"
     assert art.source_copy_only is True
+
+
+def test_an_unchanged_file_in_the_tick_gets_the_held_save(linked, holder, same_tick):
+    store, src = linked
+    _write_in_the_tick(src, "# text v1 abcd")
+    holder.held = True
+    art = store.update("doc", content="# saved in Kiro\n")
+    assert "!" in art.source_mirror_pending
+    holder.held = False
+    assert store.get("doc").source_copy_only is False
+    assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"
+
+
+def test_an_unreadable_held_file_in_the_tick_keeps_the_save_pending(
+    linked, holder, same_tick, monkeypatch
+):
+    store, src = linked
+    _write_in_the_tick(src, "# text v1 abcd")
+    monkeypatch.setattr(ArtifactStore, "_try_read_source_path", lambda *_a, **_k: None)
+    holder.held = True
+    art = store.update("doc", content="# saved in Kiro\n")
+    pending = art.source_mirror_pending
+    monkeypatch.setattr("kiro_crew.platform_compat.file_held_open_elsewhere", lambda _p: True)
+    art = store.get("doc")
+    assert art.source_copy_only is False
+    assert art.source_mirror_pending == pending
 
 
 def test_an_unchanged_settled_file_still_gets_the_held_save(linked, holder):
     store, src = linked
     holder.held = True
     art = store.update("doc", content="# saved in Kiro\n")
-    assert not art.source_mirror_pending.endswith("!")
+    assert "!" not in art.source_mirror_pending
     holder.held = False
     assert store.get("doc").source_copy_only is False
     assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"

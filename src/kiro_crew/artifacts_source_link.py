@@ -308,38 +308,59 @@ def mirror_to_source(
     link and records its stamp in ``source_mirror_pending``; a file edited
     while the save was pending is never written over: the artifact demotes.
     """
-    pending = art.source_mirror_pending
+    # The record holds the stamp, then (see _STAMP_UNSETTLED) "!" and the digest of the
+    # text the file held at the save, when it could be read.
+    pending, marked, digest = art.source_mirror_pending.partition(_STAMP_UNSETTLED)
     # Taken BEFORE the attempt, so a holder's save during it moves the stamp.
     stamp = _file_stamp(art.source_path)
-    # An unsettled stamp (see _STAMP_UNSETTLED) never proves the file is as it was:
-    # a same-size edit in the same write-time tick leaves it equal. It takes the
-    # bytes check below, like a moved stamp, so that edit is never written over.
-    unsettled = pending.endswith(_STAMP_UNSETTLED) if pending else _is_unsettled(stamp)
-    pending = pending.removesuffix(_STAMP_UNSETTLED)
+    # An unsettled stamp never proves the file is as it was: a same-size edit in the
+    # same write-time tick leaves it equal. It takes the bytes check below, like a
+    # moved stamp, so that edit is never written over.
+    unsettled = bool(marked) if pending else _is_unsettled(stamp)
+    if unsettled and not pending:
+        before = store._try_read_source_path(art.source_path, art.source_root)
+        digest = "" if before is None else _text_digest(before)
     if pending and (stamp != pending or unsettled):
-        # The stamp moved, but the file may hold this save or the *prior* one
-        # it replaces: a retry that wrote it, then failed to persist the stamp.
+        # The stamp moved, but the file may hold this save, the *prior* one it
+        # replaces (a retry that wrote it, then failed to persist the stamp), or the
+        # text it held when the save went pending.
         found = store._try_read_source_path(art.source_path, art.source_root)
-        if found not in (content, content if prior is None else prior):
+        from kiro_crew.platform_compat import file_held_open_elsewhere
+
+        if found is None and file_held_open_elsewhere(Path(art.source_path).expanduser()):
+            return  # still held: it cannot be told from an edit yet, so the save stays pending
+        if found is not None and digest and _text_digest(found) == digest:
+            pass  # the file's text is as it was: the stamp moved, or sat in one tick
+        elif found in (content, content if prior is None else prior):
+            digest = ""
+        else:
             logger.warning("artifact %s: %s changed while a save waited", art.slug, art.source_path)
             _demote_to_copy(art)
             return
         pending = stamp  # still a compare-and-swap, on the bytes at this stamp
         unsettled = _is_unsettled(stamp)
+        digest = digest if unsettled else ""
     outcome = _source_write_outcome(store, art.source_path, content, art.source_root, pending)
     if outcome == "ok":
         art.source_mirror_pending = ""
         return
     if outcome == "busy":
-        art.source_mirror_pending = (pending or stamp) + (_STAMP_UNSETTLED if unsettled else "")
+        art.source_mirror_pending = (pending or stamp) + (
+            _STAMP_UNSETTLED + digest if unsettled else ""
+        )
         return
     _demote_to_copy(art)
 
 
+def _text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 #: Marks a pending stamp whose mtime was within one write-time tick of the clock when
-#: taken. shortcut: FAT keeps a 2 s tick (see acp/session_mcp.py), so 2 s covers it and
-#: the coarser clocks; an exFAT or NTFS file saved this recently also takes the bytes
-#: check, which demotes an unchanged file to a copy (``relocate`` re-links it).
+#: taken, followed by the digest of the file's text then (empty when a hold kept it
+#: unreadable, so a changed file there demotes and ``relocate`` re-links it).
+#: shortcut: FAT keeps a 2 s tick (see acp/session_mcp.py), so 2 s covers it and the
+#: finer clocks of exFAT and NTFS; a file saved that recently also takes the bytes check.
 _STAMP_UNSETTLED = "!"
 _STAMP_TICK_NS = 2_000_000_000
 
