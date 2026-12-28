@@ -6675,9 +6675,10 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
 
   A scan passes 30 s on a loaded runner while taking well under 30 s alone, so
   judge by the call time in CI's `linux-pytest-progress` artifacts: a source scan
-  over 30 s there takes step 1 or step 2. Pausing the tracer alone is not enough
-  margin. Measured on eight vCPUs with `-n0` and `--cov`, fifteen scans at
-  12-43 s stayed at 7-30 s with every pure read untraced.
+  over 30 s there takes step 1 or step 2. Pausing the tracer on a scan's reads is
+  not enough margin by itself. Measured on eight vCPUs with `-n0` and `--cov`,
+  sixteen scans at 13-43 s went to 7-30 s with the tracer paused on more of their
+  reads and one filter narrowed.
 
   `test/test_tree_scan_budget.py` pins the hook. The hook reads the closest
   `xdist_group`, so a `tree_scan` group on one test gives that test alone the
