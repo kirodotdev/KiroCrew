@@ -798,6 +798,19 @@ describe('the row for a queue removal that is not saved', () => {
   })
 })
 
+describe('the row for a chat whose new messages are not saved', () => {
+  it.each([
+    ['chat_not_saved', 'New messages in this chat are not saved. Start a new chat to write messages that are saved.'],
+    ['bot_chat_not_saved', 'New messages in this chat are not saved. Copy what you want to keep.'],
+  ])('%s is drawn from its token and from its words alone', (token, words) => {
+    const drawn = { card: 'notice', tone: 'warn', text: words }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: token } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: words }), [], 0)).toEqual(drawn)
+    expect(resolveRenderer(tokened, defaultMessageRenderers)?.id).toBe('notice')
+  })
+})
+
 describe('the row for a program wake that is not run again', () => {
   const FAILED = "This bot failed your program's request (ref: msg_1) and won't retry. Check what it already did, then have your program send it again."
   const row = (role: string, notice: string) => msg(role, { content: `fallback prose for ${notice}`, meta: { notice, notice_args: { ref: 'msg_1' } } } as Partial<ChatMessage>)

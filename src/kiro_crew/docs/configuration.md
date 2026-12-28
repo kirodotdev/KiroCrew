@@ -218,6 +218,13 @@ while keeping one folder on it writable:
 }
 ```
 
+This binds Linux programs only. The sandbox leaves WSL interop on, so a Windows
+program started from an agent shell (any `.exe` under `/mnt/c`) runs as your
+Windows user, outside the sandbox, and the read-only paths do not bind it. To
+close that, turn interop off for the distro as the
+[Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#windows-interop-in-the-wsl-install)
+describes.
+
 - Entries are absolute paths; a leading `~` is expanded. Filesystems mounted
   below a read-only directory are made read-only too, and stay read-only below
   an exception.

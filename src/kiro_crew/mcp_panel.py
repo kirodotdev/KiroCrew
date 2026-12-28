@@ -267,6 +267,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     "to keep the stored ones, or pass [] to remove them"
                 )
             page["refresh"] = refresh
+        summaries = args.get("summaries")
+        if summaries is not None:
+            if not isinstance(summaries, list):
+                return (
+                    "Error: `summaries` must be a list of summary fields -- leave it out "
+                    "to keep the stored ones, or pass [] to remove them"
+                )
+            page["summaries"] = summaries
         sk, err = _strict_session_key()
         if err:
             return err
