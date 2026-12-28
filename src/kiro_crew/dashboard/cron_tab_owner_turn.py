@@ -3,7 +3,7 @@
 A person can follow up on a job's results in its dashboard tab. That turn runs on
 the job's session key (``cron:<job_id>``), which classifies to the ``cron``
 surface, so the profile bound there -- written for a run nobody watches -- would
-judge every call the person's turn makes, hooks included (#61406).
+judge every call the person's turn makes, hooks included.
 ``governance_profiles.resolve_active_scope`` asks :func:`owner_turn_holds` and
 judges such a turn as the ``dashboard`` surface instead.
 

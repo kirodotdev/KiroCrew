@@ -1760,7 +1760,7 @@ def resolve_active_scope(
     """
     surface = _infer_surface(session_key)
     if surface == "cron" and _owner_typed_cron_tab_turn(session_key):
-        # The owner's own turn in the job's tab, not the job's run (#61406).
+        # The owner's own turn in the job's tab, not the job's run.
         surface = "dashboard"
     snap = profile_pin().snapshot
     if snap is None:

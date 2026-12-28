@@ -1,4 +1,4 @@
-"""A turn the owner types into a scheduled job's tab is judged as the dashboard (#61406).
+"""A turn the owner types into a scheduled job's tab is judged as the dashboard.
 
 The job's tab runs its turns on the job's own key (``cron:<job_id>``), which
 classifies to the ``cron`` surface. Only the mark the dashboard's authenticated

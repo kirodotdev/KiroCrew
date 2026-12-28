@@ -2335,8 +2335,8 @@ or a `task` id. `resolve_active_scope(session_key, agent, app)` resolves the
 active profile, classifying the session key via `sel._infer_source` (the single
 canonical taxonomy parser — never re-implemented). Resolution is:
 
-- **A turn the owner types into a scheduled job's tab is a `dashboard` turn**
-  (#61406). It runs on the job's key (`cron:<job_id>`), which classifies to
+- **A turn the owner types into a scheduled job's tab is a `dashboard` turn.**
+  It runs on the job's key (`cron:<job_id>`), which classifies to
   `cron`, so `resolve_active_scope` asks
   `dashboard.cron_tab_owner_turn.owner_turn_holds` first and, on yes, binds the
   `dashboard` surface instead. Yes needs all of: the tab showing that exact key
