@@ -1490,6 +1490,9 @@ def main(args: argparse.Namespace) -> int:
 
     cfg = KiroCrewConfig.load()
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
+    # Read before the run: a hangup can leave the terminal unreadable by then.
+    out = sys.stdout if opts.json else sys.stderr
+    to_terminal = bool(getattr(out, "isatty", lambda: False)())
     try:
         res = run(opts, GatewayClient(resolve_client_port(getattr(args, "port", None))), cfg)
     except NoGateway as exc:
@@ -1511,7 +1514,7 @@ def main(args: argparse.Namespace) -> int:
                 flush=True,
             )
     except OSError as exc:
-        if exc.errno != errno.EIO:
+        if exc.errno != errno.EIO or not to_terminal:
             raise
         # The terminal is gone (EIO after a hangup): the run is already stopped, so
         # keep its exit code, and give the interpreter's exit flush a stream that works.

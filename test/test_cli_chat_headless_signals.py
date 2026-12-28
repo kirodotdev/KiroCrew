@@ -15,7 +15,11 @@ import pytest
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals"),
+    # Every test reads the one module-scoped child, so they share one worker.
+    pytest.mark.xdist_group("cli_chat_headless_signals"),
+]
 
 # (signal, how the run starts): "default" is a plain terminal; "twice" signals once
 # more while the run is stopping; "ignored" is a run started under nohup.
