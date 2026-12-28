@@ -12503,6 +12503,10 @@
       "run_on_kiro_agent_how": "Wähle unter Einstellungen → {{tab}} Kiro Agent.",
       "google_client_how": "Wähle „{{type}}“, füge jede Adresse unter „{{field}}“ hinzu und setze das Häkchen bei „{{option}}“."
     },
+    "connectPage": {
+      "no_handler": "Diese Version von {{productName}} kann diesen Link nicht öffnen. Aktualisiere {{productName}} und öffne den Link dann erneut.",
+      "link_used": "Dieser Verbindungslink wurde bereits verwendet oder ist unvollständig. Öffne den Link erneut in der App, die ihn gesendet hat."
+    },
     "contextBreakdown": {
       "axis_turn_n": "Durchlauf {{n}}",
       "caption_chars": "Zeilen in Zeichen; dieser Durchlauf meldete keine Token-Summe.",
