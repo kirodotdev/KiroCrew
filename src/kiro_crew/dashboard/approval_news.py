@@ -4,6 +4,7 @@ A card outlives its turn's wait (``deferred_approvals``), and the agent was told
 open. So it is told when the card closes, also when nothing is approved:
 
 * the person rejected the call and typed no words;
+* the chat was stopped, which closes its open cards (:func:`tell_stopped`);
 * the gateway stopped. The card is never drawn again: the call did not run, and it asks
   anew when the agent makes it again.
 
@@ -12,7 +13,10 @@ queue a turn in the tab and one in a linked channel both read), and no turn star
 names the call only when one of the chat's own turns asked and one of them reads it
 (:func:`for_turn`). A worker of a conductor gets a turn (:func:`start_turn`), since nobody writes to it and its
 conductor waits for its report. That turn opens with the marks of the turn that asked
-(``approval_opener.OpenerMarks``).
+(``approval_opener.OpenerMarks``). A stopped worker is left stopped: it gets the note.
+
+A conductor reads its worker's card as open too, so its next prompt says when such a card
+closed with nothing approved (:func:`tell_conductor`): it would go on to ask for an answer.
 
 :func:`record_stop` closes the open cards at a stop, writes a row in each chat and keeps what
 their agents are still to hear, marks included, in a signed record the sandbox masks
@@ -56,16 +60,32 @@ _disk = threading.Lock()
 #: What every text here opens with.
 _HEAD = f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
 _REJECTED = f"{_HEAD}The person rejected the call that was waiting for approval"
+_STOPPED = f"{_HEAD}The approval card for this call closed because the chat was stopped"
 _CLOSED = f"{_HEAD}The approval card for this call closed when Kiro Crew restarted"
 #: The same news for a turn the call's text is not for.
 _REJECTED_UNNAMED = (
     f"{_HEAD}A call of an earlier turn that was waiting for approval was rejected. It did not run and "
     "its card is closed. Do not make it again unless the person who wanted it asks for it."
 )
+_STOPPED_UNNAMED = (
+    f"{_HEAD}The approval card for a call of an earlier turn closed because the chat was stopped. "
+    "Nobody answered it and the call did not run. There is no card to answer now. Do not make "
+    "it again unless the person who wanted it asks for it."
+)
 _CLOSED_UNNAMED = (
     f"{_HEAD}The approval card for a call of an earlier turn closed when Kiro Crew restarted. Nobody "
     "answered it and the call did not run. There is no card to answer now. If the person who "
     "wanted the call asks for it again, make it again: that asks for approval anew."
+)
+
+#: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
+BY_REJECTION = "the person rejected the call"
+BY_STOP = "that chat was stopped and nobody answered the card"
+BY_RESTART = "Kiro Crew restarted and nobody answered the card"
+#: Asked of a worker with a rejection: its conductor waits on what it last reported.
+_REPORT_AGAIN = (
+    "\n\nIf your last work_report says that you wait for this approval, that is over: report "
+    "again with work_report what happened and what you do now."
 )
 
 
@@ -94,6 +114,25 @@ def rejected_note(named: str) -> str:
     )
 
 
+def stopped_note(named: str) -> str:
+    """What the next prompt says of the call *named*, whose card a Stop of the chat closed."""
+    return (
+        f"{_STOPPED}:\n{named}\n\n"
+        "Nobody answered it and the call did not run. There is no card to answer now. Do not "
+        "make it again unless the person asks for it."
+    )
+
+
+def _conductor_text(worker: str, how: str) -> str:
+    """What the conductor of the session *worker* is told. The call is not named: only that
+    chat's own turns read it."""
+    return (
+        f"{_HEAD}An approval card that waited in the chat of your worker session {worker} is "
+        f"closed: {how}. The call did not run. Do not ask the person to approve it. Read that "
+        "worker's last messages before you say what it waits for."
+    )
+
+
 def closed_text(named: str) -> str:
     """What the agent is told of the call *named*, whose card a stop closed."""
     return (
@@ -117,6 +156,8 @@ def for_turn(lines: list[str], *, chats_own: bool) -> list[str]:
 def _unnamed(line: str) -> str:
     if line.startswith(_REJECTED):
         return _REJECTED_UNNAMED
+    if line.startswith(_STOPPED):
+        return _STOPPED_UNNAMED
     return _CLOSED_UNNAMED if line.startswith(_CLOSED) else line
 
 
@@ -126,12 +167,45 @@ def _note(entry: Any, line: str) -> str:
     return line if not (entry.asked_by.opener or entry.saves_nothing) else _unnamed(line)
 
 
+def ask_for_report(state: Any, slot: Any, text: str) -> str:
+    """*text* about a rejection, with the ask to report again when *slot* is a worker."""
+    return text + _REPORT_AGAIN if is_worker(state, slot) else text
+
+
 def tell_rejected(state: Any, slot: Any, entry: Any, text: str) -> None:
     """Tell *slot*'s agent of a plain rejection of the card *entry*, which no turn was told."""
     if is_worker(state, slot):
         start_turn(state, slot, text, entry.asked_by, saves_nothing=entry.saves_nothing)
     else:
         slot._pending_subagent_failures.append(_note(entry, rejected_note(entry.named)))
+
+
+def tell_stopped(state: Any, slot: Any, entry: Any) -> None:
+    """Tell *slot*'s agent, in its next prompt, that a Stop closed the card *entry*."""
+    if slot.is_closing or state._slots.get(slot.key) is not slot:
+        return
+    slot._pending_subagent_failures.append(_note(entry, stopped_note(entry.named)))
+
+
+def conductor_of(state: Any, slot: Any) -> Any:
+    """The open chat that dispatched the worker *slot*; ``None`` when *slot* is no worker."""
+    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
+
+    if not is_worker(state, slot):
+        return None
+    parent = (_frame_parents(state) or {}).get(slot.key)
+    key = parent.get("key") if isinstance(parent, dict) else None
+    return state._slots.get(key) if key else None
+
+
+def tell_conductor(state: Any, slot: Any, how: str) -> None:
+    """Tell the conductor of the worker *slot*, in its next prompt, *how* a card ended."""
+    conductor = conductor_of(state, slot)
+    if conductor is None or conductor.is_closing:
+        return
+    line = _conductor_text(slot.key, how)
+    if line not in conductor._pending_subagent_failures:
+        conductor._pending_subagent_failures.append(line)
 
 
 def start_turn(
@@ -218,6 +292,7 @@ def _close_cards(state: Any, woken: frozenset[str]) -> list[dict[str, Any]]:
         _cut_streamed_segment(slot)
         worker = is_worker(state, slot)
         turn = worker and slot.key not in woken and not turn_in_flight(slot)
+        _close_for_conductor(state, slot)
         for entry in cards:
             # Its Slack post closes too: a click there after the start would find no card.
             deferred_approvals.retire(slot, entry.request_id)
@@ -241,6 +316,26 @@ def _close_cards(state: Any, woken: frozenset[str]) -> list[dict[str, Any]]:
                 item["saves_nothing"] = entry.saves_nothing
             items.append(item)
     return items
+
+
+def _close_for_conductor(state: Any, slot: Any) -> None:
+    """Tell the conductor of *slot*, when it is a worker, that a stop closed its card.
+
+    The note is kept with the others no prompt took (:func:`_untold`). The row stands below
+    the conductor's own words about a card that waits, which the person reads first.
+    """
+    from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
+
+    conductor = conductor_of(state, slot)
+    if conductor is None:
+        return
+    tell_conductor(state, slot, BY_RESTART)
+    _cut_streamed_segment(conductor)
+    row = (
+        f'⚠ The approval card in the chat "{slot.title or slot.key}" closed when Kiro Crew '
+        "restarted. The call did not run."
+    )
+    append_and_surface(state, conductor, "notice", row, "msg msg-warn")
 
 
 def _untold(state: Any) -> list[dict[str, Any]]:
@@ -416,10 +511,15 @@ def _marks_from(saved: dict[str, Any]) -> OpenerMarks:
 
 
 __all__ = [
+    "BY_REJECTION",
+    "BY_STOP",
+    "ask_for_report",
     "for_turn",
     "owed_worker_names",
     "record_stop",
     "start_turn",
     "take_after_start",
+    "tell_conductor",
     "tell_rejected",
+    "tell_stopped",
 ]

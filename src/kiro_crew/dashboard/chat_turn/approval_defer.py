@@ -322,7 +322,7 @@ async def _keep_deferred(
     Returns the answer and what the agent is told; ``None`` when nobody answered, or the
     work the card was for has ended.
     """
-    from kiro_crew.dashboard import session_approvals
+    from kiro_crew.dashboard import approval_news, session_approvals
 
     card, key = entry.card, entry.key
     chat, future = card.slot, card.future
@@ -370,6 +370,9 @@ async def _keep_deferred(
                 **native_resolution_target(row_mid(card.row)),
             },
         )
+        if not entry.retired:
+            approval_news.tell_stopped(card.state, chat, entry)
+            approval_news.tell_conductor(card.state, chat, approval_news.BY_STOP)
         card.state.push_slots_update()
         return None
     turn._approval_deferred = False
@@ -382,6 +385,8 @@ async def _keep_deferred(
         # The work ended after the answer: before this woke, or while the card closed
         # (that can wait on Slack).
         return None
+    if not allowed:
+        approval_news.tell_conductor(card.state, chat, approval_news.BY_REJECTION)
     if allowed and session_approvals.is_session_yes(future) and not is_override:
         # Now, not when the call is made again: it answers the other open cards of the
         # same kinds. An override's scope is kept once its call is judged again.
@@ -501,6 +506,8 @@ async def _pass_on_answer(
         return
     from kiro_crew.dashboard import approval_news
 
+    if not answer.allowed:
+        text = approval_news.ask_for_report(state, slot, text)
     if not answer.allowed and not answer.reason:
         approval_news.tell_rejected(state, slot, entry, text)
         return
