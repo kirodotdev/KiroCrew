@@ -4570,8 +4570,11 @@ and key-results compare-and-sets accept the scrubbed form the page was shown as
 keeps the stored text (`member_goals.keep_unscrubbed`), so saving one milestone
 never replaces another's real text with redaction placeholders. Deleting a Bot removes its check-in schedules
 (`crew_removal._remove_goal_check_ins`) unless another live crew still derives
-the slug; the goal record stays, like the rules file. Every removal of a Bot
-runs it through `crew_removal._remove_member_leftovers`: the route,
+the slug; the goal record stays, like the rules file. The other schedules that wake the
+Bot (`member_id`) are paused and kept (`member_schedules.pause_member_schedules`, by the same
+rule about the slug): every run would fail, and the person may resume one with another
+Bot. Every removal of a Bot
+runs both through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
 whose spec is gone, the startup prune of never-chatted generated mates, and an
 app retiring a Bot of its own (`ctx.members.retire`), which runs the route's own

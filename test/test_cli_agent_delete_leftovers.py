@@ -23,7 +23,7 @@ from kiro_crew import crewmate_worktree
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
-from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy
 from kiro_crew.dashboard import goal_reminder, page_refresh, page_summaries
 from kiro_crew.dashboard.agent_admin import avatars
 from kiro_crew.dashboard.handlers import agents as agents_facade
@@ -119,6 +119,51 @@ def test_cli_delete_removes_what_the_dashboard_delete_removes(
     assert out.err == ""
 
 
+def _own_schedule(svc: CronService, name: str, crew: str) -> str:
+    """A schedule that wakes *crew*, as one made for a Bot is stored."""
+    job = svc.add_job(name, "do it", every_secs=3600)
+    job.member_id = member_slug(crew, KiroCrewConfig.load())
+    svc._save()
+    return job.id
+
+
+def test_the_deleted_crews_schedules_are_paused_and_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every run would fail with the crew gone; the schedule itself is the person's."""
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    svc = _seed(agents_dir)
+    own = _own_schedule(svc, "nightly report", CREW)
+    others = _own_schedule(svc, "weekly report", "kirocrew")
+
+    _delete(agents_dir)
+
+    after = {j.id: j for j in CronService(base_dir=config_dir()).list_jobs(include_disabled=True)}
+    assert after[own].user_paused and not after[own].enabled
+    assert after[others].enabled
+    assert "Paused schedule: nightly report" in capsys.readouterr().out.splitlines()
+
+
+def test_schedules_that_cannot_be_paused_are_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    svc = _seed(agents_dir)
+    _own_schedule(svc, "nightly report", CREW)
+
+    def busy(*_args: object, **_kwargs: object) -> bool:
+        raise CronStoreBusy("cron store busy, please retry")
+
+    monkeypatch.setattr(CronService, "enable_job", busy)
+    with pytest.raises(SystemExit):
+        _delete(agents_dir)
+
+    assert CREW not in KiroCrewConfig.load().agents
+    assert capsys.readouterr().err.strip() == f"Error: could not pause the schedules of '{CREW}'"
+
+
 def test_a_failed_step_is_reported_and_the_rest_still_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -195,6 +240,7 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     assert out.err.splitlines() == [
         f"Error: could not remove the goal check-ins of '{CREW}'",
         f"Error: could not remove the page refresh jobs of '{CREW}'",
+        f"Error: could not pause the schedules of '{CREW}'",
     ]
 
 
