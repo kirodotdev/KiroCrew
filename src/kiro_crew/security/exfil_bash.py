@@ -13,11 +13,11 @@ test.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import re
 
 from kiro_crew import platform_compat
 
-from . import hash_readings as _hash_readings
 from .denied_rules import (
     _INERT_SEARCH_VERBS,
     _SHELL_TITLE_PREFIX,
@@ -360,7 +360,21 @@ def _file_body_line_is_inert(command: str) -> bool:
     return _data_at_carveout_allows(command) or _inert_line_allows(command)
 
 
-@_hash_readings.also_refused
+def _also_judging_hash_readings(judge):  # type: ignore[no-untyped-def]
+    """``hash_readings.also_refused``, loaded only for a command that holds a ``#``."""
+
+    @functools.wraps(judge)
+    def run(command: str, **kwargs):  # type: ignore[no-untyped-def]
+        if "#" not in command:
+            return judge(command, **kwargs)
+        from . import hash_readings
+
+        return hash_readings.also_refused(judge)(command, **kwargs)
+
+    return run
+
+
+@_also_judging_hash_readings
 def audit_bash_exfiltration(
     command: str, *, enabled_ids: "frozenset[str] | None" = None, posix_shell_only: bool = False
 ) -> str | None:

@@ -852,6 +852,9 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
 
     @functools.wraps(judge)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # Without a ``#`` there is no extra text, and the module stays unloaded.
+        if "#" not in tool_name:
+            return judge(tool_name, *args, **kwargs)
         hashes = _submodule("hash_readings")
         texts = hashes.extra_readings(tool_name)
         # The depth cap holds for every text, before a floor walks the command.

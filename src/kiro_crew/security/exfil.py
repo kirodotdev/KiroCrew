@@ -1511,7 +1511,6 @@ if TYPE_CHECKING:  # project names it serves from outside its owners, from their
     from kiro_crew.credential_patterns import (  # noqa: F401
         AWS_KEY_ID,
     )
-    from kiro_crew.security import hash_readings as _hash_readings  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _INERT_SEARCH_VERBS,
         _SHELL_TITLE_PREFIX,
