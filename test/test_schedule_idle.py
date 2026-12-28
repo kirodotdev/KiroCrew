@@ -23,7 +23,7 @@ from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes, idle, wake_batch
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, finished
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 ENTRY = {"path": "wakes.db", "account": "crew"}
@@ -858,7 +858,7 @@ async def test_a_signed_row_taken_before_its_fire_after_a_restart_sends_nothing(
             sends.append(sent["id"])
 
         monkeypatch.setattr(wakes, "send", record)
-        await asyncio.wait_for(wakes._fire(once), 5)
+        await finished(wakes._fire(once), "the fire of a settled occurrence")
         assert sends == [] and event_id in wakes._done
     finally:
         await wakes.stop()
