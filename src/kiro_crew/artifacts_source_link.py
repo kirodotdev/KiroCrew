@@ -107,7 +107,7 @@ def _try_read_source_path(
 
 
 def _try_read_source_bytes(
-    self: ArtifactStore, source_path: str, source_root: str = "", *, whole: bool = False
+    store: ArtifactStore, source_path: str, source_root: str = "", *, whole: bool = False
 ) -> bytes | None:
     """Read the source file for a file-backed artifact (live pointer).
 
@@ -155,7 +155,7 @@ def _try_read_source_bytes(
         # at set time. Re-validate that the RESOLVED path is under the
         # user's home, the KIROCREW_HOME tree, a configured relocate root,
         # or the artifact's own recorded source_root.
-        allowed = self.allowed_source_roots(source_root)
+        allowed = store.allowed_source_roots(source_root)
         # Comparison stays INLINE (not in a helper) — CodeQL's taint
         # tracker needs the is_relative_to sanitizer to guard the SAME
         # `p` the reads below use.
