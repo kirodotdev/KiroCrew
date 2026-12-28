@@ -611,7 +611,11 @@ def _take_open() -> list[dict[str, Any]]:
 async def _show_rows(state: Any, items: list[dict[str, Any]]) -> None:
     """Write the row of each of *items* in its chat, once the start has built the chat."""
     from kiro_crew.dashboard import owed_tabs
-    from kiro_crew.dashboard.state import append_and_surface, load_window_off_loop
+    from kiro_crew.dashboard.state import (
+        _cut_streamed_segment,
+        append_and_surface,
+        load_window_off_loop,
+    )
 
     for item in items:
         try:
@@ -622,6 +626,8 @@ async def _show_rows(state: Any, items: list[dict[str, Any]]) -> None:
             await load_window_off_loop(slot)
             meta = with_out_of_memory(None) if item.get("saves_nothing") is True else None
             row = str(item.get("row"))
+            # A person can have started a turn here while other chats were restored.
+            _cut_streamed_segment(slot)
             append_and_surface(state, slot, "notice", row, "msg msg-warn", meta=meta)
         except Exception:  # noqa: BLE001 -- the note still tells the agent
             logger.warning("closed approval cards: no row in %s", item.get("slot"), exc_info=True)

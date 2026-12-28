@@ -557,6 +557,19 @@ async def test_a_crash_with_an_open_card_leaves_a_row_and_a_note(
 
 
 @pytest.mark.asyncio
+async def test_a_crash_row_stands_below_what_a_running_turn_streamed(home: Path) -> None:
+    """The start restores the other chats while a turn runs in this one."""
+    slot = _ChatSlot("chat-1")
+    state = await _next_start(home, slot)
+    _open_card(slot)
+    await _kept(state)
+    fresh = _ChatSlot("chat-1")
+    fresh._notice_segment_cut = lambda: fresh.append("assistant", "The answer so far")
+    await _start_after_crash(home, fresh)
+    assert [row["role"] for row in fresh.messages] == ["assistant", "notice"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ends", ["answered", "stop", "incognito"])
 async def test_a_card_that_is_not_open_is_not_kept_for_a_crash(home: Path, ends: str) -> None:
     slot = _ChatSlot("chat-1")
