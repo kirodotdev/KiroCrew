@@ -212,7 +212,7 @@ The live tests call a real gateway with the owner's Bearer credential and are sk
 
 ## Version
 
-`1.0.0-preview.2` (TypeScript), `1.0.0-preview.0` (Rust) and `1.0.0a1` (Python). The first two numbers
+`1.0.0-preview.3` (TypeScript), `1.0.0-preview.1` (Rust) and `1.0.0a2` (Python). The first two numbers
 follow the Crew API version; the third is the client's own fixes.
 
 `@aws/kiro-crew` is released to npm by `.github/workflows/publish-crew-sdk-ts.yml`
@@ -224,12 +224,11 @@ handles a revoked grant.
 
 `kirocrew-client` is released to PyPI by `.github/workflows/publish-client-py.yml`
 when a maintainer pushes a `kirocrew-client-v<version>` tag that matches `pyproject.toml`;
-install it with `pip install kirocrew-client==1.0.0a1`. To use changes that are not
+install it with `pip install kirocrew-client==1.0.0a2`. To use changes that are not
 released, install it from `../kirocrew-client-py/`.
 
 `kiro-crew` is released to crates.io by `.github/workflows/publish-crew-sdk-rs.yml`
 when a maintainer pushes a `kiro-crew-rs-v<version>` tag that matches `Cargo.toml`;
 Cargo picks a pre-release only when asked for it by name, so depend on it with
-`kiro-crew = "=1.0.0-preview.0"`. Until that version is on crates.io, or to use
-changes that are not released, depend on it with
+`kiro-crew = "=1.0.0-preview.1"`. To use changes that are not released, depend on it with
 `kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.
