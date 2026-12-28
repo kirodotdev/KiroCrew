@@ -6,12 +6,14 @@ file executable, so a Windows ``npx`` or ``npm`` wrapper passes ``shutil.which``
 and wins wherever no Linux copy comes first. On a WSL host
 :func:`kiro_crew.env.find_node_tool` drops them from the inherited ``PATH`` it
 searches by default, so ``npx``, ``npm`` and ``node`` resolve to a Linux program
-or to nothing. An explicit ``base_path`` and every PATH the gateway builds keep
-them.
+or to nothing. App builds and app backend installs drop them too
+(:mod:`kiro_crew.apps.registry`, :mod:`kiro_crew.apps.backend`). An explicit
+``base_path`` and every other PATH the gateway builds keep them.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable
 
@@ -32,3 +34,10 @@ def without_windows_drives(entries: Iterable[str]) -> list[str]:
     if not sandbox_probe.is_wsl():
         return kept
     return [e for e in kept if not _DRIVE_FOLDER.match(e)]
+
+
+def path_without_windows_drives(path: str | None = None) -> str:
+    """*path* (default: the inherited ``PATH``) minus its ``/mnt/<drive>`` folders on WSL."""
+    if path is None:
+        path = os.environ.get("PATH", "")
+    return os.pathsep.join(without_windows_drives(path.split(os.pathsep)))
