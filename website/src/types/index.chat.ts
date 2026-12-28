@@ -548,6 +548,8 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_work_id?: string
   /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
   admission_queue_ids?: string[]
+  /** The `meta.mid` of the row the waiting turn runs on, which wins over the queue ids; "" when none waits. */
+  admission_row_mid?: string
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */

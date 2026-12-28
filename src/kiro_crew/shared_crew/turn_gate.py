@@ -478,7 +478,15 @@ async def gate_turn(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
         queue_ids=queue_ids,
+        row_mid=_row_mid(kwargs.get("_current_message")),
     )
+
+
+def _row_mid(row: object) -> str:
+    """*row*'s ``meta.mid``, or ``""``: the drain hands the turn its row as ``_current_message``."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    return mid if isinstance(mid, str) else ""
 
 
 async def _start_parked(

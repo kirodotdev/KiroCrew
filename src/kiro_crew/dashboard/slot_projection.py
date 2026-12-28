@@ -45,6 +45,13 @@ def _admission_queue_ids(slot_key: str) -> list[str]:
     return pending_queue_ids(slot_key)
 
 
+def _admission_row_mid(slot_key: str) -> str:
+    """The ``meta.mid`` of the row the waiting turn runs on, so Start now sits on it."""
+    from kiro_crew.shared_crew.admission_entry import pending_row_mid
+
+    return pending_row_mid(slot_key)
+
+
 #: What a deny-rule override card draws beside its tool: the rule, what it protects, the
 #: refused command, and how far a yes reaches.
 _OVERRIDE_CARD_FIELDS = (
@@ -754,6 +761,7 @@ class SlotProjection:
             "admission_queued": _admission_queued(slot.key),
             "admission_work_id": _admission_work_id(slot.key),
             "admission_queue_ids": _admission_queue_ids(slot.key),
+            "admission_row_mid": _admission_row_mid(slot.key),
             # The same for a turn waiting for a background-turn permit
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),

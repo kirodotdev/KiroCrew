@@ -252,13 +252,14 @@ export function useTranscriptRendering({
   const admissionWorkId = activeSlotRow?.admission_work_id ?? ''
   // Each slot-list push sends a new admission_queue_ids array, so the memo keys on its contents.
   const admissionQueueKey = activeSlotRow?.admission_queue_ids?.join('\n')
+  const admissionRowMid = activeSlotRow?.admission_row_mid ?? ''
   const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
   const queuedLabel = useMemo(() => {
     const queueIds = admissionQueueKey === undefined ? undefined : admissionQueueKey ? admissionQueueKey.split('\n') : []
-    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds)
+    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds, admissionRowMid)
     queuedAnchorRef.current = next.anchor
     return { row: next.row, workId: next.anchor?.workId || undefined }
-  }, [messages, activeSlot, admissionQueued, admissionWorkId, admissionQueueKey])
+  }, [messages, activeSlot, admissionQueued, admissionWorkId, admissionQueueKey, admissionRowMid])
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and

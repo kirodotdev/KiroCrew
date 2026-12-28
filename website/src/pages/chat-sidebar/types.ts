@@ -13,6 +13,8 @@ export interface Slot {
   admission_work_id?: string
   /** The queue ids of the drained sends the waiting turn runs. */
   admission_queue_ids?: string[]
+  /** The `meta.mid` of the row the waiting turn runs on. */
+  admission_row_mid?: string
   /**
    * The session that OPENED this one through `session_create`, or null when nobody
    * did. Comes straight off the slots broadcast (`_attach_slot_parents`).
