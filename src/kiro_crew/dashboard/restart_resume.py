@@ -239,6 +239,7 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.dashboard.system_notices import is_subagent_completion_row
     from kiro_crew.history_schema import transcript_sort_key
 
     try:
@@ -262,6 +263,11 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
                 return True
             bucket, at = transcript_sort_key(str(row.get("ts") or ""))
             return bucket == 0 and at >= since
+        # A sub-agent card is no reply, as ``is_turn_interrupted`` reads it.
+        if row.get("role") == "assistant" and is_subagent_completion_row(
+            row.get("content"), row.get("meta")
+        ):
+            continue
         if row.get("role") in ("user", "assistant"):
             return False
     return False

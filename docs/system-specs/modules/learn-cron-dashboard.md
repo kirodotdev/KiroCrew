@@ -492,7 +492,10 @@ With `user_origin=False`, no resumed turn counts as one the person sent
 a check-in, a cron or a loop wake, and the record is a data-home file sandboxed code
 can write. So an operation only a person's turn may run refuses inside a resumed
 turn, as in a loop wake. A crash writes no file, so its chats keep the
-interruption row and the manual Resume. Errors are logged, never raised.
+interruption row and the manual Resume. A chat cut while it waited for sub-agents
+gets their orphan notices below its interruption row, before or after this step
+reads it; `is_turn_interrupted` looks through them, so the chat resumes, or keeps its
+Resume, either way. Errors are logged, never raised.
 
 **A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or

@@ -2360,6 +2360,10 @@ against sweep completeness, and are torn down at `close_all`.
   terminator: Resume would send the turn back to the refused model, so the card
   offers the model picker instead. It settles only its own turn: a newer opener,
   a drained sub-agent completion (`role="subagent"`) included, is judged as before.
+  A sub-agent card written under the assistant role (a restart's orphan notice, a
+  report that could not be delivered; `is_subagent_completion_row` /
+  `isSubagentCompletionMessage`) is no reply, so the same scan looks through it: the
+  rows above it say how the turn ended.
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
