@@ -870,9 +870,8 @@ async def _drain(
     *why* is the audit reason of each refused ask. *cap_pause*, the pause's
     ``(ends, gateway)``, tells the thread once that a wake cap paused its wakes.
     """
-    from kiro_crew.slack import handler as h
-
     from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
+    from kiro_crew.slack import handler as h
 
     first = True
     cut = False
