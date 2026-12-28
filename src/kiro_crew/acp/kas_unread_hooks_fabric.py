@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp import kas_wire
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HOOKS_LIST
@@ -30,7 +30,7 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 #: Each question's empty answer. ``executeHook`` is not among them: nothing is listed, so
 #: nothing can be executed.
-_EMPTY = {
+_EMPTY: dict[str, dict[str, list[Any]]] = {
     kas_wire.METHOD_HOOKS_LIST: {"hooks": []},
     kas_wire.METHOD_HOOKS_SESSION_START: {"results": []},
 }
@@ -85,7 +85,7 @@ def _answer(runtime: AcpRuntime, msg: JsonRpcMessage) -> None:
 
 async def _send(runtime: AcpRuntime, msg: JsonRpcMessage) -> None:
     try:
-        await runtime.send_response(msg.id, dict(_EMPTY[msg.method]))
+        await runtime.send_response(msg.id, dict(_EMPTY[str(msg.method)]))
     except Exception as exc:  # noqa: BLE001 -- an engine that is gone needs no answer
         logger.debug("a hooks question got no answer: %s", type(exc).__name__)
 
