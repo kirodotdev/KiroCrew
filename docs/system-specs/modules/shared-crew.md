@@ -909,8 +909,8 @@ with what is saved, searches every source and adds servers from them. A cron job
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
-same reason); reading its state stays open. "Always allow" on a chat card stays a
+refuses the owner too on a relayed request and on the trusted-front port, 403
+`relay_remote_control_refused`, for the same reason); reading its state stays open. "Always allow" on a chat card stays a
 teammate's, with one exception: on the card of a cloud command that cannot be undone it
 saves a security setting (`soft_confirm.allow`), so a teammate answers that card once at a
 time. An app's uninstall is open and keeps its data; `purge_data` deletes the data, so the

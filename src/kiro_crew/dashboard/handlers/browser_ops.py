@@ -625,12 +625,26 @@ _read_permitted = read_permitted
 
 
 def _own_origins(caller: Any) -> tuple[str, ...]:
-    """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
+    """The origins this gateway is served on, copied for the worker-thread gate: the
+    route request's live ``app["allowed_origins"]`` and the trusted front's origins,
+    which are kept out of that set and are this dashboard all the same.
 
-    A :class:`GatewayCaller` (an app's trusted in-gateway code) has none.
+    A :class:`GatewayCaller` (an app's trusted in-gateway code) has none of the
+    first. It is held to the trusted front's origins when it names the gateway's
+    Application (``http_app``), and to none when it does not. No listed local
+    preview stands for a front origin (:class:`url_gate.NeverLocal`).
     """
     app = getattr(caller, "app", None)
-    return tuple((app.get("allowed_origins") if app is not None else None) or ())
+    if app is None:
+        app = getattr(caller, "http_app", None)
+        return _front_origins(app) if callable(getattr(app, "get", None)) else ()
+    return (*(app.get("allowed_origins") or ()), *_front_origins(app))
+
+
+def _front_origins(app: Any) -> tuple[str, ...]:
+    from kiro_crew.dashboard.origin import trusted_front_origins
+
+    return tuple(url_gate.NeverLocal(origin) for origin in trusted_front_origins(app))
 
 
 def session_app(request: web.Request, key: str) -> str:
@@ -1254,9 +1268,12 @@ class GatewayCaller:
 
     remote = ""
 
-    def __init__(self, user: str, path: str = "app.browser") -> None:
+    def __init__(self, user: str, path: str = "app.browser", *, http_app: Any = None) -> None:
         self._user = user
         self.path = path
+        #: The gateway's Application, when the caller knows it: read for the trusted
+        #: front's origins and nothing else (:func:`_own_origins`).
+        self.http_app = http_app
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._user if key == "user" else default
