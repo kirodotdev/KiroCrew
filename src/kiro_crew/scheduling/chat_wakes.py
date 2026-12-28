@@ -568,8 +568,10 @@ class ChatWakes:
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
         due = due_of(message.event, time.time())
-        if await asyncio.to_thread(_is_gone, state, chat, time.time() - due):
+        late = time.time() - due
+        if await asyncio.to_thread(_is_gone, state, chat, late):
             logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
+            await self._forget(chat, state, late)
             self._end(str(message.event.get("id")), {"error": "the chat is gone"})
             return None
         if self._told.get(chat) != message.delivery_id:
@@ -581,6 +583,28 @@ class ChatWakes:
                 meta={"slot": chat.tab},
             )
         return left
+
+    async def _forget(self, chat: Conversation, state: Any, late: float) -> None:
+        """Remove the repeating schedules of *chat* when it is gone for good."""
+        if self.cron is None or await asyncio.to_thread(_is_trashed, chat):
+            return
+        if not await asyncio.to_thread(_is_gone, state, chat, late):
+            return
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        removed: list[str] = []
+        for job in self._jobs_of(chat):
+            if job.schedule.kind == "at":
+                continue
+            try:
+                if await self.cron.remove_job_async(
+                    job.id, actor="scheduler", source="its chat is gone"
+                ):
+                    removed.append(job.id)
+            except Exception:  # noqa: BLE001 - the next event of the job finds the chat gone again
+                logger.warning("chat wakes: could not remove schedule %s of %s", job.id, chat)
+        if removed:
+            await end_removed_runs(self.cron, removed)
 
     def _taken(self, chat: Conversation, event_id: str) -> None:
         """The chat took *event_id*: answer its fire once the turn it started has ended."""
@@ -770,6 +794,34 @@ def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
     if chat.born in found or not all(readable for _, readable in read):
         return False
     return any(found) or (late >= _GONE_SECS and all(_was_deleted(state, name) for name in names))
+
+
+def _is_trashed(chat: Conversation) -> bool:
+    """Whether a restorable transcript of *chat* is in Session Storage's trash.
+
+    Any filesystem doubt keeps the schedules: restoring a chat must not restore it without
+    the schedules it had when it was moved to Trash.
+    """
+    from kiro_crew.history_files import transcript_lock_stems
+    from kiro_crew.session_storage import STAGE_CREW_LEAF, trash_root
+
+    try:
+        batches = list(trash_root().iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    for batch in batches:
+        for stem in transcript_lock_stems(chat.history):
+            try:
+                (batch / STAGE_CREW_LEAF / f"{stem}.jsonl").stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                return True
+            else:
+                return True
+    return False
 
 
 def _was_deleted(state: Any, history: str) -> bool:

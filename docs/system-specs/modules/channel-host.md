@@ -1453,6 +1453,8 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  When the chat is gone, its repeating schedules are removed too, but one-shots are kept; if
+  Session Storage has the transcript in Trash, only the event is dropped.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
   repeats its words loses the bracket before them (`deliver._unheadered`).
 
