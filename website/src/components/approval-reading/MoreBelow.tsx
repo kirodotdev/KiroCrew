@@ -17,6 +17,17 @@ function cutAt(node: HTMLElement): number | null {
   return own.bottom > bottom + 1 && own.top < bottom ? bottom - own.top : null
 }
 
+/** Scrolls the box that holds *node* on by most of a page, so no step is passed unseen. */
+function pageOn(node: HTMLElement) {
+  for (let box = node.parentElement; box; box = box.parentElement) {
+    if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) {
+      box.scrollBy({ top: box.clientHeight * 0.8 })
+      return
+    }
+  }
+  window.scrollBy({ top: window.innerHeight * 0.8 })
+}
+
 /** Says so while the reading's end is out of view; a fade alone reads as the end.
  *  Placed by measurement: `sticky` holds to the nearest overflow box, which on a
  *  phone page is one that never scrolls. */
@@ -56,7 +67,7 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => marker.current?.scrollIntoView({ block: 'end' })} style={{ top: Math.max(0, cut - LIFT) }} className="absolute left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-bg-elevated px-2.5 py-0.5 font-body text-[12px] leading-4 text-accent shadow-lg">
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => marker.current && pageOn(marker.current)} style={{ top: Math.max(0, cut - LIFT) }} className="absolute left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-bg-elevated px-2.5 py-0.5 font-body text-[12px] leading-4 text-accent shadow-lg">
           <ChevronDown size={12} className="shrink-0" />{i18nT('components.approvalReading.more_below')}
         </Btn>
       )}

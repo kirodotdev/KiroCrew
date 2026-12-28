@@ -372,3 +372,44 @@ def test_a_partial_python_path_is_not_shown(code: str) -> None:
     reading = analyzer.analyze(f"python3 -c 'import os, shutil, sys\n{code}'")
 
     assert not _shows(reading, "draft")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "PWD=build; cd /home/u/project; rm -rf $PWD",
+        "_=report; true /home/u/work; rm -rf $_",
+        "IFS=e; dest=report; rm -rf $dest",
+    ],
+)
+def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
+    title = analyzer.analyze(command)["steps"][-1]["title"]
+    assert title["a"]["path"].startswith("$")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > x.sh <<A <<B\necho safe\nA\nrm -rf /data\nB\nbash x.sh",
+        "cat <<A > x.sh < other\necho safe\nA\nbash x.sh",
+    ],
+)
+def test_a_written_script_with_a_second_input_is_not_previewed(command: str) -> None:
+    last = analyzer.analyze(command)["steps"][-1]
+    assert last["title"]["k"] == "u.script_written_unknown"
+
+
+def test_going_back_a_folder_previews_no_script() -> None:
+    assert analyzer.files_run("cd -; bash clean.sh") == []
+
+
+@pytest.mark.parametrize(
+    "command", ["git branch -qD old", "git branch -Dq old", "git branch -vD old"]
+)
+def test_bundled_flags_still_delete_a_branch(command: str) -> None:
+    assert [loss["noun"] for loss in analyzer.analyze(command)["losses"]] == ["branch"]
+
+
+def test_an_attribute_store_leaves_no_constant() -> None:
+    code = 'import os, __main__\np="draft"\n__main__.p="other"\nos.unlink(p)'
+    assert "'path': 'draft'" not in str(analyzer.analyze(f"python3 -c '{code}'"))

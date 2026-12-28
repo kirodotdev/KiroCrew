@@ -179,8 +179,11 @@ def _constants(tree: ast.Module) -> dict[str, tuple[int, str]]:
             if node.id in _REBINDERS:
                 return {}
             stores[node.id] += not isinstance(node.ctx, ast.Load)
-        elif isinstance(node, ast.Attribute) and node.attr in _REBINDERS:
-            return {}
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _REBINDERS:
+                return {}
+            # ``__main__.name = ...`` stores a module name too.
+            stores[node.attr] += not isinstance(node.ctx, ast.Load)
         elif isinstance(node, ast.arg):
             stores[node.arg] += 1
         elif isinstance(node, ast.alias):
@@ -195,12 +198,14 @@ def _constants(tree: ast.Module) -> dict[str, tuple[int, str]]:
             if isinstance(name, str):
                 stores[name] += 1
     out: dict[str, tuple[int, str]] = {}
+    texts: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             target = node.targets[0]
-            value = _text(node.value, {name: text for name, (_, text) in out.items()})
+            value = _text(node.value, texts)
             if value and isinstance(target, ast.Name) and stores[target.id] == 1:
                 out[target.id] = (node.end_lineno or node.lineno, value)
+                texts[target.id] = value
     return out
 
 
@@ -223,12 +228,17 @@ def read_python(source: str) -> list[Statement] | None:
             "Path"
         }  # ``Path(x).open`` and its methods are known
         out: list[Statement] = []
+        # ``fixed`` is in source order, so each name is taken up once.
+        pending = collections.deque(fixed.items())
+        known: dict[str, str] = {}
         for node in tree.body:
             effects: list[Effect] = []
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 effects.append(Effect("import", {}, 1))
             # A value counts only after its assignment has run.
-            known = {name: text for name, (line, text) in fixed.items() if line < node.lineno}
+            while pending and pending[0][1][0] < node.lineno:
+                name, (_, text) = pending.popleft()
+                known[name] = text
             for child in ast.walk(node):
                 if isinstance(child, ast.Call):
                     effect = _effect(child, known, defined, imported)

@@ -52,6 +52,21 @@ describe('more below', () => {
     }
   })
 
+  it('moves on by part of a page, not to the end', () => {
+    const spy = layout(() => 200)
+    try {
+      const { container } = render(card)
+      const box = container.querySelector<HTMLElement>('[data-clip]')!
+      Object.defineProperties(box, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } })
+      const scrollBy = vi.fn()
+      box.scrollBy = scrollBy
+      fireEvent.click(screen.getByTestId('approval-more-below'))
+      expect(scrollBy).toHaveBeenCalledWith({ top: 160 })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('measures again for a change in its own box, and not for one elsewhere', async () => {
     let edge = 600
     const spy = layout(() => edge)

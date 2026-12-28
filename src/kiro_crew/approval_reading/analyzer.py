@@ -55,6 +55,11 @@ _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.DOTALL)
 _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
+#: Variables the shell rewrites itself, so an assignment does not fix their value.
+_SHELL_SET = frozenset(
+    "_ PWD OLDPWD RANDOM SRANDOM SECONDS EPOCHSECONDS EPOCHREALTIME LINENO REPLY SHLVL "
+    "PPID UID EUID BASHPID HISTCMD FUNCNAME BASH_COMMAND".split()
+)
 
 #: How much a step's heading deserves an effect over the others of the same step.
 _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
@@ -229,7 +234,8 @@ def _leading_values(source: str) -> dict[str, str]:
     pipe, background job, backtick or builtin that writes a variable, each name then
     mentioned only as ``$name`` or ``${name}``. Anything else is shown as written.
     """
-    if _UNFOLLOWED.search(source):
+    if _UNFOLLOWED.search(source) or re.search(r"\bIFS\b", source):
+        # A changed IFS splits a plain use in places this reader does not see.
         return {}
     # Each name's mentions that are not a plain use, counted in one pass.
     mentions: collections.Counter[str] = collections.Counter()
@@ -244,7 +250,7 @@ def _leading_values(source: str) -> dict[str, str]:
     at = 0
     while match := _LEADING.match(source, at):
         name = match.group(1)
-        if mentions[name] == 1:
+        if mentions[name] == 1 and name not in _SHELL_SET:
             values[name] = next(v for v in match.group(2, 3, 4) if v is not None)
         at = match.end()
     return values
@@ -253,7 +259,7 @@ def _leading_values(source: str) -> dict[str, str]:
 def _shown(word: ShellWord, reading: _Reading) -> str:
     value = _value(word, reading)
     # An unquoted variable holding spaces is several words: keep it as written.
-    split = value is not None and word.raw.startswith("$") and " " in value
+    split = value is not None and word.raw.startswith("$") and any(c.isspace() for c in value)
     return word.raw if value is None or split else value
 
 
@@ -449,6 +455,9 @@ class _Shell:
                     and program == "cat"
                     and [w.raw for w in argv[1:]] in ([], ["-"])
                     and (body.quoted or "$" not in body.body)
+                    # A second input would be what ``cat`` really reads.
+                    and len(command.heredocs) == 1
+                    and not any(re.match(r"\d*<(<<|[^<]|$)", w.raw) for w, _ in command.redirects)
                 )
                 reading.written[joined] = (
                     body.body if body is not None and literal and not append else None
@@ -635,7 +644,7 @@ class _Shell:
             # Bare, it goes back to a folder this reader does not keep.
             step.say("s.folder", 15, path=targets[0] if targets else "-")
         elif base == "cd":
-            target = targets[0] if targets else "~"
+            target = targets[0] if targets else "-" if "-" in values else "~"
             unknown = "$" in target or target == "-" or SUBST in target
             # Only a first "cd" surely runs, and in this shell.
             first = not self.source[: command.words[0].start].strip()
@@ -783,7 +792,10 @@ class _Shell:
         elif sub == "clean" and force:
             step.say("s.clean_untracked", _DELETE, "bad")
             reading.lose(step, "untracked_files")
-        elif sub == "branch" and ("-D" in flags or ({"-d", "--delete"} & set(flags) and force)):
+        elif sub == "branch" and (
+            "D" in (short := "".join(f[1:] for f in flags if not f.startswith("--")))
+            or (("d" in short or "--delete" in flags) and force)
+        ):
             step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))
             reading.lose(step, "branch", len(words) - 1)
         elif sub in ("stash",) and words[1:2] in (["drop"], ["clear"]):
