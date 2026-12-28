@@ -904,6 +904,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _FOLDERID_DESKTOP,
         _FOLDERID_DOCUMENTS,
         _FOLDERID_DOWNLOADS,
+        _KF_FLAG_DONT_VERIFY,
         _LOCAL_SYSTEM_BIN_DIR,
         _MAX_SYMLINK_HOPS,
         _NO_ACL_ERRNOS,
