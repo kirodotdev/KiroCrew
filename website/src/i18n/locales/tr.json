@@ -8469,6 +8469,8 @@
         "reason_subagents": "Çalışan veya başlamayı bekleyen alt ajanlar var. Kapatmak onları durdurur.",
         "reason_turn": "Hâlâ bir yanıt üzerinde çalışıyor. Kapatmak bu yanıtı durdurur.",
         "reason_work": "Hâlâ çalışan işler var. Kapatmak bu işleri durdurur.",
+        "reason_background_tasks_one": "İçinde {{count}} arka plan görevi çalışıyor. Kapatmak onu durdurur.",
+        "reason_background_tasks_other": "İçinde {{count}} arka plan görevi çalışıyor. Kapatmak onları durdurur.",
         "reason_workers_one": "Onunla birlikte kapanacak {{count}} açık çalışan var.",
         "reason_workers_other": "Onunla birlikte kapanacak {{count}} açık çalışan var.",
         "reason_workers_unknown": "Onunla birlikte kapanacak açık çalışanlar var.",
@@ -23412,6 +23414,8 @@
       "new_chat_with": "{{name}} ile yeni sohbet",
       "open_session": "Oturumu aç",
       "session_closed": "Oturum kapatıldı.",
+      "session_closed_tasks_stopped_one": "Oturum kapatıldı. Çalışan {{count}} arka plan görevi durduruldu.",
+      "session_closed_tasks_stopped_other": "Oturum kapatıldı. Çalışan {{count}} arka plan görevi durduruldu.",
       "turn_in_flight": "Bir tur sürüyor — bittiğinde yeniden deneyin.",
       "undo_close": "Geri al"
     },

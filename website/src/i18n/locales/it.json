@@ -8417,6 +8417,9 @@
         "reason_goal_loop": "Ha un ciclo obiettivo in esecuzione. Chiuderla ferma il ciclo.",
         "reason_monitor": "Ha un monitor che controlla le modifiche. Chiuderla ferma il monitor.",
         "reason_work": "Ha ancora lavoro in corso. Chiuderla ferma quel lavoro.",
+        "reason_background_tasks_one": "Ha {{count}} attività in background in esecuzione. Chiuderla la ferma.",
+        "reason_background_tasks_many": "Ha {{count}} attività in background in esecuzione. Chiuderla le ferma.",
+        "reason_background_tasks_other": "Ha {{count}} attività in background in esecuzione. Chiuderla le ferma.",
         "reason_setting": "Non c’è nulla in esecuzione. Te lo chiediamo perché «{{setting}}» è attivo nelle Impostazioni.",
         "actions": "La conversazione e la bozza nella casella del messaggio vengono conservate, e puoi riaprire la sessione in seguito.",
         "confirm": "Chiudi la sessione",
@@ -22638,6 +22641,9 @@
       "open_session": "Apri sessione",
       "new_chat_with": "Nuova chat con {{name}}",
       "session_closed": "Sessione chiusa.",
+      "session_closed_tasks_stopped_one": "Sessione chiusa. {{count}} attività in background in esecuzione fermata.",
+      "session_closed_tasks_stopped_many": "Sessione chiusa. {{count}} attività in background in esecuzione fermate.",
+      "session_closed_tasks_stopped_other": "Sessione chiusa. {{count}} attività in background in esecuzione fermate.",
       "undo_close": "Annulla"
     },
     "channelOrigin": {

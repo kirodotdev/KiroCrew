@@ -4989,6 +4989,8 @@
         "reason_goal_loop": "It has a goal loop running. Closing stops the loop.",
         "reason_monitor": "It has a monitor watching for changes. Closing stops the monitor.",
         "reason_work": "It still has work running. Closing stops that work.",
+        "reason_background_tasks_one": "It has {{count}} background task running. Closing stops it.",
+        "reason_background_tasks_other": "It has {{count}} background tasks running. Closing stops them.",
         "reason_setting": "Nothing is running in it. You are asked because “{{setting}}” is turned on in Settings.",
         "actions": "The conversation and the draft in your message box are kept, and you can reopen the session later.",
         "confirm": "Close session",
@@ -12547,6 +12549,8 @@
       "open_session": "Open session",
       "new_chat_with": "New chat with {{name}}",
       "session_closed": "Session closed.",
+      "session_closed_tasks_stopped_one": "Session closed. {{count}} running background task stopped.",
+      "session_closed_tasks_stopped_other": "Session closed. {{count}} running background tasks stopped.",
       "undo_close": "Undo"
     },
     "cronUtils": {

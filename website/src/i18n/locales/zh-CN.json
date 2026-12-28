@@ -8107,6 +8107,7 @@
         "reason_goal_loop": "它有一个正在运行的目标循环。关闭会停止该循环。",
         "reason_monitor": "它有一个正在监视变更的监视器。关闭会停止该监视器。",
         "reason_work": "它仍有工作在运行。关闭会停止这些工作。",
+        "reason_background_tasks_other": "它有 {{count}} 个后台任务正在运行。关闭会停止这些任务。",
         "reason_setting": "它没有正在运行的内容。之所以询问，是因为设置中开启了“{{setting}}”。",
         "actions": "对话和消息框中的草稿都会保留，之后可以重新打开会话。",
         "confirm": "关闭会话",
@@ -21608,6 +21609,7 @@
       "open_session": "打开会话",
       "new_chat_with": "与 {{name}} 新建聊天",
       "session_closed": "会话已关闭。",
+      "session_closed_tasks_stopped_other": "会话已关闭。已停止 {{count}} 个正在运行的后台任务。",
       "undo_close": "撤销"
     },
     "channelOrigin": {

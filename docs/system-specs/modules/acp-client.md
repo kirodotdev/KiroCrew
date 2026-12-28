@@ -5255,6 +5255,16 @@ with background jobs on read such a turn. Design record:
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
   goes to its parent as any prompt's does. A cron run ends as unfinished and says so, and a
   native Slack thread posts that the turn could not finish.
+- **A job a chat's close stops.** A job ends with its session. The close counts the
+  chat's running KAS jobs at its point of no return
+  (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's
+  close takes and without those of a worker that stayed open) and answers
+  `background_jobs_running`, which the dashboard's close notice states
+  (`website/src/lib/closedSessionUndo.ts`). Right before the session teardown each one is
+  recorded `cancelled` with `stop_reason: session_close` (`end_jobs`), so the engine's
+  exit finds none to record as `outcome_unknown` and a chat opened again lists them as
+  stopped. A linked slot's session outlives its tab, so its jobs run on and are not
+  counted.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
   (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the

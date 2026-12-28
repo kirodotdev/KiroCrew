@@ -105,6 +105,7 @@ CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit",
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
+STOP_SESSION_CLOSE = "session_close"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -1676,6 +1677,7 @@ __all__ = [
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_SESSION_CLOSE",
     "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",

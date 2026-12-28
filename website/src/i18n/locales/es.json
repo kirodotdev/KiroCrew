@@ -8417,6 +8417,9 @@
         "reason_goal_loop": "Tiene un bucle de objetivo en marcha. Cerrar detiene el bucle.",
         "reason_monitor": "Tiene un monitor pendiente de cambios. Cerrar detiene el monitor.",
         "reason_work": "Todavía tiene trabajo en curso. Cerrar detiene ese trabajo.",
+        "reason_background_tasks_one": "Tiene {{count}} tarea en segundo plano en ejecución. Cerrar la detiene.",
+        "reason_background_tasks_many": "Tiene {{count}} tareas en segundo plano en ejecución. Cerrar las detiene.",
+        "reason_background_tasks_other": "Tiene {{count}} tareas en segundo plano en ejecución. Cerrar las detiene.",
         "reason_setting": "No hay nada en ejecución. Se te pregunta porque “{{setting}}” está activado en Ajustes.",
         "actions": "La conversación y el borrador de tu cuadro de mensaje se conservan, y puedes reabrir la sesión más tarde.",
         "confirm": "Cerrar la sesión",
@@ -22638,6 +22641,9 @@
       "open_session": "Abrir sesión",
       "new_chat_with": "Nuevo chat con {{name}}",
       "session_closed": "Sesión cerrada.",
+      "session_closed_tasks_stopped_one": "Sesión cerrada. Se detuvo {{count}} tarea en segundo plano en ejecución.",
+      "session_closed_tasks_stopped_many": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
+      "session_closed_tasks_stopped_other": "Sesión cerrada. Se detuvieron {{count}} tareas en segundo plano en ejecución.",
       "undo_close": "Deshacer"
     },
     "channelOrigin": {
