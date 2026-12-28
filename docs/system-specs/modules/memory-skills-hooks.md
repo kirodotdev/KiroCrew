@@ -8462,12 +8462,12 @@ lines. A line whose item was read past its kind's cap carries `cut: true`, and a
 refuses it by name rather than restore it short. The owner's download masks credentials,
 and a line where it did carries `masked: true`: an import refuses that line by name
 (`line N: the export masked a credential in this item`) rather than store the placeholder
-as the item. The mark is set when the scrubbed line holds a credential placeholder
-(`CREDENTIAL_REDACTION_TAGS`) and the scrub writes one again when it is run on the item
-with the placeholders the item itself quotes taken out, history (`revisions`) left out
-because an import drops it; so an item that quotes the placeholder, and a line the scrub
-changed in any other way (a dropped control character, a withheld JSON payload), imports
-as before.
+as the item. The mark is set when the scrub did more than drop control characters, the
+scrubbed line holds a credential placeholder (`CREDENTIAL_REDACTION_TAGS`), and the scrub
+writes one again when it is run on the item with the placeholders the item itself quotes
+taken out, history (`revisions`) left out because an import drops it; so an item that
+quotes the placeholder, and a line the scrub changed in any other way (a dropped control
+character, a withheld JSON payload), imports as before.
 An import whose trailer does not match
 is refused as cut off or changed; one without a trailer imports with a warning. Import (32 MB at most) runs as a move job from `file:<hash>`.
 Its job notes name the first 20 refused lines and count the rest; a file with no

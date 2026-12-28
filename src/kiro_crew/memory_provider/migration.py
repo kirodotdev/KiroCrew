@@ -1217,12 +1217,31 @@ def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+def _cleaned(value: Any) -> Any:
+    """*value* with the control characters a scrub drops taken out of every string."""
+    from kiro_crew.terminal_safe import strip_control_characters
+
+    if isinstance(value, dict):
+        return {_cleaned(name): _cleaned(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_cleaned(item) for item in value]
+    return strip_control_characters(value) if isinstance(value, str) else value
+
+
 def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
-    """*value* with only its quoted placeholders replaced; names left alike become pairs."""
+    """*value* with only its quoted placeholders replaced; names left alike become pairs.
+
+    A string is read as a scrub that masks nothing reads it: control characters dropped, then
+    decoded when a JSON document. A placeholder quoted only there comes out of that copy; the
+    stored text goes beside it, kept from parsing, so the scrub reads every stored character.
+    """
     fill = itertools.count(1) if fill is None else fill
     if isinstance(value, dict):
         pairs = [(_without_masks(k, fill), _without_masks(v, fill)) for k, v in value.items()]
-        obj = dict(pairs)
+        try:
+            obj = dict(pairs)
+        except TypeError:  # a name that became the two readings of a document
+            obj = {}
         return obj if len(obj) == len(pairs) else [list(pair) for pair in pairs]
     if isinstance(value, list):
         return [_without_masks(item, fill) for item in value]
@@ -1231,20 +1250,23 @@ def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
     from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
     from kiro_crew.terminal_safe import strip_control_characters
 
-    if value.lstrip().startswith(("{", "[", '"')):
+    stored = value
+    if "[" in value:
+        # A control character inside a quoted placeholder goes with it, as the scrub drops it.
+        dropped = "".join(c for c in map(chr, range(0xA0)) if not strip_control_characters(c))
+        gap = f"[{re.escape(dropped)}]*"
+        quoted = "|".join(gap.join(map(re.escape, tag)) for tag in CREDENTIAL_REDACTION_TAGS)
+        stored = re.sub(quoted, lambda _match: f" {next(fill)} ", value)
+    text = strip_control_characters(value)
+    if text.lstrip().startswith(("{", "[", '"')):
         try:
-            decoded = json.loads(value, object_pairs_hook=_unique_names)
-            cleared_doc = _without_masks(decoded, fill)
-            return value if cleared_doc == decoded else json.dumps(cleared_doc)
+            decoded = json.loads(text, object_pairs_hook=_unique_names)
         except (ValueError, RecursionError):
-            pass
-    if "[" not in value:
-        return value
-    # A control character inside a quoted placeholder goes with it, as the scrub drops it.
-    dropped = "".join(c for c in map(chr, range(0xA0)) if not strip_control_characters(c))
-    gap = f"[{re.escape(dropped)}]*"
-    quoted = "|".join(gap.join(map(re.escape, tag)) for tag in CREDENTIAL_REDACTION_TAGS)
-    return re.sub(quoted, lambda _match: f" {next(fill)} ", value)
+            return stored
+        cleared = _without_masks(decoded, fill)
+        if cleared != decoded:
+            return ["#" + stored, json.dumps(cleared)]
+    return stored
 
 
 async def export_lines(
@@ -1297,8 +1319,10 @@ async def export_lines(
             if history:
                 record["revisions"] = [r.to_wire() for r in history[:EXPORT_REVISIONS_MAX]]
         scrubbed = scrub(record)
-        if _credential_masks(scrubbed) and _credential_masks(
-            scrub(_without_masks(_imported(record)))
+        if (
+            scrubbed != _cleaned(record)  # the scrub did more than drop control characters
+            and _credential_masks(scrubbed)
+            and _credential_masks(scrub(_without_masks(_imported(record))))
         ):
             # Scrub again without quoted placeholders so only a mask introduced
             # by the scrub can cause the import to refuse this item.

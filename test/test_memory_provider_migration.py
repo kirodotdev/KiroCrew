@@ -32,7 +32,7 @@ from kiro_crew.memory_provider.contract import (
     Revision,
     WriteResult,
 )
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 pytestmark = pytest.mark.xdist_group("memory_provider")
 
@@ -627,6 +627,9 @@ def test_taking_quotes_out_keeps_every_other_character_and_every_entry() -> None
     assert migration._without_masks(f"{_MASK}X\x1bexample") == " 1 X\x1bexample"
     # Two names left alike: both entries stay, as pairs, so the scrub reads both values.
     assert migration._without_masks({_MASK: "a", " 1 ": "b"}) == [[" 1 ", "a"], [" 1 ", "b"]]
+    # Read as the scrub reads it (the NUL dropped, then decoded), beside the stored text.
+    stored = '{"n": "[REDACTED:\\u0001 credential]"}\x00'
+    assert migration._without_masks(stored) == ["#" + stored, '{"n": " 1 "}']
 
 
 @pytest.mark.parametrize(
@@ -651,6 +654,9 @@ def test_taking_quotes_out_keeps_every_other_character_and_every_entry() -> None
         # Two names that are both placeholders stay two entries when they are taken out.
         {"text": "Uses zsh.", "meta": {_MASK: "password={token}", _ENCODED_MASK: "example"}},
         {"text": "{named}"},
+        # A dropped character keeps the stored text from parsing; the scrub still decodes it.
+        {"text": '{{"note": "[REDACTED:\\u0001 credential]", "k": "GH_TOKEN={token}"}}\x00'},
+        {"text": '{{"note": "[REDACTED:\\u0001 credential]", "k": "X\x1b{seen_after_esc}"}}\x00'},
     ],
     ids=[
         "title",
@@ -668,6 +674,8 @@ def test_taking_quotes_out_keeps_every_other_character_and_every_entry() -> None
         "meta-beside-a-dropped-quote",
         "meta-under-two-placeholder-names",
         "json-under-two-placeholder-names",
+        "json-beside-a-quote-and-a-dropped-character",
+        "json-token-seen-only-after-a-dropped-character",
     ],
 )
 def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
@@ -679,6 +687,7 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         "quote": quote,
         "document": json.dumps({"deploy": f"GH_TOKEN={token}", "old": quote}),
         "named": json.dumps({_MASK: f"GH_TOKEN={token}", _ENCODED_MASK: "example"}),
+        "seen_after_esc": f"M{synth(23, seed=5)}.{synth(6, seed=6)}.{synth(27, seed=7)}",
     }
 
     def spelled(value):
@@ -702,6 +711,9 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         (f"The export writes {_MASK} for a key.", f"The export writes {_MASK} for a key."),
         ("It writes [REDACTED:\x01 credential] there.", f"It writes {_MASK} there."),
         ('{"note": "[REDACTED:\\u0001 credential]"}', '{"note": "[REDACTED: credential]"}'),
+        ('{"note": "[REDACTED:\\u0001 credential]"}\x00', '{"note": "[REDACTED: credential]"}'),
+        (f"password=hunter{_MASK}", f"password=hunter{_MASK}"),
+        (f"password=hunter{_MASK}\x00", f"password=hunter{_MASK}"),
     ],
     ids=[
         "control-character",
@@ -710,6 +722,9 @@ def test_a_mask_in_any_field_an_import_reads_marks_the_line(fields) -> None:
         "quotes-the-placeholder",
         "quotes-it-around-a-control-character",
         "json-quotes-it-around-an-escaped-control-character",
+        "json-quotes-it-before-a-dropped-character",
+        "a-value-glued-to-the-placeholder",
+        "a-glued-value-and-a-dropped-character",
     ],
 )
 def test_a_line_the_scrub_masked_no_credential_in_imports_as_before(text, exported) -> None:
