@@ -3159,15 +3159,16 @@ Clicking any card (row or gallery) opens the **existing** create panel with thos
 
 With the default-off `dashboard.feature_previews.first_run_cards` preview on, a
 card under the Schedule page's header (`components/PageIntro.tsx`) says what a
-schedule is, and one above Discover's tabs (`pages/apps/DiscoverPage.tsx`) says
-what an app is. It shows until the viewer answers: ✕ closes this page's guide for
+schedule is, one above Discover's tabs (`pages/apps/DiscoverPage.tsx`) what an app
+is, and one under the Artifacts page's header (`pages/ArtifactsPage.tsx`) what an
+artifact is. It shows until the viewer answers: ✕ closes this page's guide for
 good, **Turn off page guides** those of every page, one added later included.
 The first button (**Set one up in chat** on Schedule, **Try one in chat** on
-Discover) opens a new chat with a message in the message box, not sent, and
-leaves the guide as it is. While the gateway is away that button is off, as the
-sidebar's New chat is: Tab still reaches it, its tip says why, and so does a
-press, in a notice that goes once the gateway is back. The closing buttons stay
-on. With the preview off nothing is read or stored.
+Discover, **Make one in chat** on Artifacts) opens a new chat with a message in
+the message box, not sent, and leaves the guide as it is. While the gateway is
+away that button is off, as the sidebar's New chat is: Tab still reaches it, its
+tip says why, and so does a press, in a notice that goes once the gateway is back.
+The closing buttons stay on. With the preview off nothing is read or stored.
 
 A visit is one mount of the page (`hooks/usePageIntro.ts`); Discover's two tabs
 are one visit. Whether the guide
@@ -3176,7 +3177,7 @@ waits for nothing and the guide never pushes it down later. An embedded pane has
 no page guide. On Schedule a Shared Crew teammate (`useViewerIsNotOwner`) has none
 either: the
 viewer counts as the owner until the gateway says otherwise (an answer given before
-that is stored), and then the guide goes. On Discover a teammate sees the guide and
+that is stored), and then the guide goes. On the other two a teammate sees the guide and
 can close it, and who the viewer is is not asked. A guide that went, also because the preview
 was switched off, stays away for the visit.
 
@@ -3188,7 +3189,14 @@ for it is over, or the address is already another page's, the chat is created
 and the user stays where they are. A change of tab is no leaving. What is typed
 in the form for a source goes when Sources closes.
 
+On Artifacts a folder name is saved as its field loses the focus, so the first button
+saves it too, and the page is left once no folder's save runs. When one was refused, or a
+folder name is open as the new chat is ready, the chat is created and the user stays on
+the page, where the banner shows the refusal until it is closed or the next press, which
+opens a chat. A filter that reloads the list meanwhile leaves the button busy.
+
 The answers are the keys `kirocrew:page-intro-dismissed:schedule`,
+`kirocrew:page-intro-dismissed:artifacts`,
 `kirocrew:page-intro-dismissed:discover` and
 `kirocrew:page-intro-dismissed:all`, `'1'` once given; any other value counts as
 not closed. They are in `DURABLE_PREF_KEYS`, so the host
