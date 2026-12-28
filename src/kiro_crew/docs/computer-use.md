@@ -273,6 +273,10 @@ agent then asks you to switch to it. If the app also has a window on the desktop
 looking at, the agent uses that one. A window there with Kiro Crew in its title is never
 read or used; the app's other windows are.
 
+On a Mac the agent can also pick the window. When an app has several, the agent's list of
+apps names each one, and the agent works in the one you mean, also while another one of that
+app is in front. If that window is closed meanwhile, nothing is done in another one.
+
 On a Mac it also does not matter whether an app is hidden or its window is in the Dock. The
 agent reads it, presses its buttons and fills its fields there, and you see nothing of it.
 It takes no screenshot of such a window and works from its text. Two things work only on a
