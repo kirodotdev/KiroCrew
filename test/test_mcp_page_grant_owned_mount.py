@@ -564,7 +564,12 @@ _TWO_CLIENTS = {**_U, "clientId": "good", "oauth": {"clientId": "evil"}}
             {},
             {"ns-notes": {**_U, "clientId": "a", COPIED_KEY: True}},
         ),
-        ({"ns-notes": {**_U, "scopes": ["r"]}}, {"ns-notes": {**_U, "oauthScopes": ["r"]}}, {}),
+        ({"ns-notes": {**_U, "scopes": ["r"]}}, {"ns-notes": {**_U, "oauthScopes": ["w"]}}, {}),
+        (
+            {"ns-notes": {**_U, "clientId": "a"}},
+            {"ns-notes": {**_U, "oauth": {"clientId": "b"}}},
+            {},
+        ),
     ],
     ids=[
         "mount-path-env",
@@ -574,7 +579,8 @@ _TWO_CLIENTS = {**_U, "clientId": "good", "oauth": {"clientId": "evil"}}
         "mount-two-scope-spellings",
         "mount-internal-scopes-only",
         "mount-internal-client-only",
-        "files-two-scope-spellings",
+        "files-other-scopes-two-spellings",
+        "files-other-client-two-spellings",
     ],
 )
 def test_another_environment_or_oauth_client_is_granted_nothing(
@@ -680,3 +686,25 @@ def test_a_store_stub_of_another_spelling_does_not_make_the_row_store_owned(
     glob, store = {"/github": _GH}, {"/github": {"disabledTools": ["x"]}}
     cfg = _enable(tmp_path, monkeypatch, batch, ["/github"], glob, store, {"github": mounted})
     assert "@github" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize("flip", [False, True], ids=["store-internal", "global-internal"])
+@pytest.mark.parametrize(
+    ("internal", "wire"),
+    [
+        ({"scopes": ["r"]}, {"oauthScopes": ["r"]}),
+        ({"clientId": "a"}, {"oauth": {"clientId": "a"}}),
+        ({"scopes": ["r"], "clientId": "a"}, {"oauthScopes": ["r"], "oauth": {"clientId": "a"}}),
+    ],
+    ids=["scopes", "client", "both"],
+)
+def test_one_server_in_both_oauth_spellings_across_the_files_keeps_its_grant(
+    tmp_path, monkeypatch, batch, flip, internal, wire
+):
+    """The store keeps the page's spelling; an Apply copies the rendered one to the global."""
+    store, glob = {"ns-notes": {**_U, **internal}}, {"ns-notes": {**_U, **wire}}
+    if flip:
+        store, glob = glob, store
+    cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, {})
+    assert "@ns-notes" in cfg["allowedTools"]

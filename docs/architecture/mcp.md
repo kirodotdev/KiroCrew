@@ -5263,7 +5263,9 @@ change card, and the server is written to the template's additions record
   `COPIED_KEY` stamp wrote counts too. "The same server" is default-deny
   (`mcp_page_grant._one_launch`): every key must match as written. Against a
   mount in the spelling the rebuild writes, the entry's OAuth hints are compared
-  after that spelling change; an entry holding both spellings of one hint
+  after that spelling change, and two config files are both put in it (the
+  store keeps the page's `scopes`, an Apply copies `oauthScopes` into the
+  global); an entry holding both spellings of one hint
   matches nothing. The operator's OAuth client that the rebuild writes into a
   Connections server's mount (`_apply_operator_oauth_client`) is left out when
   the store owns the row and the entry names no client; any other client must

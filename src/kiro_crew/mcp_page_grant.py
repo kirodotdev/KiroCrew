@@ -151,7 +151,8 @@ def _one_launch(
     Every key outside :data:`_BOOKKEEPING_KEYS` must match as written. Against a
     *mount* in the spelling the rebuild writes, the entry's OAuth hints are first
     put in that spelling (``mcp_utils.kiro_oauth_wire_entry``); a mount in the
-    internal spelling is the enable's raw copy and is compared raw. An entry
+    internal spelling is the enable's raw copy and is compared raw. Two config
+    files are both put in that spelling. An entry
     holding both spellings of one hint matches nothing. The OAuth client the
     rebuild writes into a *managed* (store-owned) mount is left out
     (:func:`_without_projected_client`).
@@ -173,11 +174,17 @@ def _one_launch(
         if any(k in side and w in side for k, w in _OAUTH_SPELLINGS):
             return False
     a, b = rendered, entry
-    if mount and not any(k in rendered for k, _ in _OAUTH_SPELLINGS):
+    if not mount:
+        # The two files may hold one server in both spellings: the store keeps the
+        # page's ``scopes``/``clientId`` (``_clean_spec``), and an Apply copies the
+        # rendered ``oauthScopes``/``oauth.clientId`` into the global.
+        a = kiro_oauth_wire_entry(rendered, store_entry=None, server="")
+        b = kiro_oauth_wire_entry(entry, store_entry=None, server="")
+    elif not any(k in rendered for k, _ in _OAUTH_SPELLINGS):
         # A rebuilt mount holds the wire spelling, the one kiro-cli reads. A mount
         # with the internal spelling is the enable's own raw copy: compared raw,
         # it is exactly what this enable would copy in.
-        b = kiro_oauth_wire_entry(entry, store_entry=None, server=alias)
+        b = kiro_oauth_wire_entry(entry, store_entry=None, server="")
     if mount and managed:
         a = _without_projected_client(a, b, alias)
     strict = (set(a) | set(b)) - _RENDERED_KEYS - _BOOKKEEPING_KEYS
