@@ -427,10 +427,7 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     never written where it was sent (merging that one would leave it without a
     bubble).
     """
-    from kiro_crew.dashboard.chat_utils import (
-        STEER_POSSIBLY_DELIVERED_META,
-        carries_attachments,
-    )
+    from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META, carries_attachments
 
     run: list[dict] = []
     for item in slot._queue:
@@ -659,6 +656,14 @@ def _owner_sent(request: web.Request) -> bool:
     return is_host_owner_dashboard_request(request)
 
 
+def _direct_owner_sent(request: web.Request, text_injected: bool) -> bool:
+    """Whether the owner typed this send into this dashboard's own composer: not
+    through another person's pane relay, not a program's text (``chat_send``)."""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    return _owner_sent(request) and not relayed_by_pane(request) and not text_injected
+
+
 def _teammate_sent(request: web.Request) -> tuple[str, ...]:
     """Who sent it, when it is a Shared Crew teammate's: the owner's turn rights in a session."""
     from kiro_crew.shared_crew.turn_sender import sender_of
@@ -736,6 +741,7 @@ async def accept(
         message,
         directive_user_origin=True,
         directive_owner_origin=_owner_sent(request),
+        directive_direct_owner=_direct_owner_sent(request, text_injected),
         directive_teammate_origin=_teammate_sent(request),
         send_id=normalize_send_id((meta or {}).get("sendId")),
         attachments=attachment_meta(meta),
@@ -943,6 +949,7 @@ async def _steer_first(
         send_id=(meta or {}).get("sendId"),
         user_origin=True,
         owner_origin=_owner_sent(request),
+        direct_owner=_direct_owner_sent(request, text_injected),
         teammate_origin=_teammate_sent(request),
         admission=containment_meta(state, slot),
         attachments=meta,

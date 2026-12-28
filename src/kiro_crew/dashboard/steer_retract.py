@@ -396,6 +396,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
     owner_origin = record.directive_user_origin and bool(
         slot._steer_owner_origin.get(record.message, False)
     )
+    direct_owner = owner_origin and slot._steer_direct_owner.get(record.message) is True
     teammate_origin = (
         merge_senders(slot._steer_teammate_origin.get(record.message, ()))
         if record.directive_user_origin
@@ -419,6 +420,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
             directive_user_origin=record.directive_user_origin,
             directive_owner_origin=owner_origin,
             directive_teammate_origin=teammate_origin,
+            directive_direct_owner=direct_owner,
             composer_send=composer_send,
             attachments=attachment_meta(held),
             quote=quote_meta(held).get("quote"),
@@ -449,6 +451,7 @@ def forget_pending_steer(slot: "_ChatSlot", message: str) -> None:
         slot._steer_user_origin,
         slot._steer_channel_origin,
         slot._steer_owner_origin,
+        slot._steer_direct_owner,
         slot._steer_teammate_origin,
         slot._steer_admissions,
         slot._steer_attachment_meta,

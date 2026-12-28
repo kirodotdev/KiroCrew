@@ -702,6 +702,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin,
             slot._steer_channel_origin,
             slot._steer_owner_origin,
+            slot._steer_direct_owner,
             slot._steer_teammate_origin,
             slot._steer_admissions,
             slot._steer_attachment_meta,
@@ -766,6 +767,9 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    # And the direct-owner mark, written for every steer, so a requeued steer
+    # never reads one left over from an earlier steer of the same text.
+    slot._steer_direct_owner[message] = bool(owner_origin) and bool(direct_owner)
     if not direct_owner:
         # Words the owner did not type into this composer (a relayed pane, a
         # peer, a channel) end the turn's claim to a monitor credential grant.
@@ -992,6 +996,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_direct_owner.pop(message, None)
         slot._steer_teammate_origin.pop(message, None)
         slot._steer_admissions.pop(message, None)
         slot._steer_attachment_meta.pop(message, None)
@@ -1050,6 +1055,7 @@ async def steer_into_running_turn(
             slot._steer_user_origin.pop(message, None)
             slot._steer_channel_origin.pop(message, None)
             slot._steer_owner_origin.pop(message, None)
+            slot._steer_direct_owner.pop(message, None)
             slot._steer_teammate_origin.pop(message, None)
             slot._steer_admissions.pop(message, None)
             slot._steer_attachment_meta.pop(message, None)
@@ -1167,6 +1173,7 @@ async def steer_into_running_turn(
         slot._steer_user_origin.pop(message, None)
         slot._steer_channel_origin.pop(message, None)
         slot._steer_owner_origin.pop(message, None)
+        slot._steer_direct_owner.pop(message, None)
         slot._steer_teammate_origin.pop(message, None)
     # Still registered, the provenance is held like the attachments: the RPC
     # accepting the write is not consumption, and a turn that ends before the
@@ -1475,6 +1482,7 @@ def queue_for_next_turn(
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
     directive_teammate_origin: Senders = (),
+    directive_direct_owner: bool = False,
     send_id: str | None = None,
     attachments: dict[str, list[str]] | None = None,
     decision_strip: dict | None = None,
@@ -1541,6 +1549,10 @@ def queue_for_next_turn(
     Shared Crew teammate's does not. A crew-scoped session read needs it on every
     entry the turn consumes, and an entry with the user mark and not this one takes
     no chat mode (``deny_override.opener_is_outside``).
+
+    *directive_direct_owner* narrows *directive_owner_origin* to words the owner
+    typed into this dashboard's own composer (``DIRECT_OWNER_KEY``), the mark a
+    monitor directive's owner-credential grant needs. Ignored without the owner mark.
 
     *directive_teammate_origin* names the Shared Crew teammate whose own words the
     entry holds (``_directive_teammate_origin``, ``turn_sender.Senders``), which the
@@ -1638,6 +1650,7 @@ def queue_for_next_turn(
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
         directive_teammate_origin=directive_teammate_origin,
+        directive_direct_owner=directive_direct_owner,
         **channels,
     )
     if queued_work is not None:

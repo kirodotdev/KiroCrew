@@ -32,6 +32,7 @@ from kiro_crew.dashboard.deny_override import (
 from kiro_crew.dashboard.grant_answers import takes_answers
 from kiro_crew.dashboard.slot_queue_repository import (
     APPROVAL_OPENER_KEY,
+    DIRECT_OWNER_KEY,
     LIVE_SENDER_KEY,
     SOURCE_CHANNELS_KEY,
 )
@@ -221,6 +222,8 @@ class OpenerMarks:
         entry[APPROVAL_OPENER_KEY] = self.opener
         entry["_directive_user_origin"] = self.user
         entry["_directive_owner_origin"] = self.owner
+        # A reopened turn is not a send the owner typed into this composer.
+        entry.pop(DIRECT_OWNER_KEY, None)
         entry["_directive_teammate_origin"] = self.teammate
         if self.rests_on:
             from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY
@@ -287,6 +290,7 @@ def narrow_queued(slot: Any, entries: list[dict[str, Any]]) -> None:
             or entry.get(LIVE_SENDER_KEY)
         ):
             entry["_directive_user_origin"] = entry["_directive_owner_origin"] = False
+            entry.pop(DIRECT_OWNER_KEY, None)
             entry["_directive_teammate_origin"] = ()
             entry.pop(LIVE_SENDER_KEY, None)
 

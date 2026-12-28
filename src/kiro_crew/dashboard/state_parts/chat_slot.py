@@ -420,6 +420,7 @@ class _ChatSlot:
         "_steer_user_origin",
         "_steer_channel_origin",
         "_steer_owner_origin",
+        "_steer_direct_owner",
         "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
@@ -886,6 +887,7 @@ class _ChatSlot:
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
+    _steer_direct_owner: dict[str, bool]
     _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool

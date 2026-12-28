@@ -156,6 +156,7 @@ def _steer_records(slot: "_ChatSlot") -> dict[str, dict]:
         "user": slot._steer_user_origin,
         "channel": slot._steer_channel_origin,
         "owner": slot._steer_owner_origin,
+        "direct": slot._steer_direct_owner,
         "teammate": slot._steer_teammate_origin,
         "wire": turn_state(slot).steers,
         "entry": turn_state(slot).steer_entries,
@@ -548,6 +549,9 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # requeued steer's turn may read a peer crew's sessions only if the
         # owner sent it. Absent means not the owner.
         _owner = bool(getattr(slot, "_steer_owner_origin", {}).pop(steer_msg, False))
+        # The direct-owner mark narrows it the same way: a steer the owner typed into
+        # this composer keeps a monitor directive's credential grant as its own turn.
+        _direct = getattr(slot, "_steer_direct_owner", {}).pop(steer_msg, False) is True
         # A teammate's mark too, as who sent it: the requeued turn holds the owner's
         # turn rights in a session while they are admitted. Absent means not a teammate.
         _teammate = merge_senders(getattr(slot, "_steer_teammate_origin", {}).pop(steer_msg, ()))
@@ -596,6 +600,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            directive_direct_owner=_direct and _owner and _requeue_user_origin,
             directive_teammate_origin=_teammate if _requeue_user_origin else (),
             **_channels,
         )

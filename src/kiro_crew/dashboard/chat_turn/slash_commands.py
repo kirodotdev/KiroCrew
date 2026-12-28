@@ -791,6 +791,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     # Whose turn it is, for its cards and their late answers
                     # (``approval_opener``): the nested turn is the same request.
                     _directive_owner_origin=turn._directive_owner_origin,
+                    # As the slot holds it now, so a steer that cleared it stays cleared.
+                    _directive_direct_owner=(
+                        turn._directive_direct_owner is True
+                        and getattr(slot, "_turn_direct_owner_sent", False) is True
+                    ),
                     _directive_teammate_origin=turn._directive_teammate_origin,
                     _live_sender_key=turn._vouched_sender,
                     _outside_text=turn._outside_text,
@@ -959,10 +964,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         else:
             # A dead registry row is not the harness dispatch would reach:
             # get_or_create evicts it and uses this same member-aware selector.
-            from kiro_crew.crewmate_harness import (
-                CrewmateHarnessUnavailable,
-                crewmate_backend_pin,
-            )
+            from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_backend_pin
             from kiro_crew.members import session_backend_pick
 
             _cfg = KiroCrewConfig.load()

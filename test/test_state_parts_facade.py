@@ -707,6 +707,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_steer_channel_origin": ("value", "{}"),
     "_steer_clear": ("value", "None"),
     "_steer_owner_origin": ("value", "{}"),
+    "_steer_direct_owner": ("value", "{}"),
     "_steer_teammate_origin": ("value", "{}"),
     "_steer_confirmed": ("value", "set()"),
     "_steer_decision_strips": ("value", "{}"),

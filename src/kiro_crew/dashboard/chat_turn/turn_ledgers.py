@@ -61,14 +61,8 @@ if TYPE_CHECKING:
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
     )
-    from kiro_crew.dashboard.chat_turn.queue_report import (
-        stamp_reported_agent,
-        turn_reported_agent,
-    )
-    from kiro_crew.dashboard.chat_turn.recipient import (
-        MIRROR_ECHO_OWED_META_KEY,
-        _mirror_echo_owed,
-    )
+    from kiro_crew.dashboard.chat_turn.queue_report import stamp_reported_agent, turn_reported_agent
+    from kiro_crew.dashboard.chat_turn.recipient import MIRROR_ECHO_OWED_META_KEY, _mirror_echo_owed
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.regenerate_swap import carry_regenerate_target
     from kiro_crew.dashboard.chat_turn.turn_entry import (
@@ -228,6 +222,11 @@ def _queue_recovery(
     # mark is written.
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
+    )
+    # The direct-owner mark the same way: read off the slot, where any steer the
+    # owner did not type here has cleared it, and never wider than the owner mark.
+    _recovery_direct_owner = (
+        _recovery_owner_origin and getattr(turn.slot, "_turn_direct_owner_sent", False) is True
     )
     # The teammate mark the same way, with who sent it: the retry of a teammate's turn
     # in a session keeps the owner's turn rights it held while they are admitted, and
@@ -398,6 +397,7 @@ def _queue_recovery(
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
         directive_teammate_origin=_recovery_teammate_origin,
+        directive_direct_owner=_recovery_direct_owner,
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it

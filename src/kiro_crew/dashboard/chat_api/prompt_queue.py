@@ -172,6 +172,7 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         )
     from kiro_crew.dashboard import outside_text
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
     from kiro_crew.shared_crew.turn_sender import sender_of
 
     if not slot.queue_edit_by_id(
@@ -180,6 +181,8 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         directive_user_origin=not bool(request.get("app", "")),
         # The replacement words are the editor's: see ``api_chat``.
         directive_owner_origin=is_host_owner_dashboard_request(request),
+        # Typed here, not through another person's pane relay (``api_chat``).
+        directive_direct_owner=not relayed_by_pane(request),
         directive_teammate_origin=sender_of(request),
     ):
         return web.json_response({"error": "queue item not found"}, status=404)

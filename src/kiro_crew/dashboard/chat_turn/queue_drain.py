@@ -60,6 +60,7 @@ from kiro_crew.dashboard.session_directive_apply import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     APPROVAL_OPENER_KEY,
+    DIRECT_OWNER_KEY,
     RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
@@ -67,11 +68,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     batch_live_sender,
     source_channels_of,
 )
-from kiro_crew.dashboard.state import (
-    CRON_NOTIFY_RE,
-    SUBAGENT_COMPLETION_PREFIXES,
-    _displaying_slot,
-)
+from kiro_crew.dashboard.state import CRON_NOTIFY_RE, SUBAGENT_COMPLETION_PREFIXES, _displaying_slot
 from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
 from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
@@ -1133,6 +1130,11 @@ async def _start_next_queued_turn(
     directive_owner_origin = bool(consumed) and all(
         item.get("_directive_owner_origin") is True for item in consumed
     )
+    # The direct-owner mark reduces the same way and never past the owner mark: a
+    # batch has it only when the owner typed every entry into this composer.
+    directive_direct_owner = directive_owner_origin and all(
+        item.get(DIRECT_OWNER_KEY) is True for item in consumed
+    )
     # A batch of the owner's and teammates' words holds the owner's turn rights in a
     # session (``turn_entry`` adopts it): every entry is one or the other, and the
     # turn names every teammate whose words it runs, each checked at every tool call.
@@ -1932,6 +1934,7 @@ async def _start_next_queued_turn(
     # this turn's own call, so it ends with this dispatch (``turn_entry`` adopts
     # it only for a user-sent opener).
     _run_kwargs["_directive_owner_origin"] = directive_owner_origin
+    _run_kwargs["_directive_direct_owner"] = directive_direct_owner
     _run_kwargs["_directive_teammate_origin"] = directive_teammate_origin
     from kiro_crew.tracing import steps as trace_steps
     from kiro_crew.tracing import subagents as trace_subagents

@@ -8766,7 +8766,9 @@ probe. Each monitor persists its descriptive creation surface (`dashboard`,
 `channel`, or fail-closed `unknown`) separately from its storage binding. The surface
 does not grant credentials: the owner-authenticated dashboard mutation boundary,
 either the REST owner gate or, on a user-origin session directive, the mark that the
-owner typed the turn into this dashboard's own composer (`_turn_direct_owner_sent`),
+owner typed the turn into this dashboard's own composer (`_turn_direct_owner_sent`;
+a queued, requeued or retried send carries it as `_directive_direct_owner`, a merged
+batch only when every entry has it, and a restored entry never),
 reserves an exact loop id and prepares a pending grant in the sandbox-hidden
 encrypted-vault directory before persistence, then activates that grant only after
 the monitor commit. Non-owner dashboard users, a relayed pane, channel turns (the

@@ -1098,6 +1098,7 @@ def queue_append(
     directive_owner_origin: bool = False,
     directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
+    directive_direct_owner: bool = False,
 ) -> str:
     meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_append(
@@ -1110,6 +1111,7 @@ def queue_append(
         directive_owner_origin=directive_owner_origin,
         directive_teammate_origin=directive_teammate_origin,
         source_channels=source_channels,
+        directive_direct_owner=directive_direct_owner,
     )
 
 
@@ -1131,6 +1133,7 @@ def queue_insert(
     directive_owner_origin: bool = False,
     directive_teammate_origin: tuple[str, ...] = (),
     source_channels: tuple[str, ...] = (),
+    directive_direct_owner: bool = False,
 ) -> str:
     meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_insert(
@@ -1147,6 +1150,7 @@ def queue_insert(
         directive_owner_origin,
         directive_teammate_origin,
         source_channels,
+        directive_direct_owner,
     )
 
 
@@ -1187,6 +1191,7 @@ def queue_edit_by_id(
     directive_channel_origin: bool = False,
     directive_owner_origin: bool = False,
     directive_teammate_origin: tuple[str, ...] = (),
+    directive_direct_owner: bool = False,
 ) -> bool:
     return self._queue_repository.queue_edit_by_id(
         self,
@@ -1196,6 +1201,7 @@ def queue_edit_by_id(
         directive_channel_origin=directive_channel_origin,
         directive_owner_origin=directive_owner_origin,
         directive_teammate_origin=directive_teammate_origin,
+        directive_direct_owner=directive_direct_owner,
     )
 
 

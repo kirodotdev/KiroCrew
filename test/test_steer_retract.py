@@ -520,6 +520,27 @@ class TestDropped:
         assert "read the other crew's chat" not in harness.slot._steer_owner_origin
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("owner", "direct", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+    )
+    async def test_queue_instead_keeps_the_direct_mark_only_under_the_owner_mark(
+        self, harness, owner, direct, expected
+    ):
+        text = "watch my CR"
+        async with TestClient(TestServer(harness.app)) as http:
+            await _steer(http, text)
+            harness.slot._steer_owner_origin[text] = owner
+            harness.slot._steer_direct_owner[text] = direct
+            await _retract(http, _mid_of(harness.slot, text), "queue")
+
+        await steer_retract.on_dropped(harness.state, harness.slot)
+
+        (entry,) = harness.slot._queue
+        assert entry.get("_directive_direct_owner", False) is expected
+        assert text not in harness.slot._steer_direct_owner
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("act_now", [True, False])
     async def test_queue_instead_keeps_the_steers_composer_mark(self, harness, act_now):
         # The person's own steer taken back to the queue is still their send: it

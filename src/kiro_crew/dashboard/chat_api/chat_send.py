@@ -1168,6 +1168,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             message,
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
+            directive_direct_owner=_direct_owner_sent,
             directive_teammate_origin=_teammate_sent,
             # A queued turn reaches the runner through the DRAIN, so the dispatch
             # keyword this handler passes for an IMMEDIATE send cannot carry the
@@ -1342,6 +1343,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             meta=_hold_meta,
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
+            directive_direct_owner=_direct_owner_sent,
             directive_teammate_origin=_teammate_sent,
         )
         retire_answered_card(state, slot, _answers)

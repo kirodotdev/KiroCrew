@@ -1750,7 +1750,12 @@ The limits a registrant must design for:
   grant. A dashboard directive records that grant only when the authenticated
   owner typed that turn into this dashboard's own composer
   (`_turn_direct_owner_sent`, set by the send handler for a request the pane
-  relay did not forward and cleared by any steer it did not send); non-owner
+  relay did not forward and cleared by any steer it did not send). The mark
+  rides every path that moves those words to a later turn: the queue entry
+  (`_directive_direct_owner`, never persisted, so a restored entry has none), a
+  merged drain only when every entry has it, a requeued or taken-back steer
+  (`_steer_direct_owner`), a runtime retry as the slot holds it, and a queue edit
+  keeps it only when the owner types the edit here, never adding it; non-owner
   dashboard users, a relayed pane, the owner's post in a Bot's home channel, a
   slot an app owns (`slot._app`) and unattended turns receive none, and a later
   such update can rebind only an exact grant the monitor already held. A registration may set `channel_owner_credentials=True` to take the

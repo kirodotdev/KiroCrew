@@ -100,6 +100,14 @@ MAX_DURABLE_QUEUE_SCAN = 4 * MAX_DURABLE_QUEUE_ENTRIES
 #: consumer asks instead of trying to tell the two apart from the actor alone.
 RESTORED_QUEUE_KEY = "_restored_from_disk"
 
+#: Marks an entry the machine owner typed into this dashboard's own composer: not
+#: through another person's pane relay, not as a program's launch text. Never set
+#: without ``_directive_owner_origin``. A monitor directive's owner-credential grant
+#: needs it on EVERY entry a turn consumes (``queue_drain``), so an entry without it
+#: never borrows it from a neighbour. Process-local like the provenance flags above:
+#: not in :data:`_DURABLE_QUEUE_KEYS`, so a restored entry never carries it.
+DIRECT_OWNER_KEY = "_directive_direct_owner"
+
 #: The Slack channels a channel-origin entry's words were typed in. Turn
 #: admission checks the entry's turn against these channels' configured agents.
 #: Unlike the provenance flags above, it is a RESTRICTION, never authority: it
@@ -632,10 +640,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         return []
     # Local import: session_control reaches this module through state, so taking
     # the key at module level would close an import cycle.
-    from kiro_crew.dashboard.chat_delivery import (
-        SOUND_AUTOMATION_META_KEY,
-        TURN_ACTOR_META_KEY,
-    )
+    from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY, TURN_ACTOR_META_KEY
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
     from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         CHANNEL_RECIPIENT_META_KEY,
@@ -1111,6 +1116,7 @@ class SlotQueueRepository:
         directive_owner_origin: bool = False,
         directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
+        directive_direct_owner: bool = False,
     ) -> str:
         """Append an entry and return its process-local queue ID.
 
@@ -1133,6 +1139,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_owner_origin and directive_direct_owner:
+            item[DIRECT_OWNER_KEY] = True
         if directive_teammate_origin:
             item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
@@ -1164,6 +1172,7 @@ class SlotQueueRepository:
         directive_owner_origin: bool = False,
         directive_teammate_origin: Senders = (),
         source_channels: tuple[str, ...] = (),
+        directive_direct_owner: bool = False,
     ) -> str:
         """Insert one entry while preserving retry callbacks and provenance.
 
@@ -1191,6 +1200,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if directive_owner_origin and directive_direct_owner:
+            item[DIRECT_OWNER_KEY] = True
         if directive_teammate_origin:
             item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
         if _named_channels(source_channels):
@@ -1270,6 +1281,7 @@ class SlotQueueRepository:
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
         directive_teammate_origin: Senders = (),
+        directive_direct_owner: bool = False,
     ) -> bool:
         """Edit a user-owned entry without changing its identity or position."""
         for item in owner._queue:
@@ -1398,6 +1410,16 @@ class SlotQueueRepository:
                 item["_directive_owner_origin"] = True
             else:
                 item.pop("_directive_owner_origin", None)
+            # The direct mark is only ever KEPT by an edit, never added: an entry the
+            # owner did not type here (a program's launch text, a cron's, a peer's)
+            # stays without it whoever saves the pencil. Kept only when the editor is
+            # the owner typing here too, and never past the owner mark.
+            if not (
+                directive_owner_origin
+                and directive_direct_owner
+                and item.get(DIRECT_OWNER_KEY) is True
+            ):
+                item.pop(DIRECT_OWNER_KEY, None)
             if directive_teammate_origin:
                 item["_directive_teammate_origin"] = merge_senders(directive_teammate_origin)
             else:
