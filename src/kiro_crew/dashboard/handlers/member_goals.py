@@ -50,6 +50,7 @@ import asyncio
 import functools
 import logging
 import weakref
+from collections.abc import Sequence
 from typing import Any
 
 from aiohttp import web
@@ -120,11 +121,13 @@ def _unreadable() -> web.Response:
 
 
 async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
+    crons = getattr(request.app.get("state"), "crons", None)
+    return set() if crons is None else await _live_cadences(crons, slug)
+
+
+async def _live_cadences(crons: Any, slug: str) -> set[str]:
     from kiro_crew.dashboard import goal_reminder
 
-    crons = getattr(request.app.get("state"), "crons", None)
-    if crons is None:
-        return set()
     jobs = await goal_reminder.reminder_jobs(crons, slug)
     return {c for c in (goal_reminder.cadence_of(j) for j in jobs) if c}
 
@@ -630,8 +633,14 @@ def _label(cfg: KiroCrewConfig, member: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else member
 
 
-async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig) -> None:
+async def _sync_reminder(
+    state: Any, slug: str, member: str, cfg: KiroCrewConfig, turned_on: Sequence[str] = ()
+) -> None:
     """Make the check-in schedules match the record as it is stored NOW.
+
+    A switch the record has on whose job is gone (removed outside the Schedules
+    tab) and that this save did not turn on (*turned_on*) is turned off in the
+    record first, so saving another switch does not bring that check-in back.
 
     Called with :func:`_schedule_lock` held, and reads the record again rather
     than trusting the caller's copy, so the schedules always end up as the
@@ -643,6 +652,15 @@ async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig
     if crons is None:
         return
     rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
+    live = await _live_cadences(crons, slug)
+    gone = {
+        c: False
+        for c in member_goals.CADENCES
+        if rec["schedules"].get(c) and c not in live and c not in turned_on
+    }
+    if gone:
+        await asyncio.to_thread(member_goals.set_schedules, slug, member, gone)
+        rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
     await goal_reminder.sync_schedule(crons, slug, _label(cfg, member), rec["schedules"])
 
 
@@ -661,7 +679,7 @@ async def _sync_or_turn_off(
     them on stored *rec*, so no switch shows a check-in nothing will send.
     """
     try:
-        await _sync_reminder(state, slug, member, cfg)
+        await _sync_reminder(state, slug, member, cfg, turned_on)
     except Exception:
         logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
         if turned_on:
