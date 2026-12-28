@@ -1751,9 +1751,15 @@ its rows, handed over again after a crash, start no second turn.
 The gateway takes the address from the calling tab it proved, never from an argument, and only
 when that tab is the Bot's own thread (a `member` slot whose live DM binding names its agent);
 any other chat, a worker of the Bot included, is refused `not_your_address`. The Event service
-stores and sends to the address as to a chat's, and never reads it. The Bot handler
-(`BotInbox`) reads each Bot inbox in which something waits and decides what it means, in one
-place (`_decide`). For now it wakes the Bot's own thread: once a row signed for that address
+stores and sends to the address as to a chat's, and never reads it. The chat wakes' one
+store, find, watch and idle path reads Bot inboxes too: the Bot handler (`BotInbox`)
+registers the `bot:` prefix (`ChatWakes.add_reader`) and supplies only what differs. Chats and
+each reader kind are held to `CHATS_MAX` readers apart, so Bot readers never starve chat
+readers or the other way round; both share the one inbox store and its account-wide inbox
+limit, where a Bot holds one inbox and a gone Bot's is removed. With MCP event subscriptions
+off no kind registers, so a `bot:` inbox on disk is never read, as a chat or at all, and
+`reclaim` leaves it alone. The handler decides what a Bot's event means, in one place
+(`_decide`). For now it wakes the Bot's own thread: once a row signed for that address
 waits (a row that is not is dropped first, before anything opens), it opens the thread when it
 is closed, as a check-in does, waits while a crew pause holds it, and then hands over through the chat
 reader's rules above (`wake_batch.Batcher`): after the running turn, one turn for what waited,

@@ -252,29 +252,41 @@ def _store(tmp_path: Path) -> Any:
     return SqliteStore(tmp_path / "wakes.db").for_account("crew")
 
 
+def _wakes_on(store: Any, state: Any = None, cron: Any = None) -> Any:
+    """A real chat wakes object whose inbox store is *store*: the one reader path."""
+    from kiro_crew.scheduling.chat_wakes import ChatWakes
+
+    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), {"path": "w.db", "account": "a"})
+    wakes._port = store
+    wakes.cron = cron
+    return wakes
+
+
 @pytest.mark.asyncio
-async def test_a_send_is_stored_in_the_bots_inbox_and_read(
+async def test_a_send_is_stored_in_the_bots_inbox_and_read_by_the_one_reader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = _store(tmp_path)
-    wakes = SimpleNamespace(_open=lambda: store, cron=None, reclaim=None)
-    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)  # type: ignore[arg-type]
+    wakes = _wakes_on(store)
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
     reads: list[tuple[str, str]] = []
 
-    async def read(self: Any, address: str, box: str) -> None:
-        reads.append((address, box))
+    async def read(self: Any, key: str, address: str, *args: Any) -> None:
+        reads.append((key, address))
 
-    monkeypatch.setattr(BotInbox, "_read", read)
+    monkeypatch.setattr(BotInbox, "read", read)
     await handler.send(BOT, {"id": "evt_1_a", "type": "kiro.event.match", "data": {}})
     # A resend is the same delivery.
     await handler.send(BOT, {"id": "evt_1_a", "type": "kiro.event.match", "data": {}})
-    await asyncio.gather(*handler._tasks.values())
+    await asyncio.gather(*wakes._tasks.values())
     (box,) = store.backlog()["inboxes"]
     assert box["key"] == BOT and box["waiting"] == 1
+    # The chat wakes' own reader ran it, and handed it to the Bot handler.
     assert reads[0] == (BOT, box["address"])
     with pytest.raises(Fault):
         await handler.send(CHAT.inbox, {"id": "e"})
     await handler.stop()
+    assert wakes._kinds == {}
 
 
 @pytest.mark.asyncio
@@ -311,14 +323,14 @@ async def test_a_row_not_signed_for_the_bot_is_dropped_before_any_thread_opens(
     store = _store(tmp_path)
     box = store.ensure(key=BOT)["address"]
     handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
-    assert await handler._first_signed(store, box, BOT) is None
+    assert await handler._first_signed(store, box, BOT) == bot_inbox._NOTHING
     store.send(address=box, event={"id": "x", "type": "kiro.event.match", "data": {}})
-    assert await handler._first_signed(store, box, BOT) is False
+    assert await handler._first_signed(store, box, BOT) == bot_inbox._DROPPED
     assert store.backlog()["inboxes"][0]["waiting"] == 0
     row = {"id": "evs_1", "to": BOT, "source": {"server": "fake"}}
     signed = mcp_event_sink.signed_event(row, "occ", "[MCP event] x", {"eventId": "e"}, 1.0)
     store.send(address=box, event=signed)
-    assert await handler._first_signed(store, box, BOT) is True
+    assert await handler._first_signed(store, box, BOT) == bot_inbox._READY
     # Signed for this Bot: it stays for the reader.
     assert store.backlog()["inboxes"][0]["waiting"] == 1
 
@@ -336,6 +348,7 @@ async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.scheduling import wake_batch
+    from kiro_crew.testing.wait import await_until
 
     monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
     store = _store(tmp_path)
@@ -362,13 +375,13 @@ async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     monkeypatch.setattr(members, "read_dm_binding", lambda slug: None)
     monkeypatch.setattr("kiro_crew.channel_host.boot.running_turn", lambda orch, key: None)
     state = SimpleNamespace(get_slot=lambda key: None, conversation_log=None)
-    wakes = SimpleNamespace(_open=lambda: store, cron=None, reclaim=None)
-    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: wakes)  # type: ignore[arg-type]
-    handler._news[BOT] = asyncio.Event()
+    wakes = _wakes_on(store, state)
+    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: wakes)
+    await handler.start()
+    await await_until(handler._join, what="the handler joins the chat wakes")
     # A fresh reader after the start: the row is put back and wakes the Bot once.
-    from kiro_crew.testing.wait import await_until
-
-    reader = asyncio.ensure_future(handler._read(BOT, box))
+    wakes._watch(BOT, box)
+    reader = wakes._tasks[BOT]
     try:
         await await_until(reader, what="the reader ends once the Bot took its event")
     finally:
@@ -376,52 +389,50 @@ async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     assert started == ["evt_evs_1_occ"]
     assert store.backlog()["inboxes"][0]["waiting"] == 0
     assert store.backlog()["inboxes"][0]["parked"] == 0
+    assert BOT not in wakes._tasks
 
 
 @pytest.mark.asyncio
-async def test_a_start_reads_only_bot_inboxes_with_rows_and_nothing_without_a_store(
+async def test_joining_finds_only_bot_inboxes_with_rows_and_never_reads_one_as_a_chat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.scheduling import default_store
-
     store = _store(tmp_path)
     box = store.ensure(key=BOT)["address"]
     store.send(address=box, event={"id": "e1", "type": "kiro.event.match", "data": {}})
     store.ensure(key=address_of("idle"))
-    chat = store.ensure(key=CHAT.inbox)["address"]
-    store.send(address=chat, event={"id": "e2", "type": "kiro.event.match", "data": {}})
     reads: list[str] = []
 
-    async def read(self: Any, address: str, at: str) -> None:
-        reads.append(address)
+    async def read(self: Any, key: str, *args: Any) -> None:
+        reads.append(key)
 
-    monkeypatch.setattr(BotInbox, "_read", read)
-    wakes = SimpleNamespace(_open=lambda: store, cron=object(), reclaim=None)
-    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)  # type: ignore[arg-type]
-    await handler._find_waiting()
-    await asyncio.gather(*handler._tasks.values())
+    monkeypatch.setattr(BotInbox, "read", read)
+    # With no Bot reader joined (MCP event subscriptions off), a full look reads no Bot
+    # inbox, and never as a chat.
+    wakes = _wakes_on(store, cron=object())
+    await wakes._find_waiting()
+    assert wakes._tasks == {}
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
+    assert handler._join_now() is wakes
+    await asyncio.gather(*wakes._ends)
+    await asyncio.gather(*wakes._tasks.values())
     assert reads == [BOT]
-
-    # The default local store was never made: nothing is opened.
-    monkeypatch.setattr(default_store, "has_local_state", lambda: False)
-    opened: list[int] = []
-    idle = SimpleNamespace(_open=lambda: opened.append(1), cron=None, reclaim=None)
-    quiet = BotInbox(SimpleNamespace(dashboard_state=None), lambda: idle)  # type: ignore[arg-type]
-    await quiet.start()
-    assert quiet._find is not None
-    await quiet._find
-    assert opened == []
-    await quiet.stop()
-    # Once stopping, a send watches nothing: what is stored is found at the next start.
-    quiet._watch(BOT, box)
-    assert quiet._tasks == {}
+    # The engine never started: nothing was ever stored, so joining looks for nothing.
+    quiet = _wakes_on(store)
+    BotInbox(SimpleNamespace(dashboard_state=None), lambda: quiet)._join_now()
+    assert quiet._ends == set() and quiet._kinds
 
 
-def test_past_the_bot_cap_a_bot_waits_for_the_next_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(bot_inbox, "BOTS_MAX", 0)
-    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
-    handler._watch(BOT, "box")
-    assert handler._tasks == {}
+def test_bot_readers_and_chat_readers_are_counted_apart() -> None:
+    from kiro_crew.scheduling import chat_wakes
+
+    wakes = _wakes_on(None)
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
+    wakes._kinds[bot_inbox.PREFIX] = handler
+    wakes._tasks = {address_of(f"b{n}"): None for n in range(3)}  # type: ignore[misc]
+    wakes._tasks[CHAT] = None  # type: ignore[assignment]
+    assert wakes._readers(CHAT) == 1
+    assert wakes._readers(BOT) == 3
+    assert chat_wakes.CHATS_MAX > 3
 
 
 @pytest.mark.asyncio
@@ -480,16 +491,18 @@ async def test_a_reader_for_a_gone_bot_removes_its_inbox_and_ends(
     monkeypatch.setattr(bot_inbox, "bot_is_gone", lambda slug: True)
     monkeypatch.setattr(members, "read_dm_binding", lambda slug: None)
     monkeypatch.setattr("kiro_crew.channel_host.boot.running_turn", lambda orch, key: None)
-    wakes = SimpleNamespace(_open=lambda: store, cron=None, reclaim=None)
     state = SimpleNamespace(get_slot=lambda key: None)
-    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: wakes)  # type: ignore[arg-type]
-    handler._news[BOT] = asyncio.Event()
-    reader = asyncio.ensure_future(handler._read(BOT, box))
+    wakes = _wakes_on(store, state)
+    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: wakes)
+    handler._join_now()
+    wakes._watch(BOT, box)
+    reader = wakes._tasks[BOT]
     try:
         await await_until(reader, what="the reader of a gone Bot ends")
     finally:
         reader.cancel()
     assert store.backlog()["inboxes"] == []
+    assert BOT not in wakes._tasks and BOT not in wakes._news
 
 
 @pytest.mark.asyncio
@@ -508,3 +521,148 @@ async def test_a_send_with_no_chat_wakes_yet_stays_owed() -> None:
     handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
     with pytest.raises(Fault):
         await handler.send(BOT, {"id": "e"})
+
+
+def _owner_names() -> set[str]:
+    from kiro_crew.scheduling.wake_batch import Owner
+
+    named = {name for name in vars(Owner) if not name.startswith("__")}
+    # The Protocol's own bookkeeping is not an ask.
+    return (named | set(Owner.__annotations__)) - {"_is_protocol", "_abc_impl"}
+
+
+def test_every_owner_call_of_the_batcher_is_in_its_interface_and_both_owners_answer_it() -> None:
+    import ast
+
+    from kiro_crew.scheduling import wake_batch
+    from kiro_crew.scheduling.chat_wakes import ChatWakes
+
+    tree = ast.parse(Path(wake_batch.__file__).read_text(encoding="utf-8"))
+    used = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        owner = node.value
+        if isinstance(owner, ast.Attribute) and owner.attr == "_wakes":
+            used.add(node.attr)
+        elif isinstance(owner, ast.Name) and owner.id == "wakes":
+            used.add(node.attr)
+    names = _owner_names()
+    # What the Batcher asks of its owner is written down, so a new ask reaches both owners.
+    assert used and used <= names, used - names
+    bot = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
+    chat = ChatWakes(SimpleNamespace(dashboard_state=None), {"path": "w.db", "account": "a"})
+    for owner in (bot, chat):
+        missing = sorted(name for name in names if not hasattr(owner, name))
+        assert missing == [], (type(owner).__name__, missing)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_event_goes_through_the_real_batcher_to_the_bots_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.scheduling import wake_batch
+
+    monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
+    store = _store(tmp_path)
+    box = store.ensure(key=BOT)["address"]
+    row = {"id": "evs_1", "to": BOT, "source": {"server": "fake"}}
+    store.send(
+        address=box,
+        event=mcp_event_sink.signed_event(row, "occ", "[MCP event] x", {"eventId": "e"}, 1.0),
+    )
+    started: list[tuple[str, bool]] = []
+
+    async def receive(orch: Any, name: str, key: str, audited: Any, message: Message, **kw: Any):
+        started.append((message.delivery_id, kw["crew"]))
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    state = SimpleNamespace(get_slot=lambda key: None, conversation_log=None)
+    handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: None)
+    thread = _thread()
+    batcher = wake_batch.Batcher(handler, thread, is_for=thread.is_for)  # type: ignore[arg-type]
+
+    async def take(message: Message) -> Any:
+        return await handler._receive(thread, message)
+
+    assert await batcher.dispatch(store, box, take) is True
+    # One untrusted turn, named by its event id; the store holds nothing more for it.
+    assert started == [("evt_evs_1_occ", False)]
+    assert store.backlog()["inboxes"][0]["waiting"] == 0
+    assert handler.news_for(thread) is None  # No chat wakes: nothing to mark.
+    wakes = _wakes_on(store)
+    wakes._news[BOT] = asyncio.Event()
+    joined = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
+    assert joined.news_for(thread) is wakes._news[BOT]
+
+
+@pytest.mark.asyncio
+async def test_with_no_signing_key_a_bot_event_is_kept_until_a_start_that_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    key: dict[str, Any] = {"value": b"k" * 32}
+    monkeypatch.setattr(wake_rights, "_key", lambda label: key["value"])
+    store = _store(tmp_path)
+    box = store.ensure(key=BOT)["address"]
+    row = {"id": "evs_1", "to": BOT, "source": {"server": "fake"}}
+    store.send(
+        address=box,
+        event=mcp_event_sink.signed_event(row, "occ", "[MCP event] x", {"eventId": "e"}, 1.0),
+    )
+    started: list[Any] = []
+
+    async def receive(*args: Any, **kw: Any) -> None:
+        started.append(kw)
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
+    # A start that cannot read the key: nothing tells a signed row from one that is not.
+    key["value"] = None
+    caplog.set_level("WARNING", logger="kiro_crew.channel_host.bot_inbox")
+    for _ in range(2):
+        assert await handler._first_signed(store, box, BOT) == bot_inbox._NO_KEY
+    (inbox,) = store.backlog()["inboxes"]
+    assert inbox["waiting"] == 1  # Kept, not acknowledged.
+    lease = store.claim(address=box)
+    message = Message(lease["delivery_id"], "crew", lease["event"])
+    answer = await handler._receive(_thread(), message)
+    assert answer is not None and answer.reason == bot_inbox.NO_KEY and started == []
+    store.release(delivery_id=lease["delivery_id"], lease=lease["lease"], reason="")
+    warned = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.channel_host.bot_inbox" and "cannot be read" in r.getMessage()
+    ]
+    assert len(warned) == 1  # One plain line per process.
+    # A later start reads it: the same row is ready and runs.
+    key["value"] = b"k" * 32
+    assert await handler._first_signed(store, box, BOT) == bot_inbox._READY
+
+
+def test_with_no_signing_key_a_bot_event_is_not_made_unsigned_and_a_chats_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(wake_rights, "_key", lambda label: None)
+    bot_row = {"id": "evs_1", "to": BOT, "source": {"server": "fake"}}
+    # Raised, the source keeps it owed in the row's outbox and sends it again.
+    with pytest.raises(Fault):
+        mcp_event_sink.signed_event(bot_row, "occ", "x", {"eventId": "e"}, 1.0)
+    chat_row = {"id": "evs_2", "to": CHAT.inbox, "source": {"server": "fake"}}
+    event = mcp_event_sink.signed_event(chat_row, "occ", "x", {"eventId": "e"}, 1.0)
+    assert "mac" not in event["data"]  # A chat's keeps today's behaviour.
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_signature_with_a_readable_key_is_still_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
+    store = _store(tmp_path)
+    box = store.ensure(key=BOT)["address"]
+    row = {"id": "evs_1", "to": BOT, "source": {"server": "fake"}}
+    event = mcp_event_sink.signed_event(row, "occ", "x", {"eventId": "e"}, 1.0)
+    event["data"]["mac"] = "0" * 64
+    store.send(address=box, event=event)
+    handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: None)
+    assert await handler._first_signed(store, box, BOT) == bot_inbox._DROPPED
+    assert store.backlog()["inboxes"][0]["waiting"] == 0

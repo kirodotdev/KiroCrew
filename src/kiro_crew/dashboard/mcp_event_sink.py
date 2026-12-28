@@ -46,8 +46,16 @@ _OUTSIDE = (
 def signed_event(
     row: dict[str, Any], occurrence: str, text: str, payload: dict[str, Any], due: float
 ) -> dict[str, Any]:
-    """One MCP event wake, signed as never following the chat's mode. Blocking."""
-    from kiro_crew.channel_host import wake_rights
+    """One MCP event wake, signed as never following the chat's mode. Blocking.
+
+    For a Bot's address it raises ``Fault("unavailable")`` while this process cannot read
+    the signing key: a Bot runs only signed events, so an unsigned one would be dropped
+    after any later start. Raised, it stays owed in the row's outbox and is sent again."""
+    from kiro_crew.channel_host import bot_inbox, wake_rights
+    from kiro_crew.portable_events.api import Fault
+
+    if bot_inbox.slug_in(row["to"]) is not None and not wake_rights.key_readable():
+        raise Fault("unavailable")
 
     source = row["source"]
     return wake_rights.signed_event(

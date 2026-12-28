@@ -36,13 +36,13 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import MAX_TRIES, Message, NotNow, Receiver
 
 if TYPE_CHECKING:
-    from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
+    from kiro_crew.scheduling.chat_wakes import Conversation
 
 logger = logging.getLogger(__name__)
 
@@ -205,9 +205,69 @@ def resource_held(row: Row, session_key: str) -> bool | None:
     return True if subscription is None else subscription_held(session_key, subscription)
 
 
-def admits(
-    rows: list[Row], wakes: ChatWakes | None = None, chat: Conversation | None = None
-) -> Any:
+class Owner(Protocol):
+    """What a reader's :class:`Batcher` asks of the one whose inbox it reads: the chat
+    wakes for a chat (``chat_wakes.ChatWakes``), the Bot handler for a Bot
+    (``channel_host.bot_inbox.BotInbox``). *chat* is what the Batcher was made with."""
+
+    _orch: Any
+    #: The quiet-time schedules' rows (``idle.IdleRows``), or None.
+    idle: Any
+
+    def news_for(self, chat: Any) -> asyncio.Event | None: ...
+
+    def idle_job(self, chat: Any, event_id: object) -> str | None: ...
+
+    def idle_every(self, job_id: str | None) -> int | None: ...
+
+    def quiet_state(self, chat: Any, event_id: object) -> str | None: ...
+
+    def _created(self, job_id: str) -> float: ...
+
+    def _retire(self, chat: Any, job_id: str) -> None: ...
+
+    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str: ...
+
+    def _end(self, event_id: str, outcome: dict[str, Any]) -> None: ...
+
+    def _taken(self, chat: Any, event_id: str, *, job_event: str | None = None) -> None: ...
+
+
+class NoQuietTime:
+    """The :class:`Owner` answers of an inbox with no schedules behind it: no quiet-time
+    job, and no fire that waits for a turn to end."""
+
+    idle: Any = None
+
+    def news_for(self, chat: Any) -> asyncio.Event | None:
+        return None
+
+    def idle_job(self, chat: Any, event_id: object) -> str | None:
+        return None
+
+    def idle_every(self, job_id: str | None) -> int | None:
+        return None
+
+    def quiet_state(self, chat: Any, event_id: object) -> str | None:
+        return None
+
+    def _created(self, job_id: str) -> float:
+        return 0.0
+
+    def _retire(self, chat: Any, job_id: str) -> None:
+        return None
+
+    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str:
+        return signed_id if signed_id is not None else delivery_id
+
+    def _end(self, event_id: str, outcome: dict[str, Any]) -> None:
+        return None
+
+    def _taken(self, chat: Any, event_id: str, *, job_event: str | None = None) -> None:
+        return None
+
+
+def admits(rows: list[Row], wakes: Owner | None = None, chat: Any = None) -> Any:
     """The last check before a turn of *rows* starts, on the tab that takes it: every
     resource wake among them still held, and with *wakes* every signed quiet-time wake's
     loop still live (:meth:`ChatWakes.quiet_state`), so a cancel or a limit between the look
@@ -231,7 +291,7 @@ class Batcher:
     """The look of one chat's reader: ``dispatch`` in place of ``worker.dispatch_one``."""
 
     def __init__(
-        self, wakes: ChatWakes, chat: Conversation, *, is_for: Callable[[Any], bool] | None = None
+        self, wakes: Owner, chat: Conversation, *, is_for: Callable[[Any], bool] | None = None
     ) -> None:
         from kiro_crew.scheduling.chat_wakes import conversation_of
 
@@ -453,7 +513,7 @@ class Batcher:
         pause, self._pause_until = self._pause_until - time.time(), 0.0
         if pause <= 0:
             return
-        news = self._wakes._news.get(self._chat)
+        news = self._wakes.news_for(self._chat)
         if news is None:
             await asyncio.sleep(pause)
             return

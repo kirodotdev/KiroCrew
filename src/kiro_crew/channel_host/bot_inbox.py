@@ -19,12 +19,13 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
+from kiro_crew.scheduling.wake_batch import NoQuietTime
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.scheduling.chat_wakes import ChatWakes
@@ -33,12 +34,12 @@ logger = logging.getLogger(__name__)
 
 #: What every Bot address starts with, so the store's other inboxes are left alone.
 PREFIX = "bot:"
-#: The longest sleep of a reader before it looks at its inbox again.
-_LOOK_SECS = 30.0
-#: How many Bots may have a reader at the same time.
-BOTS_MAX = 1000
 #: What a look decides.
 _WAKE, _WAIT, _GONE = "wake", "wait", "gone"
+#: What the first waiting row is (:meth:`BotInbox._first_signed`).
+_NOTHING, _DROPPED, _NO_KEY, _READY = "nothing", "dropped", "no key", "ready"
+#: Why a row waits while this process cannot read the signing key.
+NO_KEY = "the signing key cannot be read on this computer now"
 
 
 def address_of(slug: str) -> str:
@@ -128,156 +129,90 @@ class _Thread:
         return bool(self.tab) and _is_thread(slot, self.tab, self.member)
 
 
-def _holds(box: dict[str, Any]) -> bool:
-    return bool(box.get("waiting") or box.get("parked") or box.get("scheduled"))
-
-
-class BotInbox:
-    """One gateway's Bot addresses: one reader per Bot while something waits for it."""
+class BotInbox(NoQuietTime):
+    """The Bot reader kind: what differs for a Bot's inbox. The chat wakes' one store, find,
+    watch and idle path reads it (``ChatWakes.add_reader``); this decides, checks the first
+    row, drops a gone Bot's rows and starts the turn. It owns each Bot reader's
+    ``wake_batch.Batcher``: no schedule sends to a Bot, so every quiet-time answer is
+    ``NoQuietTime``'s."""
 
     def __init__(self, orch: Any, wakes: Callable[[], ChatWakes | None]) -> None:
         self._orch = orch
         self._wakes = wakes
-        self._tasks: dict[str, asyncio.Task[None]] = {}
-        self._news: dict[str, asyncio.Event] = {}
-        self._boxes: dict[str, str] = {}
-        self._find: asyncio.Task[None] | None = None
-        self._stopping = False
+        self._said_no_key = False
+        self._joined: ChatWakes | None = None
+        self._join: asyncio.Task[None] | None = None
 
-    def _open(self) -> Port:
-        """The chat wakes' inbox store: a Bot's inbox is one of its inboxes. Blocking."""
+    def _join_now(self) -> ChatWakes | None:
         wakes = self._wakes()
-        if wakes is None:
-            raise Fault("unavailable")  # Still starting: the send stays owed.
-        return wakes._open()
+        if wakes is not None and self._joined is not wakes:
+            wakes.add_reader(PREFIX, self)
+            self._joined = wakes
+        return wakes
 
     async def start(self) -> None:
-        self._find = asyncio.create_task(self._find_waiting(), name="bot-inbox-find")
+        """Join the chat wakes' reader for every ``bot:`` inbox, once they have started."""
+
+        async def join() -> None:
+            from kiro_crew.channel_host.inbox_worker import RETRY_MAX_SECS
+
+            delay = 1.0
+            while self._join_now() is None:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RETRY_MAX_SECS)
+
+        self._join = asyncio.create_task(join(), name="bot-inbox-join")
 
     async def stop(self) -> None:
-        self._stopping = True
-        tasks = list(self._tasks.values())
-        if self._find is not None:
-            tasks.append(self._find)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    # ── In: the Event service's send ──
+        if self._join is not None:
+            self._join.cancel()
+            await asyncio.gather(self._join, return_exceptions=True)
+        joined, self._joined = self._joined, None
+        if joined is not None:
+            await joined.remove_reader(PREFIX)
 
     async def send(self, address: str, event: dict[str, Any]) -> None:
-        """Store *event* in the inbox of *address* and make sure a reader takes it. Raises
-        ``Fault`` when the store did not take it. A resend is the same delivery."""
+        """Store *event* for the Bot *address* through the chat wakes' send. Raises
+        ``Fault`` when the store did not take it; a resend is the same delivery."""
         if slug_in(address) is None:
             raise Fault("forbidden")
-        port = await asyncio.to_thread(self._open)
-        try:
-            box = await asyncio.to_thread(lambda: port.ensure(key=address)["address"])
-        except Fault as exc:
-            wakes = self._wakes()
-            if exc.code != "full" or wakes is None or not await wakes.reclaim():
-                raise
-            box = await asyncio.to_thread(lambda: port.ensure(key=address)["address"])
-        try:
-            for tried in range(2):
-                try:
-                    await asyncio.to_thread(port.send, address=box, event=event)
-                    return
-                except Fault as exc:
-                    if exc.code == "conflict":
-                        logger.warning("bot inbox: event %s is stored already", event.get("id"))
-                        return
-                    if exc.code != "unavailable" or tried:
-                        raise
-            raise Fault("unavailable")
-        finally:
-            # Also when the answer was lost: the store may have taken it.
-            self._watch(address, box)
+        wakes = self._join_now()
+        if wakes is None:
+            raise Fault("unavailable")  # Still starting: the send stays owed.
+        await wakes.send(address, event)
 
-    # ── Out: the readers ──
+    def news_for(self, chat: Any) -> asyncio.Event | None:
+        """What marks a new event for the Bot whose thread *chat* is (``_Thread``)."""
+        wakes = self._wakes()
+        return wakes.news_for(chat.inbox) if wakes is not None else None
 
-    async def _find_waiting(self) -> None:
-        """After a start: a reader for each Bot something waits for. Nothing is opened while
-        the default local store was never made."""
-        from kiro_crew.scheduling import default_store
-
-        delay = 1.0
-        while True:
-            try:
-                wakes = self._wakes()
-                if wakes is None:
-                    # The chat wakes still start: looked at again, with nothing to say.
-                    await asyncio.sleep(delay)
-                    delay = min(delay * 2, 30.0)
-                    continue
-                if wakes.cron is None and not await asyncio.to_thread(
-                    default_store.has_local_state
-                ):
-                    return
-                port = await asyncio.to_thread(self._open)
-                after = None
-                while True:
-                    page = await asyncio.to_thread(port.backlog, after=after)
-                    for box in page["inboxes"]:
-                        if slug_in(box.get("key")) is not None and _holds(box):
-                            self._watch(box["key"], box["address"])
-                    after = page["next"]
-                    if after is None:
-                        return
-            except Exception as exc:  # noqa: BLE001 - tried again
-                logger.warning("bot inbox: %s", exc.code if isinstance(exc, Fault) else type(exc))
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30.0)
-
-    def _watch(self, address: str, box: str) -> None:
-        if self._stopping:
-            return  # What is stored is found at the next start.
-        task = self._tasks.get(address)
-        if task is None and len(self._tasks) >= BOTS_MAX:
-            logger.warning("bot inbox: too many Bots wait; %s is read at the next start", address)
-            return
-        self._news.setdefault(address, asyncio.Event()).set()
-        if task is not None and self._boxes.get(address) != box:
-            task.cancel()
-            task = None
-        if task is None or task.done():
-            self._tasks[address] = asyncio.create_task(
-                self._read(address, box), name=f"bot-inbox-{address}"
-            )
-            self._boxes[address] = box
-
-    async def _read(self, address: str, box: str) -> None:
+    async def read(
+        self,
+        key: str,
+        address: str,
+        open_port: Callable[[], Port],
+        idle: Callable[[Port], Awaitable[bool]],
+        done: Callable[[], None],
+    ) -> None:
+        """Read the Bot inbox *key*, at the store's *address* (``ReaderKind``), until
+        nothing waits in it."""
         from kiro_crew import members
         from kiro_crew.channel_host import inbox_worker
         from kiro_crew.scheduling import wake_batch
 
-        news = self._news[address]
-        thread = _Thread(address)
+        thread = _Thread(key)
         batcher = wake_batch.Batcher(self, thread, is_for=thread.is_for)  # type: ignore[arg-type]
         ended = asyncio.Event()
         # The session whose turn a waiting event is tried again after, the moment it ends.
-        slug = slug_in(address) or ""
+        slug = slug_in(key) or ""
         binding = await asyncio.to_thread(members.read_dm_binding, slug) if slug else None
         session_key = f"dashboard:{binding['slot_key']}" if binding else ""
 
-        def done() -> bool:
-            self._tasks.pop(address, None)
-            self._news.pop(address, None)
-            self._boxes.pop(address, None)
-            return False
-
-        async def idle(port: Port) -> bool:
+        async def look(port: Port) -> bool:
             if ended.is_set():
-                return done()  # Its inbox is removed: nothing is left to read.
-            news.clear()
-            left = await asyncio.to_thread(port.backlog, address=box)
-            if news.is_set():
-                return True
-            if not any(_holds(found) for found in left["inboxes"]):
-                return done()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(news.wait(), _LOOK_SECS)
-            return True
+                done()  # Its inbox is removed: nothing is left to read.
+                return False
+            return await idle(port)
 
         async def dispatch(port: Port, at: str, receive: Any) -> bool | None:
             if await self._decide(thread) == _GONE:
@@ -289,10 +224,12 @@ class BotInbox:
             await batcher.restore(port, at)
             # The thread is opened only for a row that may wake it.
             first = await self._first_signed(port, at, thread.inbox)
-            if first is None:
+            if first == _NOTHING:
                 return None
-            if first is False:
+            if first == _DROPPED:
                 return True  # A row left: look again.
+            if first == _NO_KEY:
+                return False  # Tried again with the reader's backoff, the row kept.
             if await self._decide(thread, open_thread=True) == _WAIT:
                 return False
             return await batcher.dispatch(port, at, receive)
@@ -302,12 +239,12 @@ class BotInbox:
 
         await inbox_worker.pump(
             self._orch,
-            f"bot {address}",
+            f"bot {key}",
             session_key,
-            box,
-            self._open,
+            address,
+            open_port,
             receive,
-            idle,
+            look,
             dispatch=dispatch,
         )
 
@@ -345,16 +282,24 @@ class BotInbox:
         thread.tab, thread.member, thread.history = slot_key, member, slot_history_key(slot)
         return _WAKE
 
-    async def _first_signed(self, port: Port, box: str, address: str) -> bool | None:
-        """Look at the first waiting row before anything opens the thread: True when it is
-        one this gateway signed for *address*, None when nothing waits, False when it was not
-        one and was acknowledged with no turn."""
+    async def _first_signed(self, port: Port, box: str, address: str) -> str:
+        """Look at the first waiting row before anything opens the thread: :data:`_READY`
+        when it is one this gateway signed for *address*, :data:`_NOTHING` when nothing
+        waits, :data:`_DROPPED` when it is not one (acknowledged with no turn), and
+        :data:`_NO_KEY` when this process cannot read the signing key, so nothing can tell:
+        then the row is kept for a start that can."""
         from kiro_crew.channel_host import wake_rights
 
         lease = await asyncio.to_thread(port.claim, address=box)
         if lease is None:
-            return None
+            return _NOTHING
         signed = await asyncio.to_thread(wake_rights.event_follows, address, lease["event"])
+        if signed is None and not await asyncio.to_thread(wake_rights.key_readable):
+            self._no_key()
+            await asyncio.to_thread(
+                port.release, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=NO_KEY
+            )
+            return _NO_KEY
         if signed is None:
             logger.warning(
                 "bot inbox: dropped delivery %s, not signed for it", lease["delivery_id"]
@@ -362,11 +307,20 @@ class BotInbox:
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
             )
-            return False
+            return _DROPPED
         await asyncio.to_thread(
             port.release, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=""
         )
-        return True
+        return _READY
+
+    def _no_key(self) -> None:
+        """Say once per process that Bot events wait for the signing key."""
+        if not self._said_no_key:
+            self._said_no_key = True
+            logger.warning(
+                "bot inbox: the signing key cannot be read, so events for Bots wait; they "
+                "come after a start that reads it"
+            )
 
     async def _drop_all(self, port: Port, box: str) -> bool:
         """The Bot is gone: every row for it, parked ones too, is acknowledged with no turn,
@@ -408,6 +362,9 @@ class BotInbox:
 
         event = message.event
         signed = await asyncio.to_thread(wake_rights.event_follows, thread.inbox, event)
+        if signed is None and not await asyncio.to_thread(wake_rights.key_readable):
+            self._no_key()
+            return NotNow(NO_KEY)  # Kept: nothing can tell it from one that is not signed.
         if signed is None:
             logger.warning("bot inbox: dropped delivery %s, not signed for it", message.delivery_id)
             return None
@@ -431,11 +388,3 @@ class BotInbox:
                 [wake_batch.Row(message.delivery_id, message.sender, event, signed, crew)]
             ),
         )
-
-    # What ``wake_batch.Batcher`` tells a chat's schedules. No job waits on a Bot's events.
-
-    def _end(self, event_id: str, outcome: dict[str, Any]) -> None:
-        return None
-
-    def _taken(self, chat: Any, event_id: str) -> None:
-        return None
