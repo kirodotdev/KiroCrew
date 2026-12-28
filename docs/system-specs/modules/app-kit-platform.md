@@ -17026,6 +17026,21 @@ transcript that is still there included, so a page never reports a delete that d
 happen. One exception: a chat whose record cannot be read answers as if there were none,
 and nothing is removed.
 
+**What such a chat is doing (level 125).** `useChatActivity(slotKey)`
+(`app-sdk/chatActivity.ts`, its rule in `chatActivityState.ts`) answers `idle`, `running`, `approval`, `question` or `failed`, with
+no text and no tool name. The rule is the session list's: `inferLane` on the chat's row, with
+the signals the list files it by (`laneExtrasFor`, the sub-agent, workflow and automation
+selectors, `crewLaneSets`). The hook reads `needs_full_chat` first, as
+`desktop_agent_sessions_state` does, so an MCP server's question, which holds an approval open
+too, is a `question`. It splits what the list files together: an interrupted turn that nothing
+newer overrides is `failed`, and a turn that waits in fair admission or an armed loop between its turns
+is `idle`. It asks the gateway nothing of its own: the socket's connect snapshot is the first
+read and the read after a reconnect, in a desktop window too, and a teammate's list has only the
+chats they may see. The page gets a state only for a chat its declaration covers (`coversChat`:
+the app is on in the shared `['apps']` list, no other installed app's prefix overlaps its own, and
+the key is under its prefix or, with `ownKey`, its own name) whose row is a plain chat no app owns. That is the scope of the call and not the
+gateway's admission of a create: a page's code runs in the dashboard's document.
+
 **Not a staged grant.** An app page's code runs in the dashboard's own document, so the
 declaration adds no reach its code lacks; as with `chatSlots` (§41) it names the seam
 so "which apps open chats for me, with which agents" is answerable from the manifest. It
