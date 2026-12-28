@@ -18,6 +18,7 @@ import { CodeChannelBadge, SlackThreadLink } from '../../../components/CodeChann
 import { PinnedPrompt } from '..'
 import { pinCandidateKey } from '../usePinnedPrompt'
 import SessionTitleControl from '../SessionTitleControl'
+import { heldLook } from './OpeningSession'
 import { EdgeFade } from '../../../app-sdk/ChatScrollChrome'
 import { SidePanelGlyph } from '../../../components/SidePanelGlyph'
 import Clickable from '../../../components/Clickable'
@@ -65,6 +66,8 @@ interface ChatTitleOverlayProps {
   headerBand?: boolean
   effectiveMode: string | undefined
   title: string
+  /** The host holds the row (`heldWhile`): its controls are drawn faint, the title is not. */
+  held?: boolean
   activeIsSplitAnchor: boolean
   editingTitle: boolean
   enterSplit: (anchor: string | null, dir?: SplitDir) => void
@@ -115,7 +118,7 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  */
 export default function ChatTitleOverlay({
   embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned, pinnedSpinner, headerSpinner,
-  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
+  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title, held = false,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
@@ -208,6 +211,7 @@ export default function ChatTitleOverlay({
           <div className="flex items-center rounded-l-md rounded-r-[2px] px-1.5 py-0.5 group-hover/header:bg-bg-hover transition-colors">
           <ChatHeaderMenu
             activeSlot={activeSlot}
+            arrowClass={heldLook(held)}
             agent={currentSlot?.agent}
             onReveal={activeSlot && embedMode !== 'chat' ? () => {
               // The request rides the store, not a window event: with the
@@ -275,7 +279,7 @@ export default function ChatTitleOverlay({
             below) or docked at the bottom. Right-docked and showing, the
             panel is at that edge instead and carries the reserve itself, so
             reserving here too would indent these controls for nothing. */}
-        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
+        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none ${heldLook(held)}${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
         {/* Pop-out control, promoted to the title bar (menu items remain for
             sidebar parity). Mirrors the split-view pattern to its left: a
             dimmed icon to act, an accent chip when the state is active.

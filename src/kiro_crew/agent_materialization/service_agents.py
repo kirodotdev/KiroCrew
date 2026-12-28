@@ -36,6 +36,7 @@ from kiro_crew.agent_materialization import (
     managed_mcp,
     skill_resources,
 )
+from kiro_crew.build_reuse import settings_in_force
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.user_json import strict_json_equal
 
@@ -47,10 +48,8 @@ def _chat_model_for_spec(filename: str) -> str:
     ``live.load_last_valid``, and while they are unknown the spec keeps its own model
     (:func:`kiro_crew.agent._model_kept_while_torn`).
     """
-    from kiro_crew.config import live
-
     try:
-        model = live.load_last_valid(live.snapshot()).agent.model or "auto"
+        model = settings_in_force().agent.model or "auto"
     except Exception:
         model = "auto"
     return agent_mod._model_kept_while_torn(agent_mod.kiro_agents_dir_path() / filename, model)
@@ -402,11 +401,8 @@ def knowledge_agent_model() -> str:
     writes it into the spec, which kiro-cli reads natively, and ``LLMPool`` hands
     it to a harness that reads no spec of Crew's.
     """
-    from kiro_crew.config import live
-
     try:
-        # The settings in force: a config.json torn mid-save loads as defaults.
-        cfg = live.load_last_valid(live.snapshot())
+        cfg = settings_in_force()
         model = cfg.knowledge.extraction_model.strip()
         if not model:
             # Use the user's default model (same as chat).

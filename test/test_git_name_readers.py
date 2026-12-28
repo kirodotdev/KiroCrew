@@ -22,6 +22,7 @@ from types import ModuleType
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_version_helpers import git_version
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -137,6 +138,9 @@ def _renames_repo(tmp_path: Path) -> Path:
     return repo
 
 
+#: The settings a git older than 2.45 does not read, so its plain output is the same with them.
+_READ_FROM_2_45 = ("diff.srcPrefix", "diff.dstPrefix")
+
 #: A host setting the pinned set must neutralize, and a call whose output it changes.
 _HOST_OUTPUT_SETTINGS = [
     ("status.renames", "false", ("status", "--porcelain=v1", "-z")),
@@ -157,7 +161,8 @@ def test_the_pinned_set_neutralizes_a_host_setting(
     repo = _renames_repo(tmp_path)
     host = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
     # Positive control: plain git prints something else under the host setting.
-    assert _git(repo, *call, env=host) != _git(repo, *call)
+    if key not in _READ_FROM_2_45 or git_version() >= (2, 45):
+        assert _git(repo, *call, env=host) != _git(repo, *call)
     pinned = list(names.git_argv(*call)[1:])
     assert _git(repo, *pinned, env=host) == _git(repo, *pinned)
 

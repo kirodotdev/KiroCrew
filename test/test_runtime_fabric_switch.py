@@ -176,6 +176,24 @@ def test_run_gateway_freezes_before_anything_reads_the_fabric(fabric_env):
     assert order == ["freeze", "executor"]
 
 
+@pytest.mark.parametrize("frozen", ["0", "1"])
+def test_run_gateway_keeps_what_the_start_of_the_process_froze(fabric_env, frozen):
+    """A staged start answered requests by it; the stored switch may have moved since."""
+    import asyncio
+
+    from kiro_crew.slack import gateway
+
+    def executor():
+        raise _Stop
+
+    cfg = _cfg(runtime_fabric=frozen == "0")
+    fabric_env.setenv(FABRIC_ENV, frozen)
+    fabric_env.setattr(gateway, "configure_default_executor", executor)
+    with pytest.raises(_Stop):
+        asyncio.run(gateway.run_gateway(cfg))
+    assert os.environ[FABRIC_ENV] == frozen
+
+
 @pytest.mark.parametrize(("fabric", "want"), [("0", 4), ("1", None)])
 def test_a_workflow_run_with_no_concurrency_keeps_mains_width_with_the_fabric_off(
     fabric_env, fabric, want

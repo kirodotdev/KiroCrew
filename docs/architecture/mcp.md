@@ -3508,7 +3508,7 @@ is then served on it or answered as an unknown id. A per-chat id already in the 
 copy's table (another grant's live session there) is never rebuilt. A grant revoked
 while a session of it opened, on this path or a first `initialize`, keeps nothing: the
 session is closed and the request answered `401`. A restart the gateway itself starts (a
-server added, edited or deleted: `mcp_broker._keep_mcp_handshakes` before
+server added, edited or deleted: `start_stop._keep_mcp_handshakes` before
 `_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
 liveness pong (30 s) asks the running one (`http_session.regrant_after_restart`). Between
 pongs the gateway asks once a second (`_FOLLOW_GAP_SECS`) from a grant, a re-grant or a

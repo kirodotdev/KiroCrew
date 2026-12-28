@@ -33,7 +33,7 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import http_front, http_session, transport
-from kiro_crew.slack.gateway_runtime import mcp_broker
+from kiro_crew.slack.gateway_runtime import start_stop
 from kiro_crew.testing.wait import async_wait_until, finished
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -260,10 +260,10 @@ async def test_the_broker_asks_only_before_a_stop_it_starts_again_after(monkeypa
         http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: asked.append(p))
     )
     orch = SimpleNamespace(_mcp_gateway_manager=MagicMock(socket_path="/sock"))
-    await mcp_broker._keep_mcp_handshakes(orch, restarting=restarting)
+    await start_stop._keep_mcp_handshakes(orch, restarting=restarting)
     assert asked == (["/sock"] if restarting else [])
     orch._mcp_gateway_manager = None
-    await mcp_broker._keep_mcp_handshakes(orch, restarting=True)
+    await start_stop._keep_mcp_handshakes(orch, restarting=True)
     assert asked == (["/sock"] if restarting else [])
 
 

@@ -1259,10 +1259,11 @@ class AcpEvent:
     # callers that gate on these get no match).
     tool_name: str = ""
     mcp_server_name: str = ""
-    #: The tool id a harness states on a ``session/request_permission`` in
-    #: ``_meta.kiro.toolId`` (KAS: ``run_command`` for a shell command). Set only
-    #: on a permission event, and only from that engine-written field, never from
-    #: the title or the model's arguments. Empty when the frame carries none.
+    #: The harness's own id for the tool: KAS's ``_meta.kiro.toolId``
+    #: (``run_command``), else ``backend#name`` from the preceding ``tool_call``
+    #: frame's stated name (``claude#Grep``; see ``acp.harness_tool_names``).
+    #: Strands and Antigravity have their own sources. Never the model's arguments.
+    #: Empty when the harness identifies no tool.
     harness_tool_id: str = ""
     #: KAS said this request is an organisation's ``ask``: its ``_meta.kiro.consent``
     #: names a ``matchedRule`` of effect ``ask`` under scope ``organization`` or

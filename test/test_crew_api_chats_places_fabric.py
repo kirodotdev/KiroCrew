@@ -102,6 +102,31 @@ def test_the_map_keeps_twice_the_longest_list_served_and_at_least_mains_bound(
     assert f"chat_{held - 1:06d}" in places
 
 
+def test_a_chat_the_restore_still_brings_back_counts_as_its_published_slot_will(
+    monkeypatch, runtime_fabric_on
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.dashboard import owed_tabs
+    from kiro_crew.dashboard.slot_registry import SlotRegistry
+
+    monkeypatch.setattr(
+        sel, "slots_counted_by_main", lambda slots: {k: s for k, s in slots.items() if "main" in k}
+    )
+    keys = ("main-1", "main-2", "kas-1", "kas-2")
+    monkeypatch.setattr(
+        owed_tabs, "coming", lambda owner: tuple(k for k in keys if k not in owner._slots)
+    )
+    monkeypatch.setattr(owed_tabs, "coming_count", lambda owner: len(owed_tabs.coming(owner)))
+    owner = SimpleNamespace(_slots={}, _slots_under_construction=set())
+    counted = [SlotRegistry.live_slot_count(owner)]
+    for key in keys:
+        owner._slots[key] = object()
+        counted.append(SlotRegistry.live_slot_count(owner))
+    assert counted == [2] * 5
+
+
 def test_an_unpublished_reservation_counts_as_its_published_slot_will(
     monkeypatch, runtime_fabric_on
 ) -> None:

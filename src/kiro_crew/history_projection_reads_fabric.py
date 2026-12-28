@@ -47,47 +47,26 @@ def warm_tab_id_index(proj: "TranscriptReadProjection") -> None:
             proj._log._rebuild_tab_id_index()
 
 
+def _listed_names(log: "ConversationLog") -> set[str]:
+    """The names of the transcripts the tab-id index covers, from one listing."""
+    return set(fnmatch.filter(os.listdir(log._dir), _facade()._TAB_ID_INDEX_GLOB))
+
+
 def rebuild_tab_id_index(proj: "TranscriptReadProjection") -> None:
-    """Main's rebuild, recording the names whose tab id (or none) it read, or None when it
-    could not read one of them: no write then keeps or amends the index in place. Under the owner lock.
+    """Main's rebuild, recording the names it covers, or None when it could not read one of
+    them: no write then keeps or amends the index in place. Under the owner lock.
+
+    The names are listed first, so a file created meanwhile is one the index is not known to
+    cover, whether or not the rebuild saw it.
     """
     log = proj._log
-    facade = _facade()
-    index: dict[str, list[str]] = {}
-    names: set[str] = set()
-    unread = False
-    for path in sorted(log._dir.glob(facade._TAB_ID_INDEX_GLOB)):
-        key = facade._index_key_for_stem(path.stem)
-        try:
-            stat = path.stat()
-        except OSError:
-            unread = True
-            continue
-        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-        cached = log._tab_id_by_key.get(key)
-        if cached is not None and cached[0] == stamp:
-            tab_id = cached[1]
-        else:
-            generation = log._tab_id_generation
-            try:
-                # By stem, as main: the listing and this index share one read of the line.
-                metadata, readable = log._read_metadata_status(path.stem)
-            except Exception:
-                # A read that raises skips the key, as one reporting unreadable does below.
-                unread = True
-                continue
-            if not readable:
-                unread = True
-                continue
-            raw = metadata.get("tab_id")
-            tab_id = raw if isinstance(raw, str) else ""
-            if log._tab_id_generation == generation:
-                log._tab_id_by_key[key] = (stamp, tab_id)
-        names.add(path.name)
-        if tab_id:
-            index.setdefault(tab_id, []).append(key)
-    setattr(log, _NAMES, None if unread else names)
-    log._tab_id_index = index
+    try:
+        names: set[str] | None = _listed_names(log)
+    except OSError:
+        names = None
+    setattr(log, _NAMES, None)
+    proj._rebuild_tab_id_index()
+    setattr(log, _NAMES, None if proj._partial else names)
 
 
 def _only_new_file(log: "ConversationLog", key: str) -> bool:
@@ -97,12 +76,11 @@ def _only_new_file(log: "ConversationLog", key: str) -> bool:
     names = getattr(log, _NAMES, None)
     if names is None:
         return False
-    facade = _facade()
     try:
-        current = set(fnmatch.filter(os.listdir(log._dir), facade._TAB_ID_INDEX_GLOB))
+        current = _listed_names(log)
     except OSError:
         return False
-    return not current - names - {facade.transcript_stem(key) + ".jsonl"}
+    return not current - names - {_facade().transcript_stem(key) + ".jsonl"}
 
 
 def note_created_tab_key(proj: "TranscriptReadProjection", key: str, tab_id: str) -> bool:

@@ -261,11 +261,13 @@ def test_off_a_command_no_gateway_started_reads_mains_answers_and_sets_nothing(t
 
 @pytest.mark.parametrize("stored_on, exported", [(False, "1"), (True, "0")])
 @pytest.mark.xdist_group(name="subprocess_spawn")
-def test_the_gateway_drops_an_inherited_value_before_its_own_freeze(tmp_path, stored_on, exported):
+def test_the_gateway_drops_an_inherited_value_and_freezes_the_stored_one(
+    tmp_path, stored_on, exported
+):
     _answer, gateway, err = _cli(
         tmp_path, ["gateway", "--port", "47911"], stored_on=stored_on, env_value=exported
     )
-    assert gateway == "None", err[-2000:]
+    assert gateway == ("1" if stored_on else "0"), err[-2000:]
 
 
 _FABRIC_PATHS = [f"{s}.{k}" for s, k in _FABRIC_KEYS]

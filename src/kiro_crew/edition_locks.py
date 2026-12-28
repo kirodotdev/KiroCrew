@@ -310,10 +310,9 @@ _GATEWAY_LAUNCH_MARKS = (
 
 
 def adopt_stored_runtime_fabric() -> None:
-    """Read the stored switch once in an MCP server no gateway started, from the raw
-    files and silently, so the process and its children give one answer. A value already
-    in the environment stands; an unreadable file leaves it unset (off). ``cli.main``
-    takes the same step for every other command.
+    """Read the stored switch once in an MCP server no gateway started
+    (:func:`read_stored_runtime_fabric`), so the process and its children give one answer.
+    ``cli.main`` takes that step for every other command.
 
     A server a gateway launched through a launcher that clears the environment carries
     one of :data:`_GATEWAY_LAUNCH_MARKS`, and the switch only when that gateway runs with
@@ -322,6 +321,14 @@ def adopt_stored_runtime_fabric() -> None:
         return
     if any(os.environ.get(mark) for mark in _GATEWAY_LAUNCH_MARKS):
         os.environ[RUNTIME_FABRIC_ENV] = "0"
+        return
+    read_stored_runtime_fabric()
+
+
+def read_stored_runtime_fabric() -> None:
+    """The stored switch from the raw files, silently, into this process's environment. A
+    value already there stands; an unreadable file leaves it unset (off)."""
+    if os.environ.get(RUNTIME_FABRIC_ENV) is not None:
         return
     from kiro_crew.config import loader_locations as loc
 

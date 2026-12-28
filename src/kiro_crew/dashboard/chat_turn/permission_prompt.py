@@ -1250,7 +1250,7 @@ async def _on_permission_prompt(
             validated_tool = _validate_tool_name(
                 _sent.title,
                 is_shell=_sent.is_shell,
-                canonical_name=event.tool_name,
+                canonical_name=event.tool_name or event.harness_tool_id,
             )
         except ValueError as e:
             await _reject_invalid_tool(

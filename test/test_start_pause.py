@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -121,7 +122,9 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
 
     monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
-        cancel_idle_compaction=lambda _k: None, get_provider=lambda _k: _running()
+        cancel_idle_compaction=lambda _k: None,
+        _starts_released=AsyncMock(),
+        get_provider=lambda _k: _running(),
     )
     try:
         result = await finished(claims.get_or_create(manager, key), "get_or_create")
@@ -161,6 +164,7 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
     monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None,
+        _starts_released=AsyncMock(),
         has_session=lambda _k: True,  # the entry is still in the map
         get_provider=lambda _k: _running(alive=False),
     )

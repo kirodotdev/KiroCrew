@@ -5394,9 +5394,9 @@ with background jobs on read such a turn. Design record:
   still runs ends without text, and that the full report is written once, when no job
   runs. A sub-agent's own line on waiting says the same. Both texts also state the
   2-hour limit; that a notice's `stopReason="user"`, KAS's word for every client
-  cancel, can mean Kiro Crew stopped the job; and that a job that ended on a kill
-  signal nobody sent was probably stopped to free memory, so free memory is checked
-  before it runs again (`sections._JOBS_STOP_RULE`). The `wait` tool's
+  cancel, can mean Kiro Crew stopped the job, and the three reasons it does; and that a
+  job that ended on a kill signal nobody sent was probably stopped to free memory, so free
+  memory is checked before it runs again (`sections._JOBS_STOP_RULE`). The `wait` tool's
   description shows no `cmd &` recipe in any session. Every other session, a chat
   whose Auto background switch is off included, keeps the contract word for word.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
@@ -5483,13 +5483,17 @@ with background jobs on read such a turn. Design record:
     itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
     workflow run the engine drove gets the workflow reconnect's turn instead;
   - after a planned restart, or a stop that an update followed, at the next start, once
-    the open tabs are back (`startup_tabs_rebuilt`, bounded by the slot list's own
-    deadline) and the boot's MCP apply and memory preparation have settled. A stop and
+    the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
+    `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded
+    by the slot list's own deadline) and the boot's MCP apply and memory preparation have settled. A stop and
     start of one build, and a killed gateway, start none (`restart_resume.record_resumes`).
 
   A turn promised but not started when the gateway stops is left to the next start by the
   same rule: the stop signal often reaches the engine too, whose end is then seen first,
-  and a second restart can come while a start still waits. One the stop cuts goes the same
+  and a second restart can come while a start still waits. One that an earlier stop had left
+  to this start is judged by that stop (its time, `Owed.since`, stays in the record): a stop
+  while the saved chats come back leaves it to the next start on any build, for the 30
+  minutes from the first stop. One the stop cuts goes the same
   way (the record's `cut`), and the restart's own automatic resume leaves that chat out
   once the record is written (`saved_cut_wakes`): its text would name no job, and KAS tells
   of a job only once. That holds only while the chat still runs the turn the stop saved
@@ -5537,7 +5541,8 @@ with background jobs on read such a turn. Design record:
   before it wakes anyone; a stop from then on writes them again, and the start removes
   only the record with its own id. It wakes nobody until the record is durably gone
   (`kept_grants.void_record`, which also ends one it could not read), so a later start
-  never wakes them twice. A stop before the start has read the files leaves both as
+  never wakes them twice. A stop before the start has read the files, also one that comes
+  before that step has begun (`_last_stop_unread`), leaves both as
   they are, so the next start still wakes those chats. A job that a cron or `spawn_run` run
   waits for (`background_settle.provider_for_session`) is neither ended nor saved here: the
   run would finish on it, and `subagent_restart_resume` would not resume it. The run's own
@@ -5599,13 +5604,34 @@ with background jobs on read such a turn. Design record:
   chat's slot, of the admitted run, or of the session bound to the job's key when it is
   still the same session (`dashboard/background_thread_stop.bound_provider`), which is
   how a native Slack thread is reached. The notice is a row in the chat, or a message in
-  that thread, and the job's own label in a run's panel. The message is redacted as Slack
-  displays it, with the platform policy's credential patterns (`slack.thread_jobs.slack_display`),
+  that thread, and the job's own label in a run's panel. A cron run or a sub-agent has no
+  chat of its own, so its notice goes to the tab that shows the run, for a sub-agent the
+  one its spawn tree started from, or to that chat's channel
+  (`dashboard/background_stop_notices.stop_place`). The sub-agent of a Slack thread the
+  dashboard disconnected is told in the thread's open tab. A stop no chat can hear is logged
+  with the job's session. A row written while a reply streams first closes the text so far. A row that says a job was stopped or lost, or could not be stopped,
+  has `meta.kind` `background_job_stop`, which the chat never folds
+  (`TurnBlock.isAlwaysVisible`): the turn the job's end starts would fold it once the
+  agent replied. The other job rows keep `background_tasks` and fold. The Slack message is
+  redacted as Slack displays it, with the platform policy's credential patterns (`slack.thread_jobs.slack_display`),
   a failed stop's comes after the stop's own, and a thread the dashboard disconnected, or
   whose channel holds a wake reply (`slack.wake_turns.hold_now`), gets neither, checked as
   the post goes out, after the Slack reconnect wait and the egress check (the `ready` hook of
   `dashboard/chat_compaction_notice.deliver_channel_text`): the job's record still carries
   the reason.
+- **What the model is told of such a stop.** KAS writes `stopReason="user"` in the end
+  notice of every job a client cancels, so before it asks for the cancel `crew_stop` sends
+  the job's session a note with the person's notice in it: that Kiro Crew stops the job,
+  why, and that no person asked (`background_stop_notices.tell_model`). It is a
+  `_session/steer` whose text opens with `[notification/warning]` and whose `messageId`
+  opens with `notify-`: KAS queues that even in an idle session, starts no turn for it, and
+  the next model call reads it, which in an idle chat is the first of the turn the job's
+  end starts. A stop that fails sends a second note. The note is held as a job-end notice
+  is (`agent_sdk/held_job_notices`), so a Stop or a failed turn does not lose it, and its
+  `steering_queued` frame leaves another job's pending wake armed
+  (`kas_background_jobs.observe_frame`). It names the job's id,
+  ends no `wait` (the job still runs), and holds the cancel up for at most 5 seconds, its
+  sending included. A note KAS did not queue is one log line: the stop goes on.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's

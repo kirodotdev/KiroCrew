@@ -31,7 +31,7 @@ import contextlib
 import contextvars
 import sys
 import threading
-from typing import Final, Iterator
+from typing import Callable, Final, Iterator
 
 from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -146,6 +146,14 @@ def arriving(backend: str | None, refusal: str = "") -> Iterator[None]:
     finally:
         arrival.clear()
         _ARRIVING.reset(token)
+
+
+def app_backend_scope(scope: Callable[[list[str]], list[str]], argv: list[str]) -> list[str]:
+    """*scope* for an app's backend. The automatic soft memory ceiling is lifted for chat
+    engines, whose chats share them. An app's backend is no engine: judged as an unknown
+    one, it keeps the ceiling."""
+    with arriving(None):
+        return scope(argv)
 
 
 def _arrival_keeps() -> bool:

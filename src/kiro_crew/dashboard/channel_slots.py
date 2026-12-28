@@ -60,7 +60,7 @@ import weakref
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew.chat_names import ClearedName
-from kiro_crew.dashboard import restored_rows
+from kiro_crew.dashboard import owed_tabs, restored_rows
 from kiro_crew.dashboard.channel_close_rules import _close_stands, _close_time  # noqa: F401
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
@@ -888,6 +888,7 @@ def note_slot_closed(state: "DashboardState", slot_name: str) -> float:
     cutoff = now - _CLOSE_TOMBSTONE_TTL_SECS
     for stale in [k for k, v in closes.items() if v < cutoff]:
         del closes[stale]
+    owed_tabs.let_go(state, slot_name)
     return now
 
 
@@ -1938,8 +1939,6 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
     """Run one lifetime-reconciler pass and report whether its snapshot was complete."""
     try:
         _surfaced, complete = await _reconcile_with_status(state, window_minutes)
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.warning("channel slot reconciler pass failed", exc_info=True)
         return False

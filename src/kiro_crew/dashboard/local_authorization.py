@@ -69,7 +69,6 @@ from urllib.parse import urlencode, urlsplit
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop, read_bytes_with_retry
-from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import (
     crew_api_chat_names,
     crew_api_knowledge_terms,
@@ -88,6 +87,11 @@ from kiro_crew.dashboard.crew_api_instance_events import (
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 
 # The refusals are part of this module's surface: callers name them ``la.<Name>``.
+from kiro_crew.dashboard.local_authorization_bots import (  # noqa: F401 -- re-exported
+    MAX_REQUESTED_BOTS,
+    bot_identities,
+    validate_bots,
+)
 from kiro_crew.dashboard.local_authorization_errors import AuthError as AuthError
 from kiro_crew.dashboard.local_authorization_errors import BotsNotHeld as BotsNotHeld
 from kiro_crew.dashboard.local_authorization_errors import BotsNotRequested as BotsNotRequested
@@ -120,7 +124,6 @@ from kiro_crew.dashboard.local_authorization_errors import ScopesNotRequested as
 from kiro_crew.dashboard.local_authorization_errors import UnknownRequest as UnknownRequest
 from kiro_crew.dashboard.local_authorization_revoke_asked import Attempt
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
-from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sel import sel
 
@@ -262,9 +265,6 @@ CLIENT_ID_MAX = 128
 CLIENT_NAME_MAX = 80
 REDIRECT_URI_MAX = 512
 STATE_PARAM_MAX = 512
-# The chosen bound for one request and one decision equals TEAM_MEMBERS_MAX (500),
-# the largest Bot list the product keeps elsewhere.
-MAX_REQUESTED_BOTS = TEAM_MEMBERS_MAX
 #: The longest code, verifier, token or scope string the token and revoke routes hash,
 #: compare or parse. An access token this gateway signs stays well under it.
 PRESENTED_MAX = 4096
@@ -756,31 +756,6 @@ def _lists_chats(grant: Mapping[str, Any]) -> bool:
     return CHATS_LIST in grant.get("scopes", ()) and (
         grant.get("chats_list_terms") == CHATS_LIST_TERMS
     )
-
-
-def bot_identities(config: Any) -> dict[str, str | None]:
-    """Which Bot each name is, in one read of *config*: each Bot a turn can name, in
-    config order, with the member id its record holds. ``""`` is a Bot that has none
-    and ``None`` a record whose member id is not text; neither is ever in a grant's
-    range."""
-    ids: dict[str, str | None] = {}
-    for name, agent in config.agents.items():
-        if is_dispatchable_member_name(name):
-            member_id = getattr(agent, "member_id", "")
-            ids[name] = member_id if isinstance(member_id, str) else None
-    return ids
-
-
-def validate_bots(bots: list[str]) -> None:
-    """Validate exact model ids by the Bot name rule, without reading any roster."""
-    if (
-        len(bots) > MAX_REQUESTED_BOTS
-        or len(set(bots)) != len(bots)
-        or not all(
-            len(bot) <= MEMBER_NAME_MAX_CHARS and is_dispatchable_member_name(bot) for bot in bots
-        )
-    ):
-        raise AuthError("invalid_request", "bots is malformed")
 
 
 def _pending_request(

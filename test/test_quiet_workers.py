@@ -189,6 +189,28 @@ class TestSummary:
         quiet_workers.note_shown_are_open(state)
         assert not [t for t in state._background_tasks if not t.done()], "once"
 
+    async def test_a_worker_left_again_before_the_restore_is_over_was_still_opened(
+        self, summary_env, monkeypatch
+    ):
+        from kiro_crew.dashboard import owed_tabs
+
+        state, slot, calls, cfg = summary_env
+        _bind(WORKER)
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        del state._slots[WORKER]
+        state.restoring_open_slot_keys = frozenset({WORKER})
+        state.owed_slot_keys_known = asyncio.Event()
+        state.owed_slot_keys_known.set()
+        state.restore_front_keys = []
+        slot_retention.note_foreground(state, 1, WORKER)
+        slot_retention.note_foreground(state, 1, None)
+        state._slots[WORKER] = slot
+        owed_tabs.settle(state, WORKER)
+        await asyncio.sleep(0)
+        assert WORKER in state._person_opened_slots
+        await asyncio.gather(*list(state._background_tasks))
+        assert calls == ["summary"]
+
     async def test_opening_a_worker_whose_turn_ended_badly_makes_no_summary(
         self, summary_env, monkeypatch
     ):

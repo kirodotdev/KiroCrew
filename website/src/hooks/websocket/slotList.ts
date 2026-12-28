@@ -19,6 +19,11 @@ import { createSlotStorageSweep } from '../../utils/slotStorageSweep'
 import { applyServerReads } from './serverReads'
 import { resendKeptReads } from '../../lib/readOutbox'
 import { resendSlotRead } from '../../lib/slotReadRelay'
+import { awaitsShortList } from '../../store/dashboard/shortList'
+import { badgeShortListWith, boundHeldList } from '../../store/shortList'
+
+// A short list is badged as the socket's own lists are.
+badgeShortListWith(applyServerReads)
 
 export interface SlotListSync {
   /** A new connection: forget the last-seen generations and raw frame. */
@@ -38,16 +43,17 @@ export interface SlotsDiffRow {
 
 /** Payload of the `slots_diff` frame: what changed in the slot list since list
  *  `base`, the one this tab last received. Rebuilt from that list, it is the list
- *  a full `slots` frame numbered `seq` would have carried. `added` (`slot_diff.2`)
- *  is the rows that joined the end of the list, in order: a new session, or a row
- *  the gateway took out and put back, which `removed` names too. */
+ *  a full `slots` frame numbered `seq` would have carried. */
 export interface SlotsDiffFrame {
   base?: number
   seq?: number
   rows?: SlotsDiffRow[]
   removed?: string[]
   envelope?: Record<string, unknown>
+  /** Rows the list gained at its end, in order (`slot_diff.2`). */
   added?: SlotsDiffRow[]
+  /** Envelope fields that went away (`slot_diff.2`). */
+  envelopeGone?: string[]
 }
 
 /** The last slot list the gateway sent this tab, as sent, and its sequence. */
@@ -71,14 +77,11 @@ export function applySlotsDiff(held: ServerSlotList, frame: SlotsDiffFrame): Cha
   }
   // A delta for a row the held list does not have means the two disagree.
   if (changed.size) return null
-  const keys = new Set(rows.map(row => row.key))
-  for (const { key, row } of frame.added ?? []) {
-    // An added row the list still holds means the two disagree too.
-    if (keys.has(key)) return null
-    keys.add(key)
-    rows.push(row)
-  }
-  return rows
+  if (!frame.added?.length) return rows
+  // So does one that adds a row the list holds.
+  const here = new Set(rows.map(row => row.key))
+  if (frame.added.some(row => here.has(row.key))) return null
+  return [...rows, ...frame.added.map(row => row.row)]
 }
 
 /** What a row says about its transcript: the row count and the last line. */
@@ -281,6 +284,7 @@ export function useSlotListSync(
       const prevHeldDepth = new Map(openPanes.map(slot =>
         [slot, store.getState().dashboard.slots.find(s => s.key === slot)?.queue_held_depth ?? 0] as const))
       dispatch(sseSlots(data))
+      boundHeldList(dispatch)
       lastSlotsArrayRef.current = store.getState().dashboard.slots
       runServerReads(lastSlotsArrayRef.current)
       // localStorage is a side effect, so the orphan sweep runs here, after the
@@ -536,11 +540,14 @@ export function useSlotListSync(
         return
       }
       const envelope = frame.envelope ?? {}
-      const unchanged = !frame.rows?.length && !frame.removed?.length && !frame.added?.length && !Object.keys(envelope).length
+      const unchanged = !frame.rows?.length && !frame.removed?.length && !Object.keys(envelope).length
+        && !frame.added?.length && !frame.envelopeGone?.length
+      const kept = { ...held.envelope }
+      for (const field of frame.envelopeGone ?? []) delete kept[field]
       // The list goes through the full-frame handler, as the full frame would.
       // An empty delta is that frame's repeat, so it carries the repeat's raw text.
       onSlots(
-        { ...held.envelope, ...envelope, data: rows, slotsSeq: frame.seq },
+        { ...kept, ...envelope, data: rows, slotsSeq: frame.seq },
         rows,
         unchanged ? (lastSlotsRawRef.current ?? raw) : raw,
       )
@@ -555,8 +562,9 @@ export function useSlotListSync(
         && !Object.prototype.hasOwnProperty.call(dashboard.closingSlots ?? {}, row.key)
         && !dashboard.slots.some(slot => slot.key === row.key))
       // A stale list can remove a newly created row; its later patch cannot
-      // restore that row, so the authoritative list repairs the omission.
-      if (hasUnknownRow) dispatch(fetchSlots())
+      // restore that row, so the authoritative list repairs the omission. Not while the
+      // list is still kept back for the short one, which has the row.
+      if (hasUnknownRow && !awaitsShortList(dashboard)) dispatch(fetchSlots())
       // A sub-agent patch row carries `subagents_queued` and is ordered with the
       // `subagent_queued` frames on this socket, so it heals a missed depth frame
       // exactly as a full `slots` push does (see onSlots). A metadata patch (pin,

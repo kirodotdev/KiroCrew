@@ -791,19 +791,11 @@ def _reset_agent_budget():
     finally:
         budget._read_free, capacity._read_available_mb = readers
         budget._reset_for_tests()
-
-
-@floor_guard
-def _reset_start_pause():
-    """Lift the paging start pause (``kiro_crew.start_pause``) after every test.
-
-    A test that drives the loop watchdog's paging path pauses new starts for 30 s, so
-    the next test on that worker to claim a session would wait that long.
-    """
-    yield
-    module = sys.modules.get("kiro_crew.start_pause")
-    if module is not None:
-        module.reset_for_tests()
+        # The paging start pause too: a test that drives the loop watchdog's paging path
+        # pauses new starts for 30 s, and the next test to claim a session would wait it out.
+        pause = sys.modules.get("kiro_crew.start_pause")
+        if pause is not None:
+            pause.reset_for_tests()
 
 
 # ── the adoption pin table's caches are re-filled after a test changes them ──

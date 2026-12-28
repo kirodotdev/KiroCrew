@@ -1254,6 +1254,50 @@ def test_an_orphan_seeded_by_hand_meanwhile_is_not_told(monkeypatch) -> None:
     assert wl.read_work_item(CONDUCTOR, owes[1]).status is None
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_worker_the_start_could_not_read_is_read_again_before_it_is_an_orphan(
+    monkeypatch, answers
+) -> None:
+    """Its open item names it: it comes back like the others, or the conductor is told."""
+    from kiro_crew.dashboard import owed_tabs, transient_resume
+
+    state, _worker, owes, _tasks = _orphan_world(monkeypatch)
+    name, read = WORKER.split(":")[-1], []
+    state.unrestored_slot_keys = {name, "chat-of-a-person"}
+
+    async def again(_state: Any, key: str, _timeout: float) -> str:
+        read.append(key)
+        if answers:
+            state._slots[key] = slot = _Slot(key)
+            slot.messages = [{"role": "user", "content": "seed"}]
+        return owed_tabs.BUILT if answers else owed_tabs.LOADING
+
+    monkeypatch.setattr(owed_tabs, "wait_for_tab", again)
+    monkeypatch.setattr(wr, "ORPHAN_GRACE_SECS", 0.0)
+
+    async def main() -> int:
+        await transient_resume.read_workers_again(state)
+        return await wr.report_orphans(state)
+
+    assert asyncio.run(main()) == (0 if answers else 1)
+    assert read == [name], "only a worker with an open item is read again"
+    assert wl.read_work_item(CONDUCTOR, owes[1]).status == (None if answers else "blocked")
+
+
+def test_a_conductor_whose_tab_is_still_coming_back_is_not_gone(monkeypatch) -> None:
+    from kiro_crew.dashboard import owed_tabs
+
+    class _State(SimpleNamespace):
+        __hash__ = object.__hash__
+
+    state = _State(_slots={}, restoring_open_slot_keys=frozenset())
+    assert wr._conductor_live(state, CONDUCTOR) is False
+    owed_tabs.expect(state)
+    assert wr._conductor_live(state, CONDUCTOR) is True
+    owed_tabs.end(state)
+    assert wr._conductor_live(state, CONDUCTOR) is False
+
+
 def test_an_orphan_report_that_did_not_land_is_tried_again(monkeypatch) -> None:
     import kiro_crew.dashboard.memory_guard_report as mgr
 

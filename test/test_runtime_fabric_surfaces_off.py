@@ -2,8 +2,8 @@
 
 Each test pins main's answer with the fabric off (no ``KIROCREW_RUNTIME_FABRIC`` in the
 environment, as every test runs by default) and the candidate's with it on (the
-``runtime_fabric_on`` fixture), for: quiet workers, the consolidation lanes, the
-``slot_diff.2`` flag, the sliced slot-list pass, the learned-cap line of
+``runtime_fabric_on`` fixture), for: quiet workers, the consolidation lanes,
+the sliced slot-list pass, the learned-cap line of
 ``resource_status``, the listen backlog, the tab-index warm, the default executor's
 thread gate and the start value on ``/api/status``.
 """
@@ -19,8 +19,6 @@ import pytest
 
 from kiro_crew import consolidation_gate
 from kiro_crew.dashboard import quiet_workers
-from kiro_crew.dashboard import websocket_hub as ws_hub
-from kiro_crew.dashboard import ws_slot_diff
 
 _KEY = "dashboard:chat-worker-1"
 
@@ -99,21 +97,6 @@ def test_the_consolidation_gate_has_main_s_one_lane_off(monkeypatch, fabric) -> 
 
 
 # -- slot list frames ------------------------------------------------------------
-
-
-@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
-def test_a_slot_diff_2_tab_is_served_slot_diff_1_off(monkeypatch, fabric) -> None:
-    if fabric:
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    else:
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    ws: dict = {}
-    declared = {ws_hub.SLOT_DIFF_CAPABILITY, ws_hub.SLOT_DIFF_ADDS_CAPABILITY}
-    ws_slot_diff.set_flags(ws, True, declared)
-    assert ws[ws_hub.SLOT_DIFF_WS_FLAG] is True
-    # Off the socket carries only main's flag.
-    assert (ws_hub.SLOT_DIFF_ADDS_WS_FLAG in ws) is fabric
-    assert ws.get(ws_hub.SLOT_DIFF_ADDS_WS_FLAG, False) is fabric
 
 
 def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
@@ -453,42 +436,6 @@ def test_the_dashboard_s_own_site_is_built_as_main_built_it_off(
     assert seen == [_backlog_kwargs(fabric)] * 2
 
 
-# -- the slot-list delta main computes -------------------------------------------
-
-
-@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
-def test_a_list_after_a_duplicate_keyed_base_is_main_s_delta_off(monkeypatch, fabric) -> None:
-    """A base sent with a key twice, then the list without the second copy: main's
-    ``_delta`` reads one row removed and sends a delta; the fabric's reads the second
-    row as moved to the end, which a ``slot_diff.1`` tab can only get in full."""
-    import json
-
-    from kiro_crew.dashboard.state_parts import slots_diff
-
-    if fabric:
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    else:
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    sent: list[str] = []
-    state = SimpleNamespace(
-        _slot_diff_bases=None,
-        _slot_diff_seq=0,
-        _owner_ws_clients=set(),
-        _spawn_ws_send=lambda ws, msg: sent.append(msg),
-        _remove_ws=lambda ws: None,
-    )
-    ws = {ws_hub.SLOT_DIFF_WS_FLAG: True}
-
-    def send(keys: list[str]) -> str:
-        texts = [json.dumps({"key": key, "pad": "x" * 400}) for key in keys]
-        rows = [{"key": key} for key in keys]
-        slots_diff.send_slot_diffs(state, "owner", [ws], rows, {"yolo": "false"}, texts)
-        return json.loads(sent[-1])["type"]
-
-    assert send(["a", "b", "a"]) == "slots"
-    assert send(["a", "b"]) == ("slots" if fabric else "slots_diff")
-
-
 # -- the liveness and peer-check pools -------------------------------------------
 
 
@@ -558,3 +505,18 @@ def test_the_status_names_the_frozen_switch_only_while_it_is_on(
     monkeypatch.setattr(edition_locks, "preview_on", lambda *_: not fabric)
     body = asyncio.run(_status_body(monkeypatch, tmp_path, {}))
     assert body.get("runtime_fabric_at_start", "absent") == (True if fabric else "absent")
+
+
+# -- the imports a stop and a restart need ------------------------------------------
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_the_early_imports_name_the_fabrics_modules_only_on(monkeypatch, fabric) -> None:
+    from kiro_crew import late_imports
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
+    asked: list[str] = []
+    monkeypatch.setattr(late_imports, "_imported", lambda name: asked.append(name) or True)
+    assert late_imports.load() == []
+    ours = late_imports.WITH_RUNTIME_FABRIC if fabric else ()
+    assert asked == [*late_imports.MODULES, *ours]

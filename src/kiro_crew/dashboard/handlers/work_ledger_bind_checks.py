@@ -19,7 +19,6 @@ from aiohttp import web
 
 from kiro_crew import session_ledger, work_ledger
 from kiro_crew.dashboard import session_control, session_managers
-from kiro_crew.dashboard.handlers.work_ledger_read import worker_holds_open_item
 from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _audit,
     _refuse_404,
@@ -27,6 +26,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _refuse_503,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.work_ledger import worker_holds_open_item
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 

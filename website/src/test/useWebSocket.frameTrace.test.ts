@@ -1254,7 +1254,6 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["artifact-folders"]',
     'query invalidateQueries ["mcp-servers"] {"exact":true}',
-    'action chat/fetchHistory/pending',
   ],
   "slot_clear active and background": [
     'action chat/clearMessages undefined',

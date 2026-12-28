@@ -49,6 +49,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
 
 from kiro_crew import session_ledger, work_ledger
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils_injected_rows import SESSION_START_FAILED_KIND
 from kiro_crew.remote_dispatch_mailbox import is_mailbox
 from kiro_crew.turn_class import binding_on_disk as is_bound
@@ -358,7 +359,8 @@ def _conductor_live(state: Any, conductor_key: str) -> bool:
     """Whether *conductor_key*'s session is open here: it has a slot, or its tab is still
     to be restored (a closed one has neither). No IO."""
     want = _worker_key(conductor_key)
-    if any(want == _worker_key(k) for k in getattr(state, "unrestored_slot_keys", None) or ()):
+    unread = getattr(state, "unrestored_slot_keys", None) or ()
+    if not owed_tabs.over(state) or any(want == _worker_key(k) for k in unread):
         return True
     return any(
         _worker_key(slot.key) == want or _worker_key(_session_key(slot)) == want
@@ -1332,8 +1334,7 @@ async def resume_after_start(state: Any) -> None:
     The same candidates the Resume-all button collects, with every session counted
     (no Crew Mode drop) and then narrowed to sessions bound to an open item. Each is
     resumed after ``STARTUP_DELAY_SECS`` plus jitter, and the pacing spreads them.
-    Nothing with the runtime fabric off: main resumes no worker, reports no orphan
-    and restarts no unstarted batch item at a start.
+    Nothing with the runtime fabric off: main does none of this at a start.
     """
     from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -1349,12 +1350,13 @@ async def resume_after_start(state: Any) -> None:
     except Exception:
         logger.warning("worker recovery: memory preparation failed; no resume at start")
         return
+    from kiro_crew.dashboard import transient_resume, work_dispatch_batch
+
+    await transient_resume.read_workers_again(state)
     names = [
         (name, _session_key(slot))
         for name, slot in collect_interrupted_idle(state, crew_mode=False, modes=None)
     ]
-    from kiro_crew.dashboard import transient_resume, work_dispatch_batch
-
     # One classification, off the loop, for both paths below.
     try:
         flags = await asyncio.to_thread(lambda: [bound_or(is_bound, key, True) for _, key in names])
@@ -1552,12 +1554,10 @@ async def _tell_orphan_later(state: Any, worker: str, owes: tuple[str, str], sum
 async def report_orphans(state: Any) -> int:
     """After a start, carry on or tell every open item whose worker session did not come back.
 
-    Checked twice, ``ORPHAN_GRACE_SECS`` apart, so a worker whose slot is still being
-    created is not reported. With ``work_ledger.auto_resume`` on, a batch item goes on
-    first (``work_dispatch_batch.carry_on``: its worker restored and seeded again, or
-    resumed). Every other one gets a ``blocked`` report (it wakes the conductor)
-    instead of staying open with no status and no reason, naming why a batch item was
-    not started again. One whose report does not land is tried again beside the sweep.
+    Checked twice, ``ORPHAN_GRACE_SECS`` apart: a slot may still be under creation. With
+    ``work_ledger.auto_resume`` on, a batch item goes on first (``work_dispatch_batch.carry_on``).
+    Every other one gets a ``blocked`` report (it wakes the conductor), naming why a batch
+    item was not started again; one that does not land is tried again beside the sweep.
     Returns how many were told.
     """
     from kiro_crew.dashboard import work_dispatch_batch

@@ -23,7 +23,7 @@ dashboard.chat_turn.prompt_assembly	safe_read_file_bytes_nolink	hooks:safe_read_
 dashboard.chat_turn.prompt_assembly	wide_bom_reason	user_json:wide_bom_reason	moved
 dashboard.chat_turn.turn_admission	UNREADABLE_SOURCE_CHANNEL	dashboard.slot_queue_repository:UNREADABLE_SOURCE_CHANNEL	moved
 dashboard.handlers.session_control	MAX_BROADCAST_TARGETS	validation:MAX_BROADCAST_TARGETS	moved
-dashboard.handlers.work_ledger_conductor	worker_holds_open_item	dashboard.handlers.work_ledger_read:worker_holds_open_item	moved
+dashboard.handlers.work_ledger_conductor	worker_holds_open_item	work_ledger:worker_holds_open_item	moved
 dashboard.handlers.work_ledger_conductor	WORK_MAX_DEPTH_MIN	work_vocab:WORK_MAX_DEPTH_MIN	moved
 dashboard.state_parts.slots_push	unlisted_ready_workers	dashboard.ready_worker:unlisted	renamed
 dashboard.state_parts.slots_push	_attach_slot_parents	dashboard.state_parts.slots_frame:_attach_slot_parents	moved
@@ -60,8 +60,6 @@ vector_memory_runtime.lessons	PRIORITY_INTERACTIVE	embeddings:PRIORITY_INTERACTI
 vector_memory_runtime.recall	PRIORITY_INTERACTIVE	embeddings:PRIORITY_INTERACTIVE	moved
 vector_memory_runtime.semantic	PRIORITY_INTERACTIVE	embeddings:PRIORITY_INTERACTIVE	moved
 dashboard.chat_api.chat_send	_send_harness_command	dashboard.chat_api.send_prep:_send_harness_command	moved
-dashboard.chat_api.resume	_normalise_structured_content	dashboard.chat_api.resume_redact:_normalise_structured_content	moved
-dashboard.chat_api.resume	_redact_history_rows	dashboard.chat_api.resume_redact:_redact_history_rows	moved
 dashboard.chat_api.slot_lifecycle	_session_still_live	dashboard.chat_api.slot_ownership:_session_still_live	moved
 dashboard.chat_api.slot_lifecycle	_slot_still_ours	dashboard.chat_api.slot_ownership:_slot_still_ours	moved
 dashboard.chat_fork	_forget_fork_child_binding	dashboard.chat_fork_withdraw:_forget_fork_child_binding	moved
@@ -97,7 +95,6 @@ workflows.runner	_redact_exfil	workflows.runner_errors:_redact_exfil	moved
 dashboard.state_parts.slots_push	push_slot_patch	dashboard.state_parts.slots_patch:push_slot_patch	moved
 dashboard.state_parts.slots_push	push_subagent_patch	dashboard.state_parts.slots_patch:push_subagent_patch	moved
 acp.session_provider	cast	-	import-dropped
-dashboard.chat_api.resume	json	-	import-dropped
 dashboard.chat_turn.prompt_assembly	Path	-	import-dropped
 dashboard.state_parts.slots_push	Iterable	-	import-dropped
 dashboard.state_parts.slots_push	NamedTuple	-	import-dropped

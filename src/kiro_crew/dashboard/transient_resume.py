@@ -474,6 +474,24 @@ def stop(rec: Any, slot: Any) -> asyncio.Task[bool] | bool:
     return _settle(rec, slot.key, slot, wait, "held") or True
 
 
+async def read_workers_again(state: Any) -> None:
+    """At a gateway start, before the interrupted turns are collected: bring back each
+    worker whose chat the restore could not read in time, so its turn goes on like the
+    others'. One that still cannot be read is told as an orphan."""
+    from kiro_crew.dashboard import owed_tabs
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+    from kiro_crew.dashboard.worker_recovery import bound_or, is_bound
+
+    unread = tuple(getattr(state, "unrestored_slot_keys", None) or ())
+    if not unread:
+        return
+    bound = await asyncio.to_thread(
+        lambda: [k for k in unread if bound_or(is_bound, session_key_for(k), False)]
+    )
+    wait = owed_tabs.WORK_WAIT_SECONDS
+    await asyncio.gather(*(owed_tabs.wait_for_tab(state, key, wait) for key in bound))
+
+
 async def reschedule_after_start(state: Any, names: list[tuple[str, str]]) -> None:
     """At a gateway start an unbound chat (*names* holds only those) still waiting on a
     pending row waits again, its try read from that row, so the restart neither loses

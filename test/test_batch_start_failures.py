@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -67,6 +68,40 @@ def _raise(exc: BaseException):
         raise exc
 
     return raised
+
+
+def test_a_start_whose_made_session_the_restart_could_not_read_opens_no_second(
+    monkeypatch,
+) -> None:
+    """Its chat is still open and on disk: it is read again, bound and seeded."""
+    from kiro_crew.dashboard import owed_tabs, worker_recovery
+
+    gateway, board = _Gateway(monkeypatch), _Board(monkeypatch)
+    monkeypatch.setattr(worker_recovery, "_never_seeded", lambda slot: True)
+    state = SimpleNamespace(_slots={}, unrestored_slot_keys={"chat-7-w"})
+
+    async def again(_state: Any, key: str, _timeout: float) -> str:
+        state._slots[key] = SimpleNamespace(key=key)
+        return owed_tabs.BUILT
+
+    monkeypatch.setattr(owed_tabs, "wait_for_tab", again)
+    (item,) = _items(1)
+    (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).mkdir(parents=True, exist_ok=True)
+    batch.STARTS.add(CONDUCTOR, [item])
+    spec = {"title": "w", "seed": "go", batch.MADE_FIELD: "chat-7-w"}
+    asyncio.run(
+        batch.start_items(
+            state,
+            CONDUCTOR,
+            {},
+            [(item, spec)],
+            fence=None,
+            write=board.write,
+            bind=board.bind,
+        )
+    )
+    assert gateway.created == [] and gateway.sent == ["chat-7-w"]
+    assert _item(item).worker_session_key == "chat-7-w"
 
 
 def test_a_start_that_cannot_be_recorded_names_it_and_stays_startable(monkeypatch) -> None:

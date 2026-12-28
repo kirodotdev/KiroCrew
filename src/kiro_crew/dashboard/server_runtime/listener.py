@@ -157,6 +157,15 @@ def _is_windows_port_refusal(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) == _WSAEACCES
 
 
+def _host_lacks_address(exc: OSError) -> bool:
+    """Whether *exc* is a bind to an address this host does not have, so nobody holds it:
+    ``::1`` with IPv6 off, as in many containers."""
+    return isinstance(exc, socket.gaierror) or exc.errno in (
+        errno.EADDRNOTAVAIL,
+        errno.EAFNOSUPPORT,
+    )
+
+
 def _log_port_refused(port: int) -> None:
     """Log the give-up error for a port Windows refused (:func:`_is_windows_port_refusal`).
 
@@ -486,7 +495,11 @@ class SecondaryLoopback(NamedTuple):
 
 
 async def _start_secondary_loopback_site(
-    runner: web.AppRunner, port: int, primary_host: str
+    runner: web.AppRunner,
+    port: int,
+    primary_host: str,
+    *,
+    reserved: socket.socket | None = None,
 ) -> SecondaryLoopback | None:
     """Additionally serve the OTHER loopback family on the same port.
 
@@ -539,6 +552,9 @@ async def _start_secondary_loopback_site(
     interface address) is one listener the operator named, and gets no second
     socket.
 
+    *reserved* is this address already bound and listening, for a start that took both
+    families before it served either (``dashboard/first_stage.py``).
+
     Returns the address actually bound together with its live site, or ``None``
     when there is no second listener -- which the caller treats as "publish one
     address, not two". The site goes back to the caller so the listener can be
@@ -554,12 +570,13 @@ async def _start_secondary_loopback_site(
     try:
         # Offloaded for the same reason as the primary reservation: getaddrinfo
         # and bind are blocking syscalls (no-blocking-call-on-event-loop).
-        sock = await asyncio.to_thread(_bind_once, secondary, port)
+        sock = (
+            reserved
+            if reserved is not None
+            else await asyncio.to_thread(_bind_once, secondary, port)
+        )
     except OSError as exc:
-        if isinstance(exc, socket.gaierror) or exc.errno in (
-            errno.EADDRNOTAVAIL,
-            errno.EAFNOSUPPORT,
-        ):
+        if _host_lacks_address(exc):
             logger.info(
                 "second loopback listener on [%s]:%d unavailable (%s); clients dialling a "
                 "name that resolves there will sign in explicitly",
@@ -607,14 +624,12 @@ async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
 
     Returns the dashboard socket's path (see :func:`_start_dashboard_unix_site`).
     The agent socket (``dashboard/agent_ipc.py``) is started independently of it, so
-    either one failing leaves the other, and its path is recorded in the holder
-    :func:`_register_unix_socket_cleanup` put on the app for its own cleanup.
+    either one failing leaves the other. Each puts its path in the holder
+    :func:`_register_unix_socket_cleanup` gave the app before it binds: a stop can cut the
+    start while a socket comes up, and must find what to unlink.
     """
     path = await _start_dashboard_unix_site(runner, port)
-    agent_path = await start_agent_site(runner, port)
-    holder = runner.app.get(AGENT_SOCKET_HOLDER_KEY) if runner.app is not None else None
-    if isinstance(holder, dict):
-        holder["path"] = agent_path
+    await start_agent_site(runner, port)
     # The AWS hand-out listener (``aws_vend.listener``): its own socket and its own
     # failure. Without it no spawn is wired for a hand-out.
     from kiro_crew.aws_vend import listener as aws_listener
@@ -661,6 +676,9 @@ async def _start_dashboard_unix_site(runner: web.AppRunner, port: int) -> Path |
             subprocess_executor(), platform_compat.make_owner_only_dir, path.parent
         )
         await loop.run_in_executor(subprocess_executor(), _remove_stale_unix_socket, path)
+        holder = runner.app.get("unix_socket_holder") if runner.app is not None else None
+        if isinstance(holder, dict):
+            holder["path"] = path
         unix_site = web.UnixSite(runner, str(path), **agent_ipc.fabric_backlog())
         await unix_site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
@@ -675,7 +693,7 @@ def _register_unix_socket_cleanup(app: web.Application, holder: dict[str, Path |
     """Register best-effort removal of the unix socket file at shutdown.
 
     Registered BEFORE ``runner.setup()`` freezes the app's signal lists; the
-    socket path only becomes known after the site starts, so it is read from
+    socket path only becomes known as the site starts, so it is read from
     *holder* lazily. aiohttp does not unlink a ``UnixSite``'s socket file on
     stop, and while startup self-heals a stale file, a clean shutdown should
     not leave one for clients to trip over (each stale connect costs the
@@ -698,6 +716,7 @@ def _register_unix_socket_cleanup(app: web.Application, holder: dict[str, Path |
 
         await aws_listener.stop()
 
+    app["unix_socket_holder"] = holder
     app.on_cleanup.append(_unlink_unix_socket)
     app.on_cleanup.append(_stop_aws_listener)
     agent_holder: dict[str, Path | None] = {"path": None}

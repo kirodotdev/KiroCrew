@@ -963,6 +963,11 @@ async def _start_one(
     worker = str(spec.get(MADE_FIELD) or "")
     if worker and not await asyncio.to_thread(fabric.serves_none, worker):
         worker = ""
+    if worker in (getattr(state, "unrestored_slot_keys", None) or ()):
+        # Open, but the start could not read it: built now, so no second one is opened.
+        from kiro_crew.dashboard import owed_tabs
+
+        await owed_tabs.wait_for_tab(state, worker, owed_tabs.WORK_WAIT_SECONDS)
     if not _unseeded_slot(state, worker):
         worker = ""
     picked = folder = str(session.get("folder_id") or "")

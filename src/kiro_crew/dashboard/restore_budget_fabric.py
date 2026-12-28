@@ -9,7 +9,6 @@ tabs into History at every restart. Each driver run holds one :class:`WorkKept`.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from kiro_crew.dashboard import chat_persistence as _drivers  # the parts' facade
@@ -39,11 +38,4 @@ class WorkKept:
         """Whether *key* is past the budget, the open-work tabs not counted. BLOCKING."""
         if self._over(state, key, looped):
             self.kept.update(filter(_drivers.crew_bound_on_disk, self._fresh(state, key)))
-        return key not in self.kept and self._over(state, key, looped)
-
-    async def over_async(self, state: Any, key: str, looped: "set[str] | None") -> bool:
-        """:meth:`over`, with the ledger reads off the loop."""
-        if self._over(state, key, looped):
-            fresh = self._fresh(state, key)
-            self.kept |= await asyncio.to_thread(set, filter(_drivers.crew_bound_on_disk, fresh))
         return key not in self.kept and self._over(state, key, looped)

@@ -175,7 +175,8 @@ export function useSocketConnection(): SocketConnection {
       // `slot_diff.1`: this bundle rebuilds the slot list from `slots_diff`
       // frames (see `slotList.ts`), so the gateway sends the rows that changed
       // instead of the whole list on each coalesced push. `slot_diff.2`: it also
-      // applies `added`, so a new session is a delta rather than the whole list. `chunk_scope.1`:
+      // takes rows added at the end and envelope fields that went away, so a
+      // restore's batches and its end are deltas too. `chunk_scope.1`:
       // stream frames only for the slots this tab names in `chunk_watch` (see
       // `chunkWatch.ts`); an older gateway sends them all.
       // `tab`: this page's id, so a guide link opens only in the tab that

@@ -63,7 +63,6 @@ src/kiro_crew/dashboard/slot_retention.py	sweep_idle_slots
 src/kiro_crew/dashboard/stall_enrichment.py	<module>
 src/kiro_crew/dashboard/stall_enrichment.py	describe_loop_thread
 src/kiro_crew/dashboard/state_parts/slot_session.py	<module>
-src/kiro_crew/dashboard/state_parts/slots_diff.py	<module>
 src/kiro_crew/dashboard/state_parts/slots_frame.py	serialize_slot_views
 src/kiro_crew/dashboard/state_parts/slots_push.py	<module>
 src/kiro_crew/dashboard/state_parts/slots_push.py	suspend_slots_push
@@ -109,6 +108,7 @@ src/kiro_crew/session_lifecycle_parts/teardown.py	_pid_is_still_held
 src/kiro_crew/session_lifecycle_parts/turn_stop.py	_shared_child_tokens
 src/kiro_crew/shared_crew/identity.py	derive_principal
 src/kiro_crew/slack/gateway_runtime/mcp_broker.py	_apply_mcp_gateway_enabled
+src/kiro_crew/slack/gateway_runtime/start_stop.py	<module>
 src/kiro_crew/subagent_manager/admission/gate_execution.py	<module>
 src/kiro_crew/subagent_manager/turn_session.py	<module>
 src/kiro_crew/subagent_parts/cancellation_surface.py	<module>

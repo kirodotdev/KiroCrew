@@ -27,6 +27,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -196,8 +197,9 @@ def note_person_opened(state: Any, slot_key: object) -> None:
             effective_session_key(slot) if slot is not None else session_key_for(slot_key),
             lambda: {effective_session_key(s) for s in list(state._slots.values())},
         )
-    if slot is None:
-        return  # marked opened once its slot is there (``note_shown_are_open``)
+    if slot is None:  # marked opened once its slot is there
+        owed_tabs.when_built(state, slot_key, lambda: note_person_opened(state, slot_key))
+        return
     opened.add(slot_key)
     if len(opened) > _MAX_OPENED:
         _keep_open(state, opened)

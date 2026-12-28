@@ -28,7 +28,7 @@ from kiro_crew import validation
 from kiro_crew.agent_discovery import list_agents
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.atomic_write import fsync_dir, replace_with_retry
-from kiro_crew.dashboard import session_import_keys
+from kiro_crew.dashboard import owed_tabs, session_import_keys
 from kiro_crew.dashboard.arrival_folders import (
     arrival_folder_exists,
     arrival_folder_id,
@@ -740,12 +740,6 @@ async def _install_arrived_bundle(
         # Import synthesised its metadata; it read no transcript off disk, so the
         # delete-won disk-identity guard must stay dormant.
         disk_meta_observed=False,
-        # Silent replay of a bundle onto a slot that stays registered and under
-        # construction throughout its synchronous hydration (it is retracted from
-        # ``_slots`` only afterwards, for the async tail below): broadcasting each
-        # row would push an under-construction slot's peer content to every client
-        # and retire live question cards.
-        broadcast_rows=False,
         # Rows arrive with the id _build_redacted_rows minted; minting stays on
         # for any row that somehow lacks one, so none lands id-less.
         mint_missing_mids=True,
@@ -1456,6 +1450,8 @@ async def _answer_recorded_import(
         )
     if verdict != session_import_keys.PRESENT or record is None:
         return None
+    # Right after a restart its chat may still be coming back, with its name and its folder.
+    await owed_tabs.wait_for_tab(state, record["session_key"], owed_tabs.CHANGE_WAIT_SECONDS)
     live = state._slots.get(record["session_key"])
     sel().log_api_access(
         caller=caller,

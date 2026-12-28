@@ -42,6 +42,11 @@ METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
 METHOD_JOB_MOVE = "_kiro/job/moveToBackground"
 JOB_CLIENT_METHODS = (METHOD_JOB_CANCEL, METHOD_JOB_OUTPUT, METHOD_JOB_MOVE)
+#: The note on a stopped job (``dashboard.background_stop_notices``), and its id's prefix.
+METHOD_STEER = "_session/steer"
+NOTE_ID_PREFIX = "notify-"
+#: What a job call may send: the engine's job methods and that note.
+JOB_CALL_METHODS = (*JOB_CLIENT_METHODS, METHOD_STEER)
 
 BACKEND_KAS = "kas"
 BACKEND_CLAUDE = "claude"
@@ -1275,7 +1280,7 @@ async def provider_job_call(
     from kiro_crew.acp.transport_errors import AcpError
 
     call = getattr(provider, "kas_job_call", None)
-    if call is None or method not in JOB_CLIENT_METHODS:
+    if call is None or method not in JOB_CALL_METHODS:
         return None
     try:
         result = await call(method, params, timeout)

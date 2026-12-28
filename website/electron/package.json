@@ -167,7 +167,6 @@
     "files": [
       "main.js",
       "gateway-supervisor.js",
-      "boot-reveal.js",
       "shell-bundle-watch.js",
       "runtime/gateway/launch-preflight.js",
       "runtime/gateway/port-holders.js",
@@ -186,6 +185,7 @@
       "runtime/gateway/fallback-restart.js",
       "runtime/gateway/connected-computers-host.js",
       "runtime/gateway/connect-flow.js",
+      "runtime/gateway/early-page.js",
       "runtime/ipc/shell.js",
       "runtime/desktop-agent/index.js",
       "runtime/desktop-agent/hotkey.js",
@@ -267,6 +267,7 @@
       "runtime/update/feed-lane.js",
       "runtime/update/linux-manifest.js",
       "runtime/update/policy-channel.js",
+      "runtime/update/win-prepare.js",
       "update-logger.js",
       "bundle-location.js",
       "mac-launch-services.js",

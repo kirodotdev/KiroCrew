@@ -86,7 +86,6 @@ def _materialise_slot_from_history(
     folder_checked_id: str = "",
     window_limit: int | None = 500,
     disk_meta_observed: bool = True,
-    broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
@@ -130,18 +129,16 @@ def _materialise_slot_from_history(
     gates the delete-won disk-identity bookkeeping that only means something for a
     real disk read.
 
-    ``broadcast_rows`` and ``mint_missing_mids`` are likewise facts about the
-    rows. ``broadcast_rows`` is whether hydrating a row should emit a live
-    ``chat_message`` SSE event: resume is an interactive open (True), import is a
-    silent replay of a bundle onto a slot that stays REGISTERED and under
-    construction throughout its (synchronous) hydration and is retracted from
-    ``_slots`` only afterwards, for the async finalization tail; import passes
-    False (matching the tunnel importer and the ``append`` docstring's
-    list of replay callers) — broadcasting would push an under-construction
-    slot's peer content to every client and retire live question cards. ``mint_missing_mids``
-    is whether these rows need message ids minted: resume's disk rows already
-    carry mids (False), import's bundle rows have none, so it passes True or the
-    imported rows land permanently id-less and drop out of mid-keyed features.
+    ``mint_missing_mids`` is likewise a fact about the rows: whether they need
+    message ids minted. Resume's disk rows already carry mids (False), import's
+    bundle rows have none, so it passes True or the imported rows land permanently
+    id-less and drop out of mid-keyed features.
+
+    The rows are replayed SILENTLY, for both callers. A client appends a
+    ``chat_message`` frame below the rows it holds, and the window (500 rows)
+    reaches further back than the page the resume route answers with (200), so an
+    old row sent live after that answer would stand under the newest question. A
+    page reads the rows from that answer or from slot detail.
 
     Loads NOTHING itself: ``all_messages`` is handed in ALREADY CONTENT-REDACTED
     by the caller's pre-construction pass (``_redact_history_rows``), because the
@@ -234,7 +231,6 @@ def _materialise_slot_from_history(
             folder_checked_id=folder_checked_id,
             window_limit=window_limit,
             disk_meta_observed=disk_meta_observed,
-            broadcast_rows=broadcast_rows,
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
             first_row_at=first_row_at,
@@ -284,7 +280,6 @@ def _hydrate_slot_from_history(
     folder_checked_id: str = "",
     window_limit: int | None = 500,
     disk_meta_observed: bool = True,
-    broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
@@ -365,12 +360,11 @@ def _hydrate_slot_from_history(
             content,
             cls,
             ts=m.get("ts", ""),
-            broadcast=broadcast_rows,
+            broadcast=False,  # replayed history is not new writing
             meta=(
                 _redact_meta_for_role(role, m["meta"]) if isinstance(m.get("meta"), dict) else None
             ),
             mint_mid=mint_missing_mids,
-            note_participant=False,  # replayed history is not new writing
         )
         # Resume loads the window the next save re-serializes (see _rehydrate_slot_from_history).
         carry_provenance(slot.messages[-1], m)
@@ -541,8 +535,11 @@ async def resume_slot_from_history(
     deletion landing there retires the slot it published, so a hydrate arm's
     slot that held the key as the body returned is re-read afterwards and
     answered ``resume_session_deleted`` when gone (the dedup arm's slot predates
-    this resume and may live under another key); nothing is retracted for it.
+    this resume and may live under another key); nothing is retracted for it. A chat the
+    startup restore still owes is waited for, then answered as live (``tab_waits.until_free``).
     """
+    from kiro_crew.dashboard import tab_waits
+
     if not request_app and state.conversation_log:
         # A cron transcript reopens as its job's own tab, which ``slot_args`` binds
         # to the transcript's own ``cron:`` key, so the cron paths that look that tab up by
@@ -555,6 +552,7 @@ async def resume_slot_from_history(
         with contextlib.suppress(OSError):  # a path that cannot be read is no cron match
             meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
         if link := own_cron_link(meta, key):
+            await tab_waits.until_free(state, cron_tab_name(link))
             if app_holds_gateway_key(state, cron_tab_name(link), "cron.resume", caller_label):
                 unavailable = "this job's chat tab is unavailable"
                 return ResumeOutcome(
@@ -562,6 +560,7 @@ async def resume_slot_from_history(
                 )
             name, history_key = cron_tab_name(link), key
     noted_key = _normalize_slot_key(_normalize_slot_key(name))  # `dashboard notes` is `notes`
+    await tab_waits.until_free(state, noted_key, app=request_app)
     noted: dict[str, TakeoverNote | None] = {"note": None}
 
     def _noted(note: TakeoverNote) -> None:
@@ -630,6 +629,11 @@ async def resume_slot_from_history(
         # is retried by every exit on the key.
         await asyncio.shield(asyncio.to_thread(retry_owed_unstamp, state, noted_key))
     assert outcome is not None  # the body returned, or the finally re-raised
+    if registered:
+        # A chat the startup restore could not read still waits for its approval mode.
+        from kiro_crew.dashboard import chat_trust_restart
+
+        await chat_trust_restart.chat_opened_late(state, noted_key)
     if registered and state._slots.get(noted_key) is not outcome.slot:  # after the last await
         deleted = "the session was deleted while it was being resumed"
         return ResumeOutcome(refusal=ResumeRefusal(deleted, "resume_session_deleted", 409))
@@ -1455,10 +1459,6 @@ async def _resume_slot_from_history_noted(
         member_binding=_member_binding,
         folder_unhidden=folder_unhidden,
         folder_checked_id=folder_checked_id,
-        # A reserved build must not reach any client before its tail has
-        # passed: a refused build is discarded, and frames already pushed for it
-        # would describe a session that never appears.
-        broadcast_rows=not reserved,
         keeps_mode=keeps_mode,
         first_row_at=first_row_at,
     )

@@ -1042,7 +1042,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   const c = conductorModeCounts(workers, approvals.length, questionCount, closedOmitted)
   const waitingNames = [...new Set(approvals.map(a => a.title))]
   // Same query key and read as the side panel's Summary tab, so one cache serves both.
-  const summary = useQuery({ queryKey: ['session-summary', root], queryFn: () => api.sessionSummary(root), enabled: !!root, staleTime: 30_000, retry: false })
+  const summary = useQuery({ queryKey: ['session-summary', root], queryFn: ({ signal }) => api.sessionSummary(root, signal), enabled: !!root, staleTime: 30_000, retry: false })
   const [reopenFailed, setReopenFailed] = useState(false)
   // The main chat's own question is answered on its card in the chat: bring
   // the main chat on screen if a crew member is, then scroll to that card.
@@ -1146,7 +1146,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   // entry still reads it again (`refetchOnMount: 'always'`), so the cached copy is
   // replaced as soon as the read answers.
   const boardInterval = usePollRule(`crew-board:${root}`, CREW_BOARD_POLL_MS, active, crewBoardQueryKey(root))
-  const board = useQuery({ queryKey: crewBoardQueryKey(root), queryFn: () => timedPoll(`crew-board:${root}`, () => api.crewBoard(root)) as Promise<WorkBoardResponse>, enabled: !!root && active, refetchInterval: boardInterval, gcTime: CREW_BOARD_GC_MS, refetchOnMount: 'always', retry: false })
+  const board = useQuery({ queryKey: crewBoardQueryKey(root), queryFn: ({ signal }) => timedPoll(`crew-board:${root}`, () => api.crewBoard(root, signal)) as Promise<WorkBoardResponse>, enabled: !!root && active, refetchInterval: boardInterval, gcTime: CREW_BOARD_GC_MS, refetchOnMount: 'always', retry: false })
   const items = useMemo(() => milestonesByDispatch(board.data?.items ?? []), [board.data])
   // The not-done milestones the person hid from this list (kept per browser).
   // Only their rows go: the count, the Recap and the Overview still read every

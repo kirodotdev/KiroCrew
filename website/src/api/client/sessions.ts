@@ -234,8 +234,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
      * `/api/work-ledger/` because that list matches by PREFIX, so a sub-path would
      * silently inherit MCP-only auth and 403 every call from here.
      */
-    crewBoard: (conductor: string) =>
-      get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`).then(jCrewBoard) as Promise<WorkBoardResponse>,
+    crewBoard: (conductor: string, signal?: AbortSignal) =>
+      get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`, undefined, signal).then(jCrewBoard) as Promise<WorkBoardResponse>,
     /**
      * Act on one ORPHANED item. The worker session key is never sent and never
      * returned: the server resolves it from the store, which is what lets this call
@@ -249,8 +249,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
         .then(j) as Promise<CrewBoardActionResult>,
     /** The worker guidance files one conductor chat is offered, read-only
      *  (`worker_guidance.py`; 404 `guidance_off_in_lts` in the LTS edition). */
-    workerGuidance: (conductor: string) =>
-      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`).then(j) as Promise<WorkerGuidanceState>,
+    workerGuidance: (conductor: string, signal?: AbortSignal) =>
+      get(`/api/crew-board/guidance?conductor=${encodeURIComponent(conductor)}`, undefined, signal).then(j) as Promise<WorkerGuidanceState>,
   }
 
   return { runtimes, history, historyDetail, crewBoard }

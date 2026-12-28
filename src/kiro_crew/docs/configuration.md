@@ -1654,6 +1654,7 @@ Only whisper.cpp ggml weights work; any other file is refused. This picks a diff
 | `KIROCREW_PORT` | Override the dashboard port | `5476` |
 | `KIROCREW_PROJECT_DIR` | Override the agent-config/skills project directory | Auto-detected |
 | `KIROCREW_WORKSPACE` | Override the workspace root. No subdirectory is appended; one surrounding quote pair is dropped and `~` is expanded. A value that is not absolute is logged and replaced by the platform default | Saved `workspace_dir`, else a platform default |
+| `KIROCREW_BOOT_IMAGE` | Set to `0` for a gateway that loads each of its files on its own and opens the dashboard once everything is loaded. Starts are slower; use it when a start misbehaves and you want to rule out the fast path. Set it where the gateway is started: it is read before `~/.kiro/crew/.env` | unset |
 | `KIROCREW_SCHEDULES` | Set to `0` (or `false`, `no`, `off`) to turn off the schedules a chat sets for itself: the `schedule`, `list` and `cancel` tools are not listed and nothing of it starts | on |
 | `KIROCREW_SKIP_MODEL_DOWNLOAD` | Set to `1` to skip the background embedding-model download at gateway startup (tests, CI, airgapped hosts) | unset |
 | `KIROCREW_EMBED_MODEL_URL` | Override HTTPS URL for the embedding-model GGUF; wins over `memory.embed_model_url` and the CDN default | unset |
@@ -1797,7 +1798,7 @@ start. A policy minimum version still prepares a mandatory update.
 | The `cli.sh` managed venv (macOS, Linux) | Prepares it beside the running install and restarts onto it overnight |
 | pipx (what `cli.sh` uses when pipx is on `PATH`) or plain `pip` | Shows the update only |
 | Docker | Neither checks nor prepares. The About page says to pull a newer image |
-| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (its installer shows a progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
+| The gateway bundled in the desktop app | Neither. The app's own updater owns it, reads the same switch, and installs overnight on macOS, Windows (an install for all users, or an update that could not be unpacked beforehand, shows the installer's progress window) and a Linux AppImage; a .deb or .rpm installs on your next quit |
 
 **Update** on a checkout applies, at the next start, when the tip of its branch
 carries a newer `__version__` than the running code, and then hard-resets to that

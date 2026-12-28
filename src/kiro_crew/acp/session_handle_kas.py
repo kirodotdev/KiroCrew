@@ -175,18 +175,20 @@ async def kas_job_call(
     """Send one of KAS's job client methods for this session, off the session queue.
 
     ``_kiro/job/cancel``, ``_kiro/job/output`` or ``_kiro/job/moveToBackground``
-    (``kas_background_jobs.JOB_CLIENT_METHODS``). Its ``result``, or None when the
-    backend is not KAS, *method* is not one of them, or the engine did not list all
-    three in ``initialize`` (fails closed). The answer resolves off the queue
+    (``kas_background_jobs.JOB_CLIENT_METHODS``), or the ``_session/steer`` that notes a
+    stopped job. Its ``result``, or None when the backend is not KAS, *method* is not one
+    of them, or the engine did not list the three job methods in ``initialize`` (fails
+    closed). The answer resolves off the queue
     (``AcpRuntime.extension_request``), so a poll while a turn streams takes none of
     that turn's frames. An error answer raises ``AcpRuntimeError``; a timeout raises
     ``AcpRuntimeError`` too. The session id is this handle's own: *params* cannot
     name another session.
     """
-    from kiro_crew.acp.kas_background_jobs import JOB_CLIENT_METHODS, engine_has_jobs
+    from kiro_crew.acp.kas_background_jobs import engine_has_jobs
+    from kiro_crew.agent_sdk.background_tasks import JOB_CALL_METHODS
 
     is_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
-    if not is_kas or method not in JOB_CLIENT_METHODS:
+    if not is_kas or method not in JOB_CALL_METHODS:
         return None
     if not engine_has_jobs(getattr(self._runtime, "_agent_capabilities", None)):
         return None

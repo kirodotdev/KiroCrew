@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "cbd6216dcbb7"
+MAIN_BASE = "f0d69c29f127"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -173,10 +173,6 @@ SEAM_STUBS: dict[str, str] = {}
 #: (``int-3-check.md`` S1), each with the line that loads it. None is fabric-only, and
 #: no import at module scope loads any of them, in this tree or in main's.
 OFF_BOOT_EXCEPTIONS: dict[str, str] = {
-    "kiro_crew.dashboard.chat_api.resume_redact": (
-        "a line-cap split of main's resume.py; the chat_handlers facade imports it at module"
-        " scope (chat_handlers.py:107, :265), as it does every owner"
-    ),
     "kiro_crew.dashboard.stop_report_hold": (
         "imported only inside main's own functions (chat_turn/queue_cycle.py:115, :246, :363,"
         " and 14 more files, the same files as on main)"
@@ -498,7 +494,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_shared_wire", "_frame_within"),
         ("kiro_crew.mcp_shared_wire", "_start_stdin_pump._pump"),
         ("kiro_crew.slack.gateway_runtime.mcp_broker", "_apply_mcp_gateway_enabled"),
-        ("kiro_crew.slack.gateway_runtime.mcp_broker", "_keep_mcp_handshakes"),
+        ("kiro_crew.slack.gateway_runtime.start_stop", "_keep_mcp_handshakes"),
         ("kiro_crew.subprocess_pool.executor", "_Child.request"),
         ("kiro_crew.subprocess_pool.executor", "_read_exactly"),
         # L5b-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
@@ -689,6 +685,14 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.server_runtime.api_entrypoint", "start_api_server"),
         ("kiro_crew.dashboard.server_runtime.heartbeat", "_open_loop_watchdog"),
         ("kiro_crew.dashboard.server_runtime.maintenance", "_kick_tab_index_warm"),
+        ("kiro_crew.dashboard.boot_tabs", "_within_budget"),
+        ("kiro_crew.dashboard.first_stage", "FirstStage.begin"),
+        ("kiro_crew.dashboard.server_runtime.start_around_tabs", "_start_after_tabs"),
+        ("kiro_crew.execution_context", "_execution_of"),
+        ("kiro_crew.gateway_entry", "start"),
+        ("kiro_crew.history_listing_store", "_rules"),
+        ("kiro_crew.late_imports", "_wanted"),
+        ("kiro_crew.slack.gateway_runtime.process_entry", "run_gateway"),
         ("kiro_crew.dashboard.session_memory", "_host_children"),
         # /api/status names the frozen switch while it is on; off adds no key.
         ("kiro_crew.dashboard.handlers_system", "api_status"),
@@ -889,7 +893,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slot_directory", "live_slot_cap"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "max_slots_per_creator"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "mint_scope"),
-        ("kiro_crew.dashboard.state_parts.slots_diff", "send_slot_diffs"),
         ("kiro_crew.dashboard.state_parts.slots_frame", "_finish_rows"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_patch"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_subagent_patch"),
@@ -906,7 +909,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub._send_ws_all"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.broadcast_ws_owners"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
-        ("kiro_crew.dashboard.ws_slot_diff", "set_flags"),
         # Main's holder rule runs first, and alone off; on, an engine one person's chats
         # share also names the holder that called (kas_mcp_lazy_sign_in_fabric).
         ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
@@ -1113,8 +1115,6 @@ OFF_ALL_ADDED: dict[str, frozenset[str]] = {
     "kiro_crew.dashboard.stall_enrichment": frozenset({"describe_busy_threads"}),
     "kiro_crew.dashboard.state": frozenset(
         {
-            "DiffBase",
-            "FULL_FRAME_REASONS",
             "SLOT_PASS_SLICE_S",
             "broadcast",
             "live_slot_cap",
