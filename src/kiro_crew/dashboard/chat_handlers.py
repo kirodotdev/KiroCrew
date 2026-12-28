@@ -429,6 +429,7 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
+    close_archive,
     close_slot,
 )
 from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401

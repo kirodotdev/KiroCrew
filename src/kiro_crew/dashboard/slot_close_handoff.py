@@ -352,6 +352,36 @@ async def bell_holds(state: DashboardState, delivery_id: str, text: str, label: 
     return all([await _on_disk(write) for write in writes])
 
 
+async def close_archive(
+    save: Callable[..., Awaitable[bool]],
+    state: DashboardState,
+    slot: "_ChatSlot",
+    closed_at: float,
+    basis: Callable[[], TakeoverBasis | None],
+) -> bool:
+    """Write a closing *slot*'s archive with *save*, again when a queue save overtook it.
+
+    A message queued just before the close is still being written. That write can land
+    after the archive read the queue and before it commits; the archive is then refused,
+    so that it does not put an older queue back. The next read holds the newer one.
+    """
+    for _ in range(3):
+        queue_on_disk = slot._queue_persisted_sig
+        if await save(
+            state,
+            slot,
+            closed=True,
+            closed_at=closed_at,
+            best_effort=False,
+            after_commit_under_lock=slot.note_close_recorded,
+            takeover_basis=basis(),
+        ):
+            return True
+        if slot._queue_persisted_sig == queue_on_disk:
+            break
+    return False
+
+
 @dataclass
 class _Settled:
     """What the two looks of one close share."""
