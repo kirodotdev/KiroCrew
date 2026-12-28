@@ -214,6 +214,7 @@ binds from them. New work goes to the owner of its responsibility:
 | `history_archive_tail.py` | a chat's newest rows continued into its `rotate` segments: `newest_first` (the live rows, then each segment read from its end only as far as the reader goes) and `recent` (what `ConversationLog.recent` and `derive_recent` return when the live file holds fewer messages than asked). A chat with no archive is read from its live files alone (`live_or_archived`), and the archive is looked for again after that read, since a first rotation during it moves rows. An archive that cannot be read is logged; `derive_recent` then raises `ArchivedRowsUnreadable`, which carries the newest rows it did read. It does so too for a segment it gets to that holds fewer rows than were written, or is gone without a note from retention that it was clear |
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
+| `history_turn_state.py` | the small file beside a transcript for what changes on every turn (`overlay` reads it, `record` writes it, `forget` removes it), the comparison of two first lines without those times (`same_line`) and whether a recorded turn was still running (`anchor_holds`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
 | `history_locks.py` | the transcript lock: `_locked`, `locked_stems`, `atomic_appends`, the per-stem reentrant lock and cross-process `flock` (`_locked_stem`, `_try_acquire_named_sidecar`, `HistoryLockTimeout`, the acquire bounds), the one-attempt mode `lock_no_wait` and its `HistoryLockBusy`, the holder an acquire timeout names on Linux (the pid and process name `/proc/locks` gives for the sidecar's `flock`; the sidecar itself stays empty), the one warning a hold past `_LONG_HOLD_LOG_S` (2 s) logs with its caller (the two nearest frames outside the lock and `contextlib`, where a run of derivation-seam frames counts as its outermost one, so a deriving reader is named beside the seam entry it called), the deferred release and its proof-of-hold witness, and the delete-in-flight marks |
 | `history_index_hold.py` | building a transcript's index rows without its lock: `files_state` (the live file's and every archive segment's stat), `write_unless_moved` (run the write under `_locked` only if the files are still the ones read; otherwise write nothing and let the next pass read again) and `index_session` (read, derive with `history_index.prepare_row` and drop the old keyword row with `drop(erase=False)`, which skips the WAL truncate an erasure needs, all without the lock; insert the new row under it); `read_hold` keeps the read under the lock on Windows, where an open reader makes a delete or rotation fail; `chunk_session` reads and cuts without the lock and writes through `write_unless_moved` too. On an 80 MB chat the keyword write holds the lock a few seconds (the FTS insert of the whole document) and the chunk write about 1 s |
@@ -2078,7 +2079,8 @@ learn-cron-dashboard.md). `open_slots.json` stays the only authority on which ta
 back: a saved row is looked up only by a key the restore owes.
 
 ```json
-{"v": 1, "rules": "<loaded_rules_marker()>", "dir": [mtime_ns, ctime_ns, size, ino],
+{"v": 1, "rules": "<loaded_rules_marker()>",
+ "dir": [mtime_ns, ctime_ns, size, ino, mtime_ns, ctime_ns, size, ino],
  "rows": {"<slot key>": {"s": [mtime_ns, ctime_ns, size, ino], "r": {}}}}
 ```
 
@@ -2107,14 +2109,20 @@ back: a saved row is looked up only by a key the restore owes.
   on, which is not its own for a scheduled job's tab. It deletes the file whole when no
   reader can use it or it cannot be written again.
 - **When the rows stand as they are.** `dir` is the identity the `sessions/` directory
-  had while the rows were collected. While it still has it, no transcript was made,
-  replaced or removed since, and closing a chat, deleting it or taking it off the record
-  does one of the three, so every saved row stands after a single stat. An append moves
-  no directory time and changes only the last line shown. `dir` is written only when the
-  directory stood still from before the first transcript was looked at to after the
-  last, and its last change is over 50 ms old (2.5 s on a filesystem that keeps whole
-  seconds): a second change inside one clock tick would not show. The save at shutdown,
-  which comes right after the last chats are written, waits those 50 ms out. A tab that
+  had while the rows were collected, followed by the four numbers of `.turn-state/` in it
+  once there is one. While both still have it, no transcript was made, replaced or removed
+  since, and closing a chat, deleting it or taking it off the record does one of the
+  three. No turn of the dashboard started or ended either: it appends to its transcript,
+  which moves no directory time, but its start and its end make, replace or remove its
+  small file. So every saved row stands after a look at two directories. A row appended
+  without turn state, such as a channel message, moves neither: the last line, its time and
+  the unread mark can then be older until the live row comes. The same holds when the small
+  file could not be stored, or the process died during a turn, after rows were appended. A
+  `.turn-state/` that is a link or no directory takes no turn state, so no `dir` is written
+  with one. `dir` is written only when both directories stood still from before the first
+  transcript was looked at to after the last, and their last change is over 50 ms old (2.5 s
+  on a filesystem that keeps whole seconds): a second change inside one clock tick would not
+  show. The save at shutdown, which comes right after the last chats are written, waits those 50 ms out. A tab that
   closed while the others were collected gives no row. Past the restore budget this way
   names only the chats sure to come back (pinned, filed, or in the newest places less the
   ones an unnamed tab could take).
@@ -3382,21 +3390,50 @@ no longer destroy older turns.
   new slot object, a close that puts its slot back releases the fence, and the
   hand-over drain runs only when the archive did not commit. The empty-window
   merge never erases a close (the codec omits an open close from a merge).
-- **The turn-in-flight marker** (`turn_marker.py`). While a local turn sits
-  between admission and teardown the line carries `turn_in_flight_generation`
-  and a bounded copy of the turn's opening row (`turn_in_flight_prompt`); both
-  are slot-owned, so the full save clears them by omitting them, and the
-  empty-window merge, which cannot delete a key, writes the cleared values (`0`
-  and `null`). Every restore path calls
-  `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
+- **What changes on every turn stays off the first line** (`history_turn_state.py`).
+  A field on that line that moves with each turn would make each turn replace the
+  whole file. Three facts live in `<sessions dir>/.turn-state/<stem>.json` instead,
+  a small owner-only file replaced whole: the running local turn (its generation and
+  the ids of the rows it is anchored to), `last_user_at`, and each participant's
+  `last_at`. `overlay` is its only reader (`_read_metadata_status` and the channel
+  session list call it, so `get_metadata` answers with it applied). Only the slot save
+  writes it, under the transcript lock: `record` after the rows committed, and
+  `ends_with` before the rows that end a turn, naming the last of them, so a process
+  that dies between the two writes leaves a turn that reads as ended; a test holds both. A turn
+  that starts in a chat with no rows (the app's own greeting) is recorded too. `same_line` lets a save append when the first line differs in
+  those times alone. The line keeps the times as of its own last write.
+  Privacy, a close, the creator, the title, tags, the folder, the queue and
+  consolidation progress stay on the line, and a change to one still replaces the
+  file. The file holds no message text. Lost or old, it costs one interruption
+  notice or an older place in a list: `overlay` ignores a file that cannot be read, that is
+  a link or sits in a linked `.turn-state/` (a linked sessions folder or data home is fine), that names
+  another `created_at`, or a time more than five seconds past the transcript's own mtime
+  (a restored backup), and `anchor_holds` ignores a turn whose rows the transcript
+  does not hold, already marks `turn_end`, or ends with the row `ends_with` named. A failed write of the file is
+  logged and does not leave the chat unsaved. A delete and a move to the trash remove it, so a
+  restored chat shows the line's times, and the session sweep removes one whose
+  transcript is gone. A writer that puts back a line it read drops the running turn first
+  (`history_schema.without_running_turn`). An export and the app-host copy leave the file out, and
+  a fork starts without one. An earlier release does not read it: it
+  sees the line's older times and no running turn, and every row. A save that keeps a closed
+  channel chat's older mtime can leave a time past the five seconds, so that chat shows
+  the line's time until its next whole write.
+- **The turn-in-flight marker** (`turn_marker.py`). A local turn's opening row is
+  saved, by an append, before the turn is dispatched, and the turn's generation
+  goes to the turn state above with that save. The teardown marks the newest row
+  `turn_end` before the closing save, so the reply, its end and the cleared turn
+  land together. An earlier release kept the generation and a bounded copy of the
+  opening row (`turn_in_flight_prompt`) on the line; a restore still reads both, and
+  the first save drops them. Every restore path calls
+  `_reconcile_local_turn_marker` once its window is loaded: such a copy with no row of
   its identity anywhere on disk is re-appended, keeping the row's `mid` and
   `sendId`, its attachment lists, its `injectKind` and the marks that say whose
   text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
   `author`) and the inbox deliveries the turn took (`inboxDeliveryId`, one id or a
   list), so the webhook inbox and a channel server's inbox find the row and do not
-  deliver its message a second time (when the line cannot take the copy of such a turn, too
-  long or its write failed, admission saves the rows before the model gets the message, and a save that fails ends the
-  turn with an error), each re-checked, and never the person-typed `human` mark or a
+  deliver its message a second time (the row that admission saves carries them too, and for
+  such a turn a save that fails ends the turn with an error before the model gets the
+  message), each re-checked, and never the person-typed `human` mark or a
   directive flag. A Shared Crew restart note finds that row by its `sendId` and
   adds no second user row, nor a second note when the reconcile's row already
   follows it. Unless the newest turn already

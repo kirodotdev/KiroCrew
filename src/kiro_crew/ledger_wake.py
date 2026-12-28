@@ -797,6 +797,63 @@ def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int
     return _delivered(_read_shared(conductor_key).get(item_id), watcher)
 
 
+#: Callbacks told of each charge that landed: ``(conductor_key, item_id, token, moment)``.
+#: Empty unless the patrol shadow runs (:mod:`kiro_crew.dashboard.patrol_shadow`).
+_CHARGE_OBSERVERS: list[Callable[[str, str, str, float], None]] = []
+
+
+def observe_charges(callback: Callable[[str, str, str, float], None]) -> Callable[[], None]:
+    """Tell *callback* of every charge :func:`note_wake` lands; returns its remover.
+
+    For a reader that records what woke a conductor (the patrol shadow). The callback
+    runs on the charging thread and must not block; one that raises is ignored, so it
+    can never refuse or delay a wake.
+    """
+    _CHARGE_OBSERVERS.append(callback)
+
+    def remove() -> None:
+        if callback in _CHARGE_OBSERVERS:
+            _CHARGE_OBSERVERS.remove(callback)
+
+    return remove
+
+
+def _tell_charge(conductor_key: str, item_id: str, token: str, moment: float) -> None:
+    for callback in list(_CHARGE_OBSERVERS):
+        try:
+            callback(conductor_key, item_id, token, moment)
+        except Exception:  # noqa: BLE001 - an observer must never touch the wake
+            logger.debug("wake gate: a charge observer raised", exc_info=True)
+
+
+def seed_from(source_key: str, target_key: str, *, watcher: str) -> bool:
+    """Start *target_key*'s budget where *source_key*'s stands; whether it landed.
+
+    Each item keeps its charge moments, and the seen set and deliverable mark of its
+    newest-written watcher become *watcher*'s, so a reader that starts late does not
+    take a wake its source already gave for news. *source_key*'s file is only read.
+    """
+    try:
+        seeded: dict[str, Any] = {}
+        for item_id, entry in _read_rate(source_key, strict=True).items():
+            if not isinstance(entry, dict):
+                continue
+            fresh: dict[str, Any] = {"wakes": list(_wake_times(entry, since=-1.0))}
+            seen = entry.get("seen")
+            if isinstance(seen, dict) and seen:
+                newest = str(list(seen)[-1])
+                fresh["seen"] = {watcher: list(_seen_tokens(entry, newest))}
+                mark = _delivered(entry, newest)
+                if mark:
+                    fresh["delivered"] = {watcher: mark}
+            seeded[str(item_id)] = fresh
+        with _rate_lock(target_key):
+            return _write_rate(target_key, seeded)
+    except OSError:
+        logger.debug("wake gate: seeding a budget failed", exc_info=True)
+        return False
+
+
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     """Drop *item_ids*' budgets and seen sets; whether the file is as asked.
 
@@ -920,10 +977,13 @@ def note_wake(
                     reverse=True,
                 )
                 current = dict(ordered[:tracked])
-            return _write_rate(conductor_key, current)
+            landed = _write_rate(conductor_key, current)
     except OSError:
         logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
+    if landed and _CHARGE_OBSERVERS:
+        _tell_charge(conductor_key, item_id, token, moment)
+    return landed
 
 
 def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:

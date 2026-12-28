@@ -1,13 +1,12 @@
-"""A turn's opening row put back after a restart keeps its send id and its marks.
+"""A turn's opening row is there after a restart, with its send id and its marks.
 
-While a local turn runs, the metadata line holds a copy of the row that opened it,
-so a restart that lost the row (it rides the periodic flush) puts it back before it
-lands the interruption row. The copy keeps the row's identity, including the
-client's send id, and the marks that say whose text the row is. A Shared Crew
-send's restart note then finds the row by that send id: one send has one user row
-and one interruption row after the restart, not two of each. The person-typed mark
-and every directive flag stay off the copy, so a hand-edited metadata line cannot
-grant a restored row anything.
+The row that opens a local turn is saved when the turn starts, so a restart finds it
+with its identity, including the client's send id, and the marks that say whose text
+the row is. A Shared Crew send's restart note then finds the row by that send id: one
+send has one user row and one interruption row after the restart, not two of each. An
+earlier release kept a copy of the row on the metadata line instead, which a restore
+still puts back. The person-typed mark and every directive flag stay off such a copy,
+so a hand-edited metadata line cannot grant a restored row anything.
 
 The tests write the marker through the real admission (``_begin_local_turn_marker``),
 restore through the real ``_rehydrate_slot_from_history`` and its reconcile, and
@@ -54,12 +53,7 @@ def _state(tmp_path, monkeypatch) -> object:
 
 
 async def _cut_mid_turn(tmp_path, monkeypatch, opener_meta: dict) -> tuple[dict, object]:
-    """Admit a turn whose opening row never reached disk, then restart and restore.
-
-    Returns the live opening row and the restored slot. The earlier answer is
-    saved; the opener is appended after that save, so only the marker's copy of
-    it is on disk when the process dies.
-    """
+    """Admit a turn, then restart and restore. Returns the live opening row and the slot."""
     before = _state(tmp_path, monkeypatch)
     slot = before.get_or_create_slot(SLOT)
     slot.append("user", "earlier question", "msg msg-u")
@@ -156,18 +150,15 @@ async def test_a_marked_opener_comes_back_with_its_marks(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_a_granting_flag_on_the_opener_does_not_come_back(tmp_path, monkeypatch):
-    """Control: the person-typed mark and a directive flag stay off the copy."""
+async def test_a_person_typed_opener_is_still_the_persons_after_the_restart(tmp_path, monkeypatch):
+    """The saved row itself comes back, so it still counts as what the person wrote."""
     live, (_after, restored) = await _cut_mid_turn(
-        tmp_path,
-        monkeypatch,
-        {"human": True, "_directive_user_origin": True, "sendId": SEND_ID},
+        tmp_path, monkeypatch, {"human": True, "sendId": SEND_ID}
     )
 
     row = _opener(restored)
-    assert row["meta"]["mid"] == live["meta"]["mid"]
-    assert "human" not in row["meta"]
-    assert "_directive_user_origin" not in row["meta"]
+    assert row["meta"] == live["meta"]
+    assert [m["role"] for m in restored.messages[2:]] == ["user", "error"]
 
 
 def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
@@ -188,6 +179,7 @@ def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
                 "meta": {
                     "mid": "m-planted",
                     "human": True,
+                    "_directive_user_origin": True,
                     _CARD: "yes",
                     _MARK: 1,
                     "slackText": True,
@@ -209,6 +201,7 @@ def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
     assert row["meta"]["mid"] == "m-planted"
     for dropped in ("human", _CARD, _MARK, "channelOrigin", "turnActor", "appLabel", "sendId"):
         assert dropped not in row["meta"]
+    assert "_directive_user_origin" not in row["meta"]
     # An unreadable author comes back as Unknown, if at all: it loses its label,
     # never gains one.
     assert row["meta"].get("author", attribution.author_stamp(Principal.unknown())) == (

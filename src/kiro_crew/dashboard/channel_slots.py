@@ -96,6 +96,7 @@ from kiro_crew.dashboard.transcript_binding import (
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
 from kiro_crew.history_projection import METADATA_LINE_CORRUPT
+from kiro_crew.history_schema import TURN_ANCHOR_KEY
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.messaging.upload_gate import live_dashboard_slot
@@ -661,7 +662,11 @@ def surface_channel_session(
     )
 
     _reconcile_local_turn_marker(
-        slot, _local_turn_generation(meta), _local_turn_prompt(meta), persisted=messages
+        slot,
+        _local_turn_generation(meta),
+        _local_turn_prompt(meta),
+        persisted=messages,
+        anchor=meta.get(TURN_ANCHOR_KEY),
     )
     # The window corresponds to the file as of this listing, so the refresh pass
     # has nothing to do until the channel writes again.

@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _kiro_cli_kept_the_prompt,
         _native_session_lacks_the_prompt,
@@ -1255,7 +1256,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # The reply-first guidance is the same on every Bot turn; the
                 # conversation is sent it once (a recovery after it still goes out).
                 once_prefix_context=RESPONSE_GUIDANCE,
-                exclude_last_n=1,
+                exclude_last_n=turn_rows_on_disk(slot),
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,
                 board_tags=board_tags,

@@ -657,8 +657,8 @@ class SessionMetadataProjection:
         window this closes, so the caller cannot do it for itself beforehand.
         ``after_commit_under_lock`` runs after the atomic metadata rewrite but
         before that lock is released. It is for an in-process witness whose
-        ordering against readers must match the line commit; it must not perform
-        I/O or mutate event-loop-affine state.
+        ordering against readers must match the line commit; it must not mutate
+        event-loop-affine state, nor do I/O beyond the small turn state file.
 
         Off by default, per caller rather than for everyone, because creating the
         line is the documented behaviour some callers depend on:

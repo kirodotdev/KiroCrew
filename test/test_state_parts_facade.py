@@ -796,6 +796,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_lineage": ("type", "builtins.tuple"),
     "_turn_in_flight_generation": ("value", "0"),
     "_turn_in_flight_prompt": ("value", "None"),
+    "_turn_in_flight_anchor": ("value", "None"),
     "_restored_turn_marker": ("value", "None"),
     "_running_turn": ("value", "None"),
     "_run_started_at": ("value", "None"),

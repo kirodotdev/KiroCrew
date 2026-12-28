@@ -1917,7 +1917,7 @@ async def _run_chat(
         turn_exit.landed = turn._turn_landed
         if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
-                await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)
+                await _clear_local_turn_marker(state, slot, _local_turn_marker_generation, turn)
             except Exception:
                 logger.debug("_clear_local_turn_marker failed", exc_info=True)
         # The per-exit duties and the queue hand-off, in their one order. Run to

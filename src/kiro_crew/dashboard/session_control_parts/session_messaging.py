@@ -415,10 +415,71 @@ async def send_to_target(
         # Every arm says whose words these are, a fallback and a held steer included.
         return session_deliver.peer(outside_text=outside_text is True, **arm)
 
-    if caller_key and getattr(slot, "_created_by", "") == caller_key:
+    creator_send = bool(caller_key and getattr(slot, "_created_by", "") == caller_key)
+    from kiro_crew.dashboard.mate_thread_wakes import hand_over_count
+
+    # A hand-over of the caller's thread after this point fences the worker for the
+    # Bot that adopts it, so this older send must not lift that fence.
+    hand_overs_at_send = hand_over_count(state, caller_key)
+    if creator_send:
         # The live witness that this child's creator still drives it, so its
-        # turn ends may report back (``dashboard.mate_thread_wakes``).
+        # turn ends may report back (``dashboard.mate_thread_wakes``). This witness
+        # records the relationship even when delivery is later refused.
         slot._reports_to_creator = True
+
+    def _lift_creator_fence() -> int | None:
+        """Lift an accepted creator send's fence; the write generation to wait on."""
+        if not creator_send or hand_over_count(state, caller_key) != hand_overs_at_send:
+            return None
+        from kiro_crew.dashboard.mate_thread_wakes import lift_fence
+
+        return lift_fence(state, slot.key)
+
+    async def _persist_creator_fence_lift(generation: int | None) -> bool:
+        """Wait, bounded, for an accepted send's fence lift to be on disk.
+
+        Runs after the send's audit row, so a cancelled wait never loses the trail.
+        Returns whether the lift is kept, so the reply can say when it is not.
+        """
+        if generation is None:
+            return True
+        from kiro_crew.dashboard import mate_pending_writer
+
+        try:
+            landed = await asyncio.wait_for(
+                mate_pending_writer.written(state, generation),
+                timeout=mate_pending_writer.DRAIN_TIMEOUT_SECS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "session_send: the hand-over fence lift for %s was not kept on disk "
+                "before the bounded wait ended; it remains lifted in memory",
+                slot.key,
+            )
+            return False
+        except Exception:
+            logger.warning(
+                "session_send: the hand-over fence lift for %s could not be kept on "
+                "disk; it remains lifted in memory",
+                slot.key,
+                exc_info=True,
+            )
+            return False
+        if not landed:
+            logger.warning(
+                "session_send: the hand-over fence lift for %s was not kept on disk; "
+                "it remains lifted in memory",
+                slot.key,
+            )
+        return bool(landed)
+
+    def _with_fence_lift(reply: dict[str, Any], kept: bool) -> dict[str, Any]:
+        # The message was delivered either way; a resend would deliver it twice. The
+        # flag tells the sender that a restart may hold this worker's reports back.
+        if not kept:
+            reply["fence_lift_unconfirmed"] = True
+        return reply
+
     # Sanitized on the same grounds as the steer path (``chat_delivery`` sanitizes
     # before ``slot.append``): this body comes from ANOTHER session and is persisted
     # into — and broadcast from — the target's transcript, so raw content must never
@@ -470,10 +531,11 @@ async def send_to_target(
         else uuid.uuid4().hex[:16]
     )
 
-    def _same_steer() -> dict[str, Any]:
-        # Nothing is delivered this time, but the send was authorized: record it like
-        # every other allowed send, so the trail shows the re-send.
+    async def _same_steer() -> dict[str, Any]:
+        # Nothing is delivered this time, but the steer was accepted by an earlier
+        # send: record this authorized re-send and finish any creator fence lift.
         reply = deferred_steer.same_steer_reply(slot, steer_id)
+        lift = _lift_creator_fence()
         _audit(
             caller_session_key=caller_session_key,
             operation="send",
@@ -488,7 +550,7 @@ async def send_to_target(
                 "chars": len(body),
             },
         )
-        return reply
+        return _with_fence_lift(reply, await _persist_creator_fence_lift(lift))
 
     # The prompts both steer verbs build for this caller and body differ only in the
     # provenance line; any of them still on its way into this turn is this steer.
@@ -513,7 +575,7 @@ async def send_to_target(
         # nothing a second time. A settled steer is neither, so the same text is a
         # new message, and on an idle target it starts a turn.
         if deferred_steer.known_steer(slot, steer_id) is not None or _steer_on_its_way():
-            return _same_steer()
+            return await _same_steer()
         # The mid-turn arm. ONE text is handed to both arms, so what the target
         # reads and what its transcript keeps are the same bytes either way:
         # already redacted, already carrying the provenance envelope, so an
@@ -946,7 +1008,7 @@ async def send_to_target(
                 # The RPC was refused because this steer is already on its way into
                 # this turn (an overlapping send of the same steer). Holding this one
                 # would inject the text a second time at the next boundary.
-                return _same_steer()
+                return await _same_steer()
             _client = getattr(slot, "_acp_client", None)
             if slot.running and (_client is None or getattr(_client, "supports_steer", False)):
                 # Never a plain queue for a steer: hold it for the next tool
@@ -980,7 +1042,7 @@ async def send_to_target(
                     )
                 if hold_result == deferred_steer.DUPLICATE:
                     # The same steer is already held, or injected and still pending.
-                    return _same_steer()
+                    return await _same_steer()
                 # ENDED: the turn is in its hand-off, so nothing would hand a held
                 # steer on; the queue-or-run arm below queues it for the next turn.
                 pending_steer = hold_result == deferred_steer.HELD
@@ -1037,6 +1099,10 @@ async def send_to_target(
         )
         if started:
             _start_auto_tag(state, slot)
+
+    # Every path reaching here accepted the message: it started, queued, steered,
+    # or was held. Refusal arms raise or return earlier and keep the fence intact.
+    lift = _lift_creator_fence()
     try:
         state.push_slots_update()
     except Exception:  # pragma: no cover - sidebar refresh is best-effort
@@ -1070,10 +1136,11 @@ async def send_to_target(
             **({"steer_containment_stop_failed": True} if steer_containment_stop_failed else {}),
         },
     )
+    kept = await _persist_creator_fence_lift(lift)
     reply = {"ok": True, "target": slot.key, "started": started, "steered": steered}
     if pending_steer:
         reply.update(pending_steer=True, steer_id=steer_id, steer_state=deferred_steer.PENDING)
-    return reply
+    return _with_fence_lift(reply, kept)
 
 
 #: The two broadcast modes, named rather than a boolean. ``queue`` waits for each
