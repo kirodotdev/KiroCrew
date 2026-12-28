@@ -107,6 +107,8 @@ def test_an_approved_js_checks_the_page_in_the_script_itself(fake: RawBrowser) -
         'if(location.host!=="shop.example:8443"&&location.host!=="shop.example.:8443")'
         'throw"kc-page-moved";fine'
     ]
+    strict = run(raw_ops._js_on_host(ctx, "'use strict';x=1", "a.example"))
+    assert strict == 1 and seen[-1].startswith('"use strict";if(location.host!=="a.example"')
     moved = run(ops.run_op("js", {"expression": "moved"}, ctx))
     assert moved["code"] == browser_host_trust.SCOPE_CHANGED_CODE
     # A script's own error reads as if the check were not there.

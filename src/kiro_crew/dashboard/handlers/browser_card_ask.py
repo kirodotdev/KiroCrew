@@ -99,6 +99,8 @@ _UPLOAD_FIELD = "browser_upload_groups"
 _TRUST_FIELD = "browser_trust_host"
 #: The ask record's field holding the site the tab was on when the card was opened.
 _PAGE_FIELD = "browser_page_host"
+#: The ``cdp`` methods that answer for the browser and read no tab.
+_WHOLE_BROWSER_METHODS = ("Target.getTargets", "Browser.getVersion")
 #: The ops whose card may offer the "act" site grant: the two that grant lifts
 #: (:func:`site_grant_host`). ``cdp`` and ``http_get`` are never lifted by one.
 _GRANT_OPS = ("upload", "js")
@@ -364,16 +366,18 @@ def _trust_host(
 def _acts_on_current_tab(op: str, args: dict[str, Any]) -> bool:
     """Whether a carded call acts on the page in the current tab, by what its op reads.
 
-    An ``upload`` always does. A ``js`` with a ``target_id`` and a ``cdp`` with a
-    ``params.targetId`` run on the tab they name, a ``Target`` or ``Browser`` method asks
-    the browser and no page, and ``http_get`` opens no page.
+    An ``upload`` always does, and ``http_get`` opens no page. A ``js`` with a
+    ``target_id`` runs on the tab it names. A ``cdp`` command goes to the current tab's
+    session: only a ``Target`` or ``Browser`` method reads a ``params.targetId``, and
+    :data:`_WHOLE_BROWSER_METHODS` read no tab.
     """
     if op == "js":
         return args.get("target_id") is None
     if op == "cdp":
-        params = args.get("params")
+        method, params = str(args.get("method")), args.get("params")
         named = isinstance(params, dict) and params.get("targetId") is not None
-        return not named and not str(args.get("method")).startswith(("Target.", "Browser."))
+        elsewhere = named and method.startswith(("Target.", "Browser."))
+        return not elsewhere and method not in _WHOLE_BROWSER_METHODS
     return op == "upload"
 
 

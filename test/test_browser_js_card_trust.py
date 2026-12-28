@@ -218,7 +218,10 @@ async def test_a_repeated_call_from_another_site_gets_its_own_card(
         # ``cdp`` and ``upload`` read no ``target_id``, so it changes nothing for them.
         ("cdp", {"method": "Page.reload", "target_id": "T2"}, True),
         ("upload", {"paths": ["a.txt"], "target_id": "T2"}, True),
-        ("cdp", {"method": "Page.reload", "params": {"targetId": "T2"}}, False),
+        # Nor does a page method read ``params.targetId``; a ``Target`` one does.
+        ("cdp", {"method": "Page.reload", "params": {"targetId": "T2"}}, True),
+        ("cdp", {"method": "Target.getTargetInfo", "params": {"targetId": "T2"}}, False),
+        ("cdp", {"method": "Target.getTargetInfo"}, True),
         ("cdp", {"method": "Target.getTargets"}, False),
         ("cdp", {"method": "Browser.getVersion"}, False),
         ("http_get", {"url": "https://example.com/"}, False),

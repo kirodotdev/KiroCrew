@@ -209,6 +209,9 @@ async def _js_on_host(ctx: _ops.OpContext, expression: str, host: str) -> Any:
     check = "if({})throw{};".format(
         "&&".join(f"location.host!=={s}" for s in spelled), json.dumps(_MOVED_THROW)
     )
+    if re.match(r"""\s*(["'])use strict\1""", expression):
+        # The script's own directive counts only as its first statement.
+        check = '"use strict";' + check
     try:
         return await ctx.helper("js", expression=check + expression, target_id=None)
     except HelperError as exc:
