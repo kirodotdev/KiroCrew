@@ -2026,6 +2026,8 @@ session, which must not be handed to the person as their earlier chat.
 ## Entry Point
 
 `console_scripts` in `setup.cfg` maps `kirocrew` → `kiro_crew._bootstrap:main`.
+A command that crashes on a package `PYTHONPATH` supplies in place of Kiro Crew's own
+copy names that folder under the traceback (`stdlib_shadow._crash_with_pythonpath`).
 
 ### Inherited signal ignores stop at the entry point
 
