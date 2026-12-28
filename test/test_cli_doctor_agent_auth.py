@@ -772,6 +772,28 @@ class TestDoctorKasBundle:
         assert "auth owner:  Kiro Crew vault" in out
         assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
 
+    def test_a_key_kept_off_by_unread_settings_names_the_settings_file(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: False)
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: None)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: False)
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: False
+        )
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_off_for_unread_config", lambda environ: True
+        )
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "cannot read its settings (config.json)" in out
+
 
 class TestDoctorAgentAuthOnTheBundleRoute:
     """The ``kas auth:`` row when KAS runs Crew's own engine.

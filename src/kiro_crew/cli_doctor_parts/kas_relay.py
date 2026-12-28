@@ -61,7 +61,11 @@ def _report_kas_bundle(issues: list[str]) -> None:
     (``agent.kas_api_key_first``) or absent.
     """
     from kiro_crew.agent_sdk import backend_install, kas_bundle
-    from kiro_crew.agent_sdk.host_auth import for_terminal, kas_key_waits_note
+    from kiro_crew.agent_sdk.host_auth import (
+        for_terminal,
+        kas_config_unread_note,
+        kas_key_waits_note,
+    )
 
     installed = kas_bundle.installed_bundle()  # type: ignore[misc]  # checked before kas_bundle
     if installed is None:
@@ -149,6 +153,7 @@ def _report_kas_bundle(issues: list[str]) -> None:
     print(f"  spawn:       {' '.join(kas_bundle.bundle_spawn_argv(installed))}")
     try:
         from kiro_crew.auth.bridge import (
+            api_key_off_for_unread_config,
             api_key_sign_in_applies,
             api_key_waits_on_sign_out,
             describe_vault_identity,
@@ -157,11 +162,13 @@ def _report_kas_bundle(issues: list[str]) -> None:
 
         key_signs_in = api_key_sign_in_applies(os.environ)
         key_waits = api_key_waits_on_sign_out(os.environ)
+        config_unread = api_key_off_for_unread_config(os.environ)
         signed_in = vault_holds_identity()
         identity_line = describe_vault_identity()
     except Exception:
         key_signs_in = False
         key_waits = False
+        config_unread = False
         signed_in = False
         identity_line = None
     if key_signs_in:
@@ -193,9 +200,11 @@ def _report_kas_bundle(issues: list[str]) -> None:
         render._print_confined_skip("crew vault", hidden)
         _report_kas_bundle_spec_permissions(installed.version, issues)
         return
-    key_waits_note = kas_key_waits_note(quoted=True) if key_waits else ""
-    if key_waits_note:
-        print(f"               {key_waits_note}")
+    key_note = kas_key_waits_note(quoted=True) if key_waits else ""
+    if config_unread:
+        key_note = kas_config_unread_note(quoted=True)
+    if key_note:
+        print(f"               {key_note}")
     if identity_line:
         print(f"  crew vault:  {identity_line}")
     if signed_in and healthy:
