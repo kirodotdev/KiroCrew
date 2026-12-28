@@ -6,7 +6,11 @@ store transaction (:meth:`Store.append`), and a written row wakes the polls.
 
 from __future__ import annotations
 
+import math
 import re
+import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +22,9 @@ from kirocrew_channel_bot_messaging.guard import Keys
 from kirocrew_channel_bot_messaging.store import Store, StoreError
 
 MAX_TEXT = 8_000
+#: Default per-Bot sliding-window cap matching the bot wake limit (#54414).
+MAX_BOT_POSTS_PER_WINDOW = 20
+BOT_POST_WINDOW_SECONDS = 3600.0
 
 
 def checked_text(text: str) -> str:
@@ -76,8 +83,34 @@ def message_id(value: str) -> int:
 
 
 class Writer:
-    def __init__(self, store: Store, keys: Keys, wake: Callable[[], None]):
+    def __init__(
+        self,
+        store: Store,
+        keys: Keys,
+        wake: Callable[[], None],
+        *,
+        max_bot_posts: int = MAX_BOT_POSTS_PER_WINDOW,
+        bot_post_window: float = BOT_POST_WINDOW_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.store, self.keys, self.wake = store, keys, wake
+        self._max_bot_posts = max_bot_posts
+        self._bot_post_window = bot_post_window
+        self._clock = clock
+        self._rate_lock = threading.Lock()
+        self._bot_posts: dict[str, deque[float]] = {}
+
+    def _prune_bot_posts(self, bot: str, now: float) -> deque[float] | None:
+        bucket = self._bot_posts.get(bot)
+        if bucket is None:
+            return None
+        cutoff = now - self._bot_post_window
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            self._bot_posts.pop(bot, None)
+            return None
+        return bucket
 
     def caller(self, ctx: Context, audience: str) -> str:
         who = self.keys.lookup(ctx.headers)
@@ -142,5 +175,22 @@ class Writer:
             if home and self.store.member_kind(conversation, home) != "bot":
                 raise StoreError(f"no Bot in {conversation} to hear it")
 
-        seq = self.append(conversation, "message.posted", member, data, check)
+        if kind != "bot":
+            seq = self.append(conversation, "message.posted", member, data, check)
+            return {"message_id": str(seq), "conversation": conversation}
+
+        with self._rate_lock:
+            now = self._clock()
+            bucket = self._prune_bot_posts(member, now)
+            if bucket is not None and len(bucket) >= self._max_bot_posts:
+                wait = max(1, math.ceil(bucket[0] + self._bot_post_window - now))
+                raise ToolError(
+                    f"rate limit reached: {member} may post at most {self._max_bot_posts} "
+                    f"messages per hour; wait {wait} seconds before posting again"
+                )
+            seq = self.append(conversation, "message.posted", member, data, check)
+            if bucket is None:
+                bucket = deque()
+                self._bot_posts[member] = bucket
+            bucket.append(now)
         return {"message_id": str(seq), "conversation": conversation}
