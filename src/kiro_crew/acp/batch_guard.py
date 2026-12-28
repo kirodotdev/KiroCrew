@@ -610,7 +610,7 @@ def _approval_class(event: Any, extra_write_commands: tuple[str, ...]) -> str:
     klass = classify(event, extra_write_commands)
     if klass == WRITE or not _is_shell_call(event):
         return klass
-    for text in extra_readings(_command_of(event)):
+    for text in extra_readings(_command_of(event)[:MAX_CLASSIFIED_COMMAND_CHARS]):
         try:
             if classify_command(text, extra_write_commands) == WRITE:
                 return WRITE

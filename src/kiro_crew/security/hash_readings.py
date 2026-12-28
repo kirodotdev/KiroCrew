@@ -26,14 +26,14 @@ REFUSAL = (
 )
 
 
-def _doubtful(text: str, at: int) -> bool:
+def _doubtful(text: str, at: int, opens: int) -> bool:
     """Whether the character before the ``#`` at *at* leaves its reading open."""
     j = at
     while text.endswith("\\\n", 0, j):
         j -= 2
     if j != at:
         return True
-    if _OPENS_BODY.fullmatch(text, 0, j):
+    if j == opens:
         # ``echo "`# note``: the backtick can only open a body. A comment that
         # does not reach the next backtick or line is plain.
         line = text[at:].split("\n", 1)[0]
@@ -49,7 +49,10 @@ def extra_readings(command: str) -> tuple[str, ...]:
 
     Empty for a command with none, which is then read once, as written.
     """
-    spots = [i for i, ch in enumerate(command) if ch == "#" and _doubtful(command, i)]
+    # Matched once: a match per ``#`` rereads the whole prefix each time.
+    body = _OPENS_BODY.match(command)
+    opens = body.end() if body else -1
+    spots = [i for i, ch in enumerate(command) if ch == "#" and _doubtful(command, i, opens)]
     if not spots:
         return ()
 

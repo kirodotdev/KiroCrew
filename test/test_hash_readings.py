@@ -86,6 +86,24 @@ def test_an_extra_reading_can_add_a_refusal_or_a_yes(command):
     assert hash_readings.also_true(_sees_next)(command)
 
 
+def test_a_waived_rule_stays_waived_in_the_second_reading():
+    rules = {"extra_patterns": ["*echo keep*"]}
+    command = r"echo keep; echo a\ #b"
+    key = deny_waiver.deny_reason_key(deny_gate.is_denied(command, **rules))
+    assert deny_gate.is_denied(command, waived=frozenset({key}), **rules) is None
+
+
+def test_the_second_reading_gets_only_the_waivers_the_first_one_used():
+    seen = {}
+
+    def judge(text, waived=frozenset()):
+        seen[text] = waived
+
+    command = r"echo a\ #b; echo next"
+    deny_gate._reading_hashes_as_text(judge)(command, waived=frozenset({"key"}))
+    assert [waived for text, waived in seen.items() if text != command] == [frozenset()]
+
+
 def test_the_deciders_are_wrapped():
     for decider in (
         deny_gate.is_denied,
@@ -146,6 +164,12 @@ def test_the_judged_call_is_a_write_when_any_reading_writes(monkeypatch):
         lambda text, extra: batch_guard.WRITE if _sees_next(text) else batch_guard.READ,
     )
     assert batch_guard._approval_class(Event(), ()) == batch_guard.WRITE
+
+    read = []
+    command = "echo " + "a" * batch_guard.MAX_CLASSIFIED_COMMAND_CHARS * 2
+    monkeypatch.setattr(batch_guard, "extra_readings", lambda text: read.append(len(text)) or ())
+    batch_guard._approval_class(Event(), ())
+    assert read == [batch_guard.MAX_CLASSIFIED_COMMAND_CHARS]
 
 
 @pytest.mark.asyncio
