@@ -485,7 +485,9 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         print(f"  backend:     ❌ none — {reason}")
         guidance = cli_doctor.sandbox.remedy_guidance(remedy)
         if guidance:
-            render._print_wrapped(guidance)
+            # The odd segments between backticks are commands: keep each on one
+            # line so it pastes as it reads (`wsl --set-version ...`).
+            render._print_wrapped(guidance, keep=tuple(guidance.split("`")[1::2]))
         issues.append("sandbox backend")
         return
     # Platforms with no OS-level backend to offer (Windows; macOS builds without
