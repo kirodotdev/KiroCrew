@@ -22880,7 +22880,7 @@
     "start_now": "Şimdi başlat",
     "start_now_cost": "Bu turu ekip sınırının üzerinde çalıştırır. Kuyruktaki diğer turlar yerini korur. Aynı anda en fazla iki tur erken başlayabilir.",
     "start_now_label": "Kuyruktaki bu iletiyi şimdi başlat",
-    "start_now_limit": "İki erken başlatma hakkı da kullanımda. Biri bitince yeniden deneyin.",
+    "start_now_limit": "İki tur zaten erken başlatıldı. Biri bitince yeniden deneyin.",
     "start_now_memory": "Ana makine yeterli belleğin kullanılabilir olduğunu doğrulayamıyor. Biraz sonra yeniden deneyin.",
     "start_now_failed": "Şimdi başlatılamadı.",
     "started_ahead": "Ekip sahibi bir turu kuyruğun önüne geçirerek başlattı.",
