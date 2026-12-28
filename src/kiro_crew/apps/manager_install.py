@@ -1339,7 +1339,17 @@ def update_app(
                 _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.move(retired, _adoption.keep_old)
             except (OSError, shutil.Error):
-                logger.warning("could not keep the old files of %s", name, exc_info=True)
+                # A name the leftover sweep does not match, so the old files stay.
+                kept = retired.with_name(f".{name}-kept-{_adoption.keep_old.name}")
+                with contextlib.suppress(OSError):
+                    retired.rename(kept)
+                logger.warning(
+                    "could not move the old files of %s to %s; they are in %s",
+                    name,
+                    _adoption.keep_old,
+                    kept if kept.exists() else retired,
+                    exc_info=True,
+                )
         else:
             _remove_tree(out_pin)
         _remove_tree(new_pin)

@@ -21,9 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from kiro_crew.apps.builtin_adoption_fetch import AdoptionRefused, adoption_dir, stage_pin
-from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
+from kiro_crew.apps.builtin_adoption_pins import HOST_GRANTS_KEY, AdoptionPin, frozen_limit_input
 from kiro_crew.apps.builtin_adoption_state import (
+    MARKER_KEY,
     AdoptionLedger,
+    TrustConflict,
+    _base_agent_raw,
     finalize_marker,
     read_adoption_markers,
     read_ledger,
@@ -37,14 +40,18 @@ BACKUP_DIRNAME = "backup"
 
 
 def heal_candidate(pin: AdoptionPin) -> bool:
-    """Whether *pin*'s app was adopted, lost its marker, and cannot run. Blocking."""
+    """Whether *pin*'s app was adopted and lost its marker and its grant. Blocking."""
     from kiro_crew.apps.builtin_adoption import record_is_adopted_from
     from kiro_crew.apps.builtin_adoption_checks import needs_newer_sdk
-    from kiro_crew.apps.execution import app_execution_denied
+    from kiro_crew.apps.execution import trusted_app_repository
     from kiro_crew.apps.manager import _read_installed
     from kiro_crew.apps.registry_pipeline.catalog import _version_newer
     from kiro_crew.config import loosening_provenance
 
+    if frozen_limit_input(pin, HOST_GRANTS_KEY):
+        # The gateway reads these once, at its start (``strict_internal_paths``), and a
+        # heal runs after that: the app would serve without its strict paths.
+        return False
     ledger = read_ledger(pin.name)
     if ledger is None or ledger.state != "adopted" or needs_newer_sdk(pin):
         return False
@@ -53,11 +60,44 @@ def heal_candidate(pin: AdoptionPin) -> bool:
         return False
     if _version_newer(record.version, pin.version):
         return False  # never a downgrade
-    if pin.name in read_adoption_markers():
+    if _marked(pin.name):
         return False  # a revoke or an uninstall keeps the marker
     if loosening_provenance.leaf_pending(loosening_provenance.LEAF_CONFIG):
         return False  # the grant could not be written
-    return bool(app_execution_denied(pin.name, action="adoption_heal", caller="gateway"))
+    # The grant, not whether the app may run: a blanket execution setting lets it run
+    # without the pin-bound grant its host features ask for.
+    return not trusted_app_repository(pin.name)
+
+
+def _marked(name: str) -> bool:
+    """Whether the config holds any marker entry for *name*, a malformed one included."""
+    raw = _base_agent_raw().get(MARKER_KEY)
+    return (isinstance(raw, dict) and name in raw) or name in read_adoption_markers()
+
+
+def heal_unfinished(name: str) -> bool:
+    """Whether a heal of *name* may have swapped and not yet granted. Blocking, never raises.
+
+    The leftover sweep keeps the old files then, instead of removing them.
+    """
+    try:
+        ledger = read_ledger(name)
+        return ledger is not None and ledger.state == "adopted" and not _marked(name)
+    except Exception:  # noqa: BLE001 - unknown keeps the files
+        return True
+
+
+def _recorded_elsewhere(pin: AdoptionPin) -> bool:
+    """Whether the config names another repository for *pin*'s app, granted or not.
+
+    :func:`plan_grant` ignores a repository left without its name grant, and the grant
+    writer refuses it, which after the swap would repeat the swap on every start.
+    """
+    from kiro_crew.apps.execution import _trust_settings
+    from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
+
+    current = _trust_settings()["repositories"].get(pin.name)
+    return bool(current) and not _same_git_target(current, pin.repository)
 
 
 def _backup_path(name: str) -> Path:
@@ -111,7 +151,9 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         return "heal_failed"
 
     fetched = await stage_pin(
-        pin, git_available=_git_available(), verify=lambda tree: _tree_checks(pin, tree)
+        pin,
+        git_available=await asyncio.to_thread(_git_available),
+        verify=lambda tree: _tree_checks(pin, tree),
     )
     if fetched.staged is None or not fetched.ok:
         return _failed(fetched.code or "network_unreachable")
@@ -127,6 +169,12 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             refusal = await asyncio.to_thread(_recheck_refusal, pin, tree, manifest)
             if refusal is not None:
                 return _failed(refusal)
+            # Before the swap: a refused grant would otherwise repeat it on every start.
+            plan = await asyncio.to_thread(plan_grant, name, pin)
+            if await asyncio.to_thread(_recorded_elsewhere, pin):
+                return _failed("trust_conflict")
+            if isinstance(plan, str):
+                return _failed(plan)
             baseline = await asyncio.to_thread(no_copy_baseline, pin)
             backup = _backup_path(name)
             result = await asyncio.to_thread(
@@ -141,15 +189,16 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             if not result.ok and not result.record_written:
                 return _failed(result.error_code or "update_failed")
             logger.info("The old files of %s are in %s", name, backup)
-            plan = await asyncio.to_thread(plan_grant, name, pin)
-            if isinstance(plan, str):
-                return _failed(plan)
-            await write_grant_and_marker(name, pin, plan=plan)
+            try:
+                await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
+            except TrustConflict:  # the config changed since the check above
+                return _failed("trust_conflict")
             await finalize_marker(name, pin)
             await asyncio.to_thread(
                 write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
             )
         finally:
             await asyncio.to_thread(shutil.rmtree, tmp, True)
-    audit(name, pin.commit, "healed", path=f"{BACKUP_DIRNAME}/{backup.name}")
+    kept = f"{BACKUP_DIRNAME}/{backup.name}" if backup.exists() else "update-staging"
+    audit(name, pin.commit, "healed", path=kept)
     return "healed"

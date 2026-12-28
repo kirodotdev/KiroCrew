@@ -122,7 +122,9 @@ def _marker(pin: AdoptionPin, state: str, flags: dict[str, bool]) -> dict[str, A
     }
 
 
-async def write_grant_and_marker(name: str, pin: AdoptionPin, *, plan: GrantPlan) -> AdoptionMarker:
+async def write_grant_and_marker(
+    name: str, pin: AdoptionPin, *, plan: GrantPlan, unmarked: bool = False
+) -> AdoptionMarker:
     """Record the grant (when *plan* writes one) and a ``granting`` marker, in ONE write.
 
     The grant is the three-key mutation ``default_installs._grant`` applies:
@@ -130,14 +132,21 @@ async def write_grant_and_marker(name: str, pin: AdoptionPin, *, plan: GrantPlan
     the name removed from ``apps_trusted_local``. The marker's flags are computed
     INSIDE the transaction from what the file held, so the rollback undoes exactly
     what this write changed. Raises ``TrustSettingOverlayOwned``,
-    ``ConfigCorruptError`` or :class:`TrustConflict`.
+    ``ConfigCorruptError`` or :class:`TrustConflict`, the last also when *unmarked*
+    is asked and the file holds a marker for *name* (a revoke put back meanwhile).
     """
     from kiro_crew.apps.agent_config_writer import mutate_agent_marker, mutate_trust_settings
 
     written: dict[str, Any] = {}
+
+    def _refuse_marked(agent_raw: dict) -> None:
+        if unmarked and name in _markers_raw(agent_raw):
+            raise TrustConflict(name)
+
     if not plan.write:
 
         def _marker_only(agent_raw: dict) -> None:
+            _refuse_marked(agent_raw)
             markers = _markers_raw(agent_raw)
             markers[name] = _marker(pin, "granting", {})
             agent_raw[MARKER_KEY] = markers
@@ -154,6 +163,7 @@ async def write_grant_and_marker(name: str, pin: AdoptionPin, *, plan: GrantPlan
     )
 
     def _grant(agent_raw: dict) -> None:
+        _refuse_marked(agent_raw)
         trusted = _trusted_list_raw(agent_raw)
         local = _trusted_local_list_raw(agent_raw)
         repositories = _trusted_repositories_raw(agent_raw)

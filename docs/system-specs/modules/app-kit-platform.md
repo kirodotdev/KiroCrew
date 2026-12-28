@@ -11932,7 +11932,7 @@ no grant and the next start runs it again. A failure leaves the app as it is unt
 start, with a `heal_failed` audit row; success writes `healed` naming the backup. A revoke
 made before the config was lost cannot be seen and is undone. `app-adoption/` is read-only
 in the agent sandbox and write-fenced from its file tools. Pinned by
-`test/test_builtin_adoption_heal.py`.
+`test/test_builtin_adoption_heal.py`. An app whose pin froze host grants (`hostGrants`) is not healed: the gateway reads them once at its start, and a heal runs after that.
 
 **A stdio MCP server through adoption** (`apps/builtin_adoption_mcp.py`,
 `adopted_mcp_servers_refusal`, called from the E10 check). A pinned tree may declare

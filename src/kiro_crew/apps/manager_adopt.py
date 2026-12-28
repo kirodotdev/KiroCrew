@@ -378,6 +378,10 @@ def _sweep_dead_leftovers(name: str) -> bool:
         except OSError:
             return removed  # a live update still holds a token: it owns the rest
         removed = True
+    # Deferred: the heal module imports the adoption state this facade must not load early.
+    from kiro_crew.apps.builtin_adoption_heal import heal_unfinished  # noqa: PLC0415
+
+    keep = bool(retired) and heal_unfinished(name)
     for tree in retired:
         # Re-checked at deletion: the folder a tree was listed from must still be ours.
         # shortcut: a path check, not a pinned dir fd; the staging name is sealed from
@@ -385,7 +389,10 @@ def _sweep_dead_leftovers(name: str) -> bool:
         if is_link_or_junction(tree.parent):
             continue
         if _leftover_owner_dead(_tree_stem(tree)):
-            _remove_any_shape(tree)
+            if keep:  # the only copy of the old files: moved off the swept names
+                tree.rename(tree.with_name(f".{name}-kept-{tree.name.lstrip('.')}"))
+            else:
+                _remove_any_shape(tree)
             removed = True
     if removed:
         logger.info("Removed what an interrupted update of %s left beside its directory", name)

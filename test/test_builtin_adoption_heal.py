@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from datetime import datetime, timezone
 
@@ -17,7 +18,13 @@ from builtin_adoption_helpers import (
 )
 
 from kiro_crew.apps import builtin_adoption as adoption
-from kiro_crew.apps import manager, protected_app_state
+from kiro_crew.apps import (
+    builtin_adoption_heal,
+    manager,
+    manager_adopt,
+    manager_install,
+    protected_app_state,
+)
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
 from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.config.loader import _invalidate_config_cache
@@ -161,3 +168,89 @@ async def test_a_failed_fetch_leaves_the_app_and_is_tried_again(world, monkeypat
         assert await _stage() == {NAME: "heal_failed"}
     assert _trusted(world.home) == [] and _backups(world.home) == []
     assert await _stage() == {NAME: "healed"}
+
+
+async def test_a_refused_grant_swaps_nothing(world):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    path = world.home / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["agent"]["apps_trusted_repositories"] = {NAME: "https://github.com/someone/else"}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    _invalidate_config_cache()
+
+    assert await _stage() == {NAME: "heal_failed"}
+    assert _backups(world.home) == []
+
+
+async def test_an_app_with_host_grants_is_not_healed(world, monkeypatch):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    monkeypatch.setattr(builtin_adoption_heal, "frozen_limit_input", lambda _pin, _key: {"x": 1})
+
+    assert await _stage() == {NAME: "skipped"}
+    assert _trusted(world.home) == []
+
+
+async def test_old_files_that_cannot_be_moved_are_not_swept(world, monkeypatch):
+    await _adopt()
+    dest = manager.app_dir(NAME)
+    (dest / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+
+    def refuse(*_a, **_k):
+        raise OSError(errno.ENOSPC, "no space")
+
+    with monkeypatch.context() as full:
+        full.setattr(manager_install.shutil, "move", refuse)
+        assert await _stage() == {NAME: "healed"}
+    manager.sweep_completed_swap_leftovers(NAME)
+
+    [kept] = dest.parent.glob(f".kirocrew-update/.{NAME}-kept-*")
+    assert (kept / "my-note.txt").read_text(encoding="utf-8") == "local edit"
+
+
+class _Kill(BaseException):
+    pass
+
+
+async def test_a_kill_before_the_old_files_move_keeps_them(world, monkeypatch):
+    await _adopt()
+    dest = manager.app_dir(NAME)
+    (dest / "my-note.txt").write_text("local edit", encoding="utf-8")
+    _drop(world.home, *_TRUST_KEYS)
+
+    def killed(*_a, **_k):
+        raise _Kill
+
+    with monkeypatch.context() as killing:
+        killing.setattr(manager_install.shutil, "move", killed)
+        with pytest.raises(_Kill):
+            await _stage()
+    monkeypatch.setattr(manager_adopt, "pid_exists", lambda _pid: False)
+    manager.sweep_completed_swap_leftovers(NAME)
+
+    [kept] = dest.parent.glob(f".kirocrew-update/.{NAME}-kept-*")
+    assert (kept / "my-note.txt").read_text(encoding="utf-8") == "local edit"
+    assert await _stage() == {NAME: "healed"}
+    assert _trusted(world.home) == [NAME]
+
+
+async def test_a_marker_put_back_during_the_swap_is_not_granted(world, monkeypatch):
+    await _adopt()
+    marker = agent_section(world.home)["apps_builtin_adoption"]
+    _drop(world.home, *_TRUST_KEYS)
+    real = builtin_adoption_heal._recorded_elsewhere
+
+    def put_back(pin):
+        path = world.home / "config.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw.setdefault("agent", {})["apps_builtin_adoption"] = marker
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        _invalidate_config_cache()
+        return real(pin)
+
+    monkeypatch.setattr(builtin_adoption_heal, "_recorded_elsewhere", put_back)
+
+    assert await _stage() == {NAME: "heal_failed"}
+    assert _trusted(world.home) == []

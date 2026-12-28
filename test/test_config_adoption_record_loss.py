@@ -39,7 +39,7 @@ def test_a_copy_loaded_before_adoption_cannot_wipe_it() -> None:
     stale = KiroCrewConfig.load()
     write_config_atomically(config_path(), {"agent": _GRANTED})
 
-    with pytest.raises(ConfigWriteRefused, match="record of 1 apps"):
+    with pytest.raises(ConfigWriteRefused, match=r"record of 1 app\(s\)"):
         stale.save()
 
     assert _agent() == _GRANTED

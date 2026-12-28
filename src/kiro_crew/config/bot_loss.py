@@ -106,9 +106,10 @@ def bot_loss_refusal(prior: Holdings, new: object) -> str | None:
         # so the entry must stay, in whatever state.
         if forgotten := prior[2] - _adoptions(new):
             return (
-                f"This save would remove the record of {len(forgotten)} apps that moved out "
-                "of Kiro Crew from config.json, so nothing was written. To stop trusting an "
-                "app, revoke it in Settings > Security."
+                f"This save would remove the record of {len(forgotten)} app(s) that moved out "
+                "of Kiro Crew from config.json, so nothing was written. Keep the "
+                "agent.apps_builtin_adoption entries in the new file, or put back an "
+                "earlier one with `kirocrew config restore`."
             )
     if lost is None:
         return None
