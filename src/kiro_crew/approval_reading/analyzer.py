@@ -17,6 +17,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 from importlib import resources
+from pathlib import PurePosixPath
 from typing import Any, Callable, Mapping, NamedTuple
 
 from kiro_crew.security import soft_confirm
@@ -178,7 +179,7 @@ class _Reading:
 
     def join(self, path: str) -> str:
         """*path* from the folder the command is in by now; "" when that is unknown."""
-        if ".." in path.split("/"):
+        if ".." in PurePosixPath(path).parts:
             # After a link, ".." is not the folder written before it.
             return ""
         if path.startswith(("/", "~")):
