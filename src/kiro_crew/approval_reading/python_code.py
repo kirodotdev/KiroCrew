@@ -22,7 +22,8 @@ def recoded(source: str) -> bool:
     return any(
         (match := _CODING.match(line))
         and match[1].lower().replace("_", "-") not in ("utf-8", "utf8", "ascii", "us-ascii")
-        for line in source.splitlines()[:2]
+        # Python ends a line only here; ``str.splitlines`` also ends one at a form feed.
+        for line in re.split(r"\r\n|\r|\n", source)[:2]
     )
 
 

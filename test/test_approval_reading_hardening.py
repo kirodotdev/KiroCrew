@@ -631,6 +631,7 @@ def test_a_comment_that_something_could_run_stays_on_the_card(command: str) -> N
     [
         "python3 <<'A'\n# coding: utf-7\nprint(1)\n#kept\nA",
         "cat > x.py <<'A'\n# vim: set fileencoding=utf-7 :\nprint(1)\n#kept\nA\npython3 x.py",
+        "cat > x.py <<'A'\n#!x\x0c\n# coding: unicode_escape\n#kept\nA\npython3 x.py",
     ],
 )
 def test_python_in_another_codec_is_unread_and_keeps_every_line(command: str) -> None:
