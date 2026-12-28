@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -25,9 +24,7 @@ def _python3_only_path(bin_dir: Path) -> str:
     if os.name == "nt":
         (bin_dir / "python3.cmd").write_text(f'@"{sys.executable}" %*\r\n', encoding="utf-8")
     else:
-        stub = bin_dir / "python3"
-        stub.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
-        stub.chmod(0o755)
+        (bin_dir / "python3").symlink_to(sys.executable)
     return str(bin_dir)
 
 
