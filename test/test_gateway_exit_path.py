@@ -435,6 +435,38 @@ def test_a_backend_another_sweep_is_stopping_is_waited_for_not_stopped_twice(
         graceful.shutdown(wait=True)
 
 
+def test_a_stop_another_sweep_only_queued_is_replaced_not_awaited(monkeypatch) -> None:
+    """A stop queued on a saturated pool has signalled nothing and may never run:
+    the exit sweep cancels it and stops the backend on its own worker."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    unblock = threading.Event()
+    calls: list[str] = []
+    queued: list[Any] = []
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda n: bool(calls.append(n)))
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    saturated = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-saturated-pool")
+    saturated.submit(unblock.wait, FALLBACK_TIMEOUT_SECS)
+    real_pool = hooks_integration.ThreadPoolExecutor
+
+    def _pool(*args: Any, **kwargs: Any) -> Any:
+        # The other sweep queues its stop behind the busy worker right here.
+        queued.append(hooks_integration._submit_stop(saturated, "app"))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(hooks_integration, "ThreadPoolExecutor", _pool)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert calls == ["app"]
+        assert queued[0].cancelled()
+    finally:
+        unblock.set()
+        saturated.shutdown(wait=True)
+
+
 def test_the_force_exit_ledger_flush_is_bounded(monkeypatch) -> None:
     """A ledger writer stuck in I/O cannot hold the force exit past the flush's bound."""
     stuck, done = threading.Event(), threading.Event()
@@ -445,7 +477,8 @@ def test_the_force_exit_ledger_flush_is_bounded(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(skill_usage, "flush_all_for_shutdown", _write)
-    monkeypatch.setattr(skill_usage, "SHUTDOWN_FLUSH_SECS", 0.01)
+    # The stuck write is held by an event, never by time.
+    monkeypatch.setattr(skill_usage, "SHUTDOWN_FLUSH_SECS", 0.01)  # flake-ok: the bound under test
     try:
         skill_usage.flush_all_for_force_exit()
         assert not done.is_set(), "the force exit waited for the stuck write"

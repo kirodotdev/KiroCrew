@@ -1353,21 +1353,25 @@ def _backends_to_stop() -> list[str]:
 #: before the hard exit. Added on the loop, dropped from the worker thread that
 #: finishes the stop.
 _unfinished_stops: dict[concurrent.futures.Future[bool], str] = {}
-_unfinished_stops_lock = threading.Lock()
+#: Re-entrant: cancelling a queued stop under it runs ``_forget_stop`` at once.
+_unfinished_stops_lock = threading.RLock()
 
 
 def _submit_stop(executor: Executor, name: str) -> concurrent.futures.Future[bool]:
     """Start *name*'s stop, or hand back the one another sweep already started.
 
     A second stop of a backend finds it untracked and returns at once, so a sweep
-    waiting on that one would not wait for the stop that signalled it. Submitted
-    and recorded under one hold of the lock: the stop can drop the backend's
-    tracking as soon as it runs, and a sweep that then finds it in neither place
-    would leave it unwaited.
+    waiting on that one would not wait for the stop that signalled it. A stop
+    still queued has not signalled anything and may never leave a saturated
+    pool, so it is cancelled and replaced on *executor* instead. Submitted and
+    recorded under one hold of the lock: the stop can drop the backend's tracking
+    as soon as it runs, and a sweep that then finds it in neither place would
+    leave it unwaited.
     """
     with _unfinished_stops_lock:
-        for running, owner in _unfinished_stops.items():
-            if owner == name and not running.done():
+        for running, owner in list(_unfinished_stops.items()):
+            # ``cancel`` succeeds only on a stop no worker has picked up yet.
+            if owner == name and not running.done() and not running.cancel():
                 return running
         future = executor.submit(stop_app_backend, name)
         _unfinished_stops[future] = name
