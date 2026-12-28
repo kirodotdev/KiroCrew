@@ -828,24 +828,6 @@ custom-rules:
       change was open and main went red (fixed in cf5a3845d5, #47944).
       Say nothing for other Python changes.
 
-  - id: a-new-platform-branch-pins-its-tests
-    blocking: false
-    file-patterns:
-      - "src/kiro_crew/**/*.py"
-    rule: |
-      When an added line branches on `IS_MACOS`, `IS_LINUX`, `IS_WINDOWS` or
-      `sys.platform`, or adds a condition inside such a branch, and the diff
-      edits no test that sets that platform value, leave ONE non-blocking note:
-      search the tests that reach the changed function, set the platform value
-      in them for each branch, and get a result on that platform before the
-      merge when a branch still depends on the host: `ci:macos` (pull requests
-      to main only; leave auto-merge off until it passes) or `ci:windows`
-      (followed by a push). Linux CI runs only the Linux branch, so the break
-      lands on main and reds other pull requests (#60835, then #61051). Say
-      nothing when the diff already sets
-      the value in a test of that function (testing-conventions § A test of a
-      platform-branched path pins the branch).
-
   - id: a-shell-byte-filter-runs-in-the-c-locale
     blocking: false
     file-patterns:
