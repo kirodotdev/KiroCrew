@@ -4,6 +4,7 @@ import { Route, Routes } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { emptyCanvas, serializeCanvas } from '../components/canvas/canvasModel'
+import { discardCanvas, flushCanvas } from '../components/canvas/canvasPending'
 import { api } from '../api/client'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import { sseConnected, sseSlots } from '../store/dashboardSlice'
@@ -20,6 +21,10 @@ vi.mock('../hooks/paneVisibility', async importOriginal => ({ ...(await importOr
 // column is the one shown: a bar the user cannot see must not send.
 
 vi.mock('../api/client')
+vi.mock('../components/canvas/canvasPending', async importOriginal => {
+  const real = await importOriginal<typeof import('../components/canvas/canvasPending')>()
+  return { ...real, flushCanvas: vi.fn(real.flushCanvas), discardCanvas: vi.fn(real.discardCanvas) }
+})
 vi.mock('../pages/ChatPage', () => ({ default: () => <div />, PREFILL_STORAGE_KEY: 'kirocrew_prefill' }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
 
@@ -46,7 +51,7 @@ async function renderBoardWithComments() {
   vi.mocked(api).sendChat = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true }) })
   const store = createTestStore()
   act(() => { store.dispatch(sseConnected()); store.dispatch(sseSlots([BOUND])) })
-  renderWithProviders(
+  const view = renderWithProviders(
     <NavigationLeaveGuardProvider>
       <Routes>
         <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
@@ -62,13 +67,15 @@ async function renderBoardWithComments() {
   }
   const column = await screen.findByTestId('canvas-page-comments')
   await within(column).findByText(/to send to this chat/)
-  return column
+  return { column, queryClient: view.queryClient }
 }
 
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   vi.mocked(api).artifactFolders = vi.fn().mockResolvedValue({ folders: [] })
+  vi.mocked(flushCanvas).mockReset()
+  vi.mocked(discardCanvas).mockReset()
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -80,8 +87,55 @@ describe('canvas detail page submit chord', () => {
     expect(vi.mocked(api).sendChat.mock.calls[0][0]).toContain('note h1')
   })
 
+  it('keeps a collapsed overall instruction after Submit opens chat and Cancel on Back', async () => {
+    const { queryClient } = await renderBoardWithComments()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), {
+      target: { value: 'Keep this for the next review' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    await screen.findByTestId('canvas-page-chat-panel')
+
+    fireEvent.click(screen.getByTestId('canvas-page-back'))
+    const prompt = await screen.findByRole('dialog')
+    expect(within(prompt).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByTestId('canvas-page')).toBeInTheDocument()
+
+    const nextComment = { ...comment, id: 'h2', thread_id: 'h2', body: 'note h2' }
+    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [comment, nextComment] })
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifact-comments', 'board'] }) })
+    openMore()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Show comments' }))
+    await screen.findByText('1 comment to send to this chat')
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('Keep this for the next review')
+  })
+
+  it('asks about a kept instruction before a failed board save, so Cancel discards neither', async () => {
+    await renderBoardWithComments()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), {
+      target: { value: 'Keep this for the next review' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    await screen.findByTestId('canvas-page-chat-panel')
+    vi.mocked(flushCanvas).mockResolvedValueOnce(false)
+
+    fireEvent.click(screen.getByTestId('canvas-page-back'))
+    const prompt = await screen.findByRole('dialog')
+    expect(within(prompt).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(vi.mocked(discardCanvas)).not.toHaveBeenCalled()
+    expect(screen.getByTestId('canvas-page')).toBeInTheDocument()
+  })
+
   it('sends nothing while the column is hidden behind the chat, kept mounted for its draft', async () => {
-    const column = await renderBoardWithComments()
+    const { column } = await renderBoardWithComments()
     fireEvent.click(within(column).getByRole('button', { name: 'Add comment' }))
     fireEvent.change(within(column).getByRole('textbox', { name: 'Add comment' }), { target: { value: 'an unfinished thought' } })
     fireEvent.click(screen.getByRole('button', { name: 'Toggle agent chat', exact: true }))

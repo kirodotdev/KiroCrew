@@ -21,7 +21,7 @@
  * Response-shaped bodies, so the real receipt classifier runs.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { renderWithProviders, createTestStore } from './helpers'
@@ -157,6 +157,23 @@ describe('ArtifactDetailPage comment submit bar', () => {
     fireEvent.click(screen.getByRole('button', { name }))
     fireEvent.click(await screen.findByRole('button', { name: 'Show comments' }))
     expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
+  it('asks before Back drops a retained collapsed instruction', async () => {
+    renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.click(submit())
+    await screen.findByTestId('chat-page')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    const prompt = await screen.findByRole('dialog')
+    expect(within(prompt).getByText('Discard unsaved changes?')).toBeInTheDocument()
+    fireEvent.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByText('library page target')).toBeNull()
   })
 
   it('keeps a typed instruction while the last pending thread is resolved elsewhere and reopened', async () => {

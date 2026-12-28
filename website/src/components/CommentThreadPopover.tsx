@@ -180,8 +180,9 @@ export function CommentThreadPopover({
       // chip click switches threads like a bubble click does, not a close.
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
       // A press that starts a close through the host's draft guard (a tab or
-      // panel ×, a tab's middle-click or its close menu) leaves the card to
-      // that guard, so the guard can ask about an unsent reply before it goes.
+      // panel ×, a tab's middle-click or its close menu, the artifact panel's
+      // Full screen) leaves the card to that guard, so the guard can ask about
+      // an unsent reply before it goes.
       // The close menu opens on a secondary press, or Control with the primary
       // button on a Mac, anywhere on the tab's menu trigger (its separator
       // included). A plain primary press on a tab switches tabs and closes the card.

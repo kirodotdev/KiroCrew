@@ -14,7 +14,7 @@ export type SubmitVerdict = void | boolean | string
 
 /** Submit-to-chat bar with an optional "Add overall instruction" affordance. The
  *  free-form note is threaded through as the `extraPrompt` arg only when the
- *  toggle is open, and cleared after submit.
+ *  toggle is open, and cleared once sent; a collapsed box keeps its text.
  *
  *  A refused send answers HERE, beside the button, not in a page-level notice
  *  that a scrolled artifact puts off screen (unless `hostReportsRefusal`). It
@@ -79,6 +79,13 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
     setExtraPrompt('')
     setShowExtraPrompt(false)
   }, [discardSignal])
+  // A send error belongs to its batch: it clears once nothing is pending, and a
+  // verdict that lands after that sets none.
+  const countRef = useRef(count)
+  useEffect(() => {
+    countRef.current = count
+    if (count === 0) setError(null)
+  }, [count])
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   // Focus the textarea when the toggle reveals it. A handed-back instruction
@@ -95,8 +102,11 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
     const counted = !!note?.trim()
     if (counted) setNotesInFlight(n => n + 1)
     setError(null)
-    setExtraPrompt('')
-    setShowExtraPrompt(false)
+    // A collapsed box sends nothing, so its text stays for the next submit.
+    if (showExtraPrompt) {
+      setExtraPrompt('')
+      setShowExtraPrompt(false)
+    }
     let verdict: SubmitVerdict | Promise<SubmitVerdict>
     try {
       verdict = onSubmit(note)
@@ -110,7 +120,7 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
       if (v !== false && typeof v !== 'string') return
       // A server reason is framed, never shown bare: on its own ("slot agent
       // mismatch") it says neither what failed nor that the comments are safe.
-      if (!hostReportsRefusal) {
+      if (!hostReportsRefusal && countRef.current > 0) {
         setError(v
           ? i18nT('components.artifactPanel.couldn_t_send_your_comments_are_still_pending_reason', { error: v })
           : i18nT('components.artifactPanel.couldn_t_send_your_comments_are_still_pending'))

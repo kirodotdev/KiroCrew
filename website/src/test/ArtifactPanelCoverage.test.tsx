@@ -76,8 +76,12 @@ let stubHasDraft = false
 /** Whether the stub layers report the comment box open at all. */
 let stubComposerOpen = false
 const draftSlotClears: string[] = []
+const threadCloses: string[] = []
 /** How many times the panel ran a layer's draft guard (each run is one close/exit request). */
 let guardCalls = 0
+/** Whether each stub layer's sidebar reports unsent text, and the discards it was told of. */
+const stubSidebarDraft: Record<string, boolean> = { stacked: false, full: false }
+const sidebarDiscards: string[] = []
 
 // A stateful stand-in: real `sidebarOpen` state (so the toggle is exercised for
 // real) over a comment list the test controls. The two instances are told apart
@@ -90,11 +94,14 @@ vi.mock('../components/FileArtifactComments', async () => {
     layerArgs.push(args)
     const [sidebarOpen, setSidebarOpen] = useState(args.sidebarDefaultOpen ?? true)
     const which = args.sidebarClassName ? 'stacked' : 'full'
-    const guard = async (proceed: () => void) => {
+    // A full-screen step asks about the host's own unsent text (`other`) in
+    // the same prompt, as the real hook does.
+    const guard = async (proceed: () => void, other?: { unsaved: () => boolean; discard: () => void }) => {
       guardCalls += 1
-      if (stubHasDraft) {
+      if (stubHasDraft || other?.unsaved()) {
         if (!(await args.confirmDiscardDraft?.())) return
-        draftSlotClears.push(which)
+        if (stubHasDraft) draftSlotClears.push(which)
+        other?.discard()
       }
       proceed()
     }
@@ -120,6 +127,10 @@ vi.mock('../components/FileArtifactComments', async () => {
       // that layer's slot. The close variant does the same over every stored
       // draft, which the stub reports through the same flag.
       guardCommentDraft: guard,
+      sidebarDraft: {
+        unsaved: () => stubSidebarDraft[which],
+        discard: () => { stubSidebarDraft[which] = false; sidebarDiscards.push(which) },
+      },
       guardCommentClose: closeGuard,
       hasUnsavedDraft: () => stubHasDraft,
       discardDrafts: () => { draftSlotClears.push(`${which}:all`) },
@@ -134,6 +145,7 @@ vi.mock('../components/FileArtifactComments', async () => {
       scrollNonce: 0,
       unreadRootIds: new Set<string>(),
       activateComment: () => {},
+      closeThread: () => { threadCloses.push(which) },
       onIframeSelect: () => {},
       onIframeOpenThread: () => {},
       iframeScrollTarget: null,
@@ -289,7 +301,11 @@ describe('ArtifactPanel', () => {
     stubHasDraft = false
     stubComposerOpen = false
     draftSlotClears.length = 0
+    threadCloses.length = 0
     guardCalls = 0
+    stubSidebarDraft.stacked = false
+    stubSidebarDraft.full = false
+    sidebarDiscards.length = 0
     vi.mocked(api.artifact).mockResolvedValue(mkArtifact())
     // The provider tree's own boot query rides along on the automocked client;
     // resolving it keeps React Query's "data cannot be undefined" out of stderr.
@@ -471,6 +487,13 @@ describe('ArtifactPanel', () => {
       expect(composerSubmits).toEqual([{ which: 'stacked', comment: 'a note', text: SELECTED_TEXT }])
     })
 
+    it('closes the panel thread only after full-screen entry proceeds', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      expect(threadCloses).toEqual(['stacked'])
+    })
+
     it('going full screen over a typed comment draft asks first; cancelling stays put', async () => {
       // Full screen unmounts the docked toolbar, and the draft with it.
       stubHasDraft = true
@@ -484,6 +507,7 @@ describe('ArtifactPanel', () => {
       expect(screen.queryByRole('dialog', { name: /full screen artifact preview/i })).toBeNull()
 
       expect(draftSlotClears).toEqual([])
+      expect(threadCloses).toEqual([])
 
       fireEvent.click(screen.getByRole('button', { name: /full screen/i }))
       const again = await screen.findByRole('dialog')
@@ -810,6 +834,45 @@ describe('ArtifactPanel', () => {
       expect(draftSlotClears).toEqual(['full'])
     })
 
+    it('Exit full screen asks about the full-screen sidebar\'s unsent text; Cancel keeps full screen', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      await enterFullscreen()
+      stubSidebarDraft.full = true
+      // The panel's sidebar stays mounted under the layer: not asked about.
+      stubSidebarDraft.stacked = true
+      fireEvent.click(screen.getByRole('button', { name: /exit full screen/i }))
+      const prompt = await screen.findByText('Discard your unsaved comment?')
+      fireEvent.click(within(prompt.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByText('Discard your unsaved comment?')).toBeNull())
+      expect(screen.getByRole('dialog', { name: /full screen artifact preview/i })).toBeInTheDocument()
+      expect(sidebarDiscards).toEqual([])
+
+      fireEvent.click(screen.getByRole('button', { name: /exit full screen/i }))
+      const again = await screen.findByText('Discard your unsaved comment?')
+      fireEvent.click(within(again.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: 'Discard comment' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /full screen artifact preview/i })).toBeNull())
+      expect(sidebarDiscards).toEqual(['full'])
+      expect(draftSlotClears).toEqual([])
+    })
+
+    it('marks Full screen as a guarded press, so an open thread card waits for its prompt', async () => {
+      // The thread card closes on any outside press except one carrying this
+      // attribute; entering asks about its reply through the panel's guard.
+      renderPanel()
+      await screen.findByText(NAME)
+      expect(screen.getByRole('button', { name: 'Full screen' })).toHaveAttribute('data-guarded-close')
+    })
+
+    it('entering full screen does not ask about the panel sidebar, which stays mounted', async () => {
+      renderPanel()
+      await screen.findByText(NAME)
+      stubSidebarDraft.stacked = true
+      await enterFullscreen()
+      expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()
+      expect(sidebarDiscards).toEqual([])
+    })
+
     it('Escape on the discard prompt in full screen closes only the prompt', async () => {
       const { onClose } = renderPanel()
       await screen.findByText(NAME)
@@ -1022,7 +1085,7 @@ describe('ArtifactPanel', () => {
       stubComments = [mkComment()]
       renderPanel({ onSubmitComments })
       await screen.findByText(NAME)
-      submitChord()
+      await act(async () => { submitChord() })
       expect(onSubmitComments).toHaveBeenCalledTimes(1)
       expect(onSubmitComments.mock.calls[0][0]).toContain('tighten this heading')
     })
@@ -1043,7 +1106,7 @@ describe('ArtifactPanel', () => {
       await screen.findByText(NAME)
       const dialog = await enterFullscreen()
       expect(screen.getAllByRole('button', { name: 'Submit' })).toHaveLength(2)
-      submitChord(dialog)
+      await act(async () => { submitChord(dialog) })
       expect(onSubmitComments).toHaveBeenCalledTimes(1)
     })
 
@@ -1086,7 +1149,7 @@ describe('ArtifactPanel', () => {
       renderPanel({ onSubmitComments })
       await screen.findByText(NAME)
       expect(screen.getByText('1 comment to send to this chat')).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit' })) })
       const message = onSubmitComments.mock.calls[0][0] as string
       expect(message).toContain('tighten this heading')
       expect(message).not.toContain('from the app')
@@ -1118,6 +1181,31 @@ describe('ArtifactPanel', () => {
       // same comments on the next Submit.
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull())
       expect(screen.queryByText('1 comment to send to this chat')).toBeNull()
+    })
+
+    it('keeps a collapsed instruction after its submitted batch clears', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      const onSubmitComments = vi.fn().mockReturnValue(true)
+      stubComments = [mkComment()]
+      renderPanel({ ref, onSubmitComments })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'Keep this for the next review' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull())
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+
+      act(() => { ref.current!.requestClose() })
+      const prompt = await screen.findByRole('dialog')
+      fireEvent.click(within(prompt).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+      stubComments = [mkComment(), mkComment({ id: 'c2', thread_id: 'c2', body: 'new feedback' })]
+      fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
+      await screen.findByText('1 comment to send to this chat')
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      expect(screen.getByLabelText('Overall instruction')).toHaveValue('Keep this for the next review')
     })
 
     it('counts and submits only comments added after the previous submission', async () => {
@@ -1251,6 +1339,31 @@ describe('ArtifactPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       expect(onSubmitComments.mock.calls[0][0]).not.toContain('OVERALL INSTRUCTION')
       await act(async () => { vi.advanceTimersByTime(SUBMIT_GUARD_MS) })
+    })
+
+    it('Exit full screen asks before it drops the full-screen instruction, and keeps the panel\'s', async () => {
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'panel note' } })
+      // The panel's bar stays mounted under the layer: entering does not ask.
+      const dialog = await enterFullscreen()
+      expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(within(dialog).getByLabelText('Overall instruction'), { target: { value: 'full note' } })
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /exit full screen/i }))
+      const prompt = await screen.findByText('Discard your unsaved comment?')
+      fireEvent.click(within(prompt.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByText('Discard your unsaved comment?')).toBeNull())
+      expect(within(dialog).getByLabelText('Overall instruction')).toHaveValue('full note')
+
+      fireEvent.click(within(dialog).getByRole('button', { name: /exit full screen/i }))
+      const again = await screen.findByText('Discard your unsaved comment?')
+      fireEvent.click(within(again.closest('[role="dialog"]') as HTMLElement).getByRole('button', { name: 'Discard comment' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /full screen artifact preview/i })).toBeNull())
+      expect(screen.getByLabelText('Overall instruction')).toHaveValue('panel note')
     })
 
     it('renders a submit bar in the fullscreen overlay too', async () => {

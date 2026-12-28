@@ -217,28 +217,50 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   )
   // The active comment layer for the visible surface.
   const active = fullscreen ? faFull : fa
-  /** Run `proceed` unless the visible layer's comment draft would be lost, in
-   *  which case ask first (the layer's own guard: it knows the passage whose
-   *  persisted copy a confirmed discard must drop). */
-  const guardDraft = active.guardCommentDraft
-  const enterFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(true)) }, [guardDraft])
-  const exitFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(false)) }, [guardDraft])
-  // A close drops the artifact, so it asks about every draft stored for it,
-  // not only the open box's: one a chat switch stored would otherwise come
-  // back the next time its passage is selected.
-  // The Submit bar's typed instruction is lost with the tab too. In full
-  // screen both bars are mounted, each with its own text.
+  // The Submit bar's typed instruction. In full screen both bars are mounted,
+  // each with its own text, and leaving full screen unmounts only the
+  // full-screen one.
   const submitDraftDirtyRef = useRef({ panel: false, fullscreen: false })
   const onPanelSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.panel = dirty }, [])
   const onFullscreenSubmitDraftChange = useCallback((dirty: boolean) => { submitDraftDirtyRef.current.fullscreen = dirty }, [])
-  const [submitDiscardSignal, setSubmitDiscardSignal] = useState(0)
-  const submitDraft: OtherDrafts = useMemo(() => ({
-    unsaved: () => submitDraftDirtyRef.current.panel || submitDraftDirtyRef.current.fullscreen,
+  const [panelSubmitDiscardSignal, setPanelSubmitDiscardSignal] = useState(0)
+  const [fullscreenSubmitDiscardSignal, setFullscreenSubmitDiscardSignal] = useState(0)
+  const fullscreenSubmitDraft: OtherDrafts = useMemo(() => ({
+    unsaved: () => submitDraftDirtyRef.current.fullscreen,
     discard: () => {
-      submitDraftDirtyRef.current = { panel: false, fullscreen: false }
-      setSubmitDiscardSignal(n => n + 1)
+      submitDraftDirtyRef.current.fullscreen = false
+      setFullscreenSubmitDiscardSignal(n => n + 1)
     },
   }), [])
+  const submitDraft: OtherDrafts = useMemo(() => ({
+    unsaved: () => submitDraftDirtyRef.current.panel || fullscreenSubmitDraft.unsaved(),
+    discard: () => {
+      submitDraftDirtyRef.current.panel = false
+      setPanelSubmitDiscardSignal(n => n + 1)
+      fullscreenSubmitDraft.discard()
+    },
+  }), [fullscreenSubmitDraft])
+  // Each full-screen step asks, in one prompt, about the unsent text it
+  // unmounts (the layer's own guard knows the composer passage whose
+  // persisted copy a confirmed discard must drop). Entering unmounts the
+  // panel's composer and thread popover; its sidebar and Submit bar stay
+  // mounted under the layer. Leaving unmounts the whole full-screen layer.
+  const guardPanelDraft = fa.guardCommentDraft
+  const closePanelThread = fa.closeThread
+  const guardFullscreenDraft = faFull.guardCommentDraft
+  const fullscreenSidebarDraft = faFull.sidebarDraft
+  const fullscreenLayerDraft: OtherDrafts = useMemo(() => ({
+    unsaved: () => fullscreenSidebarDraft.unsaved() || fullscreenSubmitDraft.unsaved(),
+    discard: () => { fullscreenSidebarDraft.discard(); fullscreenSubmitDraft.discard() },
+  }), [fullscreenSidebarDraft, fullscreenSubmitDraft])
+  const enterFullscreen = useCallback(() => {
+    void guardPanelDraft(() => { closePanelThread(); setFullscreen(true) })
+  }, [guardPanelDraft, closePanelThread])
+  const exitFullscreen = useCallback(() => { void guardFullscreenDraft(() => setFullscreen(false), fullscreenLayerDraft) }, [guardFullscreenDraft, fullscreenLayerDraft])
+  // A close drops the artifact, so it asks about every draft stored for it,
+  // not only the open box's: one a chat switch stored would otherwise come
+  // back the next time its passage is selected. Both Submit bars' text goes
+  // with the tab too.
   const guardClose = active.guardCommentClose
   const requestClose = useCallback(() => { void guardClose(onClose, submitDraft) }, [guardClose, onClose, submitDraft])
   const hasUnsavedDraft = active.hasUnsavedDraft
@@ -372,8 +394,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   }, [fullscreen])
 
   // Submit-to-chat is the side-panel analog of the detail page's companion
-  // chat. Only rendered when the host actually supplies a submit channel.
-  const showSubmitBar = !!onSubmitComments && pendingComments.length > 0
+  // chat. Keep its state mounted while the host supplies a submit channel; at
+  // count zero the bar draws nothing and retains an unsent instruction.
+  const showSubmitBar = !!onSubmitComments
 
   // `flush` drops the native body's card chrome so a markdown artifact in the
   // side panel looks like a markdown FILE in the side panel — same edge-to-edge
@@ -487,6 +510,9 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <button
             className="p-1.5 rounded-md border border-border text-muted hover:text-text hover:border-border-strong cursor-pointer transition-all"
             onClick={enterFullscreen}
+            // Entering unmounts the thread card, so its press leaves the card
+            // to `enterFullscreen`'s guard (see CommentThreadPopover).
+            data-guarded-close=""
             title={i18nT('components.artifactPanel.full_screen')}
             aria-label={i18nT('components.artifactPanel.full_screen')}
           ><Maximize2 size={14} /></button>
@@ -517,7 +543,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <div className="mt-3 pr-2 shrink-0">{fa.sidebar}</div>
         )}
         {showSubmitBar && (
-          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} onDraftDirtyChange={onPanelSubmitDraftChange} discardSignal={submitDiscardSignal} />
+          <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal bleed shortcut={visible && !fullscreen} onDraftDirtyChange={onPanelSubmitDraftChange} discardSignal={panelSubmitDiscardSignal} />
         )}
       </div>
       {/* Listens on the preview itself, not the scroll box around it, so the
@@ -590,8 +616,8 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
         {showCopyOnlyToolbar && <SelectionToolbar containerRef={fsScrollRef} actions={copyOnlyActions} suspended={!visible} />}
         {faFull.popovers}
         {showSubmitBar && (
-          <div className="shrink-0 px-16 pb-3">
-            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} onDraftDirtyChange={onFullscreenSubmitDraftChange} discardSignal={submitDiscardSignal} />
+          <div className={`shrink-0 ${pendingComments.length > 0 ? 'px-16 pb-3' : ''}`}>
+            <SubmitBar key={slug} count={pendingComments.length} submitting={submitting} onSubmit={submitToChat} connected={connected} connecting={connecting} hostReportsRefusal shortcut={visible} onDraftDirtyChange={onFullscreenSubmitDraftChange} discardSignal={fullscreenSubmitDiscardSignal} />
           </div>
         )}
         <Clickable className="shrink-0 flex items-center px-16 h-6 text-[11px] text-muted font-mono truncate cursor-pointer hover:text-text transition-colors" title={i18nT('components.artifactPanel.click_to_copy_slug')} onClick={() => copyToClipboard(slug)}>{i18nT('components.artifactPanel.artifacts')}{slug}</Clickable>

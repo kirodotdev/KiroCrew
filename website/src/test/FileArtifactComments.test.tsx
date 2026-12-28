@@ -165,6 +165,57 @@ describe('useFileArtifactComments', () => {
     expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
   })
 
+  it('a full-screen step asks about the thread reply and the host\'s text, and the sidebar\'s only when handed it', async () => {
+    const root = { ...mk('root'), body: 'anchored note', anchor: { quote: 'beta' } }
+    vi.mocked(api.artifactComments).mockResolvedValue({ comments: [root] } as CommentsResponse)
+    const confirmDiscardDraft = vi.fn(async () => false)
+    type Hook = ReturnType<typeof useFileArtifactComments>
+    let latest: Hook | null = null
+    function Probe() {
+      const h = useFileArtifactComments({ slug: 'doc', ...refs(), confirmDiscardDraft })
+      latest = h
+      return <>{h.sidebar}{h.popovers}</>
+    }
+    renderWithProviders(<Probe />)
+    await waitFor(() => expect(latest!.commentCount).toBe(1))
+    const step = async (other?: { unsaved: () => boolean; discard: () => void }) => {
+      const proceed = vi.fn()
+      await act(async () => { await latest!.guardCommentDraft(proceed, other) })
+      return proceed
+    }
+    const addBox = 'Add a comment on the whole artifact…'
+
+    // The sidebar box alone: a step that leaves the sidebar mounted does not ask.
+    fireEvent.click(screen.getByRole('button', { name: /Add comment/ }))
+    fireEvent.change(screen.getByPlaceholderText(addBox), { target: { value: 'a note' } })
+    expect(latest!.sidebarDraft.unsaved()).toBe(true)
+    expect(await step()).toHaveBeenCalledTimes(1)
+    expect(confirmDiscardDraft).not.toHaveBeenCalled()
+    // Handed the sidebar's text, it asks, and Cancel keeps the box.
+    expect(await step(latest!.sidebarDraft)).not.toHaveBeenCalled()
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(1)
+    expect(screen.getByPlaceholderText(addBox)).toHaveValue('a note')
+
+    // The thread reply is always asked about, with the host's text, in one prompt.
+    fireEvent.click(screen.getByRole('button', { name: /anchored note/ }))
+    fireEvent.change(screen.getByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') }), { target: { value: 'a reply' } })
+    expect(await step()).not.toHaveBeenCalled()
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(2)
+    let hostText = true
+    const hostDiscard = vi.fn(() => { hostText = false })
+    confirmDiscardDraft.mockResolvedValueOnce(true)
+    expect(await step({ unsaved: () => hostText, discard: hostDiscard })).toHaveBeenCalledTimes(1)
+    expect(confirmDiscardDraft).toHaveBeenCalledTimes(3)
+    expect(hostDiscard).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') })).toBeNull()
+    // A step that was not handed the sidebar leaves its text alone.
+    expect(screen.getByPlaceholderText(addBox)).toHaveValue('a note')
+
+    act(() => { latest!.sidebarDraft.discard() })
+    expect(screen.queryByPlaceholderText(addBox)).toBeNull()
+    expect(latest!.sidebarDraft.unsaved()).toBe(false)
+  })
+
   it('a batch close is told about the sidebar\'s unsent text, and drops it when told to', async () => {
     vi.mocked(api.artifactComments).mockResolvedValue({ comments: [] } as CommentsResponse)
     type Hook = ReturnType<typeof useFileArtifactComments>

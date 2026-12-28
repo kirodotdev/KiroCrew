@@ -397,7 +397,7 @@ export function ArtifactDetailPageBody({
   stateRead, documentRead, editorRead, commentsRead, composerRead, companionRead, threadsRead, menuRead,
   artifact, commentsQuery, durableComments, displayCommentCount, commentCount, remoteSyncError, isMobile,
   panel, setPanel, narrowPanelOpen, sidebarUserToggledRef, toggleSidebar, openCompanionChat,
-  UpstreamSyncBanner,
+  UpstreamSyncBanner, onSubmitDraftDirtyChange,
 }: {
   stateRead: ArtifactDetailPageStateRead
   documentRead: ArtifactDetailPageDocumentRead
@@ -421,6 +421,7 @@ export function ArtifactDetailPageBody({
   toggleSidebar: () => void
   openCompanionChat: (opts?: { address?: boolean }) => Promise<void>
   UpstreamSyncBanner: UpstreamSyncBannerComponent
+  onSubmitDraftDirtyChange: (dirty: boolean) => void
 }) {
   const {
     slug, selectedVersion, setCompareWith, editing, previewDuringEdit, editedContent, setEditedContent,
@@ -699,6 +700,7 @@ export function ArtifactDetailPageBody({
                 connecting={gatewayConnecting}
                 stacked
                 shortcut={panel === 'comments'}
+                onDraftDirtyChange={onSubmitDraftDirtyChange}
               />
             }
             pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}

@@ -85,8 +85,10 @@ export function useSelectionComposerAnchor<A>({
   isComposerOpen: () => boolean
   /** Run `proceed` unless an unsaved draft would be lost, in which case ask
    *  first (via `confirmDiscard`); a confirmed discard clears the slot too.
-   *  Without `confirmDiscard` the draft is dropped without asking. */
-  guardCommentDraft: (proceed: () => void) => Promise<void>
+   *  Without `confirmDiscard` the draft is dropped without asking. `other` is
+   *  the host's own unsent text that the same step unmounts, asked about in
+   *  the same single prompt. */
+  guardCommentDraft: (proceed: () => void, other?: OtherDrafts) => Promise<void>
   /** Whether the composer box currently holds unsaved text. */
   hasCommentDraft: () => boolean
   /** Whether closing the host's document would leave a draft behind: the open
@@ -195,13 +197,14 @@ export function useSelectionComposerAnchor<A>({
     if (p) composerDraftStore.clear(p.anchor, p.start)
     composerDraftPassageRef.current = null
   }, [composerDraftStore])
-  const guardCommentDraft = useCallback(async (proceed: () => void) => {
+  const guardCommentDraft = useCallback(async (proceed: () => void, other?: OtherDrafts) => {
     // A post in flight: the text is already persisted and the flight's own
-    // settle decides the slot (see `inFlightRef`), so leave without asking.
-    if (inFlightRef.current > 0) { proceed(); return }
-    if (composerDraftRef.current) {
+    // settle decides the slot (see `inFlightRef`), so it is not asked about.
+    const composer = inFlightRef.current === 0 && composerDraftRef.current
+    if (composer || other?.unsaved()) {
       if (confirmDiscard && !(await confirmDiscard())) return
-      clearComposerDraftSlot()
+      if (composer) clearComposerDraftSlot()
+      other?.discard()
     }
     proceed()
   }, [confirmDiscard, clearComposerDraftSlot])

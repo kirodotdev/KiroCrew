@@ -31,6 +31,19 @@ describe('SubmitBar draft report', () => {
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(true)
   })
 
+  it('a submit with the box collapsed sends no instruction and keeps its text', async () => {
+    const onSubmit = vi.fn(() => true)
+    const onDraftDirtyChange = vi.fn()
+    render(<SubmitBar count={1} submitting={false} onSubmit={onSubmit} onDraftDirtyChange={onDraftDirtyChange} />)
+    typeInstruction('keep it short')
+    fireEvent.click(toggle())
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Submit/ })) })
+    expect(onSubmit).toHaveBeenCalledWith(undefined)
+    expect(onDraftDirtyChange).toHaveBeenLastCalledWith(true)
+    fireEvent.click(toggle())
+    expect(box()).toHaveValue('keep it short')
+  })
+
   it('keeps a sent instruction unsent until its delivery succeeds', async () => {
     const onDraftDirtyChange = vi.fn()
     const send = deferred()
@@ -55,6 +68,30 @@ describe('SubmitBar draft report', () => {
     expect(onDraftDirtyChange).toHaveBeenLastCalledWith(true)
     // Clean on mount, then unsent from the first keystroke on, with no gap.
     expect(onDraftDirtyChange.mock.calls).toEqual([[false], [true]])
+  })
+
+  it('clears a previous batch refusal when the pending count reaches zero', async () => {
+    const onSubmit = vi.fn(() => false)
+    const view = render(<SubmitBar count={1} submitting={false} onSubmit={onSubmit} />)
+    typeInstruction('keep it short')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Submit/ })) })
+    expect(screen.getByText(/Couldn't send/)).toBeInTheDocument()
+
+    view.rerender(<SubmitBar count={0} submitting={false} onSubmit={onSubmit} />)
+    view.rerender(<SubmitBar count={1} submitting={false} onSubmit={onSubmit} />)
+    expect(screen.queryByText(/Couldn't send/)).toBeNull()
+    expect(box()).toHaveValue('keep it short')
+  })
+
+  it('a refusal that lands after the pending count reached zero sets no error', async () => {
+    const send = deferred()
+    const onSubmit = () => send.promise
+    const view = render(<SubmitBar count={1} submitting={false} onSubmit={onSubmit} />)
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }))
+    view.rerender(<SubmitBar count={0} submitting={false} onSubmit={onSubmit} />)
+    await act(async () => { send.resolve(false); await send.promise })
+    view.rerender(<SubmitBar count={1} submitting={false} onSubmit={onSubmit} />)
+    expect(screen.queryByText(/Couldn't send/)).toBeNull()
   })
 
   it('a discard clears a collapsed instruction and one waiting for its verdict', async () => {
