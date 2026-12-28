@@ -31,6 +31,13 @@ import { useFileArtifactState, useFileKnowledgeState, type ReportError } from '.
  *  only the last three segments are shown), and whether it is the file itself. */
 export interface BreadcrumbSegment { seg: string; path: string; isFile: boolean }
 
+/** Whether the line-number setting changes what the panel shows. The rendered
+ *  Markdown preview and the rich viewers ignore it, so the menu hides the item
+ *  there instead of offering a checked toggle with no effect. */
+export function lineNumsApply({ diffMode, showsEditor, isRichType, isMarkdown }: { diffMode: boolean; showsEditor: boolean; isRichType: boolean; isMarkdown: boolean }): boolean {
+  return diffMode || showsEditor || (!isRichType && !isMarkdown)
+}
+
 /**
  * Split a file path into the last three breadcrumb segments, each carrying its
  * own absolute path. The final segment is the open file (never a folder target);
@@ -54,13 +61,6 @@ export interface BreadcrumbSegment { seg: string; path: string; isFile: boolean 
  * which would break the absolute-path contract of `BreadcrumbSegment`.
  * Exported for unit tests.
  */
-/** Whether the line-number setting changes what the panel shows. The rendered
- *  Markdown preview and the rich viewers ignore it, so the menu hides the item
- *  there instead of offering a checked toggle with no effect. */
-export function lineNumsApply({ diffMode, showsEditor, isRichType, isMarkdown }: { diffMode: boolean; showsEditor: boolean; isRichType: boolean; isMarkdown: boolean }): boolean {
-  return diffMode || showsEditor || (!isRichType && !isMarkdown)
-}
-
 export function breadcrumbSegments(filePath: string): BreadcrumbSegment[] {
   const isPosixAbs = filePath.startsWith('/')
   const isWindows = WINDOWS_ABS_PATH_RE.test(filePath)

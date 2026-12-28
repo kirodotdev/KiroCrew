@@ -1564,7 +1564,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onPopout={onPopout} popoutDisabled={dirty}
               onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
-              {...(lineNumsApply({ diffMode, showsEditor, isRichType, isMarkdown }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
+              {...(lineNumsApply({ diffMode: diffViewShown, showsEditor, isRichType, isMarkdown }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
               diffSplit={diffSplit} onToggleDiffSplit={diffMode ? () => setDiffSplit(!diffSplit) : undefined}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}
