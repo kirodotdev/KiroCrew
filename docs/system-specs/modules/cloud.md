@@ -3494,6 +3494,9 @@ there, for root too, and directly where it is not, so root without `sudo` works.
 `cloud-install.sh --voice` additionally installs the existing `voice` extra in
 the launcher's managed client venv; the EC2 bootstrap includes that extra by
 default regardless of this client-side flag.
+`install.ps1` takes the first of `python3.12`, `python`, `python3` and the `py`
+launcher that is a 64-bit Python 3.12 or newer. It asks `py` with the Python
+Install Manager's automatic install off, so the look itself installs nothing.
 
 `kirocrew cloud launch` runs `python -m kiro_crew`, which imports the whole CLI —
 including gateway/cron/session modules (plus `apps/bridges` and the PTY
