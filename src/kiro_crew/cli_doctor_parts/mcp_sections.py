@@ -357,7 +357,7 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                from kiro_crew.apps.bridges_mcp_config import write_owner_only
+                from kiro_crew.apps.bridges import write_owner_only
                 from kiro_crew.host_import_ledger import rewrite_spec
 
                 payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
