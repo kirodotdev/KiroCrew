@@ -27,7 +27,7 @@ from kiro_crew import sandbox, sandbox_plan, sandbox_workspace
 from kiro_crew.apps import builtin_adoption_pins, credential_masks
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="the namespace launcher is Linux-only"
+    sys.platform == "win32", reason="Windows has no namespace or Seatbelt launcher"
 )
 
 
@@ -102,6 +102,7 @@ def _seatbelt_spawn_counts(monkeypatch, **kwargs) -> dict[str, int]:
     argv, profile = sandbox.wrap_argv(["/bin/true"], mode="standard", **kwargs)
     try:
         assert profile is not None and profile in argv
+        assert "sandbox-exec" in [os.path.basename(arg) for arg in argv]
     finally:
         if profile is not None:
             os.unlink(profile)
@@ -113,7 +114,12 @@ def test_one_sandbox_exec_spawn_lists_each_declaration_once(
     home, tmp_path, monkeypatch, with_windows
 ):
     monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
-    monkeypatch.setattr(sandbox, "detect_backend", lambda *_args, **_kwargs: "sandbox-exec")
+    detected: list[str] = []
+    monkeypatch.setattr(
+        sandbox,
+        "detect_backend",
+        lambda *_args, **_kwargs: detected.append("sandbox-exec") or "sandbox-exec",
+    )
     kwargs: dict[str, tuple[str, ...]] = {}
     if with_windows:
         hidden = tmp_path / "hidden"
@@ -123,6 +129,23 @@ def test_one_sandbox_exec_spawn_lists_each_declaration_once(
     counts = _seatbelt_spawn_counts(monkeypatch, **kwargs)
 
     assert counts == {"credentialMasks": 1, "agentReadOnlyDirs": 1}
+    assert detected
+
+
+def test_the_next_seatbelt_spawn_lists_the_declarations_again(home, monkeypatch):
+    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    monkeypatch.setattr(sandbox, "detect_backend", lambda *_args, **_kwargs: "sandbox-exec")
+    counts = _count_listings(monkeypatch)
+
+    for spawns in (1, 2):
+        argv, profile = sandbox.wrap_argv(["/bin/true"], mode="standard")
+        try:
+            assert profile is not None and profile in argv
+            assert "sandbox-exec" in [os.path.basename(arg) for arg in argv]
+        finally:
+            if profile is not None:
+                os.unlink(profile)
+        assert counts == {"credentialMasks": spawns, "agentReadOnlyDirs": spawns}
 
 
 @pytest.mark.parametrize("fallback", ["crew hides", "delegation refused"])
@@ -328,7 +351,14 @@ def _profile_text(wrapped: tuple[list[str], str | None]) -> str:
 
 @pytest.mark.parametrize(
     ("level", "with_windows"),
-    [("standard", False), ("strict", False), ("cc", False), ("standard", True)],
+    [
+        ("standard", False),
+        ("strict", False),
+        ("cc", False),
+        ("standard", True),
+        ("strict", True),
+        ("cc", True),
+    ],
 )
 def test_one_reading_per_spawn_plans_the_same_seatbelt_profile(home, tmp_path, level, with_windows):
     kwargs: dict[str, tuple[str, ...]] = {}
