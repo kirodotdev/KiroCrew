@@ -674,6 +674,11 @@ class KiroCrewConfig:
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True when the host was too short of descriptors or memory to read one of the files
+    #: this load, so the next read can succeed with the file unchanged. Describes this
+    #: read; never serialized.
+    _host_shortage: bool = field(default=False, repr=False, compare=False)
+
     #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
     #: absent this load (a link whose target is gone). Describes this read; never
     #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
