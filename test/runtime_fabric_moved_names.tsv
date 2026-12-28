@@ -109,3 +109,7 @@ acp.session_handle_mcp	McpConnectProgress	acp.session_handle_mcp_queue_wait:McpC
 acp.session_handle_mcp	dataclass	acp.session_handle_mcp_queue_wait:dataclass	moved
 acp.session_handle_mcp	field	acp.session_handle_mcp_queue_wait:field	moved
 mcp_gateway.gatewayd	threading	mcp_gateway.daemon.telemetry:threading	moved
+dashboard.chat_turn.acp_recovery	_has_strippable_images	dashboard.chat_turn.overflow:_has_strippable_images	moved
+dashboard.chat_turn.acp_recovery	_overflow_recovered	dashboard.chat_turn.overflow:_overflow_recovered	moved
+dashboard.chat_turn.acp_recovery	_overflow_superseded	dashboard.chat_turn.overflow:_overflow_superseded	moved
+dashboard.chat_turn.acp_recovery	_strippable_sid	dashboard.chat_turn.overflow:_strippable_sid	moved
