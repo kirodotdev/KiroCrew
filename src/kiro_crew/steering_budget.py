@@ -11,18 +11,18 @@ decision, so the two cannot disagree on which documents reach the model.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TypeVar
 
+from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE
 from kiro_crew.member_essential_context import _MAX_DOCUMENTS, ESSENTIAL_MAX_CHARS
 
 STEERING_RESOURCES_MAX_DOCUMENTS = _MAX_DOCUMENTS
 STEERING_RESOURCES_MAX_CHARS = ESSENTIAL_MAX_CHARS
 #: Most omitted documents the notice names; the rest are counted.
 _OMISSION_NAMES = 10
-#: Refits against the actual notice before the longest notice is reserved.
-_REFITS = 3
 
 _K = TypeVar("_K")
 
@@ -36,20 +36,56 @@ def budget_steering_documents(
     out, never cut: one that would pass the character budget is left out and a
     later, smaller one may still fit. Every document past the document budget is
     left out. When any is left out, the last part is the omission notice, naming
-    each left-out key as ``str(key)``. When the documents and that notice together
-    pass the budget, the documents are chosen again, in load order, within the
-    budget less that notice, until the notice fits; after a few tries the longest
-    possible notice is reserved instead, so the joined text always fits the budget.
+    each left-out key as ``str(key)``. Lengths are charged as the prompt renders
+    them (:func:`_rendered_len`), so the text the model receives fits the budget.
     """
-    kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS)
-    if len(kept) == len(documents):
+    if _fits_whole(documents):
         return [body for _key, body in documents], []
-    for _ in range(_REFITS):
-        parts, omitted = _with_notice(documents, kept)
-        if len("\n".join(parts)) <= STEERING_RESOURCES_MAX_CHARS:
-            return parts, omitted
-        kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS - len(parts[-1]) - 1)
-    return _with_notice(documents, _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE))
+    kept: list[int] = []
+    used = 0
+    for index, (_key, body) in enumerate(documents):
+        if len(kept) >= STEERING_RESOURCES_MAX_DOCUMENTS:
+            break
+        cost = _rendered_len(body) + (1 if kept else 0)  # the joining newline
+        # Charged against the notice that would follow if every document not kept so
+        # far, and every later one, were left out: the most the notice can name.
+        held = {*kept, index}
+        names = [
+            str(documents[i][0])
+            for i in itertools.islice(
+                (i for i in range(len(documents)) if i not in held), _OMISSION_NAMES
+            )
+        ]
+        notice = _omission_notice(names, len(documents) - len(held))
+        if used + cost + _rendered_len(notice) + 1 <= STEERING_RESOURCES_MAX_CHARS:
+            kept.append(index)
+            used += cost
+    parts, omitted = _with_notice(documents, kept)
+    if _rendered_len("\n".join(parts)) > STEERING_RESOURCES_MAX_CHARS:
+        # shortcut: the notice names only the first left-out documents, so a smaller
+        # left-out set can name longer paths; reserve the longest notice then.
+        parts, omitted = _with_notice(
+            documents, _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE)
+        )
+    return parts, omitted
+
+
+def _rendered_len(text: str) -> int:
+    """*text*'s length once the prompt folds its multi-byte punctuation."""
+    return len(text.translate(_MULTIBYTE_TABLE))
+
+
+def _fits_whole(documents: Sequence[tuple[object, str]]) -> bool:
+    """Whether every document fits the budget, joined."""
+    return len(documents) <= STEERING_RESOURCES_MAX_DOCUMENTS and (
+        sum(_rendered_len(body) for _key, body in documents) + max(len(documents) - 1, 0)
+        <= STEERING_RESOURCES_MAX_CHARS
+    )
+
+
+def _notice_for(documents: Sequence[tuple[object, str]], omitted: list[int]) -> str:
+    """The omission notice naming the documents at *omitted* indexes."""
+    return _omission_notice([str(documents[i][0]) for i in omitted[:_OMISSION_NAMES]], len(omitted))
 
 
 def _with_notice(
@@ -57,9 +93,9 @@ def _with_notice(
 ) -> tuple[list[str], list[_K]]:
     """The *kept* bodies with the notice naming the rest, and the rest's keys."""
     held = set(kept)
-    omitted = [documents[i][0] for i in range(len(documents)) if i not in held]
-    notice = _omission_notice([str(k) for k in omitted[:_OMISSION_NAMES]], len(omitted))
-    return [documents[i][1] for i in kept] + [notice], omitted
+    rest = [i for i in range(len(documents)) if i not in held]
+    notice = _notice_for(documents, rest)
+    return [documents[i][1] for i in kept] + [notice], [documents[i][0] for i in rest]
 
 
 def _fit(documents: Sequence[tuple[object, str]], max_chars: int) -> list[int]:
@@ -67,7 +103,7 @@ def _fit(documents: Sequence[tuple[object, str]], max_chars: int) -> list[int]:
     kept: list[int] = []
     used = 0
     for index, (_key, body) in enumerate(documents):
-        cost = len(body) + (1 if kept else 0)  # the joining newline
+        cost = _rendered_len(body) + (1 if kept else 0)  # the joining newline
         if len(kept) < STEERING_RESOURCES_MAX_DOCUMENTS and used + cost <= max_chars:
             kept.append(index)
             used += cost

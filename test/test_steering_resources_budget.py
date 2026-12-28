@@ -130,3 +130,35 @@ def test_a_later_document_is_kept_when_an_earlier_one_leaves_no_room_for_the_not
     assert len(loaded) <= STEERING_RESOURCES_MAX_CHARS
     assert loaded.startswith("B" * 64_000 + "\n[STEERING RESOURCES OMISSION: 1 steering")
     assert "a.md" in loaded
+
+
+def test_a_long_left_out_path_does_not_drop_a_document_that_fits(steering_home):
+    from kiro_crew.steering_budget import _omission_notice
+
+    a = steering_home / "a.md"
+    b = steering_home / ("b" * 200 + ".md")
+    names_a = len(_omission_notice([str(a)], 1))
+    names_b = len(_omission_notice([str(b)], 1))
+    assert names_b > names_a
+    # a.md fits alone but not beside any notice; b fits exactly beside the notice
+    # naming a.md, but not beside the longer one naming itself.
+    a.write_text("A" * (STEERING_RESOURCES_MAX_CHARS - 50), encoding="utf-8")
+    b.write_text("B" * (STEERING_RESOURCES_MAX_CHARS - names_a - 1), encoding="utf-8")
+
+    loaded = _load()
+
+    assert len(loaded) <= STEERING_RESOURCES_MAX_CHARS
+    assert loaded.startswith("BBBB")
+    assert loaded.endswith(_omission_notice([str(a)], 1))
+
+
+def test_the_budget_charges_the_text_as_the_prompt_renders_it(steering_home):
+    from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE
+
+    # Each check mark renders as "[x]", two characters more than it reads here.
+    (steering_home / "a.md").write_text("\u2713" * 100 + "A" * 64_850, encoding="utf-8")
+
+    loaded = _load()
+
+    assert len(loaded.translate(_MULTIBYTE_TABLE)) <= STEERING_RESOURCES_MAX_CHARS
+    assert loaded.startswith("[STEERING RESOURCES OMISSION: 1 steering")
