@@ -3,9 +3,10 @@
 The cases pinned below: every layer-0 window of the resolved process is listed, an
 app-modal dialog first; the driver returns them, and a failure in the enumeration is
 its guard's refusal; and a browser showing Kiro Crew's own dashboard in any window
-lists none, while a window that only mentions the bot's name is listed; and a window
+lists none, while a window that only mentions the bot's name is listed; a window
 whose title the window list shortened is listed only by the full title accessibility
-gives for it.
+gives for it; and a window without a title is listed only when accessibility hands it
+out with a title the policy allows, that of the window it is a part of.
 
 Zero native calls: ``macos_ffi`` is monkeypatched, except in the one test that builds
 window names with the real CoreFoundation, on macOS only.
@@ -16,15 +17,19 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import sys
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from computer_use_snapshot_macos_helpers import fakes_fixture  # noqa: F401
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable
+from test_computer_use_ffi import _H_ELEMENT, _Fakes
+from test_computer_use_macos_window_key import _stage_windows
 
 from kiro_crew.computer_use import (
     apps_macos,
@@ -95,7 +100,7 @@ def mac_windows(monkeypatch: pytest.MonkeyPatch):
             window_id=90, pid=500, owner_name="Notes", title="menu", layer=25, bounds=None
         ),
     ]
-    monkeypatch.setattr(macos_ffi, "window_list", lambda: list(windows))
+    _stage_spaces(monkeypatch, shown=windows, elsewhere=[])
     monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
     return windows
 
@@ -134,6 +139,7 @@ def test_macos_lists_an_app_modal_dialog_first(mac_windows, monkeypatch: pytest.
     )
     service_panel = replace(alert, window_id=95, pid=502, owner_name="Open and Save Panel")
     mac_windows[:0] = [alert, service_panel]
+    _accessibility(monkeypatch, {70: ""})
     monkeypatch.setattr(enable_state, "dashboard_bot_name", lambda: "")
     assert [w.window_id for w in apps_macos.list_windows(_NOTES)] == [70, 71, 72]
     assert apps_macos.list_windows(replace(_NOTES, pid=502)) == ()
@@ -141,10 +147,13 @@ def test_macos_lists_an_app_modal_dialog_first(mac_windows, monkeypatch: pytest.
 
 
 @pytest.mark.parametrize("dialog_read", [True, False])
-def test_macos_lists_no_window_whose_title_it_could_not_read(mac_windows, dialog_read: bool):
+def test_macos_lists_no_window_whose_title_it_could_not_read(
+    mac_windows, monkeypatch: pytest.MonkeyPatch, dialog_read: bool
+):
     """A title macOS withheld reads as "", which is unknown, not untitled, and the
     target policy judges a listed window by its title, so that window is not listed.
-    A window whose name reads back "" is, an untitled app-modal dialog included."""
+    A window whose name reads back "" is, an untitled app-modal dialog included, when
+    accessibility hands it out as a part of no refused window."""
     dialog = macos_ffi.WindowInfo(
         window_id=70,
         pid=500,
@@ -158,6 +167,7 @@ def test_macos_lists_no_window_whose_title_it_could_not_read(mac_windows, dialog
     mac_windows[1] = replace(mac_windows[1], title="", title_read=False)
     mac_windows[:0] = [dialog]
     mac_windows.append(_mac_win(73, 500, ""))
+    _accessibility(monkeypatch, {70: "", 73: ""})
     listed = [w.window_id for w in apps_macos.list_windows(_NOTES)]
     assert listed == ([70] if dialog_read else []) + [71, 73]
     mac_windows[:] = [replace(w, title="", title_read=False) for w in mac_windows]
@@ -203,8 +213,10 @@ def _slides(window_id: int, title: str) -> "macos_ffi.WindowInfo":
 def _stage_spaces(monkeypatch: pytest.MonkeyPatch, *, shown: list, elsewhere: list) -> None:
     """*shown* on the screen and *elsewhere* on another Space, staged at the three reads
     the windows of another Space are found by: the on-screen list, the list of every
-    window and the Space read."""
+    window and the Space read. The Screen Recording grant is there, so the titles of
+    the lists count."""
     ids = frozenset(info.window_id for info in elsewhere)
+    monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(shown))
     monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [*elsewhere, *shown])
     monkeypatch.setattr(macos_skylight, "on_other_spaces", lambda found: frozenset(found) & ids)
@@ -242,11 +254,15 @@ def test_macos_an_app_with_windows_in_both_places_lists_the_on_screen_ones_only(
     assert '- window_id 10 "Plan A"' in out and "Plan B" not in out
 
 
-def _mac_browser(monkeypatch: pytest.MonkeyPatch, *titles: "str | None") -> None:
-    """Browser windows 300, 301, ... front to back; ``None`` is a title not read."""
-    windows = [
-        macos_ffi.WindowInfo(
-            window_id=300 + i,
+def _mac_browser(
+    monkeypatch: pytest.MonkeyPatch, *titles: "str | None", elsewhere: "tuple[str, ...]" = ()
+) -> None:
+    """Browser windows 300, 301, ... front to back; ``None`` is a title not read. Those of
+    *elsewhere* are its windows 400, 401, ... on another Space."""
+
+    def window(window_id: int, title: "str | None") -> macos_ffi.WindowInfo:
+        return macos_ffi.WindowInfo(
+            window_id=window_id,
             pid=600,
             owner_name="Google Chrome",
             title=title or "",
@@ -254,9 +270,12 @@ def _mac_browser(monkeypatch: pytest.MonkeyPatch, *titles: "str | None") -> None
             bounds=(0.0, 0.0, 800.0, 600.0),
             title_read=title is not None,
         )
-        for i, title in enumerate(titles)
-    ]
-    monkeypatch.setattr(macos_ffi, "window_list", lambda: list(windows))
+
+    _stage_spaces(
+        monkeypatch,
+        shown=[window(300 + i, title) for i, title in enumerate(titles)],
+        elsewhere=[window(400 + i, title) for i, title in enumerate(elsewhere)],
+    )
     monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
 
 
@@ -317,14 +336,15 @@ _HANGS = object()
 
 
 def _accessibility(
-    monkeypatch: pytest.MonkeyPatch, titles: "dict[int, object]", *, takes: float = 0.0
+    monkeypatch: pytest.MonkeyPatch, titles: "dict[int, object] | None", *, takes: float = 0.0
 ) -> list:
     """Accessibility's answer for each window, by id: the title it hands the window out
     with, ``None`` for a read the app did not answer in full, or :data:`_HANGS` for an app
     that does not answer. A window not named is handed out to nobody. An answer takes
     *takes* seconds and an app that hangs takes all the time its caller waits, on a clock
     that only these two move: the thread of an ask is run in place, so no test here
-    depends on how fast this machine is. Returns the asks made, in order."""
+    depends on how fast this machine is. With ``None`` for *titles* main's own
+    ``handed_out`` answers, over stand-ins at the FFI. Returns the asks made, in order."""
     clock, asked = ManualClock(), []
     clock.install(monkeypatch, apps_macos)
 
@@ -341,7 +361,8 @@ def _accessibility(
 
         def __init__(self, *, target, args, **_how) -> None:
             self.pid, (self.window_id,) = args[1], args[2]
-            self.hangs, self.ask = titles.get(self.window_id) is _HANGS, lambda: target(*args)
+            self.hangs = titles is not None and titles.get(self.window_id) is _HANGS
+            self.ask = lambda: target(*args)
 
         def start(self) -> None:
             asked.append((self.pid, self.window_id))
@@ -352,7 +373,8 @@ def _accessibility(
             if self.hangs:
                 clock.advance(timeout)
 
-    monkeypatch.setattr(other_space_macos, "handed_out", handed_out)
+    if titles is not None:
+        monkeypatch.setattr(other_space_macos, "handed_out", handed_out)
     monkeypatch.setattr(apps_macos, "threading", SimpleNamespace(Thread=Ask))
     return asked
 
@@ -423,15 +445,126 @@ def test_macos_a_title_that_is_only_the_mark_is_not_listed_without_a_full_title(
 
 
 def test_macos_a_title_that_is_not_shortened_asks_accessibility_nothing(monkeypatch):
-    """With no shortened title a listing reads the window list alone: accessibility is
-    not asked, and the policy is not read here (the dispatcher judges each row)."""
-    _mac_browser(monkeypatch, "Inbox", "Hacker News", "")
+    """A listing whose windows all have a title that is not shortened reads the window
+    list alone: accessibility is not asked, and the policy is not read here (the
+    dispatcher judges each row)."""
+    _mac_browser(monkeypatch, "Inbox", "Hacker News")
     asked = _accessibility(monkeypatch, {})
     monkeypatch.setattr(
         enable_state, "load_policy_config", lambda: pytest.fail("the policy was read")
     )
-    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == [300, 301, 302]
+    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == [300, 301]
     assert asked == []
+
+
+def _named_by_accessibility(fakes: _Fakes, *windows: "tuple[str, int]") -> list:
+    """The app's windows as accessibility names them, ``(title, id)`` each and the first
+    one focused, staged at the FFI so that main's own ``handed_out`` and ``title_now``
+    answer. Returns their elements."""
+    fakes.hit.other_pid = _CHROME.pid
+    elements = _stage_windows(fakes, [(title, window_id, False) for title, window_id in windows])
+    fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = elements[0]
+    return elements
+
+
+@pytest.mark.parametrize(
+    ("shown", "elsewhere", "named", "listed"),
+    [
+        (("Inbox", "", "Tangerine notes"), (), (("", 301),), [300, 302]),
+        (("Inbox", ""), ("Tangerine notes",), (("", 301),), [300]),
+        (("Inbox", ""), (), (("", 301), ("Tangerine notes", 777)), [300]),
+        (("Inbox", ""), (_PLAN,), (("", 301),), [300]),
+        (("Inbox", _PLAN, ""), (), ((_PLAN_BLOCKED, 301), ("", 302)), [300]),
+        (("Inbox", _PLAN, ""), (), ((_PLAN_ALLOWED, 301), ("", 302)), [300, 301, 302]),
+        (("Inbox", ""), ("Mandarin notes",), (("", 301), ("Mandarin plan", 777)), [300, 301]),
+        (("Inbox", "", ""), (), (("", 301), ("", 302)), [300, 301, 302]),
+    ],
+    ids=[
+        "refused-on-the-screen",
+        "refused-on-another-space",
+        "refused-in-neither-list",
+        "shortened-on-another-space",
+        "beside-a-shortened-one-refused",
+        "beside-a-shortened-one-allowed",
+        "allowed-everywhere",
+        "none-refused",
+    ],
+)
+def test_macos_a_window_without_a_title_is_judged_by_the_window_it_is_part_of(
+    fakes: _Fakes, monkeypatch, shown: tuple, elsewhere: tuple, named: tuple, listed: list
+):
+    """A window without a title can be a part of another window of its app, as an alert
+    is. Main's own ``handed_out`` and ``title_now`` answer here, over stand-ins at the
+    FFI: such a window is part of a refused one that the window lists hold, on the screen
+    or on another Space, and of one that is in neither list and that only accessibility
+    names. It is left out then, and where a title beside it is not known, and listed
+    otherwise. The driver hands over the windows with a title, for the
+    dispatcher to judge."""
+    _mac_browser(monkeypatch, *shown, elsewhere=elsewhere)
+    _named_by_accessibility(fakes, *named)
+    _accessibility(monkeypatch, None)
+    _block_tangerine(monkeypatch)
+    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == listed
+
+
+@pytest.mark.parametrize(
+    ("under", "listed"),
+    [(301, [300, 301, 302]), (302, [301, 302])],
+    ids=["on-an-allowed-window", "on-a-refused-window"],
+)
+def test_macos_a_sheet_without_a_title_is_judged_by_the_window_it_is_on(
+    fakes: _Fakes, monkeypatch, under: int, listed: list
+):
+    """Main gives a sheet the title of the window it is on, again over stand-ins at the
+    FFI. A sheet on an allowed window is listed while another window of its app is
+    refused, and a sheet on the refused one is not."""
+    _mac_browser(monkeypatch, "", "Mandarin notes", "Tangerine notes")
+    sheet, *documents = _named_by_accessibility(
+        fakes, ("", 300), ("Mandarin notes", 301), ("Tangerine notes", 302)
+    )
+    fakes.ax.attrs[(sheet, "AXRole")] = fakes.new_string("AXSheet")
+    fakes.ax.attrs[(sheet, "AXParent")] = documents[under - 301]
+    _accessibility(monkeypatch, None)
+    _block_tangerine(monkeypatch)
+    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == listed
+
+
+@pytest.mark.parametrize(
+    ("answer", "listed"),
+    [
+        ({}, [300]),
+        ({301: None}, [300]),
+        ({301: "Tangerine notes"}, [300]),
+        ({301: ""}, [300, 301]),
+        ({301: "Mandarin notes"}, [300, 301]),
+    ],
+    ids=["not-handed-out", "not-read", "a-refused-title", "no-title", "an-allowed-title"],
+)
+def test_macos_a_window_without_a_title_is_listed_by_what_accessibility_hands_out(
+    monkeypatch, answer: dict, listed: list
+):
+    """One ask for the window. Handed out to nobody (no Accessibility grant, or past the
+    windows the app lists), not answered in full, or handed out with a refused title,
+    that of the window it is a part of: left out. Handed out with no title, as a part of
+    no refused window, or with an allowed one, that of the window a sheet is on: listed."""
+    _mac_browser(monkeypatch, "Inbox", "")
+    asked = _accessibility(monkeypatch, answer)
+    _block_tangerine(monkeypatch)
+    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == listed
+    assert asked == [(600, 301)]
+
+
+def test_macos_a_window_without_a_title_and_a_shortened_one_share_the_listings_time(monkeypatch):
+    """The asks of one listing share ``ASK_SECS``, for a window without a title as for a
+    shortened one: the app hangs at the first, so it is not asked for the other and the
+    listing costs one wait."""
+    _mac_browser(monkeypatch, "", "Inbox", _PLAN)
+    asked = _accessibility(monkeypatch, {300: _HANGS, 302: _HANGS})
+    _block_tangerine(monkeypatch)
+    started = apps_macos.time.monotonic()
+    assert [w.window_id for w in apps_macos.list_windows(_CHROME)] == [301]
+    assert asked == [(600, 300)]
+    assert apps_macos.time.monotonic() - started == apps_macos.ASK_SECS, "one wait"
 
 
 def test_macos_a_full_title_holds_the_lists_parts_in_the_lists_order(monkeypatch):
@@ -458,6 +591,34 @@ def test_macos_a_title_shortened_at_its_start_or_end_is_judged_by_the_full_one(
     _block_tangerine(monkeypatch)
     listed = [w.window_id for w in apps_macos.list_windows(_CHROME)]
     assert listed == ([300] if full is _PLAN_ALLOWED else [])
+
+
+@pytest.mark.parametrize(
+    ("shortened", "full"),
+    [("Plan…Plan", "Plan"), ("Notes…ab…ab", "Notesab")],
+    ids=["the-start-again", "a-part-again"],
+)
+def test_macos_a_full_title_holds_each_part_of_the_lists_title_once(monkeypatch, shortened, full):
+    """The parts the list kept stand one after another in the full title. A title that holds
+    a part once does not spell out a list title that holds it twice."""
+    _mac_browser(monkeypatch, shortened)
+    _accessibility(monkeypatch, {300: full})
+    assert apps_macos.list_windows(_CHROME) == ()
+
+
+@pytest.mark.parametrize(("list_form", "read_form"), [("NFD", "NFC"), ("NFC", "NFD")])
+def test_macos_a_full_title_in_another_normal_form_spells_the_lists_out(
+    monkeypatch, list_form: str, read_form: str
+):
+    """The window list and accessibility can give one title in two Unicode normal forms.
+    The two are compared in one, so the window is listed, with the list's text as it is."""
+    shortened = unicodedata.normalize(list_form, "Résumé for Pro…est of the team")
+    full = unicodedata.normalize(read_form, "Résumé for Project Mandarin and the rest of the team")
+    assert not full.startswith(shortened[:6])
+    _mac_browser(monkeypatch, shortened)
+    _accessibility(monkeypatch, {300: full})
+    _block_tangerine(monkeypatch)
+    assert [(w.window_id, w.title) for w in apps_macos.list_windows(_CHROME)] == [(300, shortened)]
 
 
 @pytest.mark.parametrize(
@@ -535,6 +696,55 @@ def test_macos_no_reply_lists_a_window_whose_full_title_the_operator_blocks(
     assert "window_id 300" in out and "Tangerine" not in out
     assert ("window_id 301" in out) == (full is _PLAN_ALLOWED)
     assert (_PLAN in out) == (full is _PLAN_ALLOWED)
+
+
+@pytest.mark.parametrize(
+    ("shown", "elsewhere", "answer"),
+    [
+        (("Hacker News", "Tangerine notes", ""), (), {302: "Tangerine notes"}),
+        (("Hacker News", ""), ("Tangerine notes",), {301: "Tangerine notes"}),
+        (("Hacker News", ""), (DASHBOARD_TITLES[0],), {301: DASHBOARD_TITLES[0]}),
+        (("Hacker News", ""), (), {}),
+    ],
+    ids=[
+        "refused-on-the-screen",
+        "refused-on-another-space",
+        "dashboard-on-another-space",
+        "not-handed-out",
+    ],
+)
+def test_macos_no_reply_lists_a_window_without_a_title_beside_a_refused_one(
+    keystone: Path, fake_backend, monkeypatch, shown: tuple, elsewhere: tuple, answer: dict
+):
+    """Through the dispatcher, with accessibility's answer a stand-in: the window is handed
+    out with the refused title of the window it is a part of, or to nobody. The reply
+    holds the allowed window alone and counts one. The window without a title is not in
+    it, and the reply ends with the note, which counts it with the blocked windows or
+    with the titles that could not be read."""
+    _enable(keystone, extra_denied_apps=["Tangerine"])
+    route_through(monkeypatch, fake_backend, apps_macos)
+    _mac_browser(monkeypatch, *shown, elsewhere=elsewhere)
+    _accessibility(monkeypatch, answer)
+    out = _dispatch(TOOL_LIST_WINDOWS, app="Google Chrome")
+    assert out.startswith("1 on-screen window(s) of "), out
+    assert "window_id 300" in out and "window_id 301" not in out and "window_id 302" not in out
+    assert "(untitled)" not in out and "Tangerine" not in out
+    assert out.endswith("\n" + UNLISTED_WINDOWS_NOTE) and "Windows blocked in" in out
+
+
+def test_macos_a_reply_lists_a_window_without_a_title_of_an_app_with_no_refused_window(
+    keystone: Path, fake_backend, monkeypatch
+):
+    """Through the dispatcher, with the operator's block on a word no window holds and
+    accessibility handing the window out with no title: it is in the reply, as
+    ``(untitled)``."""
+    _enable(keystone, extra_denied_apps=["Tangerine"])
+    route_through(monkeypatch, fake_backend, apps_macos)
+    _mac_browser(monkeypatch, "Hacker News", "", elsewhere=("Mandarin notes",))
+    _accessibility(monkeypatch, {301: ""})
+    out = _dispatch(TOOL_LIST_WINDOWS, app="Google Chrome")
+    assert out.startswith("2 on-screen window(s) of "), out
+    assert "window_id 300" in out and "- window_id 301 (untitled)" in out
 
 
 def _units(text: str) -> "list[int]":

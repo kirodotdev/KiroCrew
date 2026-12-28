@@ -609,18 +609,31 @@ the listing: no tool accepts it as an argument.
   units as `CFStringGetLength` counts), is left out, because the
   per-window check below judges a window by its title, and a title read in part, or
   "" there, is unknown, not untitled; an untitled window, whose entry carries an empty name, is listed as
-  `(untitled)`. Every driver keeps that rule (`ComputerUseBackend.list_windows`).
+  `(untitled)` when accessibility hands it out with a title the policy allows (below). Every
+  driver keeps the rule for a title that was not read (`ComputerUseBackend.list_windows`).
   A title the window list shortened, with `…` (`other_space_macos.ELIDED`) for the part
   of a long one it left out, is read in part too. Such a window is listed only when
   accessibility hands it out now with a title that spells the list's title out and that
   the target policy does not refuse (`apps_macos._spelled_out`); the row keeps the
-  list's title. One that accessibility hands out to nobody, whose title was not read or
+  list's title. The two titles are compared in NFC, since the two sources can give one
+  title in two Unicode normal forms. One that accessibility hands out to nobody, whose
+  title was not read or
   is another one, or that the policy refuses is left out, and the closing note counts it
-  with the titles that could not be read. A title that is not shortened asks
-  accessibility nothing. The app is asked as the app list asks one
+  with the titles that could not be read. A window with a title that is not shortened
+  asks accessibility nothing. The app is asked as the app list asks one
   (`apps_macos._answers`), for one window at a time, and no more once `ASK_SECS` are
   over. An app that does not answer uses them up with its first window, so it costs a
   listing one wait.
+  A window without a title can be a part of another window of its app, as a sheet or an
+  alert is ("What could not be read is no yes" below). It is listed, as `(untitled)`,
+  only when accessibility hands it out now with a title the target policy does not
+  refuse. `other_space_macos.handed_out` gives such a window the title of the window a
+  sheet is on, a refused title of another window of its app when there is one, and none
+  otherwise. The listing asks for it as for a shortened title, one window at a time
+  inside the same `ASK_SECS`. One that accessibility hands out to nobody, as every
+  window is without the Accessibility grant, or for which the app did not answer in
+  full, is left out. The closing note counts such a window with the blocked ones or
+  with the titles that could not be read.
   `MacOSBackend` has the verb from `apps_macos.MacOSWindows`, a mixin named in its
   bases as `live_capture_macos.MacOSLiveFrame` is, which runs the enumeration under
   `backend.run_guarded`.
