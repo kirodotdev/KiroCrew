@@ -1271,6 +1271,6 @@ class TestCheckoutSafeDirectory:
         env = spawned_envs[0]
         pairs = [
             (env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"])
-            for i in range(int(env["GIT_CONFIG_COUNT"]))
+            for i in range(int(env.get("GIT_CONFIG_COUNT", "0")))
         ]
         assert all(key != "safe.directory" for key, _value in pairs)
