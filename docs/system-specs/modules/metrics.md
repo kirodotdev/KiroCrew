@@ -1761,9 +1761,16 @@ child counts once, in that session. `cost_breakdown` therefore carries
 `credits_subagents` beside each session's `credits`, and a window `credits_subagents`
 beside its `credits`, summed over every session of the window, not only the listed
 ones, through `telemetry_subagent_credits.subagent_credit_parts(slots)`. A row's slot
-is mapped to the name its crew log is filed under (`chat_utils.crew_log_slots_for`, the
-first name with a unit), since a cron row says `cron:<job>` while its log says
-`cron-<job>`. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
+is mapped to the names its crew logs are filed under (`chat_utils.crew_log_slots_for`),
+since a cron row says `cron:<job>` while its log says `cron-<job>`. Outside cron every
+name with a unit is read and summed, since a workflow result tab published for a chat
+files its own log beside the chat's; a cron key reads only its first name with a unit.
+A per-run key with a live tab or persisted `cron_run: tab` marker never falls back to
+its job tab's log, even when its own log has no units. Runs delivered to the job chat
+still resolve to the job log, whose part is claimed once in caller order. Existence
+checks use `projection.session_units_for_slot`, not succession ordering, so they do
+not read every retained unit's opening record. A log whose last fold was too big
+to keep (`slot_fold_over_ceiling`) reads `null` and is not primed again. The fold is read with `read_slot_projection(..., "usage", cold=False)`, so
 a polled request never folds a session cold: a cell with nothing warm asks one
 `slot_prime.schedule`, and while that prime is queued or running the answer is left out
 of the cache, since the shard fingerprint cannot see the prime land. Several rows can
@@ -2080,6 +2087,40 @@ correct value, not a gap. Webhook-session rows are currently unstamped and
 therefore invisible to app callers; if webhook sessions gain app ownership,
 that write site must stamp too. Same independence from the
 `telemetry.enabled` switch as the context trace.
+
+**One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
+`GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
+(`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
+through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
+none, so a total covers every turn since the chat began, across resets, model switches
+and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
+whole row to its predicate so the reader also matches the persisted `transcript`
+identity, including the live tab's `slot_history_key` when available, alongside
+name-only resolution by `slot_transcript_key` for the tab and its `linked_session_key`.
+Thus an ordinary dashboard tab named `slack_notes` includes its
+`dashboard:slack_notes` transcript even though its name resembles a channel stem.
+A named link such as `planning` resolves to `dashboard:planning`; a namespaced link
+is already a transcript key. Thus a workflow result tab and its originating chat
+include the same transcript's rows, while older rows still match their slot keys
+through `spend_key_for_slot` and the linked chat's bare name. A linked `cron:<job>`
+takes a run's `cron:<job>:<run>` rows only when the run has neither its own live tab
+nor a persisted `cron_run: tab` marker. The unit is
+`cost_breakdown`'s choice: `usd` only when the chat's turns billed dollars and no
+credits (`usage_cost._billed`). A chat billed in both is the credits view with its
+dollars beside it: `usd` holds the dollar total and each split row its own `usd`, so
+every turn is counted once and every amount has a row. Each amount is kept by the
+Spend tab's own rule for its view (`usage_cost._skip_spend_row`): a turn is counted
+when either view keeps it, a row neither view keeps is dropped, and models and purposes are named as the Spend tab names them. The response
+carries `credits`, `turns`, `credits_subagents` (the crew-log fold parts of every row
+key the chat's turns carry, summed; `None` when none was reported) with `subagents_pending` while a first read of any of those folds is in flight, the measured part shown meanwhile (the
+section asks again each second until it lands), the four token sums with
+`tokens_reported`, and `by_model`, `by_agent` and `by_purpose` ranked by `rank_spend`,
+every row of each. The route is dashboard-only: an app caller is refused with `404`
+and SEL-audited, as the context trace refuses one. The project (sidebar folder) roll-up
+the Spend tab's Folder grouping shows is not part of this answer. Turn-end and manual
+spend refreshes use `refreshDashboardReads`: a refresh during an in-flight read owes
+one more read after it settles, including during the first fetch.
 
 **Where it renders.** The breakdown is a **per-session side-panel tab**
 (`ViewKind` `context`, opened from the panel's `+` menu directly under Logs), not
