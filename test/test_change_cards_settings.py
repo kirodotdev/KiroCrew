@@ -453,6 +453,31 @@ def test_find_setting_finds_a_renamed_setting_by_its_whole_former_name(monkeypat
     assert {query: found[query] for query in others} == {query: plain[query] for query in others}
 
 
+def test_a_former_name_is_a_search_term_of_its_setting_in_the_location_index():
+    """The command palette and ``find_ui`` take a setting's search terms from the
+    dashboard's location index; ``find_settings`` takes its former names from
+    ``_FORMER_NAMES``. The two say the same: the terms there that hold a word the
+    row lost are exactly the former names here, so a rename that edits one list
+    fails this until the other follows."""
+    from kiro_crew.ui_index import load_index
+
+    def words(text: str) -> frozenset[str]:
+        found = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1]
+        return frozenset(cards._stem(w) for w in found if w not in cards._FIND_STOPWORDS)
+
+    locations = load_index().by_id
+    assert cards._FORMER_NAMES
+    for setting_id, names in cards._FORMER_NAMES.items():
+        row = cards._registry_entry(setting_id)
+        assert row is not None, setting_id
+        fields = ("id", "label", "hint", "description", "configKey")
+        own = cards._stems(" ".join(str(row.get(field) or "") for field in fields))
+        lost = {word for name in names for word in name if not cards._reaches(word, own)}
+        assert lost, f"{setting_id} holds every word of its former names"
+        terms = {words(term) for term in locations[f"setting:{setting_id}"]["terms"]["en"]}
+        assert {term for term in terms if term & lost} == set(names), setting_id
+
+
 def _list_world(world, monkeypatch, hidden):
     world.hidden = list(hidden)
     real_read_state = cards.read_state
