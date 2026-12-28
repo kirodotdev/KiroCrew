@@ -494,10 +494,8 @@ async def _on_permission_prompt(
             _tiers = await _soft_confirm.tier_labels(event, turn._session_allowed)
             if _tiers.pop("soft_confirm", "") != perm_meta["soft_confirm"]:
                 # The owner's choices moved between the two reads: no tier names
-                # a row other than the one this card holds, and none lasts.
-                _tiers = {"soft_confirm_once": "1"}
-            if _tiers.pop("soft_confirm_once", ""):
-                del perm_meta["soft_confirm_always"]
+                # a row other than the one this card holds.
+                _tiers = {}
             _exact = _tiers.pop("soft_confirm_exact", "")
             # The whole-rule and root tiers name the catalog's own words.
             perm_meta.update(_tiers)

@@ -92,7 +92,6 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
-from kiro_crew.security.hash_readings import extra_readings
 
 logger = logging.getLogger(__name__)
 
@@ -600,23 +599,6 @@ def _mcp_arguments(event: Any, server: str, tool: str) -> dict[str, Any]:
             if raw.get("tool_id") == f"{server}::{tool}":
                 return inner
     return raw
-
-
-def _approval_class(event: Any, extra_write_commands: tuple[str, ...]) -> str:
-    """:func:`classify` for the call being approved: WRITE when any reading writes.
-
-    A peer keeps :func:`classify`'s answer, so it still counts as a read where it did.
-    """
-    klass = classify(event, extra_write_commands)
-    if klass == WRITE or not _is_shell_call(event):
-        return klass
-    for text in extra_readings(_command_of(event)[:MAX_CLASSIFIED_COMMAND_CHARS]):
-        try:
-            if classify_command(text, extra_write_commands) == WRITE:
-                return WRITE
-        except Exception:  # noqa: BLE001 -- the first reading's answer stands
-            continue
-    return klass
 
 
 def _shell_creates(command: str) -> bool:
@@ -1586,13 +1568,13 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         reason = WRITE_RUN_REFUSAL
     elif unjudged:
         try:
-            klass = _approval_class(event, extra_write_commands)
+            klass = classify(event, extra_write_commands)
         except Exception:
             klass = WRITE
         reason = UNJUDGED_REFUSAL if klass == WRITE else None
     else:
         reason = window.refusal_for(
-            call_id, _approval_class(event, extra_write_commands), extra_write_commands
+            call_id, classify(event, extra_write_commands), extra_write_commands
         )
     if reason is None:
         return None

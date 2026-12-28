@@ -817,30 +817,48 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
-    """Also refuse a command that one of its ``hash_readings`` texts is refused for.
+#: The most waivable rules one extra text is judged past; then it adds nothing.
+_HASH_READING_KEYS = 8
 
-    The command as written is judged as before; the added refusal carries no rule key.
-    The extra texts are judged silently, each as a whole call, and get only the waived
-    keys that the command as written used, so each lifted key is audited there.
+
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict) -> bool:  # type: ignore[type-arg,no-untyped-def]
+    """Whether *judge* refuses *text* by a rule no override lifts.
+
+    A rule an owner could waive is stepped past and the text judged again, so it
+    never counts. A key that comes back (its waiver did not take) ends the search.
+    """
+    waivers = _submodule("deny_waiver")
+    lifted: set[str] = set()
+    while len(lifted) <= _HASH_READING_KEYS:
+        reason = judge(text, *args, **{**kwargs, "waived": frozenset(lifted)})
+        if reason is None:
+            return False
+        key = waivers.deny_reason_key(reason)
+        if key is None or waivers.deny_key_is_self_guard(key):
+            return True
+        if key in lifted:
+            return False
+        lifted.add(key)
+    return False
+
+
+def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
+    """Also refuse a command that a ``hash_readings`` text of it is refused for good.
+
+    The extra texts are judged first and silently, so only the added refusal or the
+    command as written records anything. Only a refusal no override lifts counts, and
+    only for a command the reading as written allows; a refused one keeps its own.
     """
 
     @functools.wraps(judge)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
         hashes = _submodule("hash_readings")
-        extras = hashes.extra_readings(tool_name)
-        if not extras:
-            return judge(tool_name, *args, **kwargs)
-        used: dict[str, bool] = {}
         muted = _AUDIT_MUTED.set(True)
         try:
-            reading = _READING.set((tool_name, used))
-            try:
-                allowed = judge(tool_name, *args, **kwargs) is None
-            finally:
-                _READING.reset(reading)
-            lifted = {**kwargs, "waived": frozenset(k for k, ok in used.items() if ok)}
-            added = allowed and any(judge(text, *args, **lifted) for text in extras)
+            added = any(
+                _refused_for_good(judge, text, args, kwargs)
+                for text in hashes.extra_readings(tool_name)
+            ) and (judge(tool_name, *args, **kwargs) is None)
         finally:
             _AUDIT_MUTED.reset(muted)
         if not added:

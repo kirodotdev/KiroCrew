@@ -2,15 +2,14 @@
 
 A ``#`` right after an escaped break, a ``)`` or a backtick, or behind a
 backslash-newline, cannot be told apart by the character before it. So the readers
-keep their one reading, and a caller that decides something judges these texts too.
-An extra reading may only make a decision stricter, never replace the first one.
+keep their one reading, and a caller that refuses something judges these texts too.
+An extra reading can only add a refusal: it grants, waives and records nothing.
 """
 
 from __future__ import annotations
 
 import functools
 import re
-from typing import Callable
 
 #: What a shell breaks words on.
 _BREAKS = " \t\n;&|()<>`"
@@ -32,7 +31,8 @@ def _doubtful(text: str, at: int, opens: int) -> bool:
     while text.endswith("\\\n", 0, j):
         j -= 2
     if j != at:
-        return True
+        # Plain only at the start, or after an unescaped blank: ``ls \\`` then ``# note``.
+        return not (j == 0 or (j > 1 and text[j - 1] in " \t" and text[j - 2] != "\\"))
     if j == opens:
         # ``echo "`# note``: the backtick can only open a body. A comment that
         # does not reach the next backtick or line is plain.
@@ -75,15 +75,5 @@ def also_refused(judge):  # type: ignore[no-untyped-def]
         if refused is None and any(judge(x, **kwargs) for x in extra_readings(command)):
             return REFUSAL
         return refused
-
-    return run
-
-
-def also_true(judge: "Callable[[str], bool]") -> "Callable[[str], bool]":
-    """*judge*, a command's yes to the stricter path, asked about the extra readings too."""
-
-    @functools.wraps(judge)
-    def run(command: str) -> bool:
-        return judge(command) or any(judge(x) for x in extra_readings(command))
 
     return run

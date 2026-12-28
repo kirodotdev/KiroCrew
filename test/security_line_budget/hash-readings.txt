@@ -1,2 +1,2 @@
-+151
-decisions also judge a command with a doubtful hash read as text
++136
+deny and egress checks also judge a command with a doubtful hash read as text

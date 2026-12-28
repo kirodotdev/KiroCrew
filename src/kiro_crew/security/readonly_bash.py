@@ -26,7 +26,6 @@ import shlex
 from typing import NamedTuple
 
 from kiro_crew import platform_compat
-from kiro_crew.security.hash_readings import also_true
 
 _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "ls",
@@ -1711,7 +1710,6 @@ def writes_through_redirect(cmd: str) -> bool:
     return ">" in _DEVNULL_REDIR_RE.sub(" ", cmd)
 
 
-@also_true
 def may_write_through_git_flag(cmd: str) -> bool:
     """Whether a git ``diff``/``show``/``log``/``blame`` segment of ``cmd`` visibly
     supplies its file-writing flag (``--output``), before any ``--``.

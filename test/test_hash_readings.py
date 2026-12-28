@@ -6,15 +6,8 @@ import random
 
 import pytest
 
-from kiro_crew.acp import batch_guard
-from kiro_crew.security import (
-    deny_gate,
-    deny_waiver,
-    exfil_bash,
-    hash_readings,
-    readonly_bash,
-    soft_confirm,
-)
+from kiro_crew import platform_compat
+from kiro_crew.security import deny_gate, deny_waiver, exfil_bash, hash_readings
 from kiro_crew.security.shell_commands import read_commands
 
 DOUBTFUL = [
@@ -44,7 +37,15 @@ def test_some_reading_reaches_the_next_command(command):
 
 @pytest.mark.parametrize(
     "command",
-    ["echo a #b", "echo a#b", "# note", "echo a \\\n b", 'echo "`# it\'s here\necho next`"'],
+    [
+        "echo a #b",
+        "echo a#b",
+        "# note",
+        "echo a \\\n b",
+        "echo a \\\n# note",
+        "\\\n# note",
+        'echo "`# it\'s here\necho next`"',
+    ],
 )
 def test_a_plain_hash_is_read_once(command):
     assert hash_readings.extra_readings(command) == ()
@@ -68,117 +69,91 @@ def test_an_extra_reading_changes_only_hashes_and_the_readings_are_bounded():
 
 @pytest.mark.parametrize("command", DOUBTFUL)
 def test_what_the_first_reading_answers_is_never_taken_back(command):
-    """Every decider keeps a refusal or a yes the command as written already got."""
+    """A refusal the command as written already got is kept."""
     refuses = hash_readings.also_refused(lambda text: "first" if text == command else None)
     gate = deny_gate._reading_hashes_as_text(lambda text, **_: "first" if text == command else None)
-    says_yes = hash_readings.also_true(lambda text: text == command)
     assert refuses(command) == "first"
     assert gate(command) == "first"
-    assert says_yes(command)
 
 
 @pytest.mark.parametrize("command", DOUBTFUL)
-def test_an_extra_reading_can_add_a_refusal_or_a_yes(command):
+def test_an_extra_reading_can_add_a_refusal(command):
     refuses = hash_readings.also_refused(lambda text: "seen" if _sees_next(text) else None)
     gate = deny_gate._reading_hashes_as_text(lambda text, **_: "seen" if _sees_next(text) else None)
     assert refuses(command)
     assert gate(command)
-    assert hash_readings.also_true(_sees_next)(command)
 
 
-def test_a_waived_rule_stays_waived_in_the_second_reading():
+COMMAND = r"echo a\ #b; echo next"
+
+
+def _reason(key: str) -> str:
+    return deny_waiver.DENY_REASON_PREFIX + key
+
+
+def _gate(answer):
+    """The wrapper over a judge that answers *answer(waived)* for the text it alone sees."""
+    calls = []
+
+    def judge(text, waived=frozenset()):
+        calls.append((text, waived, deny_gate._AUDIT_MUTED.get()))
+        return answer(waived) if text != COMMAND else None
+
+    return deny_gate._reading_hashes_as_text(judge), calls
+
+
+def test_a_rule_no_override_lifts_is_added():
+    gate, _ = _gate(lambda waived: _reason(deny_gate._DEPTH_REFUSAL))
+    assert gate(COMMAND) == hash_readings.REFUSAL
+
+
+def test_a_rule_an_owner_could_waive_adds_nothing_and_the_first_reading_is_untouched():
+    gate, calls = _gate(lambda waived: None if waived else _reason("echo-rule"))
+    caller = frozenset({"other"})
+    assert gate(COMMAND, waived=caller) is None
+    written = [(waived, muted) for text, waived, muted in calls if text == COMMAND]
+    assert written == [(caller, False)]
+    assert all(muted for text, _, muted in calls if text != COMMAND)
+    assert calls[-1][0] == COMMAND
+
+
+def test_a_rule_behind_a_waivable_one_is_still_added():
+    hard = _reason(deny_gate._DEPTH_REFUSAL)
+    gate, _ = _gate(lambda waived: hard if waived else _reason("echo-rule"))
+    assert gate(COMMAND) == hash_readings.REFUSAL
+
+
+def test_a_command_already_refused_keeps_its_own_refusal():
+    def judge(text, waived=frozenset()):
+        return "first" if text == COMMAND else _reason(deny_gate._DEPTH_REFUSAL)
+
+    assert deny_gate._reading_hashes_as_text(judge)(COMMAND) == "first"
+
+
+@pytest.mark.parametrize(
+    "answer, most",
+    [
+        (lambda waived: _reason("echo-rule"), 2),
+        (lambda waived: _reason(f"echo-rule-{len(waived)}"), deny_gate._HASH_READING_KEYS + 1),
+    ],
+    ids=["a-key-comes-back", "too-many-keys"],
+)
+def test_the_search_for_an_unliftable_rule_ends(answer, most):
+    gate, calls = _gate(answer)
+    assert gate(COMMAND) is None
+    extras = [text for text, _, _ in calls if text != COMMAND]
+    assert len(extras) <= most * len(hash_readings.extra_readings(COMMAND))
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "script-block"])
+def test_a_waived_rule_stays_waived(monkeypatch, windows):
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
     rules = {"extra_patterns": ["*echo keep*"]}
-    command = r"echo keep; echo a\ #b"
+    command = r'&{echo keep}; echo "a\ #b"'
     key = deny_waiver.deny_reason_key(deny_gate.is_denied(command, **rules))
     assert deny_gate.is_denied(command, waived=frozenset({key}), **rules) is None
 
 
-def test_the_second_reading_gets_only_the_waivers_the_first_one_used():
-    seen = {}
-
-    def judge(text, waived=frozenset()):
-        seen[text] = waived
-
-    command = r"echo a\ #b; echo next"
-    deny_gate._reading_hashes_as_text(judge)(command, waived=frozenset({"key"}))
-    assert [waived for text, waived in seen.items() if text != command] == [frozenset()]
-
-
 def test_the_deciders_are_wrapped():
-    for decider in (
-        deny_gate.is_denied,
-        exfil_bash.audit_bash_exfiltration,
-        readonly_bash.may_write_through_git_flag,
-    ):
-        assert decider.__wrapped__
-
-
-def test_the_added_answer_names_no_rule_key():
-    assert deny_waiver.deny_reason_key(hash_readings.REFUSAL) is None
-
-
-def test_an_added_card_hit_keeps_the_first_hits_and_grants_nothing(monkeypatch):
-    first, added = soft_confirm.catalog().rows[:2]
-
-    def match(text, depth):
-        row = added if _sees_next(text) else first
-        return [soft_confirm.Hit(row, ("echo",), ("echo",))]
-
-    monkeypatch.setattr(soft_confirm, "_match", match)
-    command = r"echo a\ #b; echo next"
-    rows = soft_confirm._extra_rows(command, tuple(match("echo", 0)))
-    assert [(hit.row.id, hit.exact, hit.grants) for hit in rows] == [(added.id, (), False)]
-
-
-def test_a_second_command_of_the_same_row_is_still_added(monkeypatch):
-    row = soft_confirm.catalog().rows[0]
-
-    def match(text, depth):
-        words = ("echo", "two") if "_" in text else ("echo", "one")
-        return [soft_confirm.Hit(row, ("echo",), words)]
-
-    monkeypatch.setattr(soft_confirm, "_match", match)
-    rows = soft_confirm._extra_rows(r"echo a\ #b", tuple(match("echo", 0)))
-    assert [hit.grants for hit in rows] == [False]
-
-
-def test_a_failed_extra_reading_adds_no_card_hit(monkeypatch):
-    def match(text, depth):
-        raise ValueError("unreadable")
-
-    monkeypatch.setattr(soft_confirm, "_match", match)
-    assert soft_confirm._extra_rows(r"echo a\ #b", ()) == ()
-
-
-def test_the_judged_call_is_a_write_when_any_reading_writes(monkeypatch):
-    class Event:
-        pass
-
-    command = r"echo a\ #b; echo next"
-    monkeypatch.setattr(batch_guard, "_is_shell_call", lambda event: True)
-    monkeypatch.setattr(batch_guard, "_command_of", lambda event: command)
-    monkeypatch.setattr(batch_guard, "classify", lambda event, extra: batch_guard.READ)
-    monkeypatch.setattr(
-        batch_guard,
-        "classify_command",
-        lambda text, extra: batch_guard.WRITE if _sees_next(text) else batch_guard.READ,
-    )
-    assert batch_guard._approval_class(Event(), ()) == batch_guard.WRITE
-
-    read = []
-    command = "echo " + "a" * batch_guard.MAX_CLASSIFIED_COMMAND_CHARS * 2
-    monkeypatch.setattr(batch_guard, "extra_readings", lambda text: read.append(len(text)) or ())
-    batch_guard._approval_class(Event(), ())
-    assert read == [batch_guard.MAX_CLASSIFIED_COMMAND_CHARS]
-
-
-@pytest.mark.asyncio
-async def test_a_card_for_an_added_hit_offers_no_lasting_choice(monkeypatch):
-    row = soft_confirm.catalog().rows[0]
-
-    async def held(event, allowed=frozenset()):
-        return soft_confirm.Hit(row, ("echo",), (), grants=False)
-
-    monkeypatch.setattr(soft_confirm, "_held_hit", held)
-    labels = await soft_confirm.tier_labels(object())
-    assert labels == {"soft_confirm": row.id, "soft_confirm_once": "1"}
+    for decider in (deny_gate.is_denied, exfil_bash.audit_bash_exfiltration):
+        assert hasattr(decider, "__wrapped__")
