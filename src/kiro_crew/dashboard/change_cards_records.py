@@ -291,8 +291,16 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
             )
         except Exception:
             return None
-        if rebuilt_undo is None or not _same(rebuilt_undo, undo):
+        if rebuilt_undo is None:
             return None
+        if not _same(rebuilt_undo, undo):
+            # A goal card stored while its Undo turned the Heartbeat off before it took
+            # the goal back: the same two steps. Not begun, it runs them in the current
+            # order; begun, its evidence counts the steps in the order they ran.
+            if kind != catalog.KIND_CREWMATE_GOAL or not _same(rebuilt_undo[::-1], undo):
+                return None
+            if rec.get("undo_evidence"):
+                rebuilt_undo = rebuilt_undo[::-1]
         undo = rebuilt_undo
     return {**rec, "params": params, **fields, "plan": {"apply": apply_plan, "undo": undo}}
 

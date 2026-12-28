@@ -288,7 +288,7 @@ def _propose_check_ins(state: _CardState, params: dict[str, Any]) -> dict[str, A
     return state._change_card_store.public(rec)
 
 
-def _run_card(state: _CardState, card_id: str, op: str) -> list[tuple[int, Any]]:
+def _run_card(state: _CardState, card_id: str, op: str, start: int = 0) -> list[tuple[int, Any]]:
     """Send the card's *op* plan through the real card middleware, as the dashboard does."""
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -301,7 +301,7 @@ def _run_card(state: _CardState, card_id: str, op: str) -> list[tuple[int, Any]]
         await client.start_server()
         out: list[tuple[int, Any]] = []
         try:
-            for i, step in enumerate(card["plan"][op]):
+            for i, step in list(enumerate(card["plan"][op]))[start:]:
                 r = await client.request(
                     step["method"],
                     step["path"],
