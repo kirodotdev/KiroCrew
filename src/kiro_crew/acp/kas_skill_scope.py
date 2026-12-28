@@ -694,10 +694,10 @@ def _spec_globs(
     its entries plus those trees.
     """
     from kiro_crew.agent_discovery import (
-        WHOLE_CATALOG_TEMPLATES,
         can_inherit_skills,
         expand_skill_uri,
         inherited_skill_globs,
+        is_whole_catalog_template,
         mate_conductor_scope,
         skill_resource_uris,
     )
@@ -711,7 +711,7 @@ def _spec_globs(
         # The crewmate conductor's mapping adds to the inherited trees, by the one
         # rule ``agent_skill_globs`` returns through.
         return mate_conductor_scope(agent, spec, globs, work_dir)
-    if agent in WHOLE_CATALOG_TEMPLATES:
+    if is_whole_catalog_template(agent):
         return None
     return inherited_skill_globs(work_dir) if can_inherit_skills(spec) else []
 
@@ -726,7 +726,8 @@ def scope_globs(
     """The skill globs this session loads on kiro-cli, or ``None`` for the default trees.
 
     ``None`` is the whole catalog (an unmapped template in ``WHOLE_CATALOG_TEMPLATES``:
-    ``kirocrew``, ``kirocrew-worker`` and the crewmate's conductor and worker)
+    ``kirocrew``, ``kirocrew-worker`` and the crewmate's conductor and worker, or a
+    crew's private copy of one, ``is_whole_catalog_template``)
     or a scope that is exactly the default trees KAS loads by itself, as Crew admits
     them (:func:`skill_scope_rules`).
 
@@ -824,9 +825,9 @@ def _inherits_default_trees(
     inherit, and only the second is held to no skills.
     """
     from kiro_crew.agent_discovery import (
-        WHOLE_CATALOG_TEMPLATES,
         can_inherit_skills,
         inherited_skill_globs,
+        is_whole_catalog_template,
         skill_resource_uris,
     )
     from kiro_crew.agent_sdk.drivers import acp as acp_driver
@@ -834,7 +835,7 @@ def _inherits_default_trees(
     if globs:
         return sorted(globs) == sorted(inherited_skill_globs(work_dir))
     return (
-        agent not in WHOLE_CATALOG_TEMPLATES
+        not is_whole_catalog_template(agent)
         and not skill_resource_uris(spec)
         and can_inherit_skills(spec)
         and acp_driver.inherits_default_resources(work_dir)

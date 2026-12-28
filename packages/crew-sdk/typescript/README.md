@@ -229,15 +229,24 @@ wait on, and answer them. Read the whole list, with `limit` 100 and no
 `chat` filter, every 20 to 30 seconds:
 
 ```js
-import { answerOwnerQuestion, createCrew, listOwnerQuestions, unwrap } from '@aws/kiro-crew';
+import { answerOwnerQuestion, createCrew, CrewApiError, listOwnerQuestions, unwrap } from '@aws/kiro-crew';
 
 const { client } = createCrew({ baseUrl, token: ownerToken });
 
 async function waitingQuestions() {
-  const found = [];
+  let found = [];
   let after;
   for (;;) {
-    const page = unwrap(await listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    let page;
+    try {
+      page = unwrap(await listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    } catch (err) {
+      if (!after || !(err instanceof CrewApiError) || err.code !== 'invalid_request') throw err;
+      // The question in `after` ended: start again.
+      found = [];
+      after = undefined;
+      continue;
+    }
     found.push(...page.data);
     if (!page.has_more) return found;
     after = page.data.at(-1).id;
@@ -262,7 +271,7 @@ for (;;) {
 `{ q1: 'Yes' }`. A `form` takes `content` instead, and a `link` takes neither.
 `409 question_already_resolved` means the question has already ended. If the
 question in `after` ends between two pages, the next page is
-`400 invalid_request`: read again from the start.
+`400 invalid_request`, and the loop reads again from the start.
 
 While the client keeps reading, a question card can open with no dashboard open;
 when it stops, one can still open for up to 60 seconds, and an open one waits

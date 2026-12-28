@@ -170,14 +170,16 @@ def test_a_revoke_made_while_another_process_changes_the_record_is_kept(store, g
     assert _status(store, grants["b"]) == la.PAUSED
 
 
-def test_a_revoke_that_does_not_get_its_turn_fails_and_changes_nothing(store, grants, monkeypatch):
+def test_a_revoke_that_does_not_get_its_turn_fails_and_stores_nothing(store, grants, monkeypatch):
     with _other(store, "hold") as other, monkeypatch.context() as at_once:
         at_once.setattr(la, "RECORD_LOCK_SECS", 0, raising=False)
         assert other.stdout.readline() == "read\n"
         with pytest.raises(ValueError, match="lock could not be taken"):
             store.revoke_grant(grants["a"], caller="owner")
         assert _status(store, grants["a"]) == la.ACTIVE
-        assert store.stopped_in_memory(grants["a"]) is False
+        # The owner asked, so the grant is refused though the record does not say so yet.
+        assert store.stopped_in_memory(grants["a"]) is True
+        assert store.works_now(grants["a"]) is False
     # The holder was killed: its lock went with it.
     assert store.revoke_grant(grants["a"], caller="owner") is True
 

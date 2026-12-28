@@ -2,11 +2,7 @@
 
 Crew Companion ships no wheel copy: its backend and dashboard page run from its own
 repository at the commit its adoption pin names, so nothing in core Python may import
-it or name it. The desktop windows and their main-process code
-(``website/src/apps/crew-companion/``, ``website/electron/crew-companion/``) are the
-app-kit-platform §9 exception and are held by
-``website/electron/test/app-window-host-independence.test.js``, not here. The scans
-are the shared ones in ``test/core_app_independence.py``.
+it or name it. The scans are the shared ones in ``test/core_app_independence.py``.
 
 Two properties are pinned:
 

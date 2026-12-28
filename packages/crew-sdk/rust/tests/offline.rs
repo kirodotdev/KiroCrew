@@ -790,12 +790,69 @@ async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Err
         ..Default::default()
     };
     loop {
-        let page = api::list_owner_questions(crew, &params).await?;
+        let page = match api::list_owner_questions(crew, &params).await {
+            // The question in `after` ended: start again.
+            Err(Error::Api(err))
+                if params.after.is_some() && err.code.as_deref() == Some("invalid_request") =>
+            {
+                found.clear();
+                params.after = None;
+                continue;
+            }
+            page => page?,
+        };
         params.after = page.data.last().map(|question| question.id.clone());
         found.extend(page.data);
         if !page.has_more {
             return Ok(found);
         }
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_ends_between_two_pages_starts_the_read_again() {
+    let second_id = format!("que_{}", "1".repeat(32));
+    let page = |id: &str, has_more: bool| {
+        let row = question(serde_json::json!({"id": id}));
+        json(
+            "200 OK",
+            serde_json::json!({"object": "list", "data": [row], "has_more": has_more}),
+        )
+    };
+    let refused = |code: &str| {
+        json(
+            "400 Bad Request",
+            serde_json::json!({"error": {"type": "invalid_request_error", "code": code, "message": "no"}}),
+        )
+    };
+    let gone = fake(vec![
+        page(QUESTION_ID, true),
+        refused("invalid_request"),
+        page(&second_id, false),
+    ])
+    .await;
+    let waiting = waiting_questions(&gone.crew()).await.unwrap();
+    let ids: Vec<_> = waiting.iter().map(|q| q.id.as_str()).collect();
+    assert_eq!(ids, [second_id.as_str()]);
+    let root = "/v1/crew/owner/questions";
+    let targets: Vec<_> = gone.seen().iter().map(|s| s.target.clone()).collect();
+    assert_eq!(
+        targets,
+        [
+            format!("{root}?limit=100"),
+            format!("{root}?after={QUESTION_ID}&limit=100"),
+            format!("{root}?limit=100"),
+        ]
+    );
+
+    // Any other refusal, and one of the first page, ends the read.
+    for replies in [
+        vec![page(QUESTION_ID, true), refused("some_future_code")],
+        vec![refused("invalid_request")],
+    ] {
+        let fake = fake(replies).await;
+        let read = waiting_questions(&fake.crew()).await;
+        assert!(matches!(read, Err(Error::Api(err)) if err.status == 400));
     }
 }
 

@@ -887,6 +887,20 @@ def register_builtin_apps() -> int:
                 )
                 _write_installed(name, existing)
             else:
+                from kiro_crew.apps.manager_lookup import _record_absent
+
+                if not _record_absent(dest / INSTALLED_META_FILENAME):
+                    # The record is there and did not read. It may be the owner's own app
+                    # of this name, whose agents the built-in's manifest does not declare.
+                    from kiro_crew.apps.agent_copies import install_id
+                    from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+                    try:
+                        keep_agent_edits_over_repair(
+                            name, earlier_install=install_id(name), source="builtin"
+                        )
+                    except Exception:  # noqa: BLE001 - it registers either way
+                        logger.warning("could not copy agent files of %r", name, exc_info=True)
                 # Use defaultEnabled from definition (defaults to True for backward compat)
                 default_enabled = app_data.get("defaultEnabled", True)
                 # Governance chokepoint. enable_app() normally enforces the ``apps``
@@ -1051,23 +1065,26 @@ def detect_orphaned_builtins(*, force_refresh: bool = False) -> set[str]:
     # A pinned former built-in is never an orphan, even once its package is gone:
     # its record is pending adoption, and teardown would delete what moves.
     pinned = _adoption_pin_names()
-    for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # Never an orphan: an orphan is torn down, and a damaged record says
-            # nothing about whether this app is one.
-            logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
-            continue
-        if (
-            meta
-            and meta.origin == "builtin"
-            and entry.name not in builtin_names
-            and entry.name not in pinned
-        ):
-            orphaned.add(entry.name)
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except InstalledRecordShapeError as exc:
+                # Never an orphan: an orphan is torn down, and a damaged record says
+                # nothing about whether this app is one.
+                logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
+                continue
+            if (
+                meta
+                and meta.origin == "builtin"
+                and entry.name not in builtin_names
+                and entry.name not in pinned
+            ):
+                orphaned.add(entry.name)
     _orphaned_builtins_cache = orphaned
     return orphaned
 

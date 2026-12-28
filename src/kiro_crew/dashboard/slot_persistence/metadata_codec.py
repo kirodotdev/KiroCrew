@@ -616,7 +616,7 @@ def _creator_line(slot: Any) -> str:
     creator = str(getattr(slot, "_created_by", "") or "")
     if creator:
         # circular import: session control imports the chat persistence facade.
-        from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+        from kiro_crew.dashboard.session_control_parts.caller_access import UNVERIFIED_CREATOR
 
         if creator == UNVERIFIED_CREATOR:
             return str(getattr(slot, "_saved_created_by", "") or "") or creator

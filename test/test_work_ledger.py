@@ -1595,6 +1595,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # named there is the unit's own header slot, never a caller-supplied value,
         # and the relay writes nothing to the store.
         "crew_log/work_relay.py",
+        # The slot-retention paths (the open-tab restore budget and the idle sweep) ask
+        # ONE yes or no, ``worker_holds_open_item``, of the slot the gateway itself is
+        # about to leave without a tab: no request, no supplied key, nothing written.
+        "dashboard/slot_retention.py",
         # The Crew panel's steer route reads ONE thing, the binding of the crew
         # member the person typed into, to land the ``steer`` event on that member's
         # item. Same principal argument as the Crew page below: the caller is the

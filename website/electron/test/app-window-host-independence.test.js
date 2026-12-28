@@ -28,16 +28,17 @@ const HOST_FILES = [
   "app-window-placement.js",
   "app-window-preload.js",
   "app-window-prefs.js",
+  "app-window-route.js",
   "app-window-span.js",
   "dashboard-session.js",
   "shell-shortcut-reservations.js",
 ];
 
 /** App-owned directories under website/electron/. Shrink only. */
-const APP_SHELL_DIRS = ["crew-companion", "mochi"];
+const APP_SHELL_DIRS = ["mochi"];
 
 /** main.js's requires of app-owned shell code. Shrink only. */
-const APP_SHELL_REQUIRES = ["./crew-companion/index", "./mochi/index"];
+const APP_SHELL_REQUIRES = ["./mochi/index"];
 
 /**
  * Every built-in app name: the packages the wheel still ships, and every app its

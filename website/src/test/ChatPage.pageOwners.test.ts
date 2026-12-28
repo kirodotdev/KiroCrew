@@ -24,7 +24,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 
 import * as facade from '../pages/ChatPage'
 import * as navIntent from '../utils/navIntent'
@@ -70,11 +70,11 @@ describe('pages/chat/page owners', () => {
     // Resolve every relative specifier (static and dynamic imports alike), so
     // a sibling's `./page/x` is caught as surely as the facade's `./chat/page/x`.
     const importsOwner = (file: string) => [...read(file).matchAll(/(?:from|import\()\s*['"](\.[^'"]+)['"]/g)]
-      .some(m => resolve(dirname(file), m[1]).startsWith(OWNER_DIR + '/'))
-    const importers = walk(SRC).filter(p => !p.startsWith(OWNER_DIR + '/') && importsOwner(p))
+      .some(m => resolve(dirname(file), m[1]).startsWith(OWNER_DIR + sep))
+    const importers = walk(SRC).filter(p => !p.startsWith(OWNER_DIR + sep) && importsOwner(p))
     // components/ChatPaneCrewModeChip.tsx: a pane's chip shares the main chat's crewModeSwitch hook.
     // components/KiroSignInPrompt.tsx: the sign-in strip reads the chat's harness from the same selection-capabilities query.
-    expect(importers.map(p => relative(SRC, p)).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'components/KiroSignInPrompt.tsx', 'pages/ChatPage.tsx'])
+    expect(importers.map(p => relative(SRC, p).split(sep).join('/')).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'components/KiroSignInPrompt.tsx', 'pages/ChatPage.tsx'])
   })
 
   it('never switch slots themselves', () => {
@@ -142,6 +142,7 @@ describe('pages/chat/page owners', () => {
       'useFollowupStarts',
       'useChatEventBridges',
       'useColdFileTabHydration',
+      'useOpeningSession',
       'useComposerChips',
       'usePaneLayoutState',
       'useRegenerate',

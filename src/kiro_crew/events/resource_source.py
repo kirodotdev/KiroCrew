@@ -22,13 +22,14 @@ import asyncio
 import functools
 import json
 import logging
+import sqlite3
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Protocol
 
-from kiro_crew.events.api import HEALTH_PAUSED, HEALTH_RETRYING, SOURCE_RESOURCE
+from kiro_crew.events.api import HEALTH_PAUSED, HEALTH_RETRYING, SOURCE_RESOURCE, Refused
 from kiro_crew.events.local import LocalEvents, match_event, source_key
 
 logger = logging.getLogger(__name__)
@@ -134,8 +135,12 @@ INTAKE_MAX = 256
 #: How long a stop waits for the updates already taken to be stored: past the store's own
 #: 10 s lock wait, so a busy store does not cut the drain short.
 CLOSE_DRAIN_SECS = 15.0
+#: How long a stop waits for the one write that keeps what is still queued owed.
+CLOSE_CHECKPOINT_SECS = 15.0
 #: Between two tries to store an update the store refused, or that came before its chat
-#: had an inbox; and how many such tries before the update is given up.
+#: had an inbox: the first wait, doubled on each try up to ``RETRY_SECS`` while its
+#: subscription is held and the error may pass. ``INTAKE_TRIES`` bounds the tries of any
+#: other update.
 INTAKE_RETRY_SECS = 1.0
 INTAKE_TRIES = 30
 #: Updates that change what a row is, never folded away past ``INTAKE_MAX``.
@@ -144,6 +149,19 @@ _LIFECYCLE = ("removed", "paused")
 
 class _NotYet(Exception):
     """An update for a held URI whose chat has no inbox yet: kept and tried again."""
+
+
+def _passing(exc: BaseException) -> bool:
+    """Whether a later try may store what this one could not: no inbox yet, a store that
+    is busy or cannot reach its disk, or the row limit. Any other error repeats as it is."""
+    if isinstance(exc, Refused):
+        return exc.code == "limit"
+    return isinstance(exc, (_NotYet, sqlite3.OperationalError, OSError))
+
+
+def _valid_text(text: str) -> str:
+    """*text* as valid UTF-8: a lone surrogate a server sent cannot be stored."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 class _Lost:
@@ -197,7 +215,9 @@ class ResourceSource:
         #: Updates taken and not stored yet, per subscribed URI, and the one task that
         #: stores them; a URI past ``INTAKE_MAX`` is marked to say it lost some.
         self._intake: dict[tuple[str, str, str], list[Any]] = {}
-        self._overflow: set[tuple[str, str, str]] = set()
+        #: The subscription each overflowed URI was held by when it overflowed: its mark
+        #: is for that one only, never a replacement.
+        self._overflow: dict[tuple[str, str, str], str] = {}
         self._drainers: dict[tuple[str, str, str], asyncio.Task[None]] = {}
         self._now = now
         self._sleep = sleep
@@ -245,6 +265,10 @@ class ResourceSource:
             # Never before the window of its last wake closes: a stop just after one wrote
             # its own time as the deadline.
             due = float(row["state"].get("due") or 0.0)
+            if row["health"] == HEALTH_PAUSED:
+                # Paused to the next UTC day under an older limit: the charge decides again
+                # under the current one, and pauses the row again if it is still reached.
+                due = 0.0
             self._arm(row["id"], max(due, self._now() + self._leading_delay(row["state"])))
         await self._flush_until_clear()
 
@@ -337,7 +361,7 @@ class ResourceSource:
             try:
                 await asyncio.wait_for(
                     asyncio.to_thread(self._events.mark_owed, sorted(left), self._now()),
-                    CLOSE_DRAIN_SECS,
+                    CLOSE_CHECKPOINT_SECS,
                 )
             except Exception:  # noqa: BLE001 - the restore's own "may have changed" remains
                 logger.warning("events: %d updates could not be kept at the stop", len(left))
@@ -373,8 +397,6 @@ class ResourceSource:
         await self._limits_counted()
         to = to or await self._address_of(session_key)
         if not to:
-            from kiro_crew.events.api import Refused
-
             raise Refused("no_address", "this chat has no inbox yet")
         return await asyncio.to_thread(
             self._events.put,
@@ -399,12 +421,13 @@ class ResourceSource:
         meta = self._holders.subscription(session_key, server, uri)
         if meta is None:
             return None
-        row = await asyncio.to_thread(self._events.get, meta.id)
-        if row is not None:
-            return row
         # Held before the Event service was on, or put while the chat had no inbox. Made
         # only when absent: a row its subscribing turn put meanwhile, with its grant, stays.
+        # A store that fails, or the row limit, raises: the update stays queued.
         try:
+            row = await asyncio.to_thread(self._events.get, meta.id)
+            if row is not None:
+                return row
             await self._limits_counted()
             to = await self._address_of(session_key)
             if not to:
@@ -422,8 +445,10 @@ class ResourceSource:
         except LookupError:
             # Held, and its chat not saved yet: the update is tried again shortly.
             raise _NotYet from None
-        except Exception as exc:  # noqa: BLE001 - the update waits for the next one
-            logger.warning("events: no row for a held resource yet: %s", type(exc).__name__)
+        except Refused as exc:
+            if exc.code == "limit":
+                raise  # A row may be freed while the subscription is held: tried again.
+            logger.warning("events: no row for a held resource: %s", exc.code)
             return None
 
     # -- intake -----------------------------------------------------------
@@ -435,20 +460,21 @@ class ResourceSource:
             return
         key = (event.session_key, event.server, event.uri)
         waiting = self._intake.setdefault(key, [])
+        # The subscription it is for, as held now: a retry must not hand it to one
+        # that replaced it meanwhile.
+        meta = self._holders.subscription(*key)
+        sub_id = meta.id if meta is not None else ""
         if len(waiting) >= INTAKE_MAX and event.kind not in _LIFECYCLE:
-            self._overflow.add(key)
+            self._overflow.setdefault(key, sub_id)
         else:
-            # The subscription it is for, as held now: a retry must not hand it to one
-            # that replaced it meanwhile.
-            meta = self._holders.subscription(*key)
-            waiting.append((event, meta.id if meta is not None else ""))
+            waiting.append((event, sub_id))
         if key not in self._drainers:
             self._drainers[key] = self._spawn(self._drain(key), "events-resource-take")
 
     async def _drain(self, key: tuple[str, str, str]) -> None:
         """Store the waiting updates of *key* in order. An update leaves the list only once
         it is stored, so a store that fails for a while delays it and loses nothing."""
-        tries = 0
+        tries, delay = 0, INTAKE_RETRY_SECS
         try:
             while self._intake.get(key):
                 event, sub_id = self._intake[key][0]
@@ -460,27 +486,32 @@ class ResourceSource:
                     tries += 1
                     meta = self._holders.subscription(*key)
                     still_held = meta is not None and meta.id == sub_id
-                    if isinstance(exc, _NotYet) and still_held:
-                        # Kept for as long as its subscription is held: the chat is saved
-                        # by the turn that subscribed, which may take a while.
+                    # Only the type is logged: an error's text may carry what a server sent.
+                    if not isinstance(exc, _NotYet):
+                        logger.warning(
+                            "events: an update could not be stored yet: %s", type(exc).__name__
+                        )
+                    if still_held and _passing(exc):
+                        # Kept at the head for as long as its subscription is held, with
+                        # backoff: the chat is saved by the turn that subscribed, or the
+                        # store recovers. Updates behind it wait, so the order holds.
                         tries = 0
-                        await self._intake_sleep(INTAKE_RETRY_SECS)
+                        await self._intake_sleep(delay)
+                        delay = min(delay * 2, RETRY_SECS)
                         continue
                     if tries < INTAKE_TRIES and (still_held or event.kind in _LIFECYCLE):
-                        if not isinstance(exc, _NotYet):
-                            logger.warning(
-                                "events: an update could not be stored yet", exc_info=True
-                            )
                         await self._intake_sleep(INTAKE_RETRY_SECS)
                         continue
                     logger.warning("events: an update for %s was given up", key[1])
-                tries = 0
+                tries, delay = 0, INTAKE_RETRY_SECS
                 self._intake[key].pop(0)
                 if not self._intake.get(key) and key in self._overflow:
-                    self._overflow.discard(key)
-                    await self._take(
-                        _Lost(event, {"kind": _MAY_HAVE_CHANGED, "lost": True}), sub_id
-                    )
+                    # The mark of the updates past the bound, queued as an ordinary entry:
+                    # retried like one, and kept owed by a stop like one.
+                    held_by = self._overflow.pop(key)
+                    if held_by:
+                        lost = _Lost(event, {"kind": _MAY_HAVE_CHANGED, "lost": True})
+                        self._intake[key].append((lost, held_by))
         finally:
             self._intake.pop(key, None)
             self._drainers.pop(key, None)
@@ -502,9 +533,16 @@ class ResourceSource:
         if sub_id:
             meta = self._holders.subscription(event.session_key, event.server, event.uri)
             if meta is None or meta.id != sub_id:
-                return  # Its subscription ended, or another replaced it.
-        row = await self._row_for(event.session_key, event.server, event.uri)
+                self._notice(event)  # Its subscription ended, or another replaced it.
+                return
+        try:
+            row = await self._row_for(event.session_key, event.server, event.uri)
+        except _NotYet:
+            if kind != _PAUSED:
+                raise
+            row = None  # A pause marks no row a chat with no inbox has yet.
         if row is None:
+            self._notice(event)
             return
         async with self._lock(row["id"]):
             state = dict((await asyncio.to_thread(self._events.get, row["id"]) or row)["state"])
@@ -516,11 +554,10 @@ class ResourceSource:
                     row["id"],
                     state,
                     health=HEALTH_RETRYING,
-                    reason=str(getattr(event, "reason", "") or "the holder paused"),
+                    reason=_valid_text(str(getattr(event, "reason", "") or "the holder paused")),
                 )
                 self._cancel_timer(row["id"])
-                if getattr(event, "notify", True) and self._holder_paused is not None:
-                    self._holder_paused(event)
+                self._notice(event)
                 return
             if not state.get("owed"):
                 # A window goes where the subscription pointed when it opened, with that
@@ -536,6 +573,18 @@ class ResourceSource:
         if self._timers.get(row["id"]) is None:
             self._arm(row["id"], float(state["due"]))
 
+    def _notice(self, event: Any) -> None:
+        """The holder's one pause notice, whether or not this URI has a row or an inbox.
+        Posted after the pause is stored, and never raises: a retry posts no second one."""
+        if event.kind != _PAUSED or not getattr(event, "notify", True):
+            return
+        if self._holder_paused is None:
+            return
+        try:
+            self._holder_paused(event)
+        except Exception:  # noqa: BLE001 - the pause is stored; only its notice is lost
+            logger.warning("events: the holder pause notice failed", exc_info=True)
+
     def _fold(self, state: dict[str, Any], event: Any) -> None:
         state["owed"] = True
         if event.kind == _MAY_HAVE_CHANGED:
@@ -546,7 +595,7 @@ class ResourceSource:
         # Redacted before it is stored: the window is on disk. A lone surrogate a server
         # sent cannot be stored or sent as UTF-8, so it is replaced here, once.
         raw = getattr(event, "text", "") or ""
-        text = self._redact(raw.encode("utf-8", "replace").decode("utf-8"))
+        text = self._redact(_valid_text(raw))
         if not text:
             state["bare"] = True
             return

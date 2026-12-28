@@ -138,6 +138,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   // (hooks/usePageIntro.ts). Written only by the guide's two closing buttons,
   // through savePrefExplicitly. They hide a card and gate nothing.
   'kirocrew:page-intro-dismissed:schedule',
+  'kirocrew:page-intro-dismissed:discover',
   'kirocrew:page-intro-dismissed:all',
   // "Don't show this notice again" on the confirm before conductor mode turns on
   // mid-chat (pages/chat/page/crewModeMidChatConfirm.tsx). Written only on that

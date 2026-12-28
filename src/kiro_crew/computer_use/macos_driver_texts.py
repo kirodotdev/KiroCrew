@@ -14,6 +14,7 @@ from kiro_crew.computer_use import effect, macos_ffi
 from kiro_crew.computer_use.types import (
     AX_PRESS_ACTION,
     ERR_ACTION_FAILED,
+    TOOL_GET_STATE,
     AppRef,
     ClickRequest,
     DriverResult,
@@ -125,6 +126,14 @@ def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
     )
 
 
+def _shortcut_text(app: AppRef, key: str, item: str) -> str:
+    """What a menu shortcut sent into the window of a background app came to: it was sent."""
+    return (
+        f"sent {key}, the shortcut for \"{item}\", to the window of '{app.name}'. What it did there "
+        f"is not checked: see the window with {TOOL_GET_STATE}, or the file for a save"
+    )
+
+
 def _focus_failed(app: AppRef, rec: ElementRec, err: int) -> DriverResult:
     """Refusal for keyboard input whose target could not be focused.
 
@@ -154,6 +163,22 @@ _REFUSAL_PAGE_TAKES_NO_PRESS = (
     "press on it, and a browser reports success for one it drops. Address the button, link or "
     'check box itself, or click it at its point with click_method "sky_click"'
 )
+
+
+_REFUSAL_PAGE_NEVER_DRAWN = (
+    "nothing was sent to element {index} of '{app}': it is on a web page whose window is on "
+    "another desktop, and the page takes a press by element only once it was on the user's "
+    'screen. Click it at its point with click_method "sky_click", which works there, as '
+    "typing and computer_set_value do"
+)
+
+
+def _page_never_drawn(app: AppRef, rec: ElementRec) -> DriverResult:
+    """Refusal for a press on a Chromium page on another Space that drops it."""
+    return DriverResult(
+        ok=False,
+        text=_REFUSAL_PAGE_NEVER_DRAWN.format(index=rec.index, app=app.bundle_id or app.name),
+    )
 
 
 def _page_takes_no_press(app: AppRef, rec: ElementRec) -> DriverResult:

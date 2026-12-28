@@ -443,26 +443,28 @@ def pin_windows_process_tree(pid: int, expected_start_time: str) -> bool:
     ``apply_job_limits`` or ``assign_windows_tree_job`` is kept by, so a later
     :func:`kill_process_tree_pinned` on the same identity reuses this pin and ends
     the Job after its drain. The tree is NOT queued for maintenance retry, which
-    would drain a live root. Returns False on POSIX, when the identity cannot be
-    pinned, or when the cleanup reservation is refused (never raises for those).
+    would drain a live root, and takes no slot of the cleanup limit until it is
+    drained, so callers bound how many they pin. Returns False on POSIX, when the
+    identity cannot be pinned, or when the cleanup reservation is refused (never
+    raises for those).
     """
     if not IS_WINDOWS:
         return False
     try:
-        state = _pin_windows_tree_root(pid, expected_start_time)
+        state = _pin_windows_tree_root(pid, expected_start_time, live=True)
     except OSError as exc:  # WindowsCleanupCapacityError included
         logger.warning("pid %d tree not admitted for cleanup: %s", pid, exc)
         return False
     return state is not None and not state.retired
 
 
-def _pin_windows_tree_root(pid: int, expected_start_time: str) -> Any:
+def _pin_windows_tree_root(pid: int, expected_start_time: str, *, live: bool = False) -> Any:
     """Return the admitted cleanup state for *pid* with its root handle pinned, or None."""
     try:
         key = (pid, int(expected_start_time))
     except (TypeError, ValueError):
         return None
-    state = reserve_windows_tree_cleanup(key)
+    state = reserve_windows_tree_cleanup(key, live=live)
     with state.lock:
         if state.retired or state.handles:
             return state

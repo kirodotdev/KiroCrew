@@ -30,7 +30,7 @@ const INVOKES = {
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
   "desktop-agent:open-in-app": { args: [{ route: "/chat?sid=login" }], refusal: null },
 };
-const SENDS = ["desktop-agent:hide", "desktop-agent:claim-mic"];
+const SENDS = ["desktop-agent:hide", "desktop-agent:pass-clicks", "desktop-agent:claim-mic"];
 const STATE = "desktop-agent:state";
 
 const click = (wc, type = "mouseDown") => wc.emit("input-event", {}, { type });

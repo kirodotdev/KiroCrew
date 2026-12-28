@@ -31,7 +31,7 @@ import logging
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Mapping, Optional
 
 from aiohttp import web
 
@@ -921,15 +921,11 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
         )
-    # How the crew signs in (``cloud/launch_api_key.py``): absent, skip_signin decides.
+    # How the crew signs in (``cloud/launch_api_key.py``): "api_key", else skip_signin decides.
     try:
         skip, signin_mode = launch_api_key.sign_in_choice(body.get("sign_in"), skip_signin)
     except ValueError as e:
         return web.json_response({"error": str(e), "code": "invalid_body"}, status=400)
-    if "skip_signin" in body and "sign_in" in body and skip != skip_signin:
-        return web.json_response(
-            {"error": "sign_in and skip_signin disagree", "code": "invalid_body"}, status=400
-        )
     skip_signin = skip
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.
@@ -1513,11 +1509,14 @@ def _teardown_after_delete(
     instance_id: str,
     stack_id: str = "",
     delete_source: bool = True,
+    on_source_left: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drop local state for *tag*, but only once AWS confirms the stack is gone.
 
     The wait names *stack_id* when the delete did (``destroy_crew``), and the uploaded
-    source is kept when *delete_source* is false.
+    source is kept when *delete_source* is false. *on_source_left* gets the sentence
+    naming an archive that could not be deleted, before the crew's row goes, so the
+    panel reads it when it sees the row gone.
 
     Mirrors the CLI's destroy ordering (``cli_cloud.py``): confirm first, then
     unregister the instance and remove the uploaded source. If deletion does NOT
@@ -1539,21 +1538,21 @@ def _teardown_after_delete(
         logger.warning("Could not confirm deletion of %s: %s", tag, e)
         return
 
+    if delete_source:
+        left = _delete_uploaded_source(tag, profile, region)
+        if left and on_source_left is not None:
+            on_source_left(left)
     if instance_id:
         try:
             connect_mod.unregister_instance(instance_id)
         except Exception as e:  # never let local bookkeeping raise on a worker
             logger.warning("Could not unregister %s after destroy: %s", instance_id, e)
-    if delete_source:
-        _delete_uploaded_source(tag, profile, region)
 
 
-def _delete_uploaded_source(tag: str, profile: str, region: str) -> None:
-    """Remove the source archive kept under *tag*. Never raises."""
-    try:
-        source_mod.delete_source(tag, profile, region)
-    except Exception as e:  # pragma: no cover - defensive, same as the CLI
-        logger.warning("Could not remove the uploaded source for %s: %s", tag, e)
+def _delete_uploaded_source(tag: str, profile: str, region: str) -> str:
+    """Remove the source archive kept under *tag*. Never raises; the answer is
+    ``source.discard_source``'s: ``""``, or one sentence naming what may be left."""
+    return source_mod.discard_source(tag, profile, region)
 
 
 def _start_teardown_watch(
@@ -1565,9 +1564,12 @@ def _start_teardown_watch(
     sync: bool = False,
     stack_id: str = "",
     delete_source: bool = True,
+    on_source_left: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Run :func:`_teardown_after_delete` off the request (inline when *sync*)."""
     kw: dict = {**ec2.by_id(stack_id), **({} if delete_source else {"delete_source": False})}
+    if on_source_left is not None:
+        kw["on_source_left"] = on_source_left
     if sync:
         _teardown_after_delete(tag, profile, region, instance_id, **kw)
         return
@@ -1730,7 +1732,9 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         # left it out.
         where = (str(result.get("profile") or profile), str(result.get("region") or region))
         try:
-            await _in_executor(note_owner_removal, store, jobs, tag, *where)
+            await _in_executor(note_owner_removal, store, jobs, tag, *where, result)
+            if wake := getattr(state, "app_hosts_sweep_wake", None):
+                wake.set()  # a sweep asleep for its interval schedules the check
         except OSError as exc:
             # The delete is already under way: report it, and let the app's host wait for
             # its lifetime instead of failing the owner's delete.

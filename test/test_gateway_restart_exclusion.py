@@ -46,8 +46,9 @@ from kiro_crew import kept_grants, quiescence, restart_pending
 from kiro_crew.apps import core_route_grants
 from kiro_crew.dashboard.handlers import core
 from kiro_crew.dashboard.handlers import gateway_cutover as routes
-from kiro_crew.dashboard.handlers import restart_gate, updates_apply
+from kiro_crew.dashboard.handlers import restart_gate, updates, updates_apply
 from kiro_crew.gateway_cutover import cutover, leases, target
+from kiro_crew.platform import governance
 from kiro_crew.slack import events
 from kiro_crew.testing.wait import await_until, finished
 
@@ -458,6 +459,71 @@ async def test_a_restore_waiting_on_a_restart_refuses_every_in_place_restart(
     monkeypatch.setattr(updates_apply, "resolve_restart_launcher", lambda: None)
     monkeypatch.setattr(updates_apply.platform_compat, "execv_target_available", lambda _exe: True)
     assert (await updates_apply._resolve_restart_target(lambda: "/py"))[2] is None
+
+
+@pytest.mark.asyncio
+async def test_a_policy_file_that_cannot_be_read_refuses_the_restart(monkeypatch, tmp_path) -> None:
+    """With the words of that start. A policy from another place is not judged."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv(governance._POLICY_ENV, raising=False)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
+    monkeypatch.setattr(updates_apply, "resolve_restart_launcher", lambda: "/launcher")
+    (tmp_path / "security_policy.json").write_text('{"version": 1,', encoding="utf-8")
+
+    refusal = (await updates_apply._resolve_restart_target())[2]
+    assert refusal is not None and refusal[0] == "restart_policy_unusable"
+    assert "is unreadable: it is not valid JSON (line 1, column 15)" in refusal[1]
+    assert await updates_apply.restart_can_run() is True
+
+    # A key that only the new version knows is for that version to judge.
+    later = '{"version": 1, "boot": {}, "a_later_key": 1}'
+    (tmp_path / "security_policy.json").write_text(later, encoding="utf-8")
+    assert (await updates_apply._resolve_restart_target())[2] is None
+
+    (tmp_path / "security_policy.json").write_text("[1]", encoding="utf-8")
+    assert (await updates_apply._resolve_restart_target())[2] is not None
+    elsewhere = SimpleNamespace(tier=governance.TIER_ENV)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: elsewhere)
+    assert (await updates_apply._resolve_restart_target())[2] is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_policy_refuses_a_restart_another_process_makes(
+    audit, slack_owner, monkeypatch, tmp_path
+) -> None:
+    """The service manager's (Slack) and the desktop app's (``GET /api/restart``)."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv(governance._POLICY_ENV, raising=False)
+    monkeypatch.setattr(governance, "last_composed_ceiling", lambda: None)
+    # Neither execs this image, so a restore that waits for a manual restart does not count.
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+    assert (await updates_apply._resolve_restart_target(policy_only=True))[2] is None
+    (tmp_path / "security_policy.json").write_text('{"version": 1,', encoding="utf-8")
+
+    respond = AsyncMock()
+    await finished(events._handle_restart(MagicMock(), "U_OWNER", "", respond), "Slack's restart")
+    respond.assert_awaited_once()
+    assert "is unreadable: it is not valid JSON" in respond.await_args.args[0]
+    assert [(r["outcome"], r["resources"]) for r in audit.rows] == [
+        ("denied", "user=U_OWNER,reason=restart_policy_unusable")
+    ]
+    assert not restart_pending.held()
+
+    monkeypatch.setattr(updates, "require_owner_dashboard_request", AsyncMock(return_value=None))
+    answer = await updates_apply.api_gateway_restart_census(MagicMock())
+    body = json.loads(answer.body)
+    assert (answer.status, body["code"]) == (409, "restart_policy_unusable")
+    assert "is unreadable: it is not valid JSON" in body["error"]
+
+    # The lookup itself fails: a folder on the way to the file cannot be searched.
+    def denied() -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(governance, "_read_home_policy", denied)
+    answer = await updates_apply.api_gateway_restart_census(MagicMock())
+    body = json.loads(answer.body)
+    assert (answer.status, body["code"]) == (409, "restart_policy_unusable")
+    assert "security_policy.json is unreadable: [Errno 13] Permission denied" in body["error"]
 
 
 @pytest.mark.asyncio

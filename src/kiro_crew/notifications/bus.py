@@ -216,6 +216,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         # needs an answer, and a forged "held" would keep it from a chat app.
         "inbox",
         "waits",
+        # Whether a waiting note asks now, stamped by the delivery sink; a forged one
+        # would pass the Do Not Disturb of a hub that lists this crew's inbox.
+        "asks_now",
         # The priority a held note had (``notifications.inbox``), which decides its
         # expiry; a forged one could make a note expire or outlive its ttl.
         "held_priority",

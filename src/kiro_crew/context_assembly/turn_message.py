@@ -43,6 +43,7 @@ from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk import ContextPromptProvider
     from kiro_crew.hooks import HookResult
+    from kiro_crew.slack.sender_label import ChannelServerDoor
 
 logger = logging.getLogger("kiro_crew.context")
 
@@ -128,9 +129,9 @@ def build_message(
     judge_reply: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
-    auto_approves: bool = False,
     auto_reply_language: str = "",
     slack_sender: str | None = None,
+    slack_door: "ChannelServerDoor | None" = None,
     from_trusted_bot: bool = False,
     spawns_forbidden: bool = False,
     prompt_agent: str | None = None,
@@ -177,6 +178,9 @@ def build_message(
     ``None``, every other caller's value, adds none of these. A sender also marks
     the turn as one a person sent (see *directive_user_origin*), unless it is a
     trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
+    Pass *slack_door* with it for a channel server's row
+    (``sender_label.channel_server_door``): the line and block then follow the
+    host's own owner answer and the Bot's own sender list, not the built-in Slack's.
 
     Set *spawns_forbidden* on a sub-agent run its spawn told not to create agents
     (``_SYSTEM_PREFIX``, a run that names no agent): every render of Kiro Crew's own
@@ -184,13 +188,6 @@ def build_message(
     block and a post-compaction one agree, and the skill index leaves out the packaged
     skills that start agents. A custom agent's own prompt keeps its span, and a
     crewmate's conductor its delegation rule; both keep every row.
-
-    Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
-    answers this turn's tool approvals, read from the helpers the tool gate
-    decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
-    (``turn.approval_mode_part``), which tells the model not to ask for
-    confirmation in prose. It changes nothing the gate decides. A conversation
-    that holds the note is sent its first line alone.
 
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
@@ -305,7 +302,6 @@ def build_message(
     _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
-        APPROVAL_SLOT,
         FOLLOWUP_SLOT,
         PREFIX_GUIDANCE_SLOT,
         PROJECT_SLOT,
@@ -1508,13 +1504,12 @@ def build_message(
     if slack_sender:
         from kiro_crew.slack.sender_label import turn_sender
 
-        _slack = turn_sender(slack_sender, user_display_name)
+        _slack = turn_sender(slack_sender, user_display_name, door=slack_door)
     _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
     # The marked rules block as this message carries it, "" when it carries none,
     # and its suggest_followup paragraph, which follows it and has its own slot.
     _rules_block = ""
     _followup_block = ""
-    _approval_note = ""
 
     # The actual message (possibly modified by transform hook)
     if _guidance_precedes_request:
@@ -1552,16 +1547,6 @@ def build_message(
         # non-interactive automation and markers split across adjacent
         # sources are covered without relying on per-call-site memory.
         parts[:] = [ctx._neutralize_reply_format_markers("".join(parts))]
-        # Minted after every scrub, like the request header: a copy of the
-        # opener in an untrusted source was turned into ``[marker-removed]``.
-        _approval_note = _turn.approval_mode_part(
-            auto_approves=auto_approves,
-            directive_user_origin=directive_user_origin,
-            interactive=interactive,
-            session_key=session_key,
-        )
-        if _approval_note:
-            parts.append(_approval_note)
         if _slack is not None:
             # Written after every scrub, like the request header, and from the two
             # Slack records only: a copy of the block's head or end in an untrusted
@@ -1764,7 +1749,6 @@ def build_message(
         _once_lines = (
             (RULES_SLOT, _rules_block),
             (FOLLOWUP_SLOT, _followup_block),
-            (APPROVAL_SLOT, _turn.APPROVAL_MODE_RULES if _approval_note else ""),
             (RUNTIME_SLOT, _runtime_line),
             (
                 PROJECT_SLOT,
@@ -1839,10 +1823,6 @@ def build_message(
             # rules a cron turn or a task step does not carry): a later build that
             # carries it sends it in full.
             delivery.forget(*_unbound)
-        elif directive_user_origin and not _approval_note:
-            # This turn follows the normal ask rules, so the mode turned on again
-            # after it is a change, and the whole note goes out.
-            delivery.forget(APPROVAL_SLOT)
         # A block this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn whose caller did not read the mark, say).
         delivery.withdraw(*_unbound)

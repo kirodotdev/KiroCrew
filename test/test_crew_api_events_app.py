@@ -949,7 +949,8 @@ async def test_a_wait_on_a_stream_its_revoke_removes_is_answered_401_at_once(
     waiting = asyncio.ensure_future(_get(client, _as_real(tokens), since=1, wait=30))
     await async_wait_until(lambda: _log(client).waits == {tokens["grant_id"]: 1})
     assert record.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER") is True
-    assert not log._path(tokens["grant_id"]).exists()
+    # On the event loop the revoke does not wait for the removal, which follows it.
+    await async_wait_until(lambda: not log._path(tokens["grant_id"]).exists())
     # The removal wakes the wait, well before its 30 seconds.
     # The bound sits under the wait's own 30 s, so only the removal's wake passes.
     response, body = await await_until(

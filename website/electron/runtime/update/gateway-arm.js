@@ -40,7 +40,7 @@ function createGatewayArm({
   // fresh mint (a local-secret link, or `ssh <host> kirocrew token` for a remote
   // crew) that takes one of the gateway's 50 link-nonce slots. One credential is
   // reused until the gateway refuses it or, for a link token, until it nears the
-  // gateway's 300 s window (../../link-token-age.js), as crew-companion and
+  // gateway's 300 s window (../../link-token-age.js), as the window host and
   // mochi do.
   let cachedAuth = null;
   let cachedAuthAt = 0;

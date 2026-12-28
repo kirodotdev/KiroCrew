@@ -226,13 +226,32 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             app["backend_status"] = {
                 "restart_exhausted": {"attempts": ceiling},
             }
+        elif (
+            app.get("enabled")
+            and app.get("resources", "gateway") == "gateway"
+            and app.get("manifest", {}).get("backend", {}).get("entryPoint")
+        ):
+            # A start in flight and an adopted server have a record, so none runs here: its
+            # start failed or was refused, or an update has stopped it for the moment. An
+            # enable that has not begun its start reads the same: that is true at that
+            # moment, and the next read after the start takes it away.
+            # Enabling a self-managed app starts none.
+            app["backend_status"] = {"running": False}
         health = hook_health.get(app["name"])
         if health:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
+    from kiro_crew.apps.desktop_manifest import (
+        WINDOW_LEVEL_PARAM,
+        announced_window_level,
+        leave_out_newer_desktop,
+    )
     from kiro_crew.dashboard.conditional_get import conditional_json_response
 
+    # A desktop shell older than a row's window declaration refuses it whole.
+    level = announced_window_level(request.query.getall(WINDOW_LEVEL_PARAM, []))
+    leave_out_newer_desktop(apps, level)
     # The dashboard re-reads this list on every load, tab return and reconnect, and
     # each row carries its app's whole manifest: an unchanged list answers 304.
     return await conditional_json_response(request, json.dumps(apps).encode())

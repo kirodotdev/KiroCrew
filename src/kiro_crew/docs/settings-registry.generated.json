@@ -2614,6 +2614,13 @@
       "guidable": true
     },
     {
+      "id": "instances.phone-access",
+      "label": "Phone access",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=instances.phone-access",
+      "guidable": false
+    },
+    {
       "id": "instances.remote-control",
       "label": "Remote Control",
       "tab": "instances",
@@ -2702,6 +2709,15 @@
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-heartbeat",
       "description": "Heartbeat task results",
+      "guidable": true
+    },
+    {
+      "id": "notifications.include-remote-crews",
+      "label": "Include remote crews",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
+      "hint": "Each crew needs its own Smart notification on.",
+      "configKey": "dashboard.smart_notification_remote_crews",
       "guidable": true
     },
     {

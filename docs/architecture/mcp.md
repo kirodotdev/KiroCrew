@@ -942,7 +942,15 @@ one (`test/test_mcp_probe_stale_error.py`).
   connects to it). Redirects are not followed, so a server cannot hand the
   handshake to an address the vet never checked; a redirect reports as its status
   and the target it names (scheme, host, port and path only), so a server whose
-  url needs a trailing slash says which url to configure.
+  url needs a trailing slash says which url to configure. A server that refuses that
+  POST with `400`, `404` or `405` is asked once more over the older HTTP+SSE
+  transport (`mcp_discovery_sse.py`), because kiro-cli falls back to it too and
+  such a server works in a chat: a GET opens the stream on the same pinned
+  connection, its first event names the address the messages go to, and that
+  address must have the configured url's own origin, so the entry's headers never
+  leave it. No stream, or one that names no address in 5 seconds, keeps the
+  POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
+  by `test/test_mcp_discovery_probe_sse.py`.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -1313,6 +1321,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   clause, and the `title` carries the longer form naming the control and the state
   the row lands in.
 
+  A cached STATUS answers only for the header or env values it was read with: after a
+  key changes, or a server is added again under its name, the row keeps its tools,
+  reads as not checked and is checked again. A check that read its setup before the
+  one already cached cannot replace it.
+
   Grant-key derivation, paired artifact paths, and presence checks live in the
   leaf `mcp_grant` module. The probe, connection mint, and persisted connection
   status all consume that shared layout so a kiro-cli cache change cannot make
@@ -1420,6 +1433,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   is gated on `needs_auth`, so looking it up on an `error` row would run a stat —
   and let `grant_observed` write a critical SEL event — for an observation nothing
   reads.
+- A remote server that refuses the connection reads "Nothing answers at
+  `<host:port>`. Check the address and that the server is running, then test again.",
+  not the HTTP library's own text. So does a name with several addresses that failed in
+  different ways when one of them refused, such as `localhost` in a container without
+  IPv6. Any other failed connection keeps the library's text.
 - A probed stdio child that ignores a closed stdin costs
   `_PROBE_TEARDOWN_WAIT_SECS` twice (graceful wait, then again after SIGKILL)
   before the process-group reap, which is why that budget is a named constant
@@ -1607,6 +1625,62 @@ unfiltered listing within one `_DETAIL_TIMEOUT_SECS`; a failed or late read adds
 none). Every bundled row is an official-registry server, so an edition that
 withholds that registry shows only its own featured rows.
 
+**The catalogs are a list of sources.** `mcp_discover._build_registry` registers, in
+the order they are searched:
+
+| Source id | Catalog | Provider |
+|---|---|---|
+| `official` | the official MCP registry, `registry.modelcontextprotocol.io` | `mcp_providers/official.py` |
+| `github` | GitHub's MCP registry, `api.mcp.github.com`, the same v0.1 API | `mcp_providers/official.py` |
+| `docker` | Docker's catalog, one published YAML file read whole at most once an hour; an entry that needs a folder of this computer or a value only Docker Desktop can fill is left out | `mcp_providers/docker_catalog.py` |
+| `custom-<hex>` | a registry the owner added, any address that serves the v0.1 registry API | `mcp_providers/custom.py` |
+| `capability` | the edition's package manager, when it has one; named by its optional `registry_name()`, else "Packages" | `mcp_providers/capability.py` |
+
+A source is registered when it is switched on and `admits_registry("mcp", id, address)`
+admits it. A search asks all of them and gives each a fair share of the page
+(`base._fair_share`), so one that fills it hides no other. An empty query with
+`provider=<source id>` browses that source's first page. Each result has `blocked`:
+`""`, or why the organization's policy refuses its install
+([governance](../system-specs/modules/governance.md#which-mcp-servers-may-run--mcp_servers)).
+
+**`/api/mcp/sources` manages the list.** All four routes are owner-only; a Shared Crew teammate can read the list and not change it.
+
+| Route | Answer |
+|---|---|
+| `GET /api/mcp/sources` | `{"sources": [Source]}`, each checked at most once a minute, for at most 6 seconds; a registry must answer with a `servers` list |
+| `POST /api/mcp/sources` `{name, url, key?}` | `201 {"source": Source}` |
+| `PATCH /api/mcp/sources/{id}` `{name?, url?, key?, enabled?}` | `{"source": Source}`; every source can be switched, only an added one edited, all fields in one write; `key: ""` removes the key without asking the address first; the row in the answer is then checked like any other, so it can say `needs_key` |
+| `DELETE /api/mcp/sources/{id}` | `{"ok": true}`; an added source only, and servers installed from it stay |
+
+`Source` is `{id, name, url, kind: builtin | custom | edition, enabled, editable,
+removable, keyRequired, keySet, status: ok | off | needs_key | unreachable | blocked,
+message}`. A refusal is `{"error", "code"}`: `400` `invalid_url`, `url_has_credentials`,
+`url_has_query`, `invalid_name`, `invalid_key`, `invalid_enabled` or `not_editable`;
+`403` `blocked_by_policy`; `404` `not_found`; `409` `duplicate` (the address),
+`name_taken`, `too_many` or `changed` (the source or its key was edited elsewhere while
+its new address was checked); `422` when the address did not check out
+(`unreachable`, `not_a_registry`, `needs_key`); `503` `store_failed`, with nothing saved.
+
+- **Adding checks the address.** Nothing is saved unless it answers as a v0.1 registry,
+  first without the key, which tells a source that needs one from a source that only
+  accepts one. A pasted `…/v0.1/servers` is cut to the base address.
+- **The fetch.** Each request goes through the vet and the pinned connection the remote
+  probe uses (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
+  metadata address is refused, a private address is allowed, `http` is accepted for a
+  private address only, and a redirect is refused and named. No HTTP proxy is used.
+- **The status of a built-in source** comes from a request of its own, sent the way its
+  searches go, the computer's HTTP proxy included, and not from what a search already
+  read: Docker's catalog is downloaded again.
+- **The key** is sent as `Authorization: Bearer`. It is kept in the MCP sign-in vault,
+  filed under the source id and the address's scheme, host and port, so a new address on
+  another host starts without it. The old key goes only after the list is saved, and a
+  failed save puts a replaced key back, so it loses nothing. No response, log or audit row holds it.
+- **The state** is `mcp-sources.json` in the data home (`mcp_store_sources`): the added
+  sources and the ids switched off. It is never written over while it cannot be read. A
+  gateway that has not read it yet searches no source, because the file says which ones
+  the owner switched off, and reads it again on the next request. One that has read it
+  goes on with that list, so a source that was switched off stays off.
+
 `POST /api/mcp/apply` takes a batched payload and applies it in a fixed order:
 
 1. **Uninstalls first.** `_purge_server_config()` removes the entry from
@@ -1660,7 +1734,7 @@ uninstalls one is refused with `409` and `"code": "mcp_server_builtin"` for the
 whole batch before any write, as are `POST /api/mcp/toggle` with
 `enabled: false`, `POST /api/mcp/remove`, `DELETE /api/mcp/servers/{name}`,
 `POST /api/capability/mcp/uninstall`, a `POST /api/mcp/custom` add with
-`enable: false` and an official-registry install under one of those names.
+`enable: false` and a registry install under one of those names.
 `POST /api/mcp/toggle-all` skips them when it disables. Turning one on, its tool
 overrides and its Globals edits are accepted.
 
@@ -1706,6 +1780,11 @@ that is the control that works, and disabling or uninstalling the app is what
 removes the server. The row carries the owning app as `app`
 (`_stamp_config_state`), and the MCP Servers tab shows a "From the <app> app" chip
 in place of Uninstall.
+
+A server a connection signs in with a stored access token is not added to a shared
+config file: the apply answers `409 mcp_server_token_not_shared` before any write,
+because its entry names the vault, which only Kiro Crew reads
+([connections](../system-specs/modules/connections.md#access-token-instead-of-a-sign-in)).
 
 `POST /api/mcp/toggle` writes `disabled` into the Kiro global `mcp.json` for a
 server that file holds or that only another scope (an agent file, a provider
@@ -1910,7 +1989,7 @@ own spec. One record keyed by template name.
   (`agent_launch.read_bound_app_spec`).
 - **Where it reaches.** A conductor is supported on every backend that runs a spec's
   servers (`agent_sdk.drivers.acp.backend_delivers_spec_servers`) and refused with
-  `NO_SPEC_SERVERS_REASON` on pi, whose projection is broker-only. A template Kiro
+  `NO_SPEC_SERVERS_REASON` on one that does not. A template Kiro
   Crew does not write is reached at spawn only on
   `ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN` (KAS, claude, codex). kiro-cli loads such
   a template from its own file with no per-session channel, and Crew never writes a
@@ -2370,7 +2449,13 @@ server starts.
 
 On the **Sharing** view, each row's control is one switch, **Enable MCP sharing**.
 Turning it on reads the launch, then sends the stub write carrying that
-`expected_launch`. Turning a row's switch off turns a share off. A row refused
+`expected_launch`. Turning a row's switch off turns a share off. A line above the
+rows says that either press can restart open chats. It is always there, also while
+the status is still read. It describes the row's switch and buttons, the button that
+confirms **Enable all shareable**, and **Answer**, whose question can turn a share
+off. It describes **Allow sharing (it doesn't use the folder)** on a marked row, and on
+a row whose saved answer is `uses_cwd`: that server can still be in `stub_servers`, and
+the press then routes it again. On any other row that answer is only saved. A row refused
 as `changed_needs_reapproval` reads **Paused · command changed**. It runs
 nothing shared, so it draws no switch. It offers two buttons: **Approve
 update**, the only control that approves the new launch, pinned to the
@@ -3879,8 +3964,8 @@ servers and skills this gateway has loaded that it lacks, and, for a `query`,
 the MCP registry search the MCP page runs (`mcp_discover.search_registry`,
 external text redacted). Data only, never a transport. A `request_capabilities`
 draft that names `additions` has them resolved by the gateway into the card's
-operations (`additions_to_draft`): a gateway server's own entry, an official
-registry install plan (`mcp_discover.official_install_plan`, the spec
+operations (`additions_to_draft`): a gateway server's own entry, an MCP
+source's install plan (`mcp_discover.registry_install_plan`, the spec
 `/api/mcp/discover/install` would write), or a loaded skill (an edition
 package is refused `edition_package`, naming its `mcp.install` card, as for
 `request_server`); the card states
@@ -4676,12 +4761,20 @@ answers `tools/list` from):
   `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
   wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
   durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
-  and 48 a day stay (`events/resource_source.py`)
+  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  take (reading, making or writing its row, or the row limit) stays at the head of
+  its URI's queue (256 at most, then one "may have changed" mark, queued the same
+  way) and is retried with backoff from 1 s to 60 s while its subscription is held;
+  a stop keeps what is still queued owed. A holder pause posts its one notice also
+  for a URI with no row
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
-  servers the gateway fronts, poll delivery): `list(kind=event, server, event)` gives
-  one event's description (2,000 characters) and `inputSchema` (16 KiB) of a server
-  the chat names, all marked as outside data; listing a session's servers and their
-  events is not offered yet.
+  servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
+  session's servers that offer events (50 servers, 50 names each, `after` to page;
+  with `server`, `after` goes on from that server's `events_next`; each call reads
+  `events/list` from its start, up to the 32 pages a lookup by name reads, and past
+  them the entry says `more_events_unlisted`; a server that offers no events is not
+  listed), and `list(kind=event, server, event)` gives one event's description (2,000
+  characters) and `inputSchema` (16 KiB), all marked as outside data.
   `subscribe(server, event, arguments, text)` (MCP events only; resources keep
   `resource_subscribe`) leaves the arguments to the server: its refusal of the first
   poll is the call's answer (no `jsonschema` in the gateway); `list(kind=subscriptions)` shows each row's health, and `cancel(evs_...)`
@@ -4722,12 +4815,42 @@ answers `tools/list` from):
   policy allows then, or for a call holding it whose own policy check says yes then; a
   row paused for the day starts nothing until its resume asks the policy again. A
   lookup by name asks the caller's policy again before each `events/list` page, and
-  each call's hold carries and removes its own policy check. The `events` directory is
-  HIDDEN in every
+  each call's hold carries and removes its own policy check. A
+  `list(kind=sources)` page is built from one set only: servers whose policy check and
+  attachment check both said yes in that call (`sources_page` is the only writer of
+  names). A no, an error or a timeout of either check never names a server, in an
+  entry, an error, a count or `next`, and nothing on the page depends on it, so asking for a hidden server
+  answers as asking for one that does not exist. Every server's checks run at once, so
+  one slow to answer holds up no other, and a named server is checked on the same path
+  whether this gateway fronts it or not. A server's trouble reaches the chat through
+  the URL and credential redactors. The caller's binding is asked again right
+  before `events/list`; a server hidden then is left out and the next one takes its
+  place, since only written entries count toward the 50. The page ends inside the tool's deadline: a shown
+  server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
-  is on and `channel_servers.wakes` names a store. Not yet: remote servers,
-  `events/stream`, Bot rows from `auto_event_subscriptions`, and the per-subscription
+  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  names `push` is read by `events/stream` on the holder's one connection, one stream
+  per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
+  `channel_host/stream_frames.py`, shared with the channel host): each event is stored
+  alone (one send, one wake) before its cursor is used, a heartbeat's or `active`'s
+  cursor only while nothing before it was refused; an event goes through the same
+  one-transaction take into the row's outbox as a polled page, and only once that
+  outbox owes nothing (`wait_room`, woken by the row's sender) and the policy, read
+  and recorded for that event, says yes (`may_stream`; a stream's policy reads are
+  never cached). While a wake is owed the stream stays open with its queue, and a store
+  fault is retried in place with the event held; with no event the policy is asked at
+  least every 300 s, one deadline across every wait (a no ends the stream). A stream
+  with no cursor starts from now, so every open after the subscription's first stores
+  the gap with its first `active` frame, in the same take, before any event; a failed
+  write closes it and it opens again with backoff. `terminated` ends the row with its
+  notice, three silent heartbeats or the stream's end open a new one from the stored
+  cursor, and a row's queue holds at most 64 frames (past it the stream ends and the
+  next opens from the stored cursor). The gateway daemon routes `notifications/events/*`
+  frames by `subscriptionId` to the stream's own caller and treats the request as a
+  stream, as `subscriptions/listen` (`_STREAM_METHODS`). A webhook-only type is refused
+  `unsupported_delivery`. Not yet: remote servers,
+  Bot rows from `auto_event_subscriptions`, and the per-subscription
   approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
@@ -4964,8 +5087,9 @@ change card, and the server is written to the template's additions record
   security spec). The gateway builds the entry
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
-  and has switched on, `source: "registry"` takes the official registry's
-  install plan. A gateway name with no such entry is refused `not_on_gateway`
+  and has switched on, `source: "registry"` takes the install plan of the first
+  switched-on MCP source that has the id. A server the organization's policy refuses
+  is `blocked_by_policy`. A gateway name with no such entry is refused `not_on_gateway`
   (absent or switched off), except one of Kiro Crew's own opt-in servers
   (`mcp_cleanup.OPT_IN_BIN_MCP_SERVERS`, such as `kirocrew-dashboard` or
   `kirocrew-work`): that is refused `crew_server`, which says a session has it
@@ -4980,9 +5104,9 @@ change card, and the server is written to the template's additions record
   template. A name with `:` must be one the user's own MCP config declares and
   no installed app mints (`template_server_request._users_own_server`), else
   `400 app_server`: an app's `<app>:<server>` key lives in the rendered spec,
-  and a template's copy would not follow the app's own install. An id the
-  official registry cannot resolve (absent, as on an
-  edition that withholds it, or lacking the id) but the edition package
+  and a template's copy would not follow the app's own install. An id no MCP source
+  can resolve (none switched on, as on an edition that withholds them, or none
+  with the id) but the edition package
   registry holds (`mcp_discover.edition_package_detail`, the `capability`
   provider) is refused `edition_package`: that registry installs through the
   edition's manager and has no install plan to record, so the refusal names the
@@ -5042,6 +5166,14 @@ change card, and the server is written to the template's additions record
   crewmate file's transport (`mate_capability_catalog.transport_for_file`)
   leave it out. When a stamped and an unstamped entry with one launch collapse
   onto one alias, the alias stays stamped and mount-only: withholding wins.
+  Switching either row off and on reads the stamp on that mount too, so it
+  stays mount-only, and drops a whole-server grant an earlier enable wrote.
+  The switch grants a row only when it stands for exactly one server: no
+  second key of its config files shares the alias, the spec holds no
+  `<alias>-<n>` sibling, and a raw name (`ns/notes`) finds its alias free or
+  holding a copy of a config-file server. Otherwise the server is mounted and
+  granted nothing until the next rebuild
+  (`mcp_page_grant.row_maps_to_one_mount`).
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
 - **The default agent and the worker get a mount-only card.** Both normally
@@ -6895,6 +7027,19 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
+A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
+row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+them for a process whose founding session is such a chat
+(`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
+request there starts with `computer_get_state`: in 114 recorded requests the load in
+front of it cost 1.35 s (median). On KAS the chat founds and joins no shared chat process
+(`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
+Its own sub-agents and workflow steps on that process take the list too. The five are never
+given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
+`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
+
 A row reaches the engine through the `initialize` request of the process the agent's
 chat starts, so a session on a process another agent founded runs on that founder's
 `neverDefer`. Two cases do. A sub-agent on another agent shares its parent's process by
@@ -7025,8 +7170,9 @@ The rules the table is held to (`test/test_job_tools.py`):
   table from becoming "defer nothing".
 - **The set is fixed per agent**, never per session, so the tool definitions an
   agent's requests open with are the same in every session of it and the cached
-  prefix stays valid. The exception is a sub-agent, whose start leaves out two of
-  them (above).
+  prefix stays valid. The exceptions are a sub-agent, whose start leaves out two of
+  them, and a desktop agent chat, whose own longer list is the same in every such chat
+  (above).
 - **An agent with no row is untouched**, except a custom agent Crew added its own
   servers to, which takes the custom-agent row above: an app's agent, a crew
   member's template and a shipped agent with no row put on the wire what they did
@@ -8598,7 +8744,8 @@ one, and so does every server other than `kirocrew-core`. A forwarded
 (`_PendingRequest.cancelled`). The backend answers a cancelled call with no
 response, so the entry ages forever: the hard ceiling skips it, while the
 two-condition rule still counts it, so a backend whose pings have also stopped
-is recycled as on main. An open `subscriptions/listen` is skipped by the ceilings
+is recycled as on main. An open `subscriptions/listen` or SEP-3415 `events/stream`
+(`_STREAM_METHODS`) is skipped by the ceilings
 the same way: a client of the 2026-07-28 protocol keeps that one request open for its
 whole session, so its age says nothing about stuck work, while the two-condition
 rule still counts it. Notification attribution and the last-stub recycle

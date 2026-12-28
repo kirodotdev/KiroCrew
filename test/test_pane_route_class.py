@@ -96,6 +96,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
         # So is the banner about the kiro-cli sign-in a gateway start copied.
         ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss"),
+        # The saved session list a page draws before its gateway is up. Only a top-level
+        # page asks for it (``website/index.html``), and a relayed pane is a frame.
+        ("GET", "/api/chat/short-list"),
         # A Bot's definition is the host owner's write ("The Bot's definition and
         # every other members write stay denied", instance_pane_route_class): its
         # removal, avatar, capabilities and worker kit, and their previews, in both
@@ -126,6 +129,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The note a terminal run leaves in the chat: a relayed pane has no terminal.
         ("POST", "/api/chat/slots/{slot}/terminal-run"),
         # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        # Start now is owner-only and moves a turn ahead of fair admission; a relayed
+        # pane stays deny-other until relaying it is decided.
+        ("POST", "/api/chat/slots/{slot}/start-now"),
         ("POST", "/api/chat/slots/{slot}/question/answer"),
         # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
         ("POST", "/api/chat/slots/{slot}/question/dismiss"),

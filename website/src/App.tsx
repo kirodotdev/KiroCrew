@@ -59,6 +59,7 @@ const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActi
 const CrewBoardPage = lazy(() => import('./pages/CrewBoardPage'))
 const SessionDashboardsPage = lazy(() => import('./pages/chat/command-center/SessionDashboardsPage'))
 import KiroCrewNavBridge from './components/KiroCrewNavBridge'
+import AfterFirstScreen from './components/AfterFirstScreen'
 import InstancesViewport from './components/InstancesViewport'
 import { LocalOverlayRoot, OffScreenOverlayScope } from './components/overlayRoot'
 import EmbeddedHostBridge from './components/EmbeddedHostBridge'
@@ -112,6 +113,7 @@ import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWin
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
+import { OfflineWatcher } from './components/OfflineReading'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
 import { menulessRailStatus } from './shell/nav/appRailStatus'
@@ -521,6 +523,9 @@ export default function App() {
         the dashboard inside the local pane (below), where it hides with the
         local Crew. */}
     {(isPopout || isEmbed) && <ImportSessionOutcomeNotice />}
+    {/* Every layout a framed pane can render (popout, embed, shell) refuses
+        offline presses, so the watcher sits above all three. */}
+    <OfflineWatcher />
     {/* Same rule for a file-menu action's result: the dashboard shows it in the
         notification sheet's banner region, which these frames do not render. */}
     {(isPopout || isEmbed) && <FileMenuResultToastFrame />}
@@ -829,6 +834,7 @@ export default function App() {
               the app, not of the page, and the launch after a crash rarely lands
               on the page the user was on when it happened. */}
           <CrashReportNotice />
+          <AfterFirstScreen>
           {/* Route-independent for the same reason: a lapsed Kiro sign-in
               stops every KAS agent, whatever page is open. It hides itself
               off KAS, while the sign-in works, and on the page with the card.
@@ -870,6 +876,7 @@ export default function App() {
               <KiroCliCopiedNotice />
             </Suspense>
           </ErrorBoundary>
+          </AfterFirstScreen>
           {/* The rail renderer reaches the chat page through context rather than
               a prop: the route element is shared with the popout/embed frames. */}
           <MobileNavRailContext.Provider value={mobileNavRail}>
@@ -878,6 +885,7 @@ export default function App() {
               only after the human presses Start; the pages it walks through
               read their draft and request-header seams from this provider. */}
           <GuideProvider>
+          <AfterFirstScreen>
           <Suspense fallback={null}><GuideLayer /></Suspense>
           <Suspense fallback={null}><LinkPreviewLayer /></Suspense>
           <Suspense fallback={null}><StartupModules /></Suspense>
@@ -885,6 +893,7 @@ export default function App() {
           <Suspense fallback={null}><LinkOpenLayer /></Suspense>
           {/* The shell's own nav read owns the shared app list here. */}
           <Suspense fallback={null}><SelectionActionLayer readApps={false} /></Suspense>
+          </AfterFirstScreen>
           {/* Routed app pages render through this layer, so an app that is busy
               (useKeepAlive) keeps running, hidden, on every other page. */}
           <KeptAppPagesProvider>

@@ -49,6 +49,8 @@ export interface MemoryStoreSummary {
    *  renders instead of falling through a closed union. */
   lineage: 'v1' | 'crew' | string
   exists: boolean
+  /** Why the store could not be read; absent for one that was never written. The Memory page does not print it. */
+  unavailable_reason?: string
   semantic_count: number | null
   episodic_count: number | null
   lessons_count: number | null

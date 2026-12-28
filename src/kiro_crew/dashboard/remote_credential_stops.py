@@ -7,13 +7,18 @@ terminal asks it over HTTP) and no turn outlives it, so the count is kept in mem
 
 from __future__ import annotations
 
+import threading
+
 _count = 0
+_count_lock = threading.Lock()
 
 
 def note() -> None:
-    """One credential is being paused or revoked. Call it under the record's lock."""
+    """One credential is being paused or revoked. Call it under the record's lock, or once
+    a revoke failed, which may be for want of that lock."""
     global _count
-    _count += 1
+    with _count_lock:
+        _count += 1
 
 
 def count() -> int:
