@@ -1316,6 +1316,11 @@ def _open_unreadable_stand_in(launch, what):
     an O_TMPFILE inode.
     """
     if not launch.nondumpable:
+        sys.stderr.write(
+            "sandbox: WARNING -- could not make the launcher non-dumpable "
+            "(prctl PR_SET_DUMPABLE refused or missing), so there is no private stage "
+            "for the unreadable mask over %s; that mask reads as empty instead.\n" % what
+        )
         return None
     _stage = _stage_mkdtemp(launch)
     # Read after the create: a retry moves the stand-in root, and the stage is compared
