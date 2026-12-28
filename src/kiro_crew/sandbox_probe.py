@@ -89,8 +89,8 @@ _PROBE_STEP_NEWNS = "unshare(CLONE_NEWNS)"
 _PROBE_STEP_MOUNT_PRIVATE = "mount(MS_REC|MS_PRIVATE) on /"
 #: Wire step the probe child sends INSTEAD of "U" when its ``CLONE_NEWUSER`` EINVAL
 #: is explained by the child having been multithreaded, carrying the thread count.
-#: The parent classifies it exactly as it classifies a plain EINVAL -- the step
-#: exists to carry the explanation, not to change the verdict. See
+#: The parent keeps the plain EINVAL verdict but omits a kernel remedy: the
+#: extra threads prevent this child from establishing kernel support. See
 #: ``_probe_child_thread_count``.
 _PROBE_STEP_MULTITHREADED = "M"
 
@@ -676,17 +676,16 @@ def _probe_parent_sequence(
         return (False, True, f"probe child {death(pid)}; no {_PROBE_STEP_NEWUSER} result", "")
     step, err = report
     if step == _PROBE_STEP_MULTITHREADED:
-        # Same classification and same remedy as a plain EINVAL -- deliberately, see
-        # _probe_child_thread_count. Only the reason gains the thread count, because
-        # that is the one part a reader cannot infer from the errno.
-        ok, transient, reason, remedy = _probe_failure(_PROBE_STEP_NEWUSER, errno.EINVAL)
+        # Keep the plain EINVAL classification and the thread-count diagnostic,
+        # but omit a kernel remedy: the extra threads alone explain the refusal.
+        ok, transient, reason, _remedy = _probe_failure(_PROBE_STEP_NEWUSER, errno.EINVAL)
         return (
             ok,
             transient,
             f"{reason}; the probe child had {err} threads, which alone makes it "
             "return EINVAL (CLONE_NEWUSER implies CLONE_THREAD) -- "
             f"{_PROBE_MULTITHREADED_REASON}",
-            remedy,
+            "",
         )
     if step != "U":
         return (False, True, f"probe child sent unexpected step {step!r}", "")

@@ -496,9 +496,9 @@ class TestProbeSplitSequence:
         never got far enough to tell the two apart, so calling it transient would be
         exactly as wrong as calling it permanent -- and it would additionally withhold
         the ``no_backend`` opt-in (``sandbox_allow_unsandboxed_exec``) from a host that
-        really has no user namespaces. Classification and remedy therefore stay
-        identical to a plain EINVAL. What the thread count buys is a reader who is not
-        sent to check their kernel config.
+        really has no user namespaces. Classification therefore stays identical to
+        a plain EINVAL, but the remedy is empty because this child cannot establish
+        whether the kernel supports user namespaces.
         """
         read_fd, write_fd = pipe_fds
         monkeypatch.setattr(
@@ -510,7 +510,7 @@ class TestProbeSplitSequence:
             4242, read_fd, write_fd, 1000, 1000
         )
 
-        assert (ok, transient, remedy) == (plain[0], plain[1], plain[3]), reason
+        assert (ok, transient, remedy) == (plain[0], plain[1], ""), reason
         assert plain[2] in reason, "the plain EINVAL reason must survive verbatim"
         assert "2 threads" in reason, reason
         assert "register_at_fork" in reason, reason
@@ -922,6 +922,18 @@ class TestUsernsCapZeroVerdict:
 
         assert verdict == expected
         assert calls == []
+
+    def test_a_multithreaded_child_on_wsl_has_no_kernel_remedy(self, monkeypatch, pipe_fds):
+        monkeypatch.setattr(
+            "kiro_crew.sandbox_probe.is_wsl", functools.lru_cache(maxsize=1)(lambda: True)
+        )
+
+        ok, transient, reason, remedy = self._parent(monkeypatch, pipe_fds, ("M", 2))
+
+        assert (ok, transient) == (False, False)
+        assert remedy == ""
+        assert "2 threads" in reason
+        assert "register_at_fork" in reason
 
     def test_a_harness_failure_never_reads_the_cap(self, monkeypatch, pipe_fds):
         calls = self._counting_reader(monkeypatch)
