@@ -140,7 +140,8 @@ The explicit **Check now** action is the opt-in liveness check and does not chan
 badge's polling contract. On a card that uses an access token it runs the gateway's own
 check of that one server (`POST /api/mcp/probe/{name}`), the same as **Retry**: Kiro Crew
 holds the token, and kiro-cli, which may not be installed, is not asked. A refused token
-then shows as **Sign in needed** at once. For every other card, owner-only `POST /api/connections/test` starts a
+then shows as **Sign in needed** at once. An answer with no
+tools shows the no-tools warning, as below. For every other card, owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
 `tools/list`; native `/tools` then identifies which of that provider's tools the

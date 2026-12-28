@@ -248,7 +248,7 @@ def has_json_comments(text: str) -> bool:
     return True
 
 
-def loads_mcp_config(text: str, *, jsonc: bool = False) -> dict[str, Any]:
+def loads_mcp_config(text: str, *, jsonc: bool = False, blank_ok: bool = False) -> dict[str, Any]:
     """Parse an MCP config document, refusing a shape its readers cannot index.
 
     The root must be an object, and ``mcpServers``, when present, must be one
@@ -261,14 +261,15 @@ def loads_mcp_config(text: str, *, jsonc: bool = False) -> dict[str, Any]:
     :func:`loads_user_json`, so a wrong shape fails at the mutation and the
     file survives.
 
-    An empty file (``blank_ok``) is a document with no servers.
+    ``blank_ok=True`` reads an empty file as a document with no servers: for an
+    ``mcp.json``, never for an agent spec, where empty means the rest is lost.
 
     ``jsonc=True`` also accepts comments and trailing commas
     (:func:`loads_user_jsonc`), as Kiro does for these files. Only a read-only
     caller asks for it: a writer that parsed a commented file would rewrite it
     as plain JSON and drop the comments.
     """
-    data = (loads_user_jsonc if jsonc else loads_user_json)(text, blank_ok=True)
+    data = (loads_user_jsonc if jsonc else loads_user_json)(text, blank_ok=blank_ok)
     if not isinstance(data, dict):
         raise json.JSONDecodeError("top-level JSON is not an object", text, 0)
     if not isinstance(data.get("mcpServers", {}), dict):

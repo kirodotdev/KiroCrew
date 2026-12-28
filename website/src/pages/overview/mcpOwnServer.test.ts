@@ -19,6 +19,7 @@ describe('readOwnServers', () => {
     ['the usual JSON block', '{"mcpServers":{"a":{"command":"npx","args":["-y","x"]},"b":{"url":"https://b.example/mcp"}}}', { a: { command: 'npx', args: ['-y', 'x'] }, b: { url: 'https://b.example/mcp' } }],
     ['the JSON block with its code fences', '```json\n{"mcpServers":{"a":{"command":"x"}}}\n```', { a: { command: 'x' } }],
     ['a block fenced with tildes and Windows line ends', '~~~\r\n{"a":{"command":"x"}}\r\n~~~\r\n', { a: { command: 'x' } }],
+    ['a block whose closing fence is longer', '~~~\n{"a":{"command":"x"}}\n~~~~', { a: { command: 'x' } }],
     ['a command with its code fences', '```bash\n$ npx -y weather-mcp\n```', { 'weather-mcp': { command: 'npx', args: ['-y', 'weather-mcp'] } }],
     ['the editor form of the block', '{"servers":{"a":{"type":"http","url":"https://a.example/mcp"}}}', { a: { url: 'https://a.example/mcp' } }],
     ['the nested editor form', '{"mcp":{"servers":{"a":{"command":"x"}}}}', { a: { command: 'x' } }],

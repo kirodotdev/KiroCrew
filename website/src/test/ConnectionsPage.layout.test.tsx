@@ -544,6 +544,16 @@ describe('the panel', () => {
     expect(card('github')).not.toHaveTextContent('Action failed')
   })
 
+  it('says so when a token connection offers no tools', async () => {
+    setServers([row('github')])
+    setStatus([{ slug: 'github', status: 'connected', grantPresent: true, authKind: 'token', accessTokenSupported: true }])
+    gateway.mcpProbeOne.mockResolvedValue(row('github', { tools: [] }))
+    mount()
+    fireEvent.click(within(await openPanel('github')).getByRole('button', { name: 'Check now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offered no tools to inspect')
+    expect(screen.queryByText('Connection is healthy.')).toBeNull()
+  })
+
   it('names no sign-in date while the sign-in does not work', async () => {
     setServers([row('notion', { status: 'needs_auth', connectedSince: '2026-03-04T10:00:00Z' })])
     setStatus([{ slug: 'notion' }])

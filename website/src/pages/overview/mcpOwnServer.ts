@@ -240,7 +240,7 @@ function readJson(text: string): OwnServerInput {
 /** The text inside a Markdown code block, when a guide's whole block was copied with its fences. */
 function withoutFence(input: string): string {
   const text = input.trim()
-  return /^(```+|~~~+)[^\n`]*\n([\s\S]*?)\n?\s*\1$/.exec(text)?.[2].trim() ?? text
+  return /^(([`~])\2{2,})[^\n`]*\n([\s\S]*?)\n?\s*\1\2*$/.exec(text)?.[3].trim() ?? text
 }
 
 /** What the pasted text adds: a web address, a command, or a JSON block. */

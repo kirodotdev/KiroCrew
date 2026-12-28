@@ -628,7 +628,7 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # is refused below only when this toggle is about to rewrite it.
         try:
             text = await asyncio.to_thread(_read_global_mcp_text)
-            data = loads_mcp_config(text, jsonc=True)
+            data = loads_mcp_config(text, jsonc=True, blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:
@@ -796,7 +796,7 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
             _refuse_commented_config(_global_mcp_json())
-            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text))
+            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:
@@ -889,7 +889,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
             _refuse_commented_config(_global_mcp_json())
-            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text))
+            data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
         except PermissionError:

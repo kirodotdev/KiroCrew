@@ -146,7 +146,7 @@ def _read_mcp_json_unlocked(*, strict: bool = False) -> dict[str, Any]:
     if not _mcp_json_path().is_file():
         return {}
     try:
-        return loads_mcp_config(_mcp_json_path().read_text(encoding="utf-8"))
+        return loads_mcp_config(_mcp_json_path().read_text(encoding="utf-8"), blank_ok=True)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         if strict:
             raise

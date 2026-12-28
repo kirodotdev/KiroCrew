@@ -9,6 +9,7 @@ raising ``UnicodeDecodeError`` out of discovery and hiding every server.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -249,7 +250,10 @@ def test_an_empty_file_holds_no_servers_and_is_not_reported(files, blank):
 
     assert skipped == []
     assert mcp_config_files._load_config_or_reason(bad) == {"mcpServers": {}}
-    assert loads_mcp_config(bad.read_text(encoding="utf-8")) == {}
+    assert loads_mcp_config(bad.read_text(encoding="utf-8"), blank_ok=True) == {}
+    # An empty agent spec is a lost one, and its readers do not ask for this.
+    with pytest.raises(json.JSONDecodeError):
+        loads_mcp_config(bad.read_text(encoding="utf-8"))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mcp, "_kirocrew_mcp_json", lambda: bad)
         assert mcp_custom._load_kirocrew_config_strict() == {}

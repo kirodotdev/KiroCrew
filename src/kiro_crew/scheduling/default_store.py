@@ -83,8 +83,9 @@ def events_not_running() -> str:
     return (
         "MCP event subscriptions are turned on in the settings, but they are not running. "
         "They start with the gateway, and need an inbox named in channel_servers.wakes and at "
-        "least one local MCP server listed in mcp_gateway.stub_servers. Check both, then "
-        "restart the gateway; if they still do not run, its log says why."
+        "least one local MCP server listed in mcp_gateway.stub_servers. If one was missing, "
+        "restart the gateway after you add it. If neither was, the gateway's log says why; a "
+        "start that failed because something was busy is tried again by itself."
     )
 
 
