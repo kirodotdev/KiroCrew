@@ -18,9 +18,9 @@ reopens a spec file or re-reads the setting.
   and grants them in ``allowedTools`` (:func:`with_worker_tools`).
 
 Nothing is mounted when the spec declares the server in any shape, withholds it
-whole, may reach one of its tools with an ``excludedTools`` entry or a
-``permissions`` deny (:func:`~kiro_crew.acp.default_crew_servers.narrowed_per_tool`),
-or declares no tools; when the server or one of its tools is switched off
+whole, or grants no tools through a ``tools`` list; a worker tool an
+``excludedTools`` entry, a ``permissions`` deny or ``managedToolPolicy.exclude``
+may reach is left out of the grant; when the server or one of its tools is switched off
 (``disabled``, ``disabledTools``); or, on a host whose calls Crew's gate does not
 see, when Crew does not own the permission surface. A spec that grants the server
 one tool at a time keeps only the tools it names.
@@ -146,7 +146,7 @@ def _element(session_key: str, stub_token: str) -> dict[str, Any] | None:
 
 
 def _with_entry(servers: list[dict[str, Any]], entry: dict[str, Any]) -> list[dict[str, Any]]:
-    # A session-level entry outranks a same-named spec entry: drop it, never register twice.
+    # ``_mounted`` has already left a session that carries the server alone.
     return [*servers, entry]
 
 
@@ -325,23 +325,30 @@ def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dic
     if isinstance(listed, list) and "*" not in listed:
         out["tools"] = [*listed, *(r for r in refs if r not in listed)]
     # The grant (decision 5), through the channel the spec already uses so no
-    # authored grant is lost; KAS's permission merge holds both under the ceiling.
+    # authored grant is lost: an ``allowedTools`` list the author wrote is widened;
+    # without one, an ``allow`` rule joins a ``permissions`` block KAS accepts (an added list would turn
+    # the author's ``permissions`` and ``toolsSettings`` grants into derivable ones and
+    # drop them). KAS's permission merge holds either under the governance ceiling.
     allowed = spec.get("allowedTools")
     permissions = spec.get("permissions")
     if isinstance(allowed, list):
         out["allowedTools"] = [*allowed, *(g for g in refs if g not in allowed)]
-    elif allowed is None and permissions is None:
-        out["allowedTools"] = list(refs)
-    elif allowed is None and isinstance(permissions, dict):
-        rules = permissions.get("rules")
-        rule = {
-            "capability": "mcp",
-            "match": [r[1:] for r in refs],
-            "effect": "allow",
-        }
-        out["permissions"] = {
-            **permissions,
-            "rules": [*(rules if isinstance(rules, list) else []), rule],
-        }
+    elif allowed is None and (permissions is None or isinstance(permissions, dict)):
+        from kiro_crew.acp.kas_permissions import projection_accepts
+
+        block = permissions if isinstance(permissions, dict) else {}
+        rules = block.get("rules", [])
+        rule = {"capability": "mcp", "match": [r[1:] for r in refs], "effect": "allow"}
+        candidate = {**block, "rules": [*rules, rule]} if isinstance(rules, list) else None
+        # Fail closed: a block the projection refuses stays refused, and an allow
+        # beside a ``policies`` bundle is left out by it, so neither gets the rule;
+        # the tools then ask on each call instead.
+        if (
+            candidate is not None
+            and not block.get("policies")
+            and (permissions is None or projection_accepts(permissions))
+            and projection_accepts(candidate)
+        ):
+            out["permissions"] = candidate
     worker_tools.record_mount(session_key, tools)
     return out

@@ -41,10 +41,10 @@ WORKER_TOOLS: frozenset[str] = frozenset({"work_brief", "work_report"})
 _KEPT = 4096
 _lock = threading.Lock()
 _stamps: OrderedDict[str, None] = OrderedDict()
-#: Mount records, never evicted: an evicted record would lift a running worker's
-#: narrowing and refusal. Each session's next start replaces its own record.
-#: shortcut: not dropped when a session closes; one small entry per session that
-#: ever mounted, until the process restarts. Drop it on close if that grows.
+#: Mount records, never evicted by age or count: an evicted record would lift a
+#: running worker's narrowing and refusal. Each session's next start replaces its
+#: own record, and destroying the session drops it, so at most one entry is held
+#: per key the session map holds.
 _mounts: dict[str, frozenset[str]] = {}
 
 #: The opener of the context note (``context_blocks`` books it as ``work_item``).

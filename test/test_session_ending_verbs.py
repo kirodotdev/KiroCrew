@@ -435,6 +435,17 @@ class TestDestroy:
         assert not mgr.has_session("k1")
 
     @pytest.mark.asyncio
+    async def test_destroy_drops_the_worker_tools_record(self, cfg):
+        from kiro_crew import worker_tools
+
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("k1")
+        mgr.release("k1")
+        worker_tools.record_mount("k1", worker_tools.WORKER_TOOLS)
+        await mgr.destroy("k1")
+        assert worker_tools.mounted_tools("k1") is None
+
+    @pytest.mark.asyncio
     async def test_conditional_destroy_refusal_leaves_session_and_map(self, cfg):
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         provider, _, _ = await mgr.get_or_create("k1")

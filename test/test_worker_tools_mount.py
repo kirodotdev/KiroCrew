@@ -404,13 +404,19 @@ class TestKasProjection:
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
     def test_a_spec_with_no_allowlist_still_gets_the_grant(self, on):
-        """Decision 5 on KAS: an allowlist when the spec has no grant channel, an
-        ``allow`` rule beside an authored ``permissions`` block (never an added list,
-        which would drop the author's own grants)."""
+        """Decision 5 on KAS: with no ``allowedTools`` list, an ``allow`` rule in
+        ``permissions`` (never an added list, which would drop the author's own grants)."""
         self._patch(on)
         worker_tools.note_conductor_created(CHAT_KEY)
         bare = mount.with_worker_tools({"tools": ["*"], "mcpServers": {}}, "specialist", CHAT_KEY)
-        assert bare["allowedTools"] == ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
+        assert "allowedTools" not in bare
+        assert bare["permissions"]["rules"] == [
+            {
+                "capability": "mcp",
+                "match": ["kirocrew-work/work_brief", "kirocrew-work/work_report"],
+                "effect": "allow",
+            }
+        ]
         authored = {"capability": "mcp", "match": ["asana/*"], "effect": "allow"}
         spec = {"tools": ["*"], "mcpServers": {}, "permissions": {"rules": [authored]}}
         out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
@@ -423,6 +429,27 @@ class TestKasProjection:
                 "effect": "allow",
             },
         ]
+
+    @pytest.mark.parametrize(
+        "permissions",
+        [
+            # A bundle: the projection leaves out every allow beside it.
+            {"policies": ["team-bundle"], "rules": []},
+            # Malformed blocks the projection refuses whole stay refused.
+            {"rules": "allow everything"},
+            {"rules": [{"capability": "mcp", "effect": "maybe"}]},
+            {},
+        ],
+    )
+    def test_a_block_kas_would_not_relay_gets_no_grant(self, on, permissions):
+        """Fail closed: the tools are mounted and ask, the author's block is untouched."""
+        self._patch(on)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        spec = {"tools": ["*"], "mcpServers": {}, "permissions": permissions}
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
+        assert out["permissions"] == permissions
+        assert "allowedTools" not in out
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
     def test_the_grant_and_record_are_absent_when_the_mount_is_withheld(self, on):
         self._patch(on, disabled=True)

@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import worker_tools
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.link import canonical_key
@@ -860,6 +861,9 @@ async def destroy(
         owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
+        # The conversation is gone, so is its worker-tools record; a start that
+        # reuses the key composes and records its own.
+        worker_tools.forget_mount(key)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
         # As in ``remove``, and one already closed by a ``remove`` now destroys.
