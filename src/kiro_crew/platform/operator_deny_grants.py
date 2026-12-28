@@ -37,6 +37,11 @@ _EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
 _UNLISTED: set[str] = set()
 _UNLISTED_LOCK = threading.Lock()
 
+#: The tool list each server's exact grants in the agent spec were written from. An
+#: edited server can list other tools later, and :func:`newly_listed` then asks for the
+#: rebuild that grants them. Process state, under :data:`_UNLISTED_LOCK`.
+_WRITTEN_FROM: dict[str, frozenset[str]] = {}
+
 
 def sibling_tool_grants(
     ref: str, permits: Callable[[str], bool], *, remembered: bool = False
@@ -83,6 +88,13 @@ def exact_tool_grants(
     from kiro_crew.agent_sdk import cached_mcp_tool_names
 
     listed = cached_mcp_tool_names(server)
+    if remembered:
+        # Only the writer of the agent spec passes *remembered*.
+        with _UNLISTED_LOCK:
+            if listed:
+                _WRITTEN_FROM[server] = frozenset(listed)
+            else:
+                _WRITTEN_FROM.pop(server, None)
     if not listed:
         # Kiro Crew's own server: the tools it declares, read in-process. The deny
         # judgment above already imported its module (``server_pattern_reach``).
@@ -112,22 +124,32 @@ def exact_tool_grants(
 
 
 def newly_listed() -> bool:
-    """Whether a server :func:`sibling_tool_grants` found unlisted now has a tool list.
+    """Whether a server whose exact grants the spec holds, or lacks, has a new tool list.
 
-    Each such server is answered once: it leaves the set here, and a rebuild that
-    still finds no list puts it back.
+    True when a server :func:`exact_tool_grants` found unlisted now has a list, and
+    when one lists other tools than the spec was written from. Each such server is
+    answered once: it leaves the record here, and the rebuild puts it back.
     """
     with _UNLISTED_LOCK:
-        if not _UNLISTED:
+        if not _UNLISTED and not _WRITTEN_FROM:
             return False
         pending = set(_UNLISTED)
+        written = dict(_WRITTEN_FROM)
     # Deferred for the same reason as in :func:`sibling_tool_grants`.
     from kiro_crew.agent_sdk import cached_mcp_tool_names
 
     ready = {server for server in pending if cached_mcp_tool_names(server)}
+    # An empty list is a server that did not answer, not one that lost its tools.
+    changed = {
+        server
+        for server, names in written.items()
+        if (now := cached_mcp_tool_names(server)) and frozenset(now) != names
+    }
     with _UNLISTED_LOCK:
         _UNLISTED.difference_update(ready)
-    return bool(ready)
+        for server in changed:
+            _WRITTEN_FROM.pop(server, None)
+    return bool(ready or changed)
 
 
 def stand_in_note(stand_ins: list[str]) -> str:

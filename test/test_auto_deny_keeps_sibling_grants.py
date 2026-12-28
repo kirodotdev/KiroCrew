@@ -184,6 +184,30 @@ def test_a_server_unlisted_at_the_build_is_rebuilt_for_once_it_is_listed(
     ]
 
 
+def test_a_server_that_lists_other_tools_later_is_rebuilt_for_once(tmp_path, monkeypatch) -> None:
+    """An edited server can list more tools than the spec was written from."""
+    from kiro_crew.platform import operator_deny_grants as odg
+
+    listed = {"notes": ["add"]}
+    _hooks(tmp_path, monkeypatch, {}, tools=listed)
+
+    def write() -> list[str]:
+        config: dict = {"allowedTools": []}
+        odg.add_sibling_grants(config, [], lambda r: True, split=["notes"])
+        return config["allowedTools"]
+
+    assert write() == ["@notes/add"]
+    assert not odg.newly_listed()
+
+    listed["notes"] = []  # It did not answer: it did not lose its tools.
+    assert not odg.newly_listed()
+    listed["notes"] = ["add", "later"]
+    assert odg.newly_listed()
+    assert not odg.newly_listed()
+    assert write() == ["@notes/add", "@notes/later"]
+    assert not odg.newly_listed()
+
+
 def test_the_withhold_record_names_the_exact_grants_kept(tmp_path, monkeypatch) -> None:
     """The audit trail matches the grants written: a record that only said the
     server's calls go through the gate would hide the tools that now do not."""
