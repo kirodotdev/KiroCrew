@@ -172,9 +172,13 @@ class TestDenialCascadeLifetime:
         assert ("req-2",) not in [c.args for c in client.reject_tool.call_args_list]
         assert _card_outcomes(slot) == {"req-1": "rejected", "req-2": "approved"}
 
+    @pytest.mark.parametrize("others_steer", [False, True])
     @pytest.mark.asyncio
-    async def test_same_group_still_cascades_after_the_fix(self, tmp_path):
+    async def test_same_group_still_cascades_after_the_fix(self, tmp_path, others_steer):
         """No model output between the calls → the remaining member stays denied.
+
+        *others_steer*: a steer receipt that names no session reaches every chat on the
+        engine, and is no sign that this chat's agent went on.
 
         Pins the blast-radius reduction as a LIFETIME change only: suppression
         of the group the user actually refused is preserved.
@@ -187,7 +191,9 @@ class TestDenialCascadeLifetime:
         evt2 = _permission_event(title="tool_b")
         evt2.request_id = "req-2"
         evt2.tool_call_id = "tc-2"
-        _set_stream(client, [evt1, evt2, _complete_event()])
+        receipt = LLMEvent(kind=EVENT_STEER_CONSUMED, text="", runtime_global=True)
+        between = [receipt] if others_steer else []
+        _set_stream(client, [evt1, *between, evt2, _complete_event()])
 
         async def _reject_first() -> None:
             await _answer_approval(slot, "req-1", "rejected")

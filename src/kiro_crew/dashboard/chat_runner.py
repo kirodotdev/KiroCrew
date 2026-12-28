@@ -1587,9 +1587,11 @@ async def _run_chat(
             # denied is over: end the batch-rejection suppression instead of letting it run
             # to the end of the turn and swallow a revised call the user never
             # saw. See _BATCH_REJECT_CLEARED_BY.
-            if event.kind in _BATCH_REJECT_CLEARED_BY:
+            # An event that names no session may be another chat's on the same engine.
+            group_over = event.kind in _BATCH_REJECT_CLEARED_BY and not event.runtime_global
+            if group_over:
                 turn._tool_group = object()
-            if event.kind in _BATCH_REJECT_CLEARED_BY and getattr(slot, "_batch_rejected", False):
+            if group_over and getattr(slot, "_batch_rejected", False):
                 slot._batch_rejected = False
                 slot._batch_rejected_cause = ""
                 logger.info(
