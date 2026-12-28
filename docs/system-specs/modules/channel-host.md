@@ -438,7 +438,13 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
   256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
   not answer. A reaction that is already so (a retried call, a Bot reacting twice)
-  writes no event (`Store.react`), so no second turn starts. A message id or
+  writes no event (`Store.react`), so no second turn starts. A Bot posts at most
+  20 messages an hour (`common.BOT_POST_LIMIT`), counted from the store in the post's
+  own transaction, so a server restart does not reset it; the next `send_message` is
+  refused with the seconds to wait and writes nothing. A person's post is not counted.
+  A Bot's first post after a person posted in that channel answers them: it always
+  goes through and is not counted (`send_message` is the only way a Bot answers),
+  so one question woken in two Bots gets both answers, however long ago it was asked. A message id or
   cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
   is the Crew API's: the host mints one per server and holds it
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
