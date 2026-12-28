@@ -409,8 +409,6 @@ async def test_a_cut_turn_is_settled_by_whether_a_prompt_ran(
     monkeypatch.setattr(gw, "stream_and_collect", llm_helpers.stream_and_collect)
     monkeypatch.setattr(llm_helpers, "_PROMPT_BUSY_DELAY", 0)
     monkeypatch.setattr(gw, "build_tool_gate", lambda *_a, **_kw: None)
-    if case == "timeout":
-        monkeypatch.setattr(gw, "_NUDGE_TURN_TIMEOUT", 0.2)
     usage_row, saved = AsyncMock(), AsyncMock()
     monkeypatch.setattr(gw, "_persist_turn_row", usage_row)
     monkeypatch.setattr(gw, "save_conversation_turn_off_loop", saved)
@@ -444,6 +442,11 @@ async def test_a_cut_turn_is_settled_by_whether_a_prompt_ran(
             if case == "busy":
                 raise AcpPromptBusy("prompt already in progress")
             if case == "timeout" and len(sent) == 2:
+                # The wake's own deadline, reached only once this prompt is written: the
+                # loop's clock jumps past it, so the case races no real time.
+                loop = asyncio.get_running_loop()
+                late = gw._NUDGE_TURN_TIMEOUT + 1
+                monkeypatch.setattr(loop, "time", lambda now=loop.time: now() + late)
                 await asyncio.Event().wait()
             self.last_prompt_stats.credits = [2.0, 1.0][len(sent) - 1]
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial")
