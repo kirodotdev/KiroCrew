@@ -17,8 +17,9 @@ superseded-by: []
 
 - Status: `draft`. Acceptance is requested from a maintainer. Nothing is built.
 - Tracking issue: [#60922](https://github.com/kirodotdev/KiroCrew/issues/60922).
-- Amends residual R1 and answers open question 4 of
-  [rfc-windows-harness-mask.md](rfc-windows-harness-mask.md), which is `accepted`.
+- Amends residual R1 and the provider paragraph of section 5.6, and answers open
+  question 4 of [rfc-windows-harness-mask.md](rfc-windows-harness-mask.md), which is
+  `accepted`.
 - Earlier attempt: [#59804](https://github.com/kirodotdev/KiroCrew/pull/59804),
   closed unmerged (section 2.3).
 - Claims about main were checked at `3336846973`. This document has no new
@@ -32,7 +33,8 @@ labels for it: the project, the session scratch, its state folders and its temp
 folder. On a PC where one person owns everything, that stops ordinary work. `npm
 cache verify` fails, and so does a write the owner asks for in any other folder.
 
-This document proposes two changes to the accepted mask and nothing else:
+This document proposes two changes to the accepted mask and one to the provider CLI
+check, and nothing else:
 
 1. **Cache redirection, at every tier.** The launcher points a short list of tool
    cache variables at folders under the session scratch, and only when the variable
@@ -41,9 +43,13 @@ This document proposes two changes to the accepted mask and nothing else:
 2. **Owner-named write folders, at `auto` only.** A new setting,
    `agent.windows_harness_write_folders`, lists folders the owner wants the harness
    to write. Each one gets the same Low label the project folder gets, through the
-   same walk and the same refusals. Six refusals are added, for places a program
+   same walk and the same refusals. Seven refusals are added, for places a program
    outside the mask runs from later and for Kiro Crew's own folders. At `strict` the
    setting is ignored.
+
+The second change also brings one test to the provider CLI check (phase 2, section 8),
+at every tier and whatever the setting holds: it refuses a file or folder a Low process
+can write.
 
 The token, the hide list, the keeper, the Job and the refusal of the user folder
 itself stay as they are.
@@ -64,6 +70,7 @@ itself stay as they are.
 | The plan's variables replace any the child inherits | `child_environment` in the launcher |
 | `agent.env` is applied to the environment the launcher starts with | the `agent_env` overlay in `acp/launch.py` |
 | `agent.harness_sandbox` can only raise a tier, and `auto` and `strict` apply the same mask on Windows | `harness_sandbox_mode` in `agent_sdk/tool_gate.py`, mask RFC 5.1 |
+| On Windows the provider CLI walk reads each component's owner and access list, not its label | `validate_provider_executable` in `github_runner.py`, `describe` in `windows_acl.py` |
 | The agent and the chat are told what approval can't unlock | `windows_write_limit` in `context_assembly/tool_names.py`, `note_write_limit` in `dashboard/harness_notice_rows.py` |
 
 No setting is meant to add a folder to the write list.
@@ -117,8 +124,8 @@ Both costs are accepted here. The home root stays a non-goal (section 5), and th
 walk cost falls only on an owner who names a folder (W3).
 
 This document keeps the accepted token, labels, keeper and Job. It adds one input to
-the write list the launcher already labels and one environment default, and no new
-mechanism.
+the write list the launcher already labels, one environment default and one label
+test in the provider CLI check, and no new mechanism.
 
 ## 3. Threat model
 
@@ -152,8 +159,9 @@ owner names, and to no folder the owner did not name.
 2. The owner can name folders the harness may write, and the harness can write
    them at `auto`.
 3. A credential path stays unreadable, and nothing on the second row of the threat
-   table becomes writable. On the third row, the places Windows itself runs from stay
-   refused. Other applications' run-later folders are the owner's choice (W2).
+   table becomes writable. On the third row, the places Windows itself runs from, the
+   Python user sites 7.2 lists and Windows' per-user programs folder stay refused. Other
+   applications' run-later folders are the owner's choice (W2).
 4. `strict` on Windows labels no named folder.
 
 ## 5. Non-goals
@@ -274,53 +282,74 @@ RFC), so the harness can't add a folder to its own list.
 
 **At save.** `kirocrew config set` and the dashboard refuse an entry that is relative,
 does not exist, is not a folder, is a link, sits on a volume that keeps no labels, or
-fails a rule below. The refusal names the entry. The save stores the entry's
-resolved path. It warns when the folder holds more than 10,000 entries (W3).
+fails a rule below. The refusal names the entry and the check or rule it fails. The
+save stores the entry's resolved path. It warns when the folder holds more than 10,000
+entries (W3).
 
 **At spawn.** `wrap_harness_session` adds the entries to the plan's `write` list,
 and not to `grant`, because Kiro Crew did not create them and must not edit their
 access lists. The launcher then applies every rule it applies to the project folder,
-plus six:
+plus seven:
 
 | New refusal | Folders |
 |---|---|
-| Run-later folders: is, holds or sits in | the user's Start Menu, Startup and SendTo folders, the Windows PowerShell and PowerShell 7 profile folders under `Documents` (profiles and auto-loaded modules), and Python's user site folder under Roaming AppData (a `.pth` file there runs in the owner's next Python) |
+| Run-later folders: is, holds or sits in | the user's Start Menu, Startup and SendTo folders, the Windows PowerShell and PowerShell 7 profile folders under `Documents` (profiles and auto-loaded modules), and Python's user site: `%APPDATA%\Python`, every `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.*` folder, and the folder `PYTHONUSERBASE` names in the gateway's environment, or in the user or machine environment saved in the registry. The Microsoft Store build points `PYTHONUSERBASE` at its `LocalCache\local-packages` when the variable is unset. `%LOCALAPPDATA%\Packages` itself is refused, because any such folder would sit in it, whether or not one exists yet. A `.pth` file in a user site runs in the owner's next Python |
 | Program search path: is, holds or sits in | each entry of the harness's own `PATH`, and of the user and machine `PATH` saved in the registry (this covers `%LOCALAPPDATA%\Microsoft\WindowsApps` and the npm global prefix when they are on it) |
+| Per-user programs: is, holds or sits in | `%LOCALAPPDATA%\Programs` (`FOLDERID_UserProgramFiles`), the known folder for per-user program installs. The python.org "just for me" installer puts Python under it and leaves it off `PATH` by default |
 | Profile roots: is or holds | Roaming and Local AppData |
 | Policy targets: is or holds | every governance policy path a governance variable names, whether the file exists or not |
 | Crew and Kiro homes: sits in | the data home and every Kiro home |
 | Credential mask: is, holds or sits in | every path on the harness's credential mask |
 
-The Start Menu, Startup, SendTo, `Documents` and both AppData roots are resolved
-through their known-folder IDs, never from the environment, because folder
-redirection and OneDrive can move them and the child's environment can name anything. The registry `PATH` is
-read because the owner's later programs search it, and it can differ from the
-gateway's. The policy-targets row closes a gap the project folder has too: today a policy
-file that does not exist yet is not in the plan's `ceiling`, so a write folder that
-holds its path passes. The rules are by path, whether or not the folder exists yet,
-so `Documents` itself is refused (it holds the PowerShell folders) and only its
-other subfolders can be named. The credential-mask row keeps named folders out of
-the mask's R7, where a hidden file in a write folder can be deleted or replaced.
+The Start Menu, Startup, SendTo, `Documents`, both AppData roots and the per-user
+programs folder are resolved through their known-folder IDs, never from the
+environment, because folder redirection and OneDrive can move them and the child's
+environment can name anything. `%APPDATA%\Python` and the Store package folders are
+found under those AppData roots, not through `%APPDATA%` and `%LOCALAPPDATA%`. The
+registry `PATH` is read because the owner's later programs search it, and it can
+differ from the gateway's. The policy-targets row closes a gap the project folder has
+too: today a policy file that does not exist yet is not in the plan's `ceiling`, so a
+write folder that holds its path passes. The rules are by path, whether or not the
+folder exists yet, so `Documents` itself is refused (it holds the PowerShell folders)
+and only its other subfolders can be named. The Store package folders are matched by
+name, because the Python version is part of the name and a package installed later
+must be refused too. The credential-mask row keeps named folders out of the mask's R7,
+where a hidden file in a write folder can be deleted or replaced.
 
 The run-later list is a tuple with one test per row, in the shape of
-`LINUX_RUN_LATER_DIRS` in `sandbox_run_later.py`. Each row needs a measured reason.
+`LINUX_RUN_LATER_DIRS` in `sandbox_run_later.py`. Each row needs a measured or cited
+reason.
 
 A folder that fails a rule at spawn refuses the session, as a refused state folder
-does today. The line names the setting and the entry's index, never the path,
-because the launcher's refusal lines name no path. A folder that has gone missing since the save
-is skipped and logged, and the chat note says so. So is an entry that now resolves
-to another place than the one saved, which a junction swapped in would cause. One
-missing folder should not stop every masked session. A folder that was moved keeps
-its label at its new place.
+does today. The line names the setting, the entry's index and the rule, never the
+path, because the launcher's refusal lines name no path. A folder that has gone
+missing since the save is skipped and logged, and the chat note says so. So is an
+entry that now resolves to another place than the one saved, which a junction swapped
+in would cause. One missing folder should not stop every masked session. A folder that
+was moved keeps its label at its new place.
 
 A rule that fails at spawn stops the label from being written again. It does not
 take off a label an earlier spawn wrote. So the refusal line also gives the undo
-command, and the install guide says the rules guard labelling only.
+command, with the folder left for the owner to fill in, and says the undo leaves the
+files (W1). The install guide says the rules guard labelling only.
 
-**Provider programs.** `agent_writable_roots` in `github_runner.py` lists the trees
-in which `validate_provider_executable` refuses a provider CLI. At `3336846973` it
-holds the project and the workspace root only. On Windows it gains the named folders
-at `auto`, so a `gh` planted in one is refused before the gateway runs it.
+**Provider programs.** `validate_provider_executable` in `github_runner.py` walks a
+provider CLI and each folder above it, and on Windows reads only their owner and
+access list (`windows_acl.describe`). A Low label changes neither, so today a folder
+labelled Low passes unless it sits in one of the `agent_writable_roots` trees, where a
+CLI is refused outright (the project and the workspace root). On Windows the walk
+gains one test. A component is refused when its label lets a Low process write it,
+which is when `shuts_low_out` is false. `_ceiling_held` in the launcher uses the same
+predicate. A component with no label, or with a Medium no-write-up label, passes this
+test. A label that can't be read is a refusal, as an access list that can't be read is
+today. Each refusal from this test says the label is the reason. A component on a
+volume that keeps no labels (FAT, exFAT) or on a network share never reaches the label
+test: the walk already refuses an unreadable descriptor, a NULL access list and a
+volume that is not local. The test reads the label itself, so it holds after a folder
+leaves the list, after a move to `strict`, and for a project folder an earlier session
+labelled. `validate_provider_directory`, which checks the fallback folders a
+credential-bearing child's `PATH` gets, runs the same test. `agent_writable_roots`
+stays as it is.
 
 **What the owner is told at save.** The save confirms the folder with one line: the
 harness can put files there that other programs run, so name only folders whose
@@ -335,7 +364,9 @@ contents nothing runs.
   `strict` it says the setting is off at that tier. Both surfaces learn the effective
   tier from the launch, and list only folders the launcher was given.
 - `docs/guides/windows-install.md` gains the setting, the refusals, the tier rule,
-  the warning against shared folders and the undo command.
+  the warning against shared folders and the undo command. The guide says the undo
+  leaves the files, so the owner stops masked sessions and checks the folder for
+  programs before running the undo command.
 
 ### 7.4 What stays enforced
 
@@ -354,28 +385,35 @@ contents nothing runs.
 | Phase | Contents | Exit criteria |
 |---|---|---|
 | 1 | `default_cache_env` in the plan and the launcher, the cache table, the install guide, R1 in the mask RFC | On Windows 10 and 11, in a masked OpenCode session with no setting: `npm cache verify` and `npm view left-pad version`, which fail on the base, succeed, and nothing is written under `%LOCALAPPDATA%\npm-cache`. Each other row's tool fetches one package and writes its cache under `TEMP`. With `npm_config_cache` in `agent.env`, npm uses that value. A version child gets the variables too. A unit test pins that a name present in any case is left alone |
-| 2 | The setting, save checks, the plan entries, the six refusals, the provider roots, the `strict` rule, the guidance and note, the install guide, open question 4 of the mask RFC | On Windows 10 and 11 at `auto`: a file created in a named folder from the harness's shell succeeds, and a masked start with a 10,000-entry named folder stays under each harness's start timeout. A request from the masked harness to the dashboard's config routes can't set the key. A planted file under `~/.aws` stays unreadable. `%USERPROFILE%\hello.txt` still fails. Naming the Startup folder, `Documents`, a folder on the registry `PATH`, Local AppData, a folder in the data home or a folder that holds an absent policy path is refused at save and at spawn. At `strict`, a named folder no earlier session labelled is not writable. `icacls "<folder>" /setintegritylevel M /T` makes a labelled folder unwritable again. A provider CLI inside a named folder is refused |
+| 2 | The setting, save checks, the plan entries, the seven refusals, the provider label test, the `strict` rule, the guidance and note, the install guide, open question 4 and the provider paragraph of the mask RFC | On Windows 10 and 11 at `auto`: a file created in a named folder from the harness's shell succeeds, and a masked start with a 10,000-entry named folder stays under each harness's start timeout. A request from the masked harness to the dashboard's config routes can't set the key. A planted file under `~/.aws` stays unreadable. `%USERPROFILE%\hello.txt` still fails. Naming the Startup folder, `Documents`, a folder on the registry `PATH`, Local AppData, `%LOCALAPPDATA%\Packages` on a machine with no Store Python, a Store Python's `LocalCache` folder, a folder under `%LOCALAPPDATA%\Programs`, a folder in the data home or a folder that holds an absent policy path (each folder made for the test where it is absent, the policy path left absent) is refused at save and at spawn, and the refusal names its rule. At `strict`, a named folder no earlier session labelled is not writable. `icacls "<folder>" /setintegritylevel M /T` makes a labelled folder unwritable again. A provider CLI that an override points at, inside a named folder a masked session has labelled, is refused at `auto`, after the folder leaves the list, and at `strict`. So is one inside a project folder an earlier session labelled. Each refusal says the label is the reason. The stock `gh` and AWS CLI installs still pass, and provider start time with the label test is measured |
 
 The phases don't depend on each other, and either can ship alone. Dropping both
 leaves the mask as it is today.
 
 ## 9. Backward compatibility
 
-- The setting is empty by default, so nothing changes until the owner sets it.
+- The setting is empty by default, so no folder is added until the owner sets it.
 - Cache redirection changes where npm, pip, uv, Yarn 1, Go and NuGet write inside a
   masked harness. Today those writes fail at their defaults, or the tool runs without
   a cache. Outside the mask nothing changes.
 - **Labels on named folders stay.** Removing a folder from the list, or moving to
   `strict`, does not take its label off, as for a project folder today. The install
   guide gives the `icacls` command from the mask RFC's section 7.
+- **The provider label test applies whatever the setting holds.** On Windows a provider
+  CLI in a folder a Low process can write is refused, where main accepts it today: an
+  old project folder an earlier session labelled, for one. Section 5.6 of the accepted
+  mask RFC argues the validator is safe because no folder on its walk carries a Low
+  label. This test checks that. The `icacls` command above takes the label off. It
+  leaves the files, so the owner stops masked sessions and checks the CLI and the
+  folders above it first (W1).
 - No file format changes. One config key is added.
 
 ## 10. Security considerations
 
 | | Residual | Why it is accepted |
 |---|---|---|
-| W1 | A named folder is writable by every Low process of the owner, and stays so after it leaves the list or the tier moves to `strict` | The owner named it. It is the mask's R2 extended to that folder. The undo is one command |
-| W2 | A named folder that holds something a program outside the mask runs later (a scripts folder, an editor's extensions, a folder of git repositories with their hooks, a cache an unmasked tool reads) lets the harness run code there. The refusals cover the places Windows itself runs from, and can't list every application's | The owner chose the folder, as for a project folder that holds a credential (mask R7). `strict` labels no named folder |
+| W1 | A named folder is writable by every Low process of the owner, and stays so after it leaves the list or the tier moves to `strict` | The owner named it. It is the mask's R2 extended to that folder. The undo is one command. A provider CLI in a folder a Low process can write is refused whatever the list or the tier says (7.2). The undo changes labels and leaves the files, so a program planted while the folder was labelled passes the check once the undo has run. The owner stops masked sessions and checks the folder before running the undo command |
+| W2 | A named folder that holds something a program outside the mask runs later (a scripts folder, an editor's extensions, a folder of git repositories with their hooks, a cache an unmasked tool reads) lets the harness run code there. The refusals cover the places Windows itself runs from, the Python user sites 7.2 lists and the per-user programs folder, and can't list every application's. A per-user install outside `%LOCALAPPDATA%\Programs`, and a Python whose user site the Python row doesn't name, are the same case. Where the Python Install Manager puts Python and its user site was not checked | The owner chose the folder, as for a project folder that holds a credential (mask R7). `strict` labels no named folder |
 | W3 | Each named folder is walked on every spawn, so a large one slows every masked start, and a very large one could push a harness past its start timeout. The mask RFC measured 112 microseconds per entry for a first label. #59804 measured 0.19 to 1.9 ms per entry on other hosts | It costs only the owner who names a large folder. The save warns above 10,000 entries, and phase 2 measures start time |
 | W4 | A redirected cache sits in the scratch, which another masked session can write while it runs (mask R2) | The scratch is already shared that way. A fresh tree per process keeps a planted entry from outliving the session |
 | W5 | Inside a named folder the harness's shell can delete or overwrite any file with no card | The same holds for the project folder today. The owner chose the folder |
@@ -394,9 +432,15 @@ Unit tests, which run on every platform:
 - Each new refusal, for "is", "holds" and "sits in" where the table says so, through
   `project_refusal`'s path handling (case, loopback shares, links resolved). An absent
   policy path inside a named folder is refused.
-- The save check refuses each kind of bad entry and names it.
-- `agent_writable_roots` holds the named folders on Windows at `auto` and not at
-  `strict`.
+- The save check refuses each kind of bad entry, and the refusal names the entry and
+  the check or rule it fails.
+- The Python row refuses `%APPDATA%\Python`, a
+  `PythonSoftwareFoundation.Python.3.13_qbz5n2kfra8p0` folder that does not exist,
+  `%LOCALAPPDATA%\Packages` with no Python package in it, and a folder that a
+  `PYTHONUSERBASE` in the registry or in the gateway's environment names.
+- The provider walk and `validate_provider_directory` each refuse a file or folder
+  whose label lets Low write or can't be read, and accept one with no label or a
+  Medium no-write-up label.
 
 On a Windows 10 and a Windows 11 machine, through a real masked session: the exit
 criteria of section 8, before and after each phase, then the machine is cleaned up.
