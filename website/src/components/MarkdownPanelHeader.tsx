@@ -31,13 +31,14 @@ import { useFileArtifactState, useFileKnowledgeState, type ReportError } from '.
  *  only the last three segments are shown), and whether it is the file itself. */
 export interface BreadcrumbSegment { seg: string; path: string; isFile: boolean }
 
-/** Whether the line-number setting changes what the panel shows. The rendered
- *  Markdown preview and the rich viewers ignore it, so the menu hides the item
- *  there instead of offering a checked toggle with no effect. */
-export function lineNumsApply({ diffMode, showsEditor, isRichType, isMarkdown, truncated, fileType }: { diffMode: boolean; showsEditor: boolean; isRichType: boolean; isMarkdown: boolean; truncated: boolean; fileType: string }): boolean {
+/** Whether the line-number setting changes what the panel shows: a drawn diff,
+ *  or a shown editor or code preview. The rendered Markdown preview, the rich
+ *  viewers, the binary-file card and the diff notices ignore it, so the menu
+ *  hides the item there instead of offering a checked toggle with no effect. */
+export function lineNumsApply({ diffShown, previewShown, showsEditor, isRichType, isMarkdown, truncated, fileType }: { diffShown: boolean; previewShown: boolean; showsEditor: boolean; isRichType: boolean; isMarkdown: boolean; truncated: boolean; fileType: string }): boolean {
   // ContentRenderer shows a truncated json/excalidraw file as plain code, not a viewer.
   const richViewer = isRichType && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
-  return diffMode || showsEditor || (!richViewer && !isMarkdown)
+  return diffShown || (previewShown && (showsEditor || (!richViewer && !isMarkdown)))
 }
 
 /**
