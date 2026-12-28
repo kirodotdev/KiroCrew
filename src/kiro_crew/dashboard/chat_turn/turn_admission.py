@@ -13,6 +13,7 @@ from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_tele
 from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     APP_AGENT_REFUSED_KIND,
@@ -403,6 +404,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     turn_timing.mark("memory_ready")
     _memory_preparation_admitted = True
     turn._memory_preparation_admitted = _memory_preparation_admitted
+    # After the line above, or the drain holds what waits behind the refused turn.
+    if turn_credit_cap.refuse_spent(turn):
+        return _Flow.END
     # A Slack code channel's session is moved into its workspace before the
     # turn's bindings are read (a move after that would read as a binding
     # change and refuse the turn), and the reset the move arms is consumed
@@ -889,6 +893,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew import running_bot_turns
 
         running_bot_turns.begin(turn, execution_context)
+        # The turn of a Bot's own chat is looked at until it ends, its engine start included.
+        from kiro_crew.dashboard import crew_api_owner_bot_health
+
+        crew_api_owner_bot_health.watch(state, slot)
         # A crewmate's conductor chat and each of its workers take the
         # crewmate's Profile Permissions before the provider is claimed, so a
         # session restored after a restart (slot trust is in memory only) does
@@ -1125,13 +1133,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # starts projects the folder agent's hooks (``kas_project_hooks.PERSON_TURN``).
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
+    from kiro_crew.agent_sdk.start_patience import patient_start
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
         # A loop, not a call of itself: that would keep the turn alive in a cycle.
         started_again = False
         while True:
             try:
-                with person_turn_claim(_person_turn):
+                with person_turn_claim(_person_turn), patient_start(started_again):
                     return await state.sessions.get_or_create(
                         session_key,
                         wait_if_busy=wait_if_busy,
@@ -1352,7 +1361,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
         return _Flow.END
-    if _grant_engine.refuse_claimed(slot, session_key, client):
+    if _grant_engine.refuse_claimed(slot, session_key, client) or turn_credit_cap.refuse_claimed(
+        turn, client
+    ):
         needs_session_reset = True
         turn.needs_session_reset = needs_session_reset
         return _Flow.END

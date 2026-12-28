@@ -424,7 +424,7 @@ def test_wake_origin_names_the_job_whose_notification_came_before_the_wake():
     assert store.wake_origin("s") == {"reason": "check_in", "task_id": None}
 
 
-def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
+def test_an_engine_turn_with_no_job_notification_waiting_is_no_wake():
     store = _store()
     store.upsert("s", bt.BACKEND_KAS, "done", status=bt.STATUS_COMPLETED)
     store.upsert("s", bt.BACKEND_KAS, "live", status=bt.STATUS_RUNNING)
@@ -432,14 +432,12 @@ def test_an_engine_turn_with_no_job_notification_right_before_it_is_no_wake():
     # A running job alone is no reason: a workflow step's turn would pass.
     assert store.note_wake_start("s", frame) is False
     assert store.is_job_wake("s", frame) is False
-    # A notification with another frame after it is no reason either.
-    store.note_wake_notification("s", "done")
-    store.disarm_wake("s")
-    assert store.note_wake_start("s", frame) is False
     store.note_wake_notification("s", "done")
     assert store.note_wake_start("s", frame) is True
     assert store.is_job_wake("s", frame) is True
     assert store.is_job_wake("s", frame) is False  # read once
+    # One notification gives one wake: the engine's next turn is no wake.
+    assert store.note_wake_start("s", object()) is False
 
 
 def test_a_job_the_model_stopped_arms_no_wake():
@@ -843,17 +841,16 @@ async def test_a_turn_the_engine_starts_with_no_job_behind_it_stays_unread(_fres
 
 @pytest.mark.asyncio
 async def test_a_turn_started_while_a_job_runs_with_no_notification_stays_unread(_fresh_store):
-    # Only the frame right after a job's notification opens a wake: a running job
-    # alone does not, or a workflow step's turn would take the chat's Trust.
+    # Only a job's notification opens a wake: a running job alone does not, or a
+    # workflow step's turn would take the chat's Trust.
     rt, reader, proc, handle, task = await _session(KasJobsFrameQueue())
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
         _feed(reader, _job_update("running"))
-        _feed(reader, _notification())
-        _feed(reader, _card())  # another frame between the notification and the turn
+        _feed(reader, _card())
         _feed(reader, _info("turn_start", turnStart=True))
-        await async_wait_until(lambda: handle._queue.qsize() >= 4, describe=lambda: "4 queued")
+        await async_wait_until(lambda: handle._queue.qsize() >= 3, describe=lambda: "3 queued")
     finally:
         await _stop(task)
     assert calls == [] and not handle.agent_turn_pending()
@@ -1385,19 +1382,28 @@ async def test_every_card_a_yolo_can_answer_notes_its_call(tmp_path, monkeypatch
     assert noted == [("req-1", slot.key)]
 
 
-def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeypatch, _fresh_store):
+@pytest.mark.parametrize("mac", [True, False], ids=["macos", "linux-windows"])
+def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(
+    monkeypatch, _fresh_store, mac
+):
+    # Both branches of ``relief.job_sizes`` on every host: macOS matches a group only to
+    # a job whose call KAS named (``job_start``), the others by KAS's start alone.
+    monkeypatch.setattr(relief.platform_compat, "IS_MACOS", mac)
     slot = _slot()
     state = _State(slot)
     stopped: list[str] = []
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: on macOS a job whose call is
+    # not named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1405,6 +1411,7 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
     base = relief._epoch("2026-12-16T10:00:00.000Z")
@@ -1484,11 +1491,13 @@ def test_a_new_session_resets_the_chats_list_and_closed_chats_are_dropped(
 
 def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fresh_store):
     answers: list[Any] = [{"jobs": []}, None]
-    asked: list[tuple[str, dict]] = []
+    asked: list[str] = []
 
     class _Provider:
         async def kas_job_call(self, method: str, params: dict, _t: float) -> Any:
-            asked.append((method, params))
+            if method == bt.METHOD_STEER:
+                return {"queued": True, "messageId": params["messageId"]}
+            asked.append(params["jobId"])
             return answers.pop(0)
 
     state, _slot_ = _bound(monkeypatch, _Provider())
@@ -1507,7 +1516,7 @@ def test_crew_stop_asks_kas_and_a_failed_stop_puts_the_job_back(monkeypatch, _fr
         await asyncio.gather(*list(state._background_tasks))
 
     asyncio.run(scenario())
-    assert [params["jobId"] for _m, params in asked] == ["ok", "bad"]
+    assert asked == ["ok", "bad"]
     assert _fresh_store.get("sid-1", "ok").stop_reason == bt.STOP_TRUST_EXPIRED
     assert _fresh_store.get("sid-1", "bad").stop_reason is None  # it counts again
     assert rows[:2] == ["stop ok", "stop bad"] and "could not stop" in rows[2]

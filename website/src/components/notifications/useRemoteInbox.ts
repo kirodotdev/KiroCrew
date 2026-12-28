@@ -11,7 +11,7 @@
  * error report per interval.
  */
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
-import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { api, isCrewInboxPollRoutine, isCrewWithoutInbox, type InstanceView } from '../../api/client'
 import { APPROVAL_KIND, dispatchMcNotification } from '../../hooks/notificationEvent'
 import { dndActive, notificationDndQueryOptions, type NotificationDnd } from '../../hooks/useNotificationDnd'
@@ -21,13 +21,16 @@ import { isEmbeddedPane } from '../../lib/embedded'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { nativeNotificationPermitted, postNativeNotification } from '../../lib/nativeNotify'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import type { WarmConn } from '../../store/instancesSlice'
+import { relayPaneBridge } from '../../lib/relayCrewPanes'
+import type { RelayTab, WarmConn } from '../../store/instancesSlice'
 import { setRemoteWaiting } from '../../store/notificationsSlice'
 import { answersDashboardReads } from '../../utils/remoteCrew'
+import type { DraftAnswers } from '../../utils/questionAnswers'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { useSmartNotificationRemoteCrews } from '../../utils/smartNotification'
 import { visibleInstanceTabs } from '../InstanceTabBar'
 import { crewApiAppOf } from './crewApiNote'
+import { inboxWire, isRelayAccessEnded } from './remoteInboxWire'
 import { remoteItems, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
 
 /** How often each connected crew's inbox is read. */
@@ -41,6 +44,7 @@ export const remoteInboxKey = (crewId: string) => ['instances', 'crew-inbox', cr
 
 const EMPTY_WARM: Record<string, WarmConn> = {}
 const NO_INSTANCES: InstanceView[] = []
+const NO_RELAY: RelayTab[] = []
 
 /** The items answered or taken off here, hidden until their crew stops listing them: the
  *  crew's list can still name one for a moment after it accepted the answer. */
@@ -53,7 +57,9 @@ function writeSettled(next: ReadonlySet<string>) {
 const readSettled = (onChange: () => void) => { settledReaders.add(onChange); return () => { settledReaders.delete(onChange) } }
 export const settleRemote = (ids: readonly string[]) => writeSettled(new Set([...settled, ...ids]))
 
-type Read = ReturnType<typeof remoteItems>
+/** `ended`: a relay Crew refused this read, so what earlier ones listed is gone with them.
+ *  `windowFocused`: its desktop app says this window is the one in use. */
+type Read = ReturnType<typeof remoteItems> & { ended?: unknown; windowFocused?: boolean }
 
 /** Per crew, each ordinary note of its last list, and whether this gateway's Do Not Disturb
  *  was on when it came. Kept in the browser: a reload or a crew that reconnects must not
@@ -90,9 +96,25 @@ function hushed(crew: RemoteCrew, read: Read, dnd: NotificationDnd | undefined):
   return { ...read, items }
 }
 
+/** Answers typed in the bell and not sent, by item: the card closes with the bell. */
+export const remoteDrafts = new Map<string, DraftAnswers>()
+registerModuleStateReset(() => remoteDrafts.clear())
+/** What was typed under a sign-in that ended is not the next one's to see. */
+function dropRemoteDrafts(crewId: string) {
+  for (const id of [...remoteDrafts.keys()]) if (id.startsWith(`crew:${crewId}:`)) remoteDrafts.delete(id)
+}
+
 /** Each crew's items as of its last read, so only one that arrives after it rings. */
 const heard = new Map<string, ReadonlySet<string>>()
 registerModuleStateReset(() => { heard.clear(); settled = new Set() })
+
+/** A relay Crew's pane closed: nothing read under its sign-in outlives it, and what it
+ *  lists when opened again was waiting already. */
+export function forgetRelayInbox(queryClient: QueryClient, crewId: string) {
+  dropRemoteDrafts(crewId)
+  queryClient.removeQueries({ queryKey: remoteInboxKey(crewId) })
+  heard.delete(crewId)
+}
 
 export function useRemoteInbox(): { items: readonly RemoteInboxItem[]; gaps: readonly RemoteInboxGap[] } {
   const queryClient = useQueryClient()
@@ -100,9 +122,14 @@ export function useRemoteInbox(): { items: readonly RemoteInboxItem[]; gaps: rea
   const { data } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: on })
   const warm = useAppSelector(s => s.instances?.warm ?? EMPTY_WARM)
   const instances = data?.instances ?? NO_INSTANCES
+  // A relay Crew is read while its pane is loaded in this window: the desktop app has its
+  // token then, and never asks for one on behalf of a Crew the person did not open.
+  const relayTabs = useAppSelector(s => s.instances?.relayTabs ?? NO_RELAY)
+  const relayReads = !!relayPaneBridge()?.inbox
   const crews = useMemo<RemoteCrew[]>(
-    () => on ? visibleInstanceTabs(instances, warm).filter(c => c.status?.state === 'connected' && answersDashboardReads(c)).map(({ id, name }) => ({ id, name })) : [],
-    [on, instances, warm],
+    () => on ? [...visibleInstanceTabs(instances, warm).filter(c => c.status?.state === 'connected' && answersDashboardReads(c)).map(({ id, name }) => ({ id, name })),
+      ...(relayReads ? relayTabs.map(({ id, name }): RemoteCrew => ({ id, name, relay: true })) : [])] : [],
+    [on, instances, warm, relayTabs, relayReads],
   )
   const combine = useCallback((reads: UseQueryResult<Read>[]) => ({
     items: reads.flatMap(read => read.data?.items ?? []),
@@ -110,22 +137,30 @@ export function useRemoteInbox(): { items: readonly RemoteInboxItem[]; gaps: rea
       const crew = crews[i]
       if (!crew) return []
       if (read.isError) return isCrewWithoutInbox(read.error) ? [{ crew, why: 'old' }] : [{ crew, why: 'failed', error: read.error }]
+      if (read.data?.ended) return [{ crew, why: 'failed', error: read.data.ended }]
       return read.data && !read.data.enabled ? [{ crew, why: 'off' }] : []
     }),
   }), [crews])
   const { items: listed, gaps } = useQueries({
     queries: crews.map(crew => ({
       queryKey: [...remoteInboxKey(crew.id), crew.name],
-      queryFn: async () => {
-        const [body, dnd] = await Promise.all([
-          api.crewPeerInbox(crew.id),
-          queryClient.ensureQueryData<NotificationDnd>(notificationDndQueryOptions).catch(() => undefined),
-        ])
-        return hushed(crew, remoteItems(crew, body), dnd)
+      queryFn: async (): Promise<Read> => {
+        try {
+          const [{ body, windowFocused }, dnd] = await Promise.all([
+            inboxWire(crew).read(),
+            queryClient.ensureQueryData<NotificationDnd>(notificationDndQueryOptions).catch(() => undefined),
+          ])
+          return { ...hushed(crew, remoteItems(crew, body), dnd), windowFocused }
+        } catch (e) {
+          // As its data, not as an error, which would keep the last list on screen.
+          if (crew.relay && isRelayAccessEnded(e)) return { enabled: true, items: [], ended: e }
+          throw e
+        }
       },
       staleTime: REMOTE_INBOX_MS,
       refetchInterval: (query: { state: { status: string; error: unknown } }) =>
-        query.state.status === 'error' && !isCrewInboxPollRoutine(query.state.error) ? false as const : REMOTE_INBOX_MS,
+        // A relay read files no report, so it goes on through any failure.
+        query.state.status === 'error' && !crew.relay && !isCrewInboxPollRoutine(query.state.error) ? false as const : REMOTE_INBOX_MS,
       refetchIntervalInBackground: true,
       refetchOnWindowFocus: true,
       retry: false,
@@ -160,18 +195,22 @@ function useAnnounceRemote(crews: readonly RemoteCrew[], items: readonly RemoteI
   const store = useAppStore()
   useEffect(() => {
     const fresh: RemoteInboxItem[] = []
+    const quiet: RemoteInboxItem[] = []
     for (const crew of crews) {
       // Not read yet: what its first read lists was waiting already.
-      if (!queryClient.getQueryData([...remoteInboxKey(crew.id), crew.name])) continue
+      const read = queryClient.getQueryData<Read>([...remoteInboxKey(crew.id), crew.name])
+      if (!read) continue
+      if (read.ended) { heard.delete(crew.id); dropRemoteDrafts(crew.id); continue }
       const own = items.filter(item => item.crew.id === crew.id)
       const before = heard.get(crew.id)
       heard.set(crew.id, new Set(own.map(item => item.id)))
-      if (before && !store.getState().instances?.ready?.[crew.id]) fresh.push(...own.filter(item => !before.has(item.id) && !item.remote.silenced))
+      // A relay Crew's page plays its own sound but may post no desktop notification.
+      if (before && crew.relay) { if (!read.windowFocused) quiet.push(...own.filter(item => !before.has(item.id) && !item.remote.silenced)) }
+      else if (before && !store.getState().instances?.ready?.[crew.id]) fresh.push(...own.filter(item => !before.has(item.id) && !item.remote.silenced))
     }
-    if (!fresh.length) return
-    dispatchMcNotification(APPROVAL_KIND)
+    if (fresh.length) dispatchMcNotification(APPROVAL_KIND)
     if (!nativeNotificationPermitted() || !isWindowAway()) return
-    for (const item of fresh) {
+    for (const item of [...fresh, ...quiet]) {
       // An app's note names its app, so its words cannot pose as Kiro Crew's or the crew's.
       const app = item.remote.note ? crewApiAppOf(item.remote.note) : ''
       const title = item.remote.title || i18nT('components.notifications.notificationInbox.waiting_title')

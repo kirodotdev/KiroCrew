@@ -404,7 +404,7 @@ async def test_the_start_pass_learns_closed_roots_and_writes_no_stamp(_switch):
         def update_metadata(self, key: str, fields: dict) -> None:
             self.updates.append((key, fields))
 
-        def list_sessions(self) -> list[dict]:
+        def list_sessions_indexed(self) -> list[dict]:
             return [
                 {"key": "dashboard_old-root", "agent": "kirocrew-team-lead"},
                 {"key": "dashboard_old-worker", "agent": "kirocrew-team-lead"},
@@ -430,7 +430,7 @@ async def test_the_start_pass_learns_closed_roots_and_writes_no_stamp(_switch):
 
 
 class _RootLog:
-    def list_sessions(self) -> list[dict]:
+    def list_sessions_indexed(self) -> list[dict]:
         return [{"key": "dashboard_closed-root", "agent": "kirocrew-conductor"}]
 
     def get_metadata(self, key: str) -> dict:
@@ -477,17 +477,16 @@ def test_a_history_stem_is_its_slot_key():
 
 def test_the_config_key_is_watched_live_and_the_start_pass_follows_the_restore():
     from kiro_crew.dashboard import server
-    from kiro_crew.dashboard.server_runtime import config_watch
+    from kiro_crew.dashboard.server_runtime import config_watch, start_around_tabs
 
     source = open(config_watch.__file__, encoding="utf-8").read()
     assert '"agent.crew_mode_agent"' in source
-    # The start pass reads the slot set, so the dashboard starts it right after the
-    # restore has rebuilt it; a headless gateway (no restore) never starts it.
+    # The start pass reads the slot set, so the dashboard starts it with what follows the
+    # last restored chat; a headless gateway (no restore) never starts it.
     assert "crew_mode_migration.run(state)" not in source
-    body = open(server.__file__, encoding="utf-8").read()
-    assert body.index("await _restore_dashboard_sessions(state, cfg)") < body.index(
-        "crew_mode_migration.run(state)"
-    )
+    assert "crew_mode_migration" not in open(server.__file__, encoding="utf-8").read()
+    after = open(start_around_tabs.__file__, encoding="utf-8").read()
+    assert after.index("def _start_after_tabs(") < after.index("crew_mode_migration.run(state)")
 
 
 def test_the_session_catalog_carries_the_crew_fields(tmp_path):

@@ -70,6 +70,12 @@ pointer is refused while any of the person's input, mouse moves included
 another pointer-moving call, of any session, is still in flight
 (:data:`REFUSAL_POINTER_BUSY`). A failed read refuses.
 
+**The click behind.** A single or double left click with the real pointer on an app that
+is not in front is refused (:data:`REFUSAL_CLICK_BEHIND`) until the request has tried
+``sky_click`` on that window (:attr:`RunState.sky_clicked`): it would take the person's
+mouse and bring the app over what they are doing, and ``sky_click`` does neither. Every
+ask starts with none tried.
+
 **The gateway's own input.** A ``global`` click or drag posts real events to the HID
 event tap, so its own button downs and drags show in the same idle times (measured: a
 posted event's idle time names the moment it was posted). An idle time carries no
@@ -148,6 +154,16 @@ REFUSAL_POINTER_BUSY = (
     "Another call is moving the pointer, so this pointer-moving call was not sent. "
     "Use the accessibility or app_post method, or try again in a moment."
 )
+REFUSAL_CLICK_BEHIND = (
+    "This app is not in front, so the real mouse was not used: it would bring the app over "
+    'what the person is doing. Click the same point with click_method "sky_click", which '
+    "reaches a window behind others, or use the keyboard: arrow keys, `home` and `end` with "
+    "computer_press_key."
+)
+#: The same when the app did not say.
+REFUSAL_CLICK_UNSURE = REFUSAL_CLICK_BEHIND.replace(
+    "This app is not in front, so", "Could not tell whether this app is in front, so"
+).replace("it would bring", "it could bring")
 
 # ``CGEventType`` values (CoreGraphics ``CGEventTypes.h``).
 CG_EVENT_LEFT_MOUSE_DOWN = 1
@@ -249,6 +265,8 @@ class RunState:
     stops: int = 0
     #: The same for every pause, the person's or a takeover.
     pauses: int = 0
+    #: The windows (``AppRef.window_key``) this ask has tried a ``sky_click`` on.
+    sky_clicked: frozenset[str] = frozenset()
 
     def as_payload(self) -> dict[str, str | bool | int]:
         """The ``run`` object of the routes' ``State``; ``helpers`` is there while it is so."""
@@ -404,6 +422,10 @@ class Hold:
         except Exception:
             logger.debug("desktop agent pointer rule read failed", exc_info=True)
             return REFUSAL_PERSON_ACTIVE
+
+    def sky_click_tried(self, window: str) -> bool:
+        """Whether this ask has tried ``sky_click`` on *window*."""
+        return window in self._state.sky_clicked
 
     # ── transitions ──
 
@@ -596,6 +618,13 @@ class Hold:
             self._state = replace(before, target_app=target[0], target_pid=target[1], driven=driven)
             after = self._state
         return self._changed(before, after)
+
+    def note_sky_click(self, window: str, generation: int) -> None:
+        """A ``sky_click`` on *window*, let through in *generation*, was sent or cannot be."""
+        with self._lock:
+            run = self._state
+            if run.generation == generation:
+                self._state = replace(run, sky_clicked=run.sky_clicked | {window})
 
     def note_panel_input(self) -> None:
         """A click or key down on Kiro Crew's own panel: keep when its mark arrived.
@@ -933,6 +962,8 @@ __all__ = [
     "REASON_PERSON",
     "REASON_TAKEOVER",
     "REASON_UNREADABLE",
+    "REFUSAL_CLICK_BEHIND",
+    "REFUSAL_CLICK_UNSURE",
     "REFUSAL_CODE_NOT_RUNNING",
     "REFUSAL_NOT_RUNNING",
     "REFUSAL_PAUSED",

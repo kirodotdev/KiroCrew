@@ -283,7 +283,7 @@ function IntentCard({
 export default function SessionSummaryTab({ slot }: { slot: string }) {
   const { data, isLoading, error, refetch, isFetching } = useQuery<SessionSummary>({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     enabled: !!slot,
     // No polling: the summary is regenerated at turn end and pushed over the
     // websocket. A poll here would reward refreshing, which is the behaviour

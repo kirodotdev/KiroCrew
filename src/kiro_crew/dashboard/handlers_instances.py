@@ -1392,6 +1392,10 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             {"error": "slot must be a non-empty string", "code": "transfer_missing_slot"},
             status=400,
         )
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot = state._slots.get(slot_key)
     if slot is None:
         _audit("send_session", "denied", request_id=instance_id, error="slot not found")

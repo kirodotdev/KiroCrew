@@ -109,6 +109,15 @@ _DETACH_START_SECS = 180.0
 #: How long each sign-in request waits: as long as ``kirocrew token`` waits for the
 #: same mint, since a gateway that is up but busy can take 12-14 s to answer.
 _SIGN_IN_TIMEOUT_SECS = 20.0
+#: How long a request is asked again while the gateway still brings back the chats it needs,
+#: and how often. A chat still missing then has a problem of its own.
+_LOADING_WAIT_SECS = 60.0
+_LOADING_POLL_SECS = 1.0
+#: How long the session list may take: after a start the gateway answers it once every saved
+#: chat is back, however long that takes.
+_LIST_TIMEOUT_SECS = 300.0
+_clock = time.monotonic
+_sleep = time.sleep
 
 #: A turn that ends with an option list is asking the person to pick.
 _OPTIONS_MARK = "[OPTIONS:"
@@ -381,6 +390,21 @@ def resolve_conductor_agent(cfg: Any, gateway_resolved: str = "") -> dict[str, s
 
 
 # ---------- gateway client ----------
+class _StillLoading(RuntimeError):
+    """The gateway did nothing: chats the request needs are not back since its start."""
+
+
+def _says_loading(status: int, detail: str) -> bool:
+    """Whether a refused request's body *detail* says so."""
+    if status != 409:
+        return False
+    try:
+        body = json.loads(detail)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("code") == "session_loading"
+
+
 class GatewayClient:
     """Owner requests to the local gateway over the peer-verified transport."""
 
@@ -432,7 +456,23 @@ class GatewayClient:
             raise NoGateway(f"gateway on port {self.port} not reachable: {exc}") from None
 
     def call(self, method: str, path: str, body: dict | None = None, timeout: float = 60) -> Any:
-        """One owner request; JSON answer. Re-signs once when the session lapsed.
+        """One owner request; JSON answer.
+
+        Asked again, for :data:`_LOADING_WAIT_SECS`, while the answer is
+        ``409 session_loading``: the chats the request needs are there, the gateway still
+        brings them back, and it did nothing.
+        """
+        deadline = _clock() + _LOADING_WAIT_SECS
+        while True:
+            try:
+                return self._send(method, path, body, timeout)
+            except _StillLoading:
+                if _clock() >= deadline:
+                    raise
+                _sleep(_LOADING_POLL_SECS)
+
+    def _send(self, method: str, path: str, body: dict | None, timeout: float) -> Any:
+        """:meth:`call`, once. Re-signs once when the session lapsed.
 
         The session cookie lives as long as the one-minute sign-in token, so a run
         longer than that re-signs on every lapse. The gateway answers a lapsed
@@ -471,7 +511,8 @@ class GatewayClient:
                     self.sign_in()
                     continue
                 detail = exc.read(2000).decode(errors="replace")
-                raise RuntimeError(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
+                refused = _StillLoading if _says_loading(exc.code, detail) else RuntimeError
+                raise refused(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
             except (urllib.error.URLError, OSError) as exc:
                 raise NoGateway(f"lost the gateway on port {self.port}: {exc}") from None
         raise RuntimeError(f"{method} {path}: session could not be renewed")
@@ -1291,7 +1332,7 @@ def _poll(
 
 def _slot_rows(client: GatewayClient) -> dict[str, dict[str, Any]]:
     """Every chat row by key, Crew Mode workers included."""
-    raw = client.call("GET", "/api/chat/slots?crew=all")
+    raw = client.call("GET", "/api/chat/slots?crew=all", timeout=_LIST_TIMEOUT_SECS)
     rows = raw.get("slots", []) if isinstance(raw, dict) else raw or []
     return {str(r.get("key")): r for r in rows if isinstance(r, dict)}
 

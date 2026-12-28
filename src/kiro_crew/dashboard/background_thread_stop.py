@@ -1,8 +1,8 @@
 """Kiro Crew's own job stop in a native Slack thread, which has no chat slot.
 
 ``slack.wake_turns.watch`` binds the thread's KAS session to its key in the job record.
-From that key, ``dashboard.background_tasks.crew_stop`` gets here the provider to ask and
-the place its notices go.
+From that key, ``dashboard.background_tasks.crew_stop`` gets here the provider to ask, and
+``dashboard.background_stop_notices`` posts the thread's notices.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ import logging
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
-from kiro_crew.constants import SLACK_NAMESPACE
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +26,6 @@ def bound_provider(state: Any, session_id: str) -> Any:
         return provider if bt.provider_session(provider)[0] == session_id else None
     except Exception:  # noqa: BLE001 -- unreadable: nothing to ask
         return None
-
-
-def thread_key(session_id: str) -> str:
-    """The key of the native Slack thread whose session is *session_id*, or ``""``."""
-    key = bt.STORE.session_key_of(session_id)
-    return key if key.startswith(f"{SLACK_NAMESPACE}:") else ""
 
 
 async def post_notice(state: Any, key: str, text: str) -> None:

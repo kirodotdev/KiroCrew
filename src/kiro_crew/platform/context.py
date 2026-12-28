@@ -668,6 +668,14 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "dashboard/page_summaries.py::_held_state": (
+        "no-context answer is None, compared by identity at the summary send gate: "
+        "a context installed between the session check and the send makes the two "
+        "differ, so the prompt is not sent, the denial direction. With none installed "
+        "at both points the inputs were redacted by the same bare redactor both times. "
+        "The gate runs on the event loop under the transport's write lock, where "
+        "composing a context is not allowed."
+    ),
     "auth/login/endpoints.py::edition_idc_profiles": (
         "no-context answer is no edition sign-in profile: every IAM Identity Center "
         "start URL signs in with the public form, as before the seam existed. The "
@@ -719,6 +727,11 @@ PEEK_CALLERS: "dict[str, str]" = {
         "would re-pay a config load on every transcript write of a "
         "non-standalone host that never booted, or install a process-wide "
         "default context from a write path."
+    ),
+    "staged_start.py::fits": (
+        "no-context answer is 'not a plain start': the gateway then loads everything "
+        "before its listener opens, as every edition start does. It must peek: "
+        "composing a default here would hide that the boot's own composition failed."
     ),
     "speech_providers.py::_installed_speech": (
         "no-context answer is 'no registered speech providers and no edition "

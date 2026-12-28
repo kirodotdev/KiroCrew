@@ -177,6 +177,19 @@ def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -
     return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
+def _cancel_recorded(job_id: str | None, run_cancelled: Callable[[], bool] | None) -> bool:
+    """A cancel recorded against this run, from either record.
+
+    The spawn registry holds one recorded while the job was spawning or registered
+    (:func:`_spawn_cancelled`). The run's claim holds one ``cancel()`` flagged before
+    its kill call (``_RunClaim.cancelled``, read through *run_cancelled*), whatever
+    the registries said at that moment: a cancel that landed in the checks ahead of
+    the slot, before the worker took its hand-off claim, or between the two attempts
+    of the config-save rerun. A runner outside a run's callback has no claim to read.
+    """
+    return _spawn_cancelled(job_id) or (run_cancelled is not None and run_cancelled())
+
+
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -189,8 +202,12 @@ def run_script_sandboxed(
     internal_secret_provider: Callable[[], str] | None = None,
     job_env: dict[str, str] | None = None,
     expected_sha256: str = "",
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` answers whether ``cancel()`` took this run (the flag on its
+    claim); it is read right before the spawn, beside the spawn registry's record.
 
     ``expected_sha256`` names the bytes the job was approved for: they are read
     once, checked and sent to the child over stdin (``cron_script_verified``).
@@ -706,6 +723,11 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the slot: report it WITHOUT spawning, and consume the
+            # slot and any registry flag, as the command runner does after its probe.
+            _abandon_spawn(job_id)
+            return {"status": "cancelled", "error": "Cancelled by user"}
         spawned_at = time.monotonic()
         refused_fds: tuple[int, ...] = ()
         try:
@@ -1264,8 +1286,11 @@ def run_command_sandboxed(
     secret_env: dict[str, str] | None = None,
     secret_env_pin: str = "",
     job_env: dict[str, str] | None = None,
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` is as in :func:`run_script_sandboxed`.
 
     Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}, plus
     ``install_removed`` (True when the launch, or every probe behind a no-shell refusal,
@@ -1364,8 +1389,9 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
-        if _spawn_cancelled(job_id):
-            # Cancelled during the probe's backoff. Report it WITHOUT spawning:
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the spawn, in the probe's backoff (the registry) or
+            # anywhere earlier (the run's claim). Report it WITHOUT spawning:
             # a spawn-then-kill would still run the command until the signal
             # lands. No child exists, so consume the flag here so it cannot
             # leak into this job's next run.
@@ -1566,6 +1592,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _ACCOUNT_RESOURCE_RE,
         _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
+        _CHATS_POLL_SECS,
+        _CHATS_WAIT_SECS,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
         _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,

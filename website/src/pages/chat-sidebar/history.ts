@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import { fetchHistory } from '../../store/chatSlice'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { useCountOpenHistoryPane } from '../../hooks/historyPaneOpen'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import type { AppDispatch } from '../../store'
 import { HISTORY_HEIGHT_LS_KEY } from './persistence'
@@ -28,6 +29,7 @@ export function useHistoryPane({ setHistoryFilter, slotFilter, dispatch }: {
     try { return new URLSearchParams(window.location.search).get('history') === '1' }
     catch { return false }
   })
+  useCountOpenHistoryPane(historyOpen)
   // The main session search is the broad entry point. Carry it into Older
   // Sessions when that pane opens, then keep following it while both controls
   // are visible. The history field can still be refined independently: only a

@@ -132,7 +132,7 @@ describe('the Pinned memory item', () => {
   it('draws nothing while the preview is off or the chat pins nothing', async () => {
     const read = vi.spyOn(api, 'chatPinnedMemory').mockResolvedValue({ enabled: false, pins: [] })
     const { container } = renderTab()
-    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(SLOT))
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(SLOT, expect.any(AbortSignal)))
     expect(container).toBeEmptyDOMElement()
   })
 

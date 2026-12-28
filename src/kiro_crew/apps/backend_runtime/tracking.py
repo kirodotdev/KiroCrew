@@ -8,7 +8,8 @@ before it acts. ``_lifecycle_generation`` is the per-app token a restart compare
 to tell a later deliberate stop from a later start; ``_advance_lifecycle_locked`` is
 its only writer. The STARTING placeholder a spawn inserts, the cross-process spawn
 flock, and the wait on an in-flight spawn are the single-flight half of the same
-table.
+table. A child exists for a moment before its record does: ``_begin_launch`` and
+``_end_launch`` mark that moment, so a gateway that stops can wait it out.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew import shutdown_event as _gateway_shutdown_event
 from kiro_crew.apps.backend_runtime import _FACADE
 from kiro_crew.config.loader import config_dir
 
@@ -54,6 +56,9 @@ class AppProcess:
     proc: subprocess.Popen | None = field(default=None, repr=False)
     log_fh: Any = field(default=None, repr=False)
     healthy: bool = False
+    # Whether its health path has answered at all, with whatever status. A backend that
+    # keeps the path behind its own sign-in is up without ever being healthy.
+    answered: bool = False
     # The `healthy` value last SUCCESSFULLY reconciled into mcp.json, or None if nothing
     # has been written for this record yet. Distinct from `healthy` because the flag
     # moves even when the mcp.json write fails; the gap between them is what the watch
@@ -144,6 +149,28 @@ _processes: dict[str, AppProcess] = {}  # app_name -> AppProcess
 _spawn_publication_owner: ContextVar[AppProcess | None] = ContextVar(
     "app_backend_spawn_publication_owner", default=None
 )
+
+
+def _gateway_ending() -> bool:
+    """Whether the gateway has given its stop signal, or is about to restart in place."""
+    if _gateway_shutdown_event.is_set():
+        return True
+    # circular import: boot_start imports the app manager, which reaches this package.
+    from kiro_crew.apps import boot_start
+
+    return boot_start.stopping()
+
+
+# Answers True once the spawn running in this context must not go on. The end of the
+# gateway by default; the boot wave sets its own, which a failed start gives too.
+_spawn_stopping: ContextVar[Callable[[], bool]] = ContextVar(
+    "app_backend_spawn_stopping", default=_gateway_ending
+)
+# The spawns between ``_begin_launch`` and ``_end_launch``, as ``id(placeholder) -> app``.
+# Each has a child, or is about to, that no record names yet. Guarded by, and announced
+# on, ``_launches_changed``, which is always taken before ``_lock``.
+_launches: dict[int, str] = {}
+_launches_changed = threading.Condition()
 # Consecutive restart attempts survive replacement generations and reset only after one
 # remains healthy for the sustained liveness window. Protected by `_lock` together with
 # `_processes`.
@@ -252,6 +279,55 @@ def _await_inflight_spawn(app_name: str, timeout: float = 20.0) -> AppProcess | 
         _processes.pop(app_name, None)
         logger.warning("App %s backend spawn timed out — cleared stale placeholder", app_name)
         return None
+
+
+def _spawn_withdrawn() -> bool:
+    """Whether the spawn running in this context must not bring its backend up.
+
+    The gateway is stopping, or the spawn lost its slot to a stop or a later start.
+    Neither is ever taken back, so a True here stays True.
+    """
+    if _spawn_stopping.get()():
+        return True
+    owner = _spawn_publication_owner.get()
+    if owner is None:
+        return False
+    with _lock:
+        return _processes.get(owner.app_name) is not owner
+
+
+def _begin_launch() -> bool:
+    """Whether this spawn may launch its child. Asked right before it does.
+
+    A True registers the launch in the same step, so a stop that has given its signal and
+    then calls :func:`wait_for_launches` finds either no launch or one it waits for: no
+    child appears behind it. ``_end_launch`` follows once the child is on record or gone.
+    """
+    owner = _spawn_publication_owner.get()
+    with _launches_changed:
+        if _spawn_withdrawn():
+            return False
+        if owner is not None:
+            _launches[id(owner)] = owner.app_name
+        return True
+
+
+def _end_launch(owner: AppProcess) -> None:
+    """The spawn holding placeholder *owner* has published its child, or has none."""
+    with _launches_changed:
+        _launches.pop(id(owner), None)
+        _launches_changed.notify_all()
+
+
+def wait_for_launches(timeout: float) -> list[str]:
+    """Wait until no spawn has an unrecorded child; the apps still launching after *timeout*.
+
+    For a stop that has already given its signal. A withdrawn spawn ends its own child
+    within one survival poll and the SIGTERM grace, so this is short.
+    """
+    with _launches_changed:
+        _launches_changed.wait_for(lambda: not _launches, timeout)
+        return sorted(_launches.values())
 
 
 def get_app_process(app_name: str) -> AppProcess | None:

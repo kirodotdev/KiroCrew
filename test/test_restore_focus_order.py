@@ -69,7 +69,8 @@ def test_a_file_without_focus_keeps_recency_order(tmp_path, monkeypatch):
     for age, name in enumerate(names):
         path = state.conversation_log._path(chat_persistence.slot_transcript_key(name))
 
-        os.utime(path, (1_000_000 + age, 1_000_000 + age))
+        # In 2023, two seconds apart: FAT stores two-second stamps and no date before 1980.
+        os.utime(path, (1_700_000_000 + 2 * age, 1_700_000_000 + 2 * age))
     (tmp_path / "open_slots.json").write_text(json.dumps({"keys": names}))
     built = _restore_order(monkeypatch, _make_state(tmp_path / "sessions"))
     assert built == ["chat-3-c", "chat-2-b", "chat-1-a"]
