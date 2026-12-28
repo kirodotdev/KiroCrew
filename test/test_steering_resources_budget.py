@@ -117,3 +117,16 @@ def test_a_document_that_fits_beside_the_real_notice_is_kept(steering_home):
 
     assert len(loaded) <= STEERING_RESOURCES_MAX_CHARS
     assert loaded.startswith("A" * 64_000 + "\n[STEERING RESOURCES OMISSION: 1 steering")
+
+
+def test_a_later_document_is_kept_when_an_earlier_one_leaves_no_room_for_the_notice(
+    steering_home,
+):
+    (steering_home / "a.md").write_text("A" * 64_900, encoding="utf-8")
+    (steering_home / "b.md").write_text("B" * 64_000, encoding="utf-8")
+
+    loaded = _load()
+
+    assert len(loaded) <= STEERING_RESOURCES_MAX_CHARS
+    assert loaded.startswith("B" * 64_000 + "\n[STEERING RESOURCES OMISSION: 1 steering")
+    assert "a.md" in loaded

@@ -1092,3 +1092,22 @@ def test_a_document_past_the_load_budget_does_not_read_as_included(home):
     assert reaches["always.md"] == (plan.REACHES_YES, "")
     assert reaches["d062.md"] == (plan.REACHES_YES, "")
     assert reaches["d063.md"] == (plan.REACHES_NO, plan.REASON_NOT_LOADED)
+
+
+def test_a_loader_document_past_the_budget_still_always_applies(home, tmp_path):
+    """A budget omission changes whether a file is sent, not when it applies."""
+    rules = _write(tmp_path / "rules.md", "# Rules\n").resolve()
+    rows = plan.chat_steering_plan(
+        listed=[],
+        folder_documents=(),
+        loader_documents=[("~/rules.md", rules, True)],
+        loader_omitted=frozenset({rules}),
+        provider_type="codex",
+        native_steering=False,
+        project=None,
+        agent=None,
+        is_member=False,
+    )
+    assert [(r["reaches"], r["reason"], r["applies"]) for r in rows] == [
+        (plan.REACHES_NO, plan.REASON_NOT_LOADED, "always")
+    ]

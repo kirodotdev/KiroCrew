@@ -21,6 +21,8 @@ STEERING_RESOURCES_MAX_DOCUMENTS = _MAX_DOCUMENTS
 STEERING_RESOURCES_MAX_CHARS = ESSENTIAL_MAX_CHARS
 #: Most omitted documents the notice names; the rest are counted.
 _OMISSION_NAMES = 10
+#: Refits against the actual notice before the longest notice is reserved.
+_REFITS = 3
 
 _K = TypeVar("_K")
 
@@ -35,18 +37,19 @@ def budget_steering_documents(
     later, smaller one may still fit. Every document past the document budget is
     left out. When any is left out, the last part is the omission notice, naming
     each left-out key as ``str(key)``. When the documents and that notice together
-    pass the budget, the documents are chosen again within the budget less the
-    longest notice, so the joined text always fits the budget.
+    pass the budget, the documents are chosen again, in load order, within the
+    budget less that notice, until the notice fits; after a few tries the longest
+    possible notice is reserved instead, so the joined text always fits the budget.
     """
     kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS)
     if len(kept) == len(documents):
         return [body for _key, body in documents], []
-    parts, omitted = _with_notice(documents, kept)
-    if len("\n".join(parts)) > STEERING_RESOURCES_MAX_CHARS:
-        parts, omitted = _with_notice(
-            documents, _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE)
-        )
-    return parts, omitted
+    for _ in range(_REFITS):
+        parts, omitted = _with_notice(documents, kept)
+        if len("\n".join(parts)) <= STEERING_RESOURCES_MAX_CHARS:
+            return parts, omitted
+        kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS - len(parts[-1]) - 1)
+    return _with_notice(documents, _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE))
 
 
 def _with_notice(
@@ -78,15 +81,19 @@ def loader_budget_omitted(
 
     *documents* is :func:`~kiro_crew.context_assembly.agent_spec.steering_resource_documents`'s
     ``(path, resolved, body)``; *excluded* holds the resolved paths the load leaves
-    out before the budget (switched off for the chat, loaded by the harness).
+    out before the budget (switched off for the chat, loaded by the harness). The
+    budget runs over the matched paths, as the load names them in its notice, and
+    only its result is mapped to resolved paths.
     """
     off = {str(p) for p in excluded}
     sent = [
-        (resolved, body)
-        for _path, resolved, body in documents
+        (path, resolved, body)
+        for path, resolved, body in documents
         if body is not None and str(resolved) not in off
     ]
-    return frozenset(budget_steering_documents(sent)[1])
+    resolved_of = {path: resolved for path, resolved, _body in sent}
+    _parts, omitted = budget_steering_documents([(path, body) for path, _r, body in sent])
+    return frozenset(resolved_of[path] for path in omitted)
 
 
 def _omission_notice(names: Sequence[str], total: int) -> str:

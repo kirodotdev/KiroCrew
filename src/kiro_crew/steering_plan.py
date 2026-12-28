@@ -789,8 +789,14 @@ def chat_steering_plan(
             # The folder would have carried it, and its section cap is why it does not.
             if reaches == REACHES_NO and path in cut_by_folder:
                 reason = REASON_FOLDER_CAP
-            # Crew's load keeps it, but past the load's own budget.
-            if reaches == REACHES_YES and target in loader_omitted:
+            # Crew's load keeps it, but past the load's own budget, and nothing else
+            # (a folder document, a file Claude Code reads itself) sends it.
+            if (
+                reaches == REACHES_YES
+                and target in loader_omitted
+                and target not in natively_read
+                and str(target) not in folder_sent
+            ):
                 reaches, reason = REACHES_NO, REASON_NOT_LOADED
         # What Crew leaves out, the session's own start still brings.
         if reaches == REACHES_NO and target is not None and target in user_rules:
@@ -837,7 +843,7 @@ def chat_steering_plan(
         seen.add(display)
         if resolved in harness_loaded:
             verdict = (REACHES_HARNESS, REASON_HARNESS_NATIVE)
-        elif kept and resolved in loader_omitted:
+        elif kept and resolved in loader_omitted and resolved not in natively_read:
             verdict = (REACHES_NO, REASON_NOT_LOADED)
         elif kept:
             verdict = (REACHES_YES, "")
@@ -849,7 +855,8 @@ def chat_steering_plan(
                     "name": display.replace("\\", "/").rsplit("/", 1)[-1],
                     "path": display,
                     "source": "agent",
-                    "applies": _ALWAYS if verdict[0] != REACHES_NO else APPLIES_UNKNOWN,
+                    # A document past the budget still always applies.
+                    "applies": _ALWAYS if kept or verdict[0] != REACHES_NO else APPLIES_UNKNOWN,
                     "reaches": verdict[0],
                     "reason": verdict[1],
                 },
