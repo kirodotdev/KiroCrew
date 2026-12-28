@@ -211,6 +211,9 @@ def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle
         return "live" if chat == CHAT and job in jobs else "gone"
 
     setattr(wakes, "quiet_state", quiet_state)
+    # Made at NOW, on the reader's clock: with no engine the real lookup has no job, and a
+    # loop made at 0 would be past its time limit at once.
+    setattr(wakes, "_created", lambda _job: NOW)
     return wakes, rows
 
 
