@@ -17,6 +17,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from kiro_crew import session_directive
@@ -716,6 +717,25 @@ def kas_managed_ask(params: object) -> bool:
     )
 
 
+def _kas_folder_question(params: dict[str, Any], call_params: object) -> dict[str, str] | None:
+    """The listing a KAS request asks about under a shell call's id, or ``None``.
+
+    KAS asks once for a command and once more, as ``list_directory``, for the folder
+    the command names (``cwd``). *call_params* are the shell call's own arguments. The
+    answer is what an ordinary listing of that folder carries, so the rules judge the
+    folder. ``None`` for every other request and for a call that names no full path.
+    """
+    if _permission_tool_id(params) != "list_directory" or not isinstance(call_params, dict):
+        return None
+    folder = call_params.get("cwd")
+    # Only a full path is judged as a folder. One that is relative, starts with ``~``,
+    # holds a variable or has no Windows drive means a folder only once resolved, and
+    # nothing is resolved here: that question goes to the person, with the command.
+    if not isinstance(folder, str) or "$" in folder or "%" in folder:
+        return None
+    return {"path": folder} if Path(folder).is_absolute() else None
+
+
 #: The ``mcpServer.source`` claude-agent-acp stamps on a server the client handed it
 #: on the ``session/new`` array. A user, project or plugin server of the harness's own
 #: config carries another source, so a name Crew placed cannot be claimed by one.
@@ -1121,6 +1141,19 @@ def build_permission_event(
             raw_params_cache = shell_cache = tool_input_cache = tool_input_redacted_cache = None
             mcp_server_name_cache = tool_name_cache = diff_path_cache = tool_kind_cache = None
             identity_unreadable_cache = harness_tool_name_cache = None
+    # The second question about a shell call is a listing of its folder: it is read
+    # with the listing's arguments, never with the command stored for the call. The
+    # caller's stores are left alone, so the call itself stays the shell call.
+    _folder_question: dict[str, str] | None = None
+    if kas_consent_meta and envelope is None and raw_params_cache and shell_cache:
+        if shell_cache.get(_ck):
+            _folder_question = _kas_folder_question(params, raw_params_cache.get(_ck))
+        if _folder_question is not None:
+            tool_call = {**tool_call, "input": _folder_question, "rawInput": _folder_question}
+            raw_params_cache, shell_cache = {_ck: _folder_question}, {_ck: False}
+            tool_input_cache = None
+            # A listing reads: without a kind, a policy's write rules judge it too.
+            tool_kind = "read"
     # A permission frame that names no ``kind`` takes the one its preceding
     # ``tool_call`` frame carried, under the same origin-scoped id. KAS sends
     # ``toolCall: {toolCallId, status, title}`` here and puts ``kind`` on the
@@ -1771,6 +1804,7 @@ def build_permission_event(
         # ``tool_name`` here is a KAS id the gate may read under its kiro-cli
         # policy name. Every other harness is handed ``None`` and gets no fold.
         kas_builtin_ids=identity_unreadable_cache is not None,
+        asks_call_folder=_folder_question is not None,
         diff_path=_diff_path,
         spawn_target=_spawn_target,
         harness_tool_id=_harness_tool_id,

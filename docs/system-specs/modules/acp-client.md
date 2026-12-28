@@ -4411,7 +4411,18 @@ spec the same way kiro-cli v2 does where the wire allows it:
   reads its directory: `run_command`, then `list_directory`). The first request
   that states an id names the call; a later one renames nothing
   (`spec_hooks.post_tool_identity`). Pinned through a real
-  `chat_runner._run_chat` turn by `test_kas_spec_hooks_turn_loop.py`. A command
+  `chat_runner._run_chat` turn by `test_kas_spec_hooks_turn_loop.py`. The
+  `list_directory` request under a shell call whose `cwd` is a full path is read as
+  a listing of that folder (`permission_requests._kas_folder_question`): `is_shell`
+  is False, its kind is `read` (a policy's write rules do not judge it) and its
+  arguments are `{"path": <cwd>}`, so the approval rules answer it as they answer
+  any listing (Normal asks nobody, a protected folder is refused) and a card that is
+  still needed shows the folder, as `kirocrew chat` does, which asks about every
+  listing ([cli](cli.md)). A `cwd` that is relative, starts with `~`, holds a `$` or
+  `%`, or has no Windows drive is not resolved: that request still asks the person
+  about the command. The listing's event is marked
+  `asks_call_folder`, so it changes neither the command's row nor the `tool_input`
+  its PostToolUse hooks get. Pinned by `test_kas_folder_question.py`. A command
   over its form's limit (20,480 characters in the object form, 4,096 in a hook
   document) does not run; a new session gets one `notice` row naming the hook,
   its length, that limit and the script-file fix

@@ -124,6 +124,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # with no reason.
         mcp_identity_unreadable_reason=e.mcp_identity_unreadable_reason,
         kas_builtin_ids=e.kas_builtin_ids,
+        # Dropping this would let the folder question overwrite its shell call's row
+        # and the input its PostToolUse hooks get.
+        asks_call_folder=e.asks_call_folder,
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,

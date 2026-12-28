@@ -47,10 +47,11 @@ def keep_post_tool_input(
     MCP server and tool name only on a permission request, as those fires are), so a
     PostToolUse hook is never shown more of a call than its PreToolUse, and a call
     that raised no PreToolUse gets what one would have. A later event of the call
-    (its permission request after its frame) replaces it.
+    (its permission request after its frame) replaces it, except a KAS shell call's
+    second request, which carries its folder and not the call (``asks_call_folder``).
     """
     call_id = getattr(event, "tool_call_id", "") or ""
-    if not call_id:
+    if not call_id or getattr(event, "asks_call_folder", False) is True:
         return
     # deferred: kiro_crew.hooks loads the ACP layer, which imports this module.
     from kiro_crew.hooks import hook_tool_input

@@ -12040,7 +12040,8 @@ Each turn keeps it by tool call id, built by `hook_dispatch.hook_tool_input` fro
 event its PreToolUse is built from (`hook_output.keep_post_tool_input`): the call's
 `tool_call` frame, replaced by its permission request when one comes, which passes the
 call's MCP server and tool name as that fire does (a deferred call's post gets its inner
-`arguments`, as its PreToolUse does). A call that
+`arguments`, as its PreToolUse does). A KAS shell call's second request, about its
+folder (`asks_call_folder`), replaces nothing. A call that
 raised no PreToolUse (on KAS, one a postToolUse-only agent ran on its own) therefore
 gets what one would have got. The turn loops pop it at the call's terminal result.
 The ACP client keeps it beside `_observed_tool_calls`, built from the input its own

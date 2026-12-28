@@ -444,6 +444,10 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     from kiro_crew.security import redact
 
     title = redact(event.title)
+    if getattr(event, "asks_call_folder", False) is True:
+        # The page keys its rows by call id: this frame would show the folder's
+        # listing in the row of the shell command.
+        return title
     from kiro_crew.security import redact
 
     kind = redact(event.tool_kind)

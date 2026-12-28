@@ -729,6 +729,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _envelope_mcp_owner,
         _is_cached_command,
         _is_kas_remote_builtin,
+        _kas_folder_question,
         _pi_connection_identity,
         _posix_wrapped_script,
         _shell_words,

@@ -1138,6 +1138,9 @@ class AcpEvent:
     #: maps to its kiro-cli policy name. False on every other harness, whose
     #: bare ids the gate reads under their own name only.
     kas_builtin_ids: bool = False
+    #: asks_call_folder: a KAS shell call's second request, about its folder; it
+    #: describes that listing, not the call its ``tool_call_id`` names.
+    asks_call_folder: bool = False
     #: takes_rejection_reason: a person's reason for rejecting this request reaches
     #: the model. True only for a KAS request that offered a one-time Deny
     #: (``reject_once``): KAS reads ``_meta.kiro.rejectionReason`` on that answer
