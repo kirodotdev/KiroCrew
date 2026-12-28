@@ -156,11 +156,12 @@ async def test_the_hidden_turn_is_admitted_as_its_own_work(chat, monkeypatch):
         "dispatch_hidden_turn",
         lambda *_a, **_k: seen.append(turn_gate._ADMITTED_WORK.get()) or True,
     )
-    mark = turn_gate._ADMITTED_WORK.set("work-1")  # the failed turn's own admission
+    before = turn_gate._ADMITTED_WORK.get()
+    turn_gate._ADMITTED_WORK.set("work-1")  # the failed turn's own admission
     try:
         await _end(chat, _turn())
     finally:
-        turn_gate._ADMITTED_WORK.reset(mark)
+        turn_gate._ADMITTED_WORK.set(before)
     assert seen == [""]
 
 
