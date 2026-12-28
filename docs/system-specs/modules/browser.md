@@ -2019,7 +2019,8 @@ args, *, state, caller)`, which answers `(body, http_status)`. The route only
 authenticates and validates the body, then calls it; an app's `PagePort`
 (`apps/browser_page_port.py`, handed out by `ctx.browser.page(slot)`) calls the same function with the slot's own
 runtime key (`dashboard:<slot>`), so the Bot and an app share every gate from one
-copy (all but the gateway's own origins, which only the route's request carries),
+copy (all but the gateway's own origins, which only the route's request carries;
+an app's ops carry the trusted front's origins alone),
 in this order: the `capabilities.browse` check for that key, then for each agent
 the key runs as that has a `task` profile, under that profile alone (it can refuse,
 never permit; [governance.md](governance.md) "Profile resolution + binding"); the navigate gate
@@ -2735,12 +2736,22 @@ Chrome, so such a tab would act as the owner. Only the gateway knows that set (a
 tunnel or tailnet name joins at runtime), so the gateway judges the URL
 `navigate`, `tabs new` or `http_get` asks for (`url_blocked`) before it is
 requested, as well as every landing. An operator-listed loopback origin keeps its
-own rule above. The set comes from the route's request, so it is the Bot's: an
+own rule above. The trusted front's origins
+([dashboard-token-auth.md](dashboard-token-auth.md), `KIROCREW_TRUSTED_FRONT_ORIGINS`)
+are not in that set and are refused beside it; no listed loopback origin stands for
+one of them: when its host is loopback or the unspecified address, in any spelling
+the gate reads as one of the two, its port is refused under every listed loopback
+spelling
+(`url_gate.NeverLocal`). The set comes from the route's request, so it is the Bot's: an
 app's own `PagePort` ops (one door, above) do not carry it, since an app's
-in-gateway code runs trusted and this gate is no boundary against it. **Accepted
+in-gateway code runs trusted and this gate is no boundary against it. They do carry
+the trusted front's origins, read off the gateway's Application an app's browser SDK
+is built with (`gateway_app`), so the navigate gate refuses a front origin for an
+app's page port as it does for a route request. That is no boundary against an app
+either. With no front origin configured an app's ops carry nothing. **Accepted
 residual:** an address that reaches the gateway but is not one of those origins
-(another scheme or port on a trusted host, say) passes the gate, on the request
-and on every landing.
+(another scheme or port on a trusted host, say, or a listed host name on a trusted
+front's port) passes the gate, on the request and on every landing.
 
 Passwords never pass the model: `type` and `paste` refuse a password field, the
 frame masks one, and logins happen during takeover.
