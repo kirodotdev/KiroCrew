@@ -1174,7 +1174,11 @@ def process_command_line(pid: int) -> str:
 
     Linux: ``/proc/<pid>/cmdline`` (NUL-joined → spaces).
     macOS: ``ps -o command= -p <pid>``.
-    Windows: ``Win32_Process.CommandLine`` via WMI (PowerShell ``Get-CimInstance``).
+    Windows: ``NtQueryInformationProcess`` in this process
+    (:mod:`kiro_crew.windows_command_line`), then ``Win32_Process.CommandLine`` via
+    WMI (PowerShell ``Get-CimInstance``) when that read fails. WMI answers an empty
+    string for the user's own processes in a standard user's network logon (an SSH
+    session, #61198), which ``kirocrew stop`` would take as "not a gateway".
     It confirms a listener PID is actually a Kiro Crew gateway when the image
     name alone is ambiguous (the venv ``kirocrew.exe`` re-execs ``python.exe``).
     """
@@ -1198,8 +1202,11 @@ def process_command_line(pid: int) -> str:
             # top: the facade exports every top-level binding of this owner, and
             # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
             # module binding fails it.
-            from kiro_crew import process_command_line_log
+            from kiro_crew import process_command_line_log, windows_command_line
 
+            native = (windows_command_line.read_command_line(pid) or "").strip()
+            if native:
+                return native
             started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.
