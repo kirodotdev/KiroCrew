@@ -257,8 +257,9 @@ function EntryEditor({
     // Switching to a preset must never carry another host's vault key or secret-header
     // references to the new vendor unless the origin already matches (vault items stay).
     const sameOrigin = nextOrigin !== ''
+      && wireTakesBaseUrl(wire)
       && urlOrigin(baseUrl) === nextOrigin
-      && (entry === null || urlOrigin(entry.base_url) === nextOrigin)
+      && (entry === null || (wireTakesBaseUrl(entry.wire) && urlOrigin(entry.base_url) === nextOrigin))
     if (!sameOrigin) {
       setKeyDetached(true)
       setKeyCleared(false)

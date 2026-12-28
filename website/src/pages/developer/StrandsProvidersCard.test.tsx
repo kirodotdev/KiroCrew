@@ -545,4 +545,31 @@ describe('StrandsProvidersCard', () => {
     fireEvent.change(within(editor).getByLabelText('Base URL'), { target: { value: 'https://relay.example/v1' } })
     expect(fetchBtn().disabled).toBe(true)
   })
+
+  it('clears a typed key when switching a saved entry from a hidden-URL wire to a preset with the stale origin', async () => {
+    config.agent.strands_providers = [
+      entry({
+        base_url: 'https://api.deepseek.com',
+        headers: { 'X-Old-Header': 'secret://STRANDS_P_relay_HEADER_1' },
+      }),
+    ]
+    vault = ['STRANDS_P_relay_KEY', 'STRANDS_P_relay_HEADER_1']
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    const wireTrigger = within(editor).getByRole('combobox', { name: 'API format' })
+    fireEvent.click(wireTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'Google Gemini' }))
+    await waitFor(() => expect(document.activeElement).toBe(wireTrigger))
+    expect(within(editor).queryByLabelText('Base URL')).toBeNull()
+    fireEvent.click(await within(editor).findByRole('button', { name: /Replace/ }))
+    fireEvent.change(within(editor).getByLabelText('API key'), { target: { value: 'gemini-secret' } })
+    const presetTrigger = within(editor).getByRole('combobox', { name: 'Preset' })
+    fireEvent.click(presetTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek' }))
+    await waitFor(() => expect(document.activeElement).toBe(presetTrigger))
+    expect((within(editor).getByLabelText('API key') as HTMLInputElement).value).toBe('')
+    expect(within(editor).queryByText('X-Old-Header')).toBeNull()
+    expect(within(editor).queryByRole('button', { name: /Undo/i })).toBeNull()
+  })
 })
