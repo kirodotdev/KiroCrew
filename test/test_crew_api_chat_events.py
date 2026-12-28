@@ -963,6 +963,7 @@ NOT_COVERED: dict[tuple[str, str], str] = {
 }
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_crew_api_chat_events")
 def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
     senders: set[tuple[str, str, str]] = set()
     # A frame sent to one tab is built as a message dict; none of these is. A tab

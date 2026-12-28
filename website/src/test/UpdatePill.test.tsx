@@ -118,6 +118,11 @@ describe('UpdatePill', () => {
     await waitFor(() => expect(pill()).toHaveTextContent('42'))
   })
 
+  it('says that the update is prepared once Windows unpacks what it downloaded', async () => {
+    await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', stage: 'preparing' } })
+    await waitFor(() => expect(pill()?.textContent).toBe('Preparing the update.'))
+  })
+
   it('marks its label for the desktop top bar to fold it, keeping the pill named', async () => {
     // index.css's last actions-group rung (`tb-drop-update-label`) hides the
     // label so the pill cannot push the bell out; the icon and the

@@ -12,13 +12,13 @@ from __future__ import annotations
 import asyncio
 import html
 import json
-import shutil
 import subprocess
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
+from node_vm_child import require_node
 from test_crew_api_app_credential import _bearer, _error, _grant, _send
 from test_crew_api_app_credential import audit as _audit_fixture
 from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
@@ -370,9 +370,7 @@ return {
 def page_scripts() -> dict[str, Any]:
     """Run the shipped scripts with fake DOM and fetch, without a gateway or timers, in
     ONE Node child for the module (testing conventions D8)."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     drivers = {
         "answer": _ANSWER_DRIVER.replace(
             "SCRIPTS", json.dumps({"confirm": embed.page.CONFIRM_JS, "frame": embed.page.EMBED_JS})

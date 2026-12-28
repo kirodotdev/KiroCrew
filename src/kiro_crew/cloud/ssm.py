@@ -47,6 +47,7 @@ from kiro_crew.cloud.ssm_task_exec import (  # noqa: F401 - re-exported
     TaskExecReadiness,
     task_exec_readiness,
 )
+from kiro_crew.dashboard.urls import SSM_PORT_FORWARD_DOC
 from kiro_crew.deploy.engine import (
     AwsToolLeftOff,
     aws_spawn_env,
@@ -80,7 +81,6 @@ _GROUP_EMPTY_POLL_SECS = 0.05
 _sleep = time.sleep
 _monotonic = time.monotonic
 
-_PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
 _SESSION_MANAGER_PLUGIN = "session-manager-plugin"
 _SESSION_MANAGER_PLUGIN_DOC_URL = (
     "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
@@ -255,7 +255,7 @@ def build_port_forward_argv(
         "--target",
         target,
         "--document-name",
-        document or _PORT_FORWARD_DOC,
+        document or SSM_PORT_FORWARD_DOC,
         "--parameters",
         (
             f"localPortNumber={local_port}"

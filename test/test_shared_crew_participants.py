@@ -180,11 +180,15 @@ async def test_a_resume_replaying_history_adds_no_participant(state):
                 },
                 {"role": "user", "content": "older", "ts": "2026-01-01T00:00:01+00:00"},
             ],
-            broadcast_rows=True,
         )
 
     await asyncio.create_task(resume_request())
     assert parts.ordered(slot) == []
+    # A stored question that names nobody is not attributed to the person who reopened the chat.
+    assert [attr.MESSAGE_AUTHOR_META_KEY in (m.get("meta") or {}) for m in slot.messages] == [
+        True,
+        False,
+    ]
 
 
 def test_a_stored_label_is_redacted_on_read_back():

@@ -254,6 +254,10 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
+    # The macOS swap watch's claims: which stop took each job, and how many watches run.
+    swap = sys.modules.get("kiro_crew.dashboard.background_job_swap_watch")
+    if swap is not None:
+        _floor_monkeypatch.setattr(swap, "_CLAIMS", swap._Claims())
 
 
 _DASH = "kiro_crew.dashboard."
@@ -273,8 +277,10 @@ _CLEARED_IN_PLACE = {
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
-    # Each test sees its own first scoped-hook miss logged.
+    # Each test sees its own first scoped-hook miss logged, and its own first search the
+    # sandbox refused ``rg`` for.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
+    _DASH + "handlers.files": ("_GREP_REFUSALS_LOGGED",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -300,6 +306,9 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # Keyed on the file's modification time alone, so another test's build of the same time
+    # would be answered.
+    _DASH + "page_files": {"_INDEX_HTML_CACHE": None},
     # The last crews answer logged: left set, a test's first answer would log at DEBUG.
     _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
     # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
@@ -453,6 +462,42 @@ def _forget_background_compaction():
         if scope is not None:
             scope._FALLBACK.clear()
             scope._COVERED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_page_summary_runs():
+    """No summary run, queued tick or once-only book note one test left for the next.
+
+    ``page_summaries`` holds its runs in flight (``_TASKS``, ``_RUNNING``, ``_AGAIN``, ``_MOVED``)
+    and logs an unreadable book once a path (``_UNREADABLE_LOGGED``), and the turn-offs
+    the send permits the gate reads (``_PERMITS``); a later test on
+    the worker would otherwise find a Bot already running or a note already given.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.page_summaries")
+        if module is None:
+            return
+        # `_TASKS` holds the runs strongly; each is cancelled, which may meet a loop its
+        # test already closed.
+        for task in list(module._TASKS):
+            try:
+                task.cancel()
+            except RuntimeError:
+                pass
+        module._TASKS.clear()
+        module._RUNNING.clear()
+        module._AGAIN.clear()
+        module._MOVED.clear()
+        # The send permits the gate reads: one test's waiting prompt is no later test's.
+        module._PERMITS.clear()
+        module._UNREADABLE_LOGGED.clear()
 
     clear()
     try:

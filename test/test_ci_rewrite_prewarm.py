@@ -439,6 +439,27 @@ def test_cache_root_is_the_one_the_rootdir_conftest_sets(tmp_path, monkeypatch):
     assert ci_rewrite_prewarm.pycache_prefix() is None
 
 
+@pytest.mark.parametrize("platform, size", [("win32", 61), ("linux", 64)])
+def test_the_pool_fits_what_one_windows_wait_can_hold(monkeypatch, platform, size):
+    """A 64-core Windows host: a pool of 64 needs 66 handles in a wait that takes 63."""
+    monkeypatch.setattr(ci_rewrite_prewarm.sys, "platform", platform)
+    assert ci_rewrite_prewarm._pool_size(64, 500) == size
+    assert ci_rewrite_prewarm._pool_size(8, 500) == 8
+    assert ci_rewrite_prewarm._pool_size(64, 3) == 3
+
+
+def test_the_summary_names_the_processes_that_ran_not_the_ones_asked_for(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(_tree(tmp_path))
+    monkeypatch.setattr(ci_rewrite_prewarm, "_pool_size", lambda jobs, files: 1)
+
+    argv = ["--file-shards", "1", "--file-shard", "1", "--jobs", "96"]
+    ci_rewrite_prewarm.main([*argv, "--pycache-prefix", str(tmp_path / "cache")])
+
+    assert " left to pytest, 1 processes, " in capsys.readouterr().out
+
+
 def test_workflow_prewarms_only_the_full_suite_right_before_the_tests():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     for name, pins in (

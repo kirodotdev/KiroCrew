@@ -6765,7 +6765,9 @@ provider: it runs at `_prompt_depth` 1 to keep recovery inside the watch's one
 turn, but no outer frame ends it (`_TurnExit.monitor_wake`). When the slot's `_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
-(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by
+(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`). A thread that is still coming
+back after a restart gets the report once it is there; the record on disk has it from the
+turn's end, so a stop before that loses nothing. The turn is built by
 `report_prompt`: the `[Worker report]` envelope, the worker's title and key, and
 its reply scrubbed (`member_goals.scrub_text`), capped at 4,000 characters (held
 cut, with its cut flag) and fenced between `<<<worker reply` / `>>>end of worker
@@ -6935,11 +6937,14 @@ create allocates afresh, so a Bot re-made under a deleted Bot's slug has another
 and is never given them. A re-create that adopts the deleted Bot's kept store
 (`adopt_memory_store`) takes its thread, and with it the reports the delete did not
 drop (below). A delete made from the CLI while a gateway runs drops nothing that
-gateway holds, so a re-create that adopts the store before that gateway restarts is
-given them.
+gateway holds, so the adopt, which the gateway runs, drops the reports it still holds
+for the thread before the new Bot is made, and fences the open sessions that thread
+created: what they report later is never held (`mate_thread_wakes.hand_over_thread`,
+from `retire_stale_member_slot`).
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
-At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
+`start_dashboard`'s start passes (`server_runtime/start_around_tabs._start_after_tabs`) read the kept reports back only after the upgrade-notice pass
+(`offer_notices_then_restore_reports`), so a thread owed a notice gets it first. At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
 metadata stay, while its turn count includes the stored turns. Each thread's
 delivery is scheduled: a busy thread waits for its turn, a paused Bot for Resume,
 and a person's Stop, which is held in memory, does not outlast the
@@ -6947,7 +6952,14 @@ restart. A kept report whose thread had no slot at read-back is scheduled when
 `rehydrate_slot_from_history_async` publishes that slot, whether the user opens
 it, a check-in loads it, or the deferred-slot retry builds it. A restored parked
 send that is still held does not hold the reports back, so they can be delivered
-before it. A missing or closed slot leaves the report pending. Deleting a Bot drops the reports
+before it. One the startup drain accepted keeps the thread busy, and when that drain ends
+(`_release_boot_acceptance`), the reports of every thread it accepted a card in are
+scheduled, outside the drain's accepted card ids, so a report turn never sends a card
+the start let go. While memory is not prepared no report is taken for delivery: a
+preparation under way is waited for, and a failed or stopped one leaves the reports
+pending and kept for the next start. A missing or closed slot leaves the report pending, and
+so does a thread its slug's DM binding no longer names (a Bot deleted and made again
+under its name while the old thread stayed open): no report turn starts there. Deleting a Bot drops the reports
 held for its threads once its workers have closed (`crew_removal._forget_reports`,
 the `worker report` rows of the delete's report), and a start drops the kept reports of
 a thread whose slug no crew on disk derives (`mate_pending_writer._claimed_threads`, for
@@ -7783,6 +7795,14 @@ left as it is, with one WARNING, until it is fixed or removed
 (`LedgerUnreadable`): read as empty it would move a rolled-back Bot again
 and the next write would drop the thread passes it still owes. Nothing is deleted: setting `kiro_agent` back rolls the Bot's
 new chats back; threads already moved stay on the conductor.
+
+**A start with nothing to move is cheap.** The pass runs before the chats come back, so
+its scan reads the user-level agents folder once whatever the number of Bots
+(`agent.claimed_agent_names`; a name no spec claims is shadowed by none, and one that is
+claimed still gets the full lookup), and asks whether a synced row was ever chatted with
+before it looks up that row's spec. The scan, and only the scan, runs inside
+`build_reuse.one_build`: a move grants tools by governance answers it must read fresh.
+The channel transcript pass before it tests each file's name before its link status.
 
 **Its pre-upgrade threads move with it**
 (`mate_config_migration.repoint_moved_threads`, after the repoints and on every

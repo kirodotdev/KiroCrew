@@ -121,6 +121,36 @@ describe('MarkdownPanel close over comments a full localStorage did not store', 
     expect(commentsSaveFailed(NOTE)).toBe(false)
   })
 
+  it('tells a batch-closing host about them, and discards them when told to', async () => {
+    const ref = mount(vi.fn())
+    expect(ref.current!.hasUnsavedComments()).toBe(false)
+    await addComment('beta', 'only in memory')
+    expect(ref.current!.hasUnsavedComments()).toBe(true)
+    act(() => ref.current!.discardComments())
+    expect(commentsSaveFailed(NOTE)).toBe(false)
+    expect(ref.current!.hasUnsavedComments()).toBe(false)
+  })
+
+  it('reports an open comment draft, and a discarded one does not come back on reopen', async () => {
+    const openComposer = async () => {
+      const node = (await screen.findByText(/alpha beta gamma/)).firstChild as Text
+      const range = document.createRange()
+      range.setStart(node, node.data.indexOf('beta'))
+      range.setEnd(node, node.data.indexOf('beta') + 4)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      fireEvent.mouseUp(document)
+      return await screen.findByLabelText(i18nT('components.selectionToolbar.comment_input')) as HTMLTextAreaElement
+    }
+    const ref = mount(vi.fn())
+    fireEvent.change(await openComposer(), { target: { value: 'half typed' } })
+    await waitFor(() => expect(ref.current!.hasUnsavedComments()).toBe(true))
+    act(() => ref.current!.discardComments())
+    unmountPanel()
+    mount(vi.fn())
+    expect((await openComposer()).value).toBe('')
+  })
+
   it('closes without asking once a later save stores the comments', async () => {
     const onClose = vi.fn()
     const ref = mount(onClose)

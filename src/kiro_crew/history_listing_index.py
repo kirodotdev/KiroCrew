@@ -1,4 +1,4 @@
-"""An in-memory index of the rows :meth:`ConversationLog.list_sessions` returns.
+"""An index of the rows :meth:`ConversationLog.list_sessions` returns, kept across starts.
 
 ``list_sessions`` stats every transcript in the session directory and reads the head
 of each one its per-file caches miss. Those caches are LRUs bounded at
@@ -44,6 +44,10 @@ index lists the scan's rows or none. Four signals keep the rows current:
 * A read that failed with an I/O error is retried on every listing, as the scan
   retries it.
 
+No transcript is read without a limit, because a pass holds the lock every listing waits
+for: one that gives no answer (:mod:`kiro_crew.history_patience`) is not listed, makes the
+listing incomplete, and is asked again by the next one.
+
 A ``scandir`` error other than a missing directory keeps the rows, the order and the
 memoized listing; only a missing directory empties the index.
 
@@ -51,10 +55,12 @@ The listing is the scan's dedup and sort over the rows, in the directory order o
 last pass, so ties resolve as the scan resolves them. It is memoized until a row or
 the order changes, and each call returns copies of the rows.
 
-The first build reads every transcript's head, seconds at tens of thousands of files.
-The gateway runs :meth:`SessionListingIndex.warm` on a worker thread once it is
-serving, so the first listing finds the index built. A listing that arrives during
-that build waits on the index lock, as it waits on any other pass.
+The first build starts from the rows the last run saved (:mod:`history_listing_store`):
+it stats every transcript and reads the head of each one that changed since. With no
+such file it reads every head, seconds at tens of thousands of files. The gateway runs
+:meth:`SessionListingIndex.warm` on a worker thread once it is serving, so the first
+listing finds the index built, and then :meth:`SessionListingIndex.save`. A listing that
+arrives during that build waits on the index lock, as it waits on any other pass.
 """
 
 from __future__ import annotations
@@ -69,7 +75,10 @@ import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from kiro_crew import history_patience
 from kiro_crew.history_files import CacheIdentity, _safe_key
+from kiro_crew.history_listing_store import SavedHead, SavedHeads, is_saved_mode
+from kiro_crew.history_listing_store import save as save_heads
 from kiro_crew.history_search import _jsonl_stem
 
 if TYPE_CHECKING:
@@ -122,6 +131,12 @@ _DirStamp = tuple[int, int, int]
 #: Per transcript directory, the indexes whose replay position holds back the
 #: drop of journal records. Guarded by ``ConversationLog._cache_gens_guard``.
 _READERS: dict[str, weakref.WeakSet[SessionListingIndex]] = {}
+
+#: Least time between two saves of the rows that a reconcile makes, in seconds.
+SAVE_SECS = 600.0
+#: How long a save waits for the index lock, in seconds, before it leaves the file as it
+#: is: a build holds that lock for its whole pass, and a shutdown must not wait for one.
+_SAVE_LOCK_WAIT_SECS = 1.0
 
 #: Transcripts a warm build reads between two calls of its ``should_stop``.
 _STOP_CHECK_EVERY = 256
@@ -205,7 +220,7 @@ def _submit_to_maintenance_pool(job: Callable[[], None]) -> None:
 class _Entry:
     """One transcript's listing state, as one read left it."""
 
-    __slots__ = ("status", "row", "volatile", "stamp", "canon", "has_messages", "size")
+    __slots__ = ("status", "row", "volatile", "stamp", "canon", "has_messages", "size", "tab_id")
 
     def __init__(
         self,
@@ -216,6 +231,7 @@ class _Entry:
         canon: str,
         has_messages: bool | None,
         size: int,
+        tab_id: str | None = None,
     ) -> None:
         self.status = status
         self.row = row
@@ -227,6 +243,21 @@ class _Entry:
         self.has_messages = has_messages
         #: :func:`_retained_bytes` of this entry.
         self.size = size
+        #: The tab the metadata line names (``ListingRow.tab_id``); None when unread.
+        self.tab_id = tab_id
+
+
+def _head_of(entry: _Entry) -> SavedHead | None:
+    """*entry* as the file holds it, or None for one that is never written.
+
+    A row whose metadata line was not read lists as persistent by default, so
+    ``tab_id`` None, which says so, keeps it out whatever its mode reads.
+    """
+    if entry.row is None or entry.stamp is None or entry.volatile:
+        return None
+    if entry.tab_id is None or not is_saved_mode(entry.row):
+        return None
+    return SavedHead(entry.stamp, entry.row, entry.has_messages, entry.tab_id, entry.size)
 
 
 class SessionListingIndex:
@@ -276,6 +307,15 @@ class SessionListingIndex:
         self._reconciling = False
         #: Stems a listing re-read or dropped while a reconcile ran, else None.
         self._touched: set[str] | None = None
+        #: What the last run left on disk, for the first build and the tab-chain index.
+        self.saved: SavedHeads = SavedHeads(log._dir)
+        #: Moves on every change to the rows; ``_saved_changes`` is its value when the
+        #: file last held them.
+        self._changes = 0
+        self._saved_changes = -1
+        #: :meth:`save` was asked for once, so a reconcile keeps the file current.
+        self._keeps_file = False
+        self._last_save = 0.0
 
     # ------------------------------------------------------------------ reads
 
@@ -486,6 +526,8 @@ class SessionListingIndex:
     def _run_reconcile(self) -> None:
         try:
             self.reconcile()
+            if self._keeps_file and self._clock() - self._last_save >= SAVE_SECS:
+                self.save()
         except Exception:  # noqa: BLE001 - a failed pass leaves the rows as they were
             logger.warning("Session listing reconcile failed", exc_info=True)
             with self._lock:
@@ -493,6 +535,60 @@ class SessionListingIndex:
         finally:
             with self._lock:
                 self._reconciling = False
+
+    # ------------------------------------------------------------------ file
+
+    def save(self) -> bool:
+        """Write the rows for the next start (``history_listing_store``); True when written.
+
+        From the first call on, a reconcile also writes them, at most every
+        :data:`SAVE_SECS`. Writes nothing while the index is not built or is over a
+        bound, when nothing changed since the file was read or written, and when a
+        build holds the index lock.
+        """
+        self._keeps_file = True
+        changes: int | None = None
+
+        def rows() -> list[tuple[str, SavedHead]] | None:
+            nonlocal changes
+            if not self._lock.acquire(timeout=_SAVE_LOCK_WAIT_SECS):
+                return None
+            try:
+                if not self._built:
+                    return None
+                self._catch_up()
+                if self._rebuild_due or not self._within_budget():
+                    return None
+                self._last_save = self._clock()
+                if self._changes == self._saved_changes:
+                    return None
+                changes = self._changes
+                entries = list(self._entries.items())
+            finally:
+                self._lock.release()
+            return [(stem, head) for stem, e in entries if (head := _head_of(e)) is not None]
+
+        if not save_heads(self._log._dir, rows) or changes is None:
+            return False
+        with self._lock:
+            self._saved_changes = changes
+        return True
+
+    def _saved_entries(self) -> dict[str, _Entry]:
+        """The entries the last run left, for :meth:`_stat_pass` to check one by one."""
+        return {
+            stem: _Entry(
+                "row",
+                head.row,
+                False,
+                head.stamp,
+                self._log._canonical_key(stem),
+                head.has_messages,
+                head.size,
+                head.tab_id,
+            )
+            for stem, head in self.saved.rows().items()
+        }
 
     # ---------------------------------------------------------------- passes
 
@@ -520,21 +616,23 @@ class SessionListingIndex:
         still a link costs nothing. Fresh entries that alone hold more than
         :data:`MAX_RETAINED_BYTES` raise :class:`_OverCeiling` before the next read.
         *should_stop* is called before each :data:`_STOP_CHECK_EVERY` entries, and
-        :class:`_Stopped` is raised when it answers True.
+        :class:`_Stopped` is raised when it answers True. A file that gives no answer is
+        an ``unreadable`` entry, which the next listing asks again.
         """
-        order: list[str] = []
-        fresh: dict[str, _Entry] = {}
         fresh_bytes = 0
-        for i, de in enumerate(self._scan()):
+
+        def _look(numbered: "tuple[int, os.DirEntry[str]]") -> _Entry | None:
+            """A fresh entry, or None for a file *known* still matches."""
+            nonlocal fresh_bytes
+            i, de = numbered
             if should_stop is not None and not i % _STOP_CHECK_EVERY and should_stop():
                 raise _Stopped
             stem = _jsonl_stem(de.name)
-            order.append(stem)
             old = known.get(stem)
             if old is not None and not old.volatile:
                 link = de.is_symlink()
                 if link and old.status == "link":
-                    continue
+                    return None
                 if not link and old.status == "row":
                     try:
                         # The listing row reads the same stat back from the entry.
@@ -542,11 +640,27 @@ class SessionListingIndex:
                     except OSError:
                         st = None
                     if st is not None and self._log._cache_identity(st) == old.stamp:
-                        continue
-            entry = fresh[stem] = self._make_entry(de.path, stem, de)
+                        return None
+            entry = self._make_entry(de.path, stem, de)
             fresh_bytes += entry.size
             if fresh_bytes > MAX_RETAINED_BYTES:
                 raise _OverCeiling(_over_budget(fresh_bytes))
+            return entry
+
+        found = list(enumerate(self._scan()))
+        looked = dict(
+            history_patience.read_each(
+                lambda at: _look(found[at]), range(len(found)), name=lambda at: found[at][1].name
+            )
+        )
+        order: list[str] = []
+        fresh: dict[str, _Entry] = {}
+        for at, de in found:
+            stem = _jsonl_stem(de.name)
+            order.append(stem)
+            entry = looked[at] if at in looked else self._silent_entry(stem)
+            if entry is not None:
+                fresh[stem] = entry
         return order, fresh
 
     def _dir_stamp(self) -> _DirStamp | None:
@@ -566,7 +680,12 @@ class SessionListingIndex:
     def _build(
         self, stamp: _DirStamp | None, should_stop: Callable[[], bool] | None = None
     ) -> None:
-        """Read every transcript; *stamp* is the directory stamp read before the scan.
+        """Index every transcript; *stamp* is the directory stamp read before the scan.
+
+        The first build starts from the rows the last run left on disk: each is kept
+        only when its transcript still has the identity it was read at, so the pass
+        opens the changed and the new transcripts. A rebuild reads every transcript:
+        it is due because this process lost track of which ones it wrote.
 
         A failed directory read, a stop and a raise leave the rows, whether the index
         is built and the journal replay position as they were, so the next listing
@@ -576,8 +695,9 @@ class SessionListingIndex:
         # Every bump up to this epoch is covered by the reads below. The replay
         # position moves to it only once the pass is committed.
         epoch = self._journal_epoch()
+        known = self._saved_entries()  # none for a rebuild: the first build let them go
         try:
-            order, fresh = self._stat_pass({}, should_stop)
+            order, fresh = self._stat_pass(known, should_stop)
         except _OverCeiling as over:
             self._stop(over.reason)
             return
@@ -593,7 +713,20 @@ class SessionListingIndex:
         self._names_due = False
         self._dir_seen = stamp
         self._last_reconcile = now
-        self._reset({s: e for s, e in fresh.items() if e.status != "gone"}, order)
+        entries: dict[str, _Entry] = {}
+        kept = 0
+        for stem in order:
+            entry = fresh.get(stem)
+            if entry is None:
+                entry = known[stem]
+                kept += 1
+            if entry.status != "gone":
+                entries[stem] = entry
+        self._reset(entries, order)
+        self.saved.release_rows()
+        if known and kept == len(known) and not any(map(_head_of, fresh.values())):
+            # The file already holds these rows.
+            self._saved_changes = self._changes
 
     def _within_budget(self) -> bool:
         """False, after dropping every row, when the rows hold over :data:`MAX_RETAINED_BYTES`.
@@ -655,12 +788,16 @@ class SessionListingIndex:
             return
         self._names_due = False
         self._dir_seen = stamp
+        order = [_jsonl_stem(de.name) for de in scanned]
+        new = [de for stem, de in zip(order, scanned) if stem not in self._entries]
+        try:
+            fresh = self._make_entries([(de.path, _jsonl_stem(de.name), de) for de in new])
+        except history_patience.FolderNotAnswering:
+            self._names_due = True
+            return
         entries: dict[str, _Entry] = {}
-        order: list[str] = []
-        for de in scanned:
-            stem = _jsonl_stem(de.name)
-            order.append(stem)
-            entry = self._entries.get(stem) or self._make_entry(de.path, stem, de)
+        for stem in order:
+            entry = self._entries.get(stem) or fresh[stem]
             if entry.status != "gone":
                 entries[stem] = entry
         self._reset(entries, order)
@@ -756,13 +893,31 @@ class SessionListingIndex:
             canon,
             read.has_messages,
             _retained_bytes(read.row),
+            read.tab_id,
         )
+
+    def _make_entries(
+        self, files: "list[tuple[str, str, os.DirEntry[str] | None]]"
+    ) -> dict[str, _Entry]:
+        """:meth:`_make_entry` of each ``(path, stem, directory entry)``, by stem. A file that
+        gives no answer holds nothing up: it is an ``unreadable`` entry."""
+        read = history_patience.read_each(
+            lambda file: self._make_entry(*file), files, name=lambda file: file[1]
+        )
+        made = {file[1]: entry for file, entry in read}
+        return {stem: made.get(stem) or self._silent_entry(stem) for _path, stem, _de in files}
+
+    def _silent_entry(self, stem: str) -> _Entry:
+        """The entry of a transcript that gives no answer: not listed, asked again later."""
+        canon = self._log._canonical_key(stem)
+        return _Entry("unreadable", None, False, None, canon, None, _retained_bytes(None))
 
     def _reread(self, stem: str) -> None:
         old = self._entries.get(stem)
         if old is None:
             return
-        entry = self._make_entry(os.path.join(self._base, f"{stem}.jsonl"), stem, None)
+        path = os.path.join(self._base, f"{stem}.jsonl")
+        entry = self._make_entries([(path, stem, None)])[stem]
         if entry.status == "gone":
             self._drop(stem)
             return
@@ -774,6 +929,7 @@ class SessionListingIndex:
     def _install(self, stem: str, entry: _Entry, old: _Entry) -> None:
         """Replace *stem*'s entry *old*, which ``_entries`` holds, with *entry*."""
         self._entries[stem] = entry
+        self._changes += 1
         self._bytes += entry.size - old.size
         if self._touched is not None:
             self._touched.add(stem)
@@ -789,6 +945,7 @@ class SessionListingIndex:
 
     def _drop(self, stem: str) -> None:
         self._bytes -= self._entries.pop(stem).size
+        self._changes += 1
         if self._touched is not None:
             self._touched.add(stem)
         self._retry.discard(stem)
@@ -803,6 +960,7 @@ class SessionListingIndex:
         ):
             return
         self._passes += 1
+        self._changes += 1
         self._snapshot = None
         self._entries = entries
         self._bytes = sum(e.size for e in entries.values())
@@ -832,4 +990,4 @@ class SessionListingIndex:
         return sessions
 
 
-__all__ = ["RECONCILE_SECS", "SessionListingIndex"]
+__all__ = ["RECONCILE_SECS", "SAVE_SECS", "SessionListingIndex"]

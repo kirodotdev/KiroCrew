@@ -248,6 +248,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
         "members.dashboard_refresh", UNSTABLE
     ),
+    # The owner's yes to one of the page's summaries (the same handler module): the
+    # host owner's alone, as turning a refresh script on in Schedule is.
+    ("POST", "/api/members/{slug}/dashboard/summaries/on"): RouteAccess(
+        "members.dashboard_summary_on", UNSTABLE
+    ),
     # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
@@ -663,6 +668,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),
+    # The owner or a Shared Crew teammate (dashboard/short_list.py); an app token and every
+    # internal-auth caller get 404. Every open session as a short row.
+    ("GET", "/api/chat/short-list"): RouteAccess("chat.short_list.read", UNSTABLE),
     # Machine owner only (dashboard/handlers/bots_missing.py); 403 for anyone else, a
     # request the instance pane relays included. Putting back also brings back old keys.
     ("GET", "/api/security/bots-missing"): RouteAccess("security.bots_missing.read", UNSTABLE),

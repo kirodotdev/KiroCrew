@@ -36,6 +36,7 @@ from kiro_crew import _LazyShutdownEvent
 from kiro_crew.dashboard import server as dashboard_server
 from kiro_crew.dashboard.listener_guard import LISTENER_LOST_EXIT_CODE, ListenerGuard
 from kiro_crew.instances import run_marker
+from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
 
 @pytest.fixture()
@@ -704,11 +705,11 @@ class TestTerminalEscalationReachesTheLoop:
 
     ``request_exit`` is only ever called from a terminal hook, and every hook runs
     in the executor (:meth:`ListenerGuard._notify`). The process-wide shutdown
-    event binds an ``asyncio.Event`` to the loop that first touched it, so a
-    ``set()`` from a thread with no running loop flips only the proxy's pending
-    flag while the bound Event -- what ``is_set()`` reads on the loop -- stays
-    clear. An escalation that cannot be observed leaves the gateway serving with a
-    readable credential for an address it does not hold, and nothing revisits it.
+    event binds an ``asyncio.Event`` to the loop that waits on it, so a ``set()``
+    from a thread with no running loop flips only the proxy's flag while the bound
+    Event, what the gateway's main task is parked on, stays clear. An escalation
+    that wakes nobody leaves the gateway serving with a readable credential for an
+    address it does not hold, and nothing revisits it.
 
     The real proxy is used deliberately: a bare ``asyncio.Event`` would record the
     flag even when set off-loop, so this case would pass for the broken version.
@@ -725,16 +726,17 @@ class TestTerminalEscalationReachesTheLoop:
             await site.start()
             guard = ListenerGuard(runner, site, shutdown, interval=3600)
             guard.arm()
-            # Bind the proxy's Event to THIS loop first, exactly as the gateway
-            # does long before any listener dies -- an unbound proxy would take
-            # the pending-flag path and hide the defect.
-            assert shutdown.is_set() is False
+            # Parked first, exactly as the gateway's main task is long before any
+            # listener dies: a wait that starts later would read the flag and hide
+            # the defect.
+            gateway = asyncio.create_task(shutdown.wait())
+            await async_wait_until(lambda: shutdown._event is not None)
+            await until_parked(shutdown._event)
 
             await asyncio.to_thread(guard.request_exit, "sidecar could not be withdrawn")
 
             assert guard.exit_code == LISTENER_LOST_EXIT_CODE
-            await asyncio.sleep(0)
-            assert shutdown.is_set() is True, "the loop never observed the exit request"
+            assert await await_until(gateway) is True
         finally:
             await runner.cleanup()
 

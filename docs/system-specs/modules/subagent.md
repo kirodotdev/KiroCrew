@@ -520,12 +520,16 @@ figure and the unreadable-host fallback), dispatched per operating system (see
   any memory accounting is in view or the view's `cgroup.controllers` or
   `cgroup.events` is unreadable; the stall reading is also None when
   `memory.pressure` is unreadable or its `full` `total=` is missing or malformed.
-- **macOS** — the kernel's own available figure (free + active + inactive
-  pages: everything not wired and not in the compressor) via the Mach
-  `host_statistics64` syscall through `ctypes`/`libSystem`
-  (`_macos_vm_reclaimable_pages`), combined with the `os.sysconf` page size.
-  It is what `memory_pressure` prints as the free percentage. The spawn floor
-  reads the same figure (below).
+- **macOS** — Crew's one macOS figure, `platform_compat.macos_available_pages`
+  (`_macos_vm_reclaimable_pages` delegates to it), from the Mach
+  `host_statistics64` syscall through `ctypes`/`libSystem` with the `os.sysconf`
+  page size: free, file-backed and purgeable pages, and the anonymous active and
+  inactive pages as far as swap can still take them
+  (`platform_compat.macos_swap_headroom_bytes`). While swap can grow that is free +
+  active + inactive, the kernel's own figure, which `memory_pressure` prints as the
+  free percentage; when the swap volume fills it falls to what can be reclaimed
+  without swap. `platform_compat.host_available_mib` and the spawn floor read the
+  same figure (below).
   This is **in-process, non-blocking, no subprocess** — required because the
   probe runs on the gateway event loop at startup and the spawn-audit guard
   rejects unrouted subprocess spawns. A reload re-runs it off the loop
@@ -4196,7 +4200,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead; the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead, except a run beside that chat (`cron_run_principal`); the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -6059,7 +6063,12 @@ a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 [learn-cron-dashboard](learn-cron-dashboard.md), "A planned restart stops the
 sub-agent runs after the sessions close"). Either way a run under an open tab is
 left for this sweep with no tombstone. The next start's `_reconcile_orphans` takes the
-record once (`take_for_boot`: read, then deleted), and resumes from it only what the
+record once (`take_for_boot`: read, then deleted), after the notice hold is released, or at
+once when there is no orphan. A stop while the notices are held therefore leaves the record,
+and a run that stop cuts is recorded beside it, each judged by what cut it
+(`write_record(owed=True)`): the runs this start still had to resume move to
+`<data home>/resume-subagents-carried-over.json` as a restart's record that keeps their
+time, and the stop's own runs take the record's place. `take_record` takes both. The sweep resumes from it only what the
 chats' record would, by the same function (`restart_resume.record_resumes`): a restart's record while it is 30 minutes old or less, a
 stop's only when this start runs another build. A crash writes no record. After the
 notice hold is released, each recorded orphan goes to `resume_and_settle` before

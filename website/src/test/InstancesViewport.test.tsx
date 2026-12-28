@@ -18,6 +18,7 @@ import {
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { mockConnectedCd1 } from './InstancesViewportTestUtils'
 import { CHAT_COMPLETE_NOTIFY_KEY, saveChatCompleteNotify } from '../hooks/chatCompleteNotify'
+import { NOTIFICATION_DND_KEY } from '../hooks/useNotificationDnd'
 import { namedCeiling } from './namedCeiling'
 
 // The postinstall patch (scripts/patch-happy-dom-iframe.mjs) makes happy-dom's
@@ -733,6 +734,21 @@ describe('InstancesViewport', () => {
     await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: true }))
     act(() => { saveChatCompleteNotify(false) })
     await waitFor(() => expect(lastModel()).toMatchObject({ type: 'mc-host-model', chatCompleteNotify: false }))
+  })
+
+  it("relays this gateway's Do Not Disturb and re-sends it when it changes", async () => {
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    const { queryClient } = renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    for (const dnd of [{ until: null, manual: true }, { until: 1_800_000_000, manual: false }, { until: null, manual: false }]) {
+      act(() => { queryClient.setQueryData(NOTIFICATION_DND_KEY, dnd) })
+      await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', dnd }))
+    }
   })
 
   it('relays an SSM crew to its pane under its instance id, the machine the local bar names (#34698)', async () => {

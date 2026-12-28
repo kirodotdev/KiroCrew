@@ -1132,8 +1132,8 @@ describe('session-expired banner', () => {
         // The status is not enough on its own. React Query keeps the last
         // successful `data` when a refetch fails, so an error-state query can
         // still be holding a value -- and refetching THAT is what re-delivers
-        // server data to a sync effect and wipes the draft. `McpCustomServerModal`
-        // has exactly such an effect on `specQuery.data`.
+        // server data to a sync effect and wipes the draft. `McpOwnServerDialog`
+        // has exactly such an effect on its saved setup.
         expect(arg!.predicate!({ state: { status: 'error', data: { spec: {} } } })).toBe(false)
         expect(arg!.predicate!({ state: { status: 'error', data: null } })).toBe(false)
         expect(arg!.predicate!({ state: { status: 'error', data: undefined } })).toBe(true)

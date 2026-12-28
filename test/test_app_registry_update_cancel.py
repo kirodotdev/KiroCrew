@@ -28,6 +28,7 @@ from apps_registry_helpers import _explicit_registry_execution_admission  # noqa
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401
 from apps_registry_helpers import CommunicatedProc
 
+from kiro_crew import atomic_write, platform_compat
 from kiro_crew.apps import manager, registry
 from kiro_crew.apps.manager import AppResult
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -467,6 +468,81 @@ def test_a_managed_app_cancelled_while_it_is_copied_ends_on_one_version(world: _
             if source != record:
                 apart.append((cancel_at, (source, record)))
     assert not apart, "(cancelled at, (source, record))"
+
+
+class _OnWindows:
+    """``platform_compat`` as Windows answers it, for the renames that retry there."""
+
+    IS_WINDOWS = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(platform_compat, name)
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "self-managed"])
+def test_a_cancelled_update_puts_the_old_checkout_back_past_a_handle_still_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    """Windows refuses to rename a folder while a file in it is open, as it is when a
+    cancel lands while a worker still reads the new clone. The refusal passes once the
+    worker ends, so a restore that retries puts the old checkout back."""
+    if managed:
+        world.manage()
+    start = world.starting_home(True)
+    world.home(start)
+    _result, waits = world.install()
+    monkeypatch.setattr(atomic_write, "platform_compat", _OnWindows())
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(src) == registry.app_source_dir("demo") and ".partial-" in Path(dst).name:
+            if not refused or refused[-1] != str(dst):
+                refused.append(str(dst))
+                raise PermissionError(13, "The process cannot access the file", str(src))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+    apart = []
+    for at in range(waits):
+        world.home(start)
+        world.install(at)
+        source, record = world.versions()
+        if source != record:
+            apart.append((at, (source, record)))
+    assert refused
+    assert not apart, "(cancelled at, (source, record))"
+
+
+def test_a_cancel_held_while_a_failed_build_is_undone_is_passed_on(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps.registry_pipeline import install_clone
+
+    world.starting_home(True)
+    tasks: list[asyncio.Task] = []
+    real_restore = install_clone._restore_moved_aside
+
+    async def build(*_args: Any, **_kwargs: Any) -> dict:
+        await asyncio.sleep(0)
+        raise OSError("build raised")
+
+    def restore(*args: Any, **kwargs: Any) -> None:
+        tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
+        real_restore(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "_run_app_build", build)
+    monkeypatch.setattr(install_clone, "_restore_moved_aside", restore)
+
+    async def main() -> None:
+        tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
+        await asyncio.wait(tasks, timeout=_WAIT)
+        assert tasks[0].done()
+
+    asyncio.run(main())
+    assert tasks[0].cancelled()
+    assert world.versions() == (_OLD, _OLD)
 
 
 @pytest.mark.parametrize("cancelled", [False, True], ids=["fails", "cancelled"])

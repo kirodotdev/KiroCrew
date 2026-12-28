@@ -32,7 +32,7 @@ from kiro_crew.cron_service.approval_modes import is_grant
 from kiro_crew.cron_service.approval_modes import normalize as normalize_job_mode
 from kiro_crew.cron_service.approval_modes import requests_grant
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
-from kiro_crew.cron_service.identity import cron_session_key_is_stable
+from kiro_crew.cron_service.identity import cron_run_principal, cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
 from kiro_crew.cron_service.schedule import (
     ONE_SHOT_TIME_IGNORED_WARNING,
@@ -656,7 +656,7 @@ def _check_cron_job_ownership(svc: "CronService", job_id: str) -> str | None:
         return _not_found(job_id)
     if job.session_key == _UNOWNED:
         return _unowned_row_refusal(job_id)
-    if job.session_key != session_key:
+    if not _owned_by([job], session_key, svc):
         try:
             sel().log_tool_invocation(
                 session_key=session_key,
@@ -878,7 +878,7 @@ def _withdraw_pending_request(svc: "CronService", job_id: str) -> str:
     return "Withdrew the pending secret request."
 
 
-def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
+def _owned_by(jobs: list[CronJob], session_key: str, svc: Any = None) -> list[CronJob]:
     """The jobs *session_key* may reach -- for reading and for writing alike.
 
     ONE scope, deliberately. An earlier revision of this change had a wider read
@@ -890,11 +890,12 @@ def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
     An empty *session_key* returns nothing rather than every ownerless row, which
     is what ``j.session_key == session_key`` would otherwise mean: an
     unidentifiable caller can be sharing a pooled backend with identified ones, so
-    it gets nothing at all.
+    it gets nothing at all. A run beside its job's chat is the job (``cron_run_principal``).
     """
     if not session_key:
         return []
-    return [j for j in jobs if j.session_key == session_key]
+    owner = cron_run_principal(svc, session_key)
+    return [j for j in jobs if cron_run_principal(svc, j.session_key) == owner]
 
 
 _AUTO_APPROVAL_OWNER_ONLY = (
@@ -975,7 +976,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # sees nothing rather than everything, because gatewayd can forward
         # caller=None on a pooled connection.
         session_key = _authz_session_key()
-        jobs = _audit_list_scope(_owned_by(jobs, session_key), jobs, session_key)
+        jobs = _audit_list_scope(_owned_by(jobs, session_key, svc), jobs, session_key)
         if not jobs:
             # NOT the store-empty string above: rows exist, they are just out
             # of scope. See _SCOPED_EMPTY for why the two must differ.
@@ -1517,7 +1518,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         session_key = _authz_session_key()
         if not session_key:
             return _unidentified_caller_refusal("cron_remove_all")
-        jobs = _owned_by(jobs, session_key)
+        jobs = _owned_by(jobs, session_key, svc)
         if not jobs:
             return "No cron jobs owned by this session."
         sel().log_tool_invocation(

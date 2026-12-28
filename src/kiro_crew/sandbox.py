@@ -524,6 +524,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SHIM_GROUP_ANCHOR_FD_FLAG,
         _SHIM_NICE_FLAG,
         _SHIM_SETSID_FLAG,
+        _SHIM_START_FD_FLAG,
         _SHIM_UNAVAILABLE_LOGGED,
         _SHIM_UNSEALED_MARKER_FLAG,
         _SPAWN_SHIM_CODE,

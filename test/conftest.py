@@ -245,6 +245,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
     short_sock_dir,
+    umask_022,
 )
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
@@ -386,8 +387,10 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
+    _forget_app_start,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
+    _forget_hook_reconciler_stop,
     _forget_host_exec_grant_cards,
     _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
@@ -473,6 +476,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
+    _forget_page_summary_runs,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
@@ -545,6 +549,7 @@ from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest an
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
+    _imports_as_python_ships_them,
     _no_background_launcher_check,
     _undecided_opt2_launch,
 )
@@ -1696,7 +1701,8 @@ def release_engine_installs(_floor_monkeypatch):
     install does, and a test can request this fixture by name to assert on the
     ``(interpreter, trusted_env)`` pairs. A test of the step itself patches
     ``release_apply._install_engine`` again, or holds the real function it imported
-    at collection time.
+    at collection time. The step after it, which imports the whole gateway in a child
+    (``_prepare_first_start``), does nothing here either.
     """
     from kiro_crew.platform import release_apply
 
@@ -1706,6 +1712,7 @@ def release_engine_installs(_floor_monkeypatch):
         calls.append((pathlib.Path(python), bool(ctx.trusted_env)))
 
     _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
+    _floor_monkeypatch.setattr(release_apply, "_prepare_first_start", lambda _python, _ctx: None)
     yield calls
 
 
