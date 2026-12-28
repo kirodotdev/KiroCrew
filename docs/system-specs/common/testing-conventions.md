@@ -6209,6 +6209,11 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
 
+- **The error names `route.fetch` and no value.** `Target page, context or browser has been
+  closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.
+  Here the spec is at fault. Drop its handlers in `afterEach` with
+  `page.unrouteAll({ behavior: 'ignoreErrors' })`.
+
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
 be red under load: the form-switch miss was 0 of 30 idle and 10 of 30 with most cores busy.
