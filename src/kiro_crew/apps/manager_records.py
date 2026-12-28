@@ -33,7 +33,9 @@ from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
-from kiro_crew.apps.manifest_sections import BOT_GRANT_FAMILY
+from kiro_crew.apps.owner_approved_families import (
+    OWNER_APPROVED_FAMILIES as _OWNER_APPROVED_FAMILIES,
+)
 from kiro_crew.apps.point_grants import (
     explicit_only_grant_families,
     grant_source,
@@ -1278,37 +1280,6 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
             [e for e in entries if isinstance(e, str) and e] if isinstance(entries, list) else []
         )
     return declared
-
-
-#: Families an install or a first registration never approves on its own: the install
-#: prompt does not show them, so they wait for the owner on the app's page like an
-#: update's new entries. ``bots``: the owner decides which Bots an app reaches.
-#: ``browserSites``: the pages the app's own agent drives the browser on unasked.
-#: ``browser``: the verbs ``ctx.browser`` and ``BrowserView`` use on its own slots' tabs.
-#: ``browserRecipes``: the fixed clicks Crew runs on the app's own agent's tab.
-#: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
-#: ``connectionCalls``: the Connection tools Crew calls for the app with the owner's sign-in.
-#: ``agentTools``: a third-party app's agent tools. An install approves only the
-#: entries its trust card listed (``install_app(agent_tools_consent=...)``).
-#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
-#: such a run off the owner's default harness.
-#: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
-#: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
-#: ``ownerActions``: what an app's tools may ask the owner to do. An install approves only
-#: the kinds its card listed (``owner_actions_manifest.approved_kinds_on_install``).
-_OWNER_APPROVED_FAMILIES = (
-    BOT_GRANT_FAMILY,
-    "browserSites",
-    "browser",
-    "kiroOperations",
-    "connectionCalls",
-    "browserRecipes",
-    "browserRecipeWatch",
-    "agentTools",
-    "harnessRequirements",
-    "hosts",
-    "ownerActions",
-)
 
 
 def _turned_off(name: str, tools: Any) -> frozenset[str] | None:
