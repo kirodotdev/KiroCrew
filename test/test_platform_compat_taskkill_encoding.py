@@ -23,3 +23,13 @@ def test_taskkill_encoding_uses_oem_on_windows_and_utf8_elsewhere(monkeypatch):
     assert pck._taskkill_encoding() == "oem"
     monkeypatch.setattr(pc, "IS_WINDOWS", False)
     assert pck._taskkill_encoding() == "utf-8"
+
+
+def test_fake_windows_bins_stubs_a_real_codec_for_simulated_taskkill(monkeypatch):
+    from platform_compat_helpers import _fake_windows_bins
+
+    monkeypatch.setattr("sys.platform", "linux")
+    _fake_windows_bins(monkeypatch)
+    assert pck._taskkill_encoding() == "cp437"
+    with pytest.raises(ProcessLookupError):
+        pck._raise_taskkill_error(4242, 128, b"ERROR: process not found")
