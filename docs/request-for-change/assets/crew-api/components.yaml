@@ -4685,7 +4685,10 @@ components:
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
         with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
         proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
-        refusal runs nothing, keeps nothing and frees the key.'
+        refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted
+        by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656:
+        (12) An app''s access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key
+        answers it once access is back.'
       schema:
         type: string
         minLength: 1
