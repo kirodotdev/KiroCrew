@@ -1848,7 +1848,7 @@ def test_the_config_watcher_flushes_even_when_the_write_cannot_start(monkeypatch
 def test_the_drain_starts_past_readiness_not_on_the_boot_path():
     root = Path(ae.__file__).resolve().parents[1] / "slack" / "gateway_runtime"
     assert "app_events" not in (root / "process_entry.py").read_text(encoding="utf-8")
-    assert "start_app_event_drain()" in (root / "service_boot.py").read_text(encoding="utf-8")
+    assert "start_app_event_drain()" in (root / "saved_chats_barrier.py").read_text(encoding="utf-8")
 
 
 def test_a_drain_that_does_not_import_never_stops_the_boot(monkeypatch):

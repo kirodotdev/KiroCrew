@@ -242,6 +242,9 @@ describe('parseRecoveryMessage', () => {
     expect(answered?.body.startsWith('[')).toBe(false)
     const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
     expect(refused?.title).toBe('Rejected')
+    const closed = parseRecoveryMessage('[Approval answered]\nThe approval card for this call closed when Kiro Crew restarted:\nmake deploy')
+    expect(closed?.title).toBe('Approval card closed')
+    expect(closed?.chip).toBe('make deploy')
   })
 
   it('opens a late approval answer on the call and the note, not on the words for the agent', () => {
@@ -602,7 +605,7 @@ describe('injectOpensTurn – which inject rows begin a turn of their own', () =
 
   it('classifies every stamped kind, and the table is the union', () => {
     // A kind missing here fails to compile, so this pins the VALUES only.
-    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true })
+    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true, webhook: true })
     for (const [kind, opens] of Object.entries(INJECT_KIND_OPENS_TURN)) expect(injectOpensTurn(row({ injectKind: kind })), kind).toBe(opens)
   })
 

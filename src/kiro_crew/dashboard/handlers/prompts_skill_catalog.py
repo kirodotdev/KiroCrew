@@ -336,22 +336,16 @@ async def api_skills(request: web.Request) -> web.Response:
                 skills=skills,
             )
             if action == "read":
-                from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-                from kiro_crew.skills_body_reads import kas_read_capacity, key_of_row_file
+                from kiro_crew.skills_body_reads import key_of_row_file
 
                 skill_key = key_of_row_file(skills, key, only=only, project_dir=project_dir)
-                read_capacity = (
-                    kas_read_capacity(key, capacity)
-                    if is_kas_provider_label(served_provider_label(served))
-                    else capacity
-                )
                 outcome = skills.read_scoped_skill_page(
                     skill_key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
                     limit=page_limit,
-                    capacity=read_capacity,
+                    capacity=capacity,
                 )
                 if isinstance(outcome, SkillReadRefusal):
                     return {
@@ -403,7 +397,13 @@ async def api_skills(request: web.Request) -> web.Response:
                         # Browsing is not the user asking for it, so no body here.
                         result.append(item)
                         continue
-                    body = skills.load_skill(row["key"], project_dir, max_bytes=remaining)
+                    body = skills.load_selected_skill(
+                        row["key"],
+                        row["path"],
+                        row["confine_root"],
+                        project_dir=project_dir,
+                        max_bytes=remaining,
+                    )
                     item["content"] = (
                         body
                         or "Body unavailable or over budget; retry skill_search with this exact skill key."

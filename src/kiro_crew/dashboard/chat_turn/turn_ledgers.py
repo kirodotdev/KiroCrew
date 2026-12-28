@@ -7,7 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import deferred_approvals, turn_credit_cap
 from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
@@ -33,10 +33,12 @@ from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
     stamp_approval_opener,
+    stamp_channel_replies,
     stamp_live_sender,
     stamp_source_channels,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of, sole_user_segment
+from kiro_crew.shared_crew.turn_sender import of_retry
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -58,6 +60,8 @@ if TYPE_CHECKING:
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+    )
+    from kiro_crew.dashboard.chat_turn.queue_report import (
         stamp_reported_agent,
         turn_reported_agent,
     )
@@ -71,6 +75,7 @@ if TYPE_CHECKING:
         _directive_reply_optional,
         _session_stop_generation,
     )
+    from kiro_crew.dashboard.chat_turn.turn_marker import reopen_turn_end
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -78,8 +83,17 @@ async def _report_consumed(turn, consumed: bool = True, *, irreversible: bool = 
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     slot = turn.slot
+    marker_dropped = False
     if irreversible and not turn._irreversible_consumption_reported:
         turn._irreversible_consumption_reported = True
+        if turn._first_turn_history_assembled:
+            # The engine answered the prompt that carried the first turn's history.
+            try:
+                marker_dropped = (
+                    turn.state.sessions.note_first_turn_history_held(turn.session_key) is True
+                )
+            except Exception:
+                logger.debug("first-turn history mark not dropped for %s", slot.key, exc_info=True)
         if _on_irreversibly_consumed is not None:
             try:
                 result = _on_irreversibly_consumed()
@@ -98,6 +112,16 @@ async def _report_consumed(turn, consumed: bool = True, *, irreversible: bool = 
                 _on_consumed(consumed)
             except Exception:
                 logger.debug("consumption report failed for slot %s", slot.key, exc_info=True)
+    if marker_dropped:
+        # The drop lands before the answer is shown, as the marker landed before
+        # the prompt was sent (turn_admission.py). A failed write leaves the
+        # marker on disk, the safe state: a restart then replays the history as
+        # it would without the drop, so the answered turn goes on and the map
+        # stays owed the write.
+        try:
+            await turn.state.sessions.aflush()
+        except Exception:
+            logger.warning("first-turn history mark not written for %s", slot.key, exc_info=True)
 
 
 def _prompt_hooks_ran(turn) -> bool:
@@ -187,6 +211,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
     _current_message = turn._current_message
@@ -204,6 +229,10 @@ def _queue_recovery(
     _recovery_owner_origin = getattr(turn.slot, "_turn_owner_sent", False) is True and bool(
         _directive_user_origin
     )
+    # The teammate mark the same way, with who sent it: the retry of a teammate's turn
+    # in a session keeps the owner's turn rights it held while they are admitted, and
+    # rests on everyone the turn ran (``turn_sender.of_retry``).
+    _recovery_teammate_origin = of_retry(turn.slot, _directive_user_origin)
     _on_consumed = turn._on_consumed
     _on_irreversibly_consumed = turn._on_irreversibly_consumed
     _recovery_turn_id = turn._recovery_turn_id
@@ -249,6 +278,12 @@ def _queue_recovery(
         _replays_this_turn or content == (_current_replay_message or {}).get("content")
     ):
         _recovery_meta[SENDER_META_KEY] = _slack_sender
+        # A channel server's row keeps the host's decision with it
+        # (``sender_label.channel_server_door``), so the retry carries the same block.
+        from kiro_crew.slack.sender_label import channel_server_door
+
+        if channel_server_door(_current_replay_message) is not None:
+            _recovery_meta["slack_sender"] = _current_replay_message["meta"]["slack_sender"]
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or
@@ -362,11 +397,20 @@ def _queue_recovery(
         directive_user_origin=_directive_user_origin,
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
+        directive_teammate_origin=_recovery_teammate_origin,
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it
     # settles the previous reply, not this turn.
     carry_regenerate_target(slot, _recovery_qid)
+    # Whoever the turn rested on, whatever its retry's own marks say: what it starts
+    # rests on them too (``turn_sender.RESTS_ON_KEY``).
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY, of_turn
+
+    for _item in slot._queue:
+        if _item.get("id") == _recovery_qid and of_turn(slot):
+            _item[RESTS_ON_KEY] = of_turn(slot)
+    turn_credit_cap.mark_continuation(turn, _recovery_qid)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents
@@ -378,6 +422,10 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    if _replays_this_turn:
+        # The same message again: it may still be answered where it came from, as the
+        # client that retries it mounts that facade (``channel_host.reply_grant``).
+        stamp_channel_replies(slot, _recovery_qid, frozenset(turn._channel_replies))
     # And a late approval of this turn's call is its retry's to use.
     stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:

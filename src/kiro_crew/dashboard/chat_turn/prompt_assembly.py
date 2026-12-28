@@ -59,6 +59,7 @@ from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
         _STARTUP_QUERY_PREWARM_SECS,
         MAX_PROMPT_BYTES,
@@ -103,7 +104,6 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
@@ -121,6 +121,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _kiro_cli_kept_the_prompt,
         _native_session_lacks_the_prompt,
@@ -140,11 +141,10 @@ if TYPE_CHECKING:
 # saturated pool reads as a clear turn error here rather than later as a stall.
 _BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 
-#: ``build_message``'s keywords for a channel guest's session: the minimal build, with none of
-#: the owner's message hooks, memory, lessons or project. The groups are named because a turn
-#: that passes no project takes the engine's own folder as one.
+#: ``build_message``'s keywords for a channel guest's session, beside the minimal build that every
+#: session others read gets: none of the owner's message hooks, memory, lessons or project. The
+#: groups are named because a turn that passes no project takes the engine's own folder as one.
 _GUEST_SESSION_BUILD: dict[str, Any] = {
-    "minimal_context": True,
     "message_hooks": False,
     "context_groups": frozenset(),
 }
@@ -233,9 +233,9 @@ async def _session_replay_history(
             if _bg_seed is not None:
                 from kiro_crew import background_compaction_scope
 
-                if not background_compaction_scope.preview_on():
-                    # The preview was turned off since the switch: the ordinary tail.
-                    _reject_background_seed(session_key, "preview off")
+                if not background_compaction_scope.enabled():
+                    # The setting was turned off since the switch: the ordinary tail.
+                    _reject_background_seed(session_key, "setting off")
                     _bg_seed = None
             from kiro_crew.dashboard.background_compaction_rows import CorpusUnavailable
 
@@ -1036,16 +1036,23 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # about timed-out results and can read them from disk. Settled or put
         # back in _turn_settle_debts; a notice the message already carries (a
         # verbatim replay) is not prepended twice.
+        # Imported here: this function runs under ``chat_runner``'s globals.
+        from kiro_crew.owner_actions import notes as owner_notes
+
+        owner_notes.adopt(state, slot, session_key)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
+            from kiro_crew.dashboard import approval_news, approval_opener
 
             fresh = [
                 notice
-                for notice in failures
+                for notice in approval_news.for_turn(
+                    failures, chats_own=approval_opener.is_chats_own(slot, turn)
+                )
                 if notice not in message and neutralize_sender_tag(notice) not in message
             ]
             if fresh:
@@ -1106,7 +1113,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _turn_context = (
             TurnContext("", "", [])
             if turn._guest_session
-            else take_turn_context(state, slot, transcript_identity=_turn_identity)
+            else take_turn_context(
+                state, slot, transcript_identity=_turn_identity, also=desktop_run.tell(turn)
+            )
         )
         _ctx_prefix = _turn_context.prefix
         _ctx_prefix_without_cards = _turn_context.prefix_without_cards
@@ -1250,7 +1259,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     "theme persona injection skipped: capabilities."
                     "theme_persona denied by governance policy"
                 )
-        if _persona_permitted:
+        if _persona_permitted and not turn._shared_session:
             persona_message = _maybe_inject_persona(
                 message,
                 _color_theme,
@@ -1409,15 +1418,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
-        # Read by the helpers the tool gate decides by. A card's turn takes neither
-        # grant, and a reply typed in a linked channel thread is not told: the note
-        # is for a person in the dashboard chat.
-        _auto_approves = (
-            not turn._turn_actor
-            and not turn._card_origin
-            and not turn._directive_channel_origin
-            and _session_auto_approves(state, slot)
-        )
         # Under Auto, the chat's reply language is judged once, from the first
         # request the person typed that has enough words, and named every turn
         # after, wakes and worker reports included (kiro_crew.reply_language).
@@ -1427,7 +1427,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         )
         # A Slack message the linked-thread route handed over names its sender on
         # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
-        from kiro_crew.slack.sender_label import label_of
+        # A channel server's row carries the host's own decision about its sender.
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         _slack_user = label_of(_current_replay_message)
         _slack_user_kwargs: dict[str, Any] = (
@@ -1441,16 +1442,23 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             from kiro_crew.slack.turn_requester import row_sender_id
 
             _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
-            await roles_notice.send_if_due(state.slack_client)
+            _door = channel_server_door(_current_replay_message)
+            if _door is not None:
+                _slack_user_kwargs["slack_door"] = _door
+            else:
+                # The notice is about the built-in Slack's shared list.
+                await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
             _slack_user_kwargs["judge_reply"] = True
+        if turn._shared_session:
+            # Others read this session's next reply, so the owner's message goes in as the
+            # channel sends theirs: the minimal build, and none of what that build still
+            # takes of where and how the owner keeps the tab.
+            folder_path, board_tags, _folder_steering_dirs = None, None, ()
         if turn._guest_session:
-            # The guest reads this session's next reply, so the owner's message goes in as
-            # the channel sends the guest's own: the minimal build, and none of what that
-            # build still takes of where and how the owner keeps the tab.
-            folder_path, board_tags, _thread_parent_kwargs = None, None, {}
+            _thread_parent_kwargs = {}
             _request_prefix_context = ""
             turn._request_prefix_context = _request_prefix_context
             if _needs_reinjection or (_context_is_new and not _provider_has_history):
@@ -1496,7 +1504,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # The reply-first guidance is the same on every Bot turn; the
                 # conversation is sent it once (a recovery after it still goes out).
                 once_prefix_context=RESPONSE_GUIDANCE,
-                exclude_last_n=1,
+                exclude_last_n=turn_rows_on_disk(slot),
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,
                 board_tags=board_tags,
@@ -1516,6 +1524,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
                 **(_GUEST_SESSION_BUILD if turn._guest_session else _context_scope_kwargs(slot)),
+                **({"minimal_context": True} if turn._shared_session else {}),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
@@ -1528,7 +1537,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
-                **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
             )

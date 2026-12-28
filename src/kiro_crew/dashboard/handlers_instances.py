@@ -1392,6 +1392,10 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             {"error": "slot must be a non-empty string", "code": "transfer_missing_slot"},
             status=400,
         )
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot = state._slots.get(slot_key)
     if slot is None:
         _audit("send_session", "denied", request_id=instance_id, error="slot not found")
@@ -1653,6 +1657,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PEER_SLOT_STR_FIELDS,
         _PROXY_ALLOWED_PREFIXES,
         _PROXY_ALLOWED_ROUTES,
+        _PROXY_APPROVAL_ROUTES,
         _PROXY_METHODS,
         _PROXY_PATH_DENIED_REASON,
         _PROXY_RESP_ALLOW_CONTENT_TYPES,
@@ -1672,6 +1677,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_peer_parent,
         _clean_peer_slot,
         _peer_version,
+        _proxy_approval_target_ok,
         _proxy_canonical_path,
         _proxy_room_post_body,
         _proxy_route_matches,

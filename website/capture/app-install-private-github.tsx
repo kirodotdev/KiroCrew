@@ -2,6 +2,8 @@
  * Isolated capture of the real AppDetailPage after a failed registry install.
  * Only API reads and the streaming install result are stubbed. AppDetailPage
  * passes the result's error to its own ErrorNotice and shows Install failed.
+ * ?scene=server-down is the page of an installed app whose own server does not run,
+ * and ?scene=server-down-library that app's tile in the Library.
  * ?theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -13,6 +15,7 @@ import dashboardReducer, { sseConnected } from '../src/store/dashboardSlice'
 import { initI18n } from '../src/i18n'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import AppDetailPage from '../src/pages/AppDetailPage'
+import LibraryPage from '../src/pages/apps/LibraryPage'
 import { api } from '../src/api/client'
 import { ApiError } from '../src/api/apiError'
 import '../src/index.css'
@@ -35,6 +38,18 @@ api.themeBoot = async () => ({ mode: theme, color: 'kiro', onboarded: true, impo
 api.themes = async () => ({ themes: [], installed: [] })
 api.installFromRegistryStream = async () => ({ ok: false, name: 'team-app', code: 'gh_signed_out', error: ERROR })
 
+const scene = new URLSearchParams(location.search).get('scene') ?? ''
+if (scene) {
+  const demo = {
+    name: 'path-demo', displayName: 'Path Demo', version: '1.0.0', enabled: true, lifecycle: 'gateway', backend_status: { running: false },
+    manifest: { name: 'path-demo', version: '1.0.0', displayName: 'Path Demo', description: 'An app with its own server.', author: 'tester' },
+  }
+  api.getApp = async () => demo as never
+  api.getAppBrowserSites = async () => ({ sites: [], active: [] }) as never
+  api.listApps = async () => [demo, { ...demo, name: 'notes-demo', displayName: 'Notes Demo', backend_status: { running: true } }] as never
+  api.listRegistry = async () => ({ apps: [], serverPlatform: { os: 'linux', arch: 'x64' }, categoryOrder: [], editorialSections: [] })
+}
+
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const store = configureStore({ reducer: { dashboard: dashboardReducer } })
 store.dispatch(sseConnected())
@@ -44,9 +59,9 @@ createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={qc}>
       <ThemeProvider>
-        <MemoryRouter initialEntries={['/apps/detail/team-app']}>
+        <MemoryRouter initialEntries={[scene === 'server-down-library' ? '/apps/library' : scene ? '/apps/detail/path-demo' : '/apps/detail/team-app']}>
           <div data-capture-root style={{ padding: 16, width: '100%', boxSizing: 'border-box' }}>
-            <Routes><Route path="/apps/detail/:name" element={<AppDetailPage />} /></Routes>
+            <Routes><Route path="/apps/detail/:name" element={<AppDetailPage />} /><Route path="/apps/library" element={<LibraryPage />} /></Routes>
           </div>
         </MemoryRouter>
       </ThemeProvider>

@@ -446,7 +446,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           reportedError = true
           if (!captureStoppedRef.current) announceStopped(onStoppedRef.current)
           onErrorRef.current?.(
-            streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
+            streamErrorMessage(String(msg.code || ''), String(msg.message || ''), String(msg.account || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
             String(msg.code || ''),
           )
@@ -577,7 +577,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     try {
       if (ctx.state === 'suspended') await ctx.resume()
     } catch {
-      if (sessionRef.current === session) {
+      // A context cleanup() closed rejects its resume too: the cause is already said.
+      if (sessionRef.current === session && !session.cancelled && ctxRef.current === ctx) {
         onErrorRef.current?.(i18nT('hooks.useStreamingStt.audio_start_failed'))
         cleanup()
       }

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +29,16 @@ from dashboard_owner_helpers import owner_claims
 import kiro_crew.apps.teardown as appteardown
 from kiro_crew import cli_commands as cc
 from kiro_crew.testing.clock import ManualClock
+
+
+@pytest.fixture(autouse=True)
+def _no_hosts(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """No machine is launched or attached for an app here; the gateway state is a mock."""
+
+    async def store(_state: Any) -> Any:
+        return SimpleNamespace(snapshot=lambda: ([], []))
+
+    _floor_monkeypatch.setattr("kiro_crew.dashboard.handlers_cloud._astore", store)
 
 
 def _ns(**kw: Any) -> argparse.Namespace:

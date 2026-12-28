@@ -750,6 +750,7 @@ class TestInlinePayloadNamesTheMintSurface:
         assert argv_floor._is_credential_mint(cmd.lower(), raw_text=cmd), cmd
         assert _rule_of(cmd) == _MINT, cmd
 
+    @pytest.mark.xdist_group(name="tree_scan_argv_floor_tree_derivations")
     def test_the_mint_surface_covers_every_token_producer_in_the_tree(self, product_tree):
         """Every module that can produce a dashboard token is in reach of the gate -- derived
         from the tree, not from a list.
@@ -912,6 +913,7 @@ class TestInlinePayloadNamesTheMintSurface:
             "slot_detail_field": (
                 "names the chat id GET /v1/crew/chats lists for one slot; returns the id"
             ),
+            "owner_chat_ids": "names those chat ids for the owner's slots; returns the ids",
         }
         misses = []
         for mod in seeds:
@@ -938,6 +940,7 @@ class TestInlinePayloadNamesTheMintSurface:
             ), entry_module
             assert re.match(r"kiro_crew\.", entry_module), entry_module
 
+    @pytest.mark.xdist_group(name="tree_scan_argv_floor_tree_derivations")
     def test_the_credential_word_covers_every_local_secret_reader_in_the_tree(self, product_tree):
         """Every function that READS the internal secret is in reach of the gate -- derived
         from the tree, not from a list.

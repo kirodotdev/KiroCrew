@@ -526,7 +526,8 @@ async def test_an_answer_that_waits_in_the_queue_opens_its_turn_the_same_way(
     deferred_approvals.keep_late_answer(slot, "made-up/k", yes)
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: True)
     turn = MagicMock(_over=True)
-    await chat_runner._pass_on_answer(turn, state, slot, "made-up/k", yes, "run it", asked_by=asked)
+    entry = MagicMock(key="made-up/k", asked_by=asked, saves_nothing=False)
+    await chat_runner._pass_on_answer(turn, state, slot, entry, yes, "run it")
     assert [entry["content"] for entry in slot._queue] == ["run it"]
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: False)
     slot._others_wrote = others_wrote
@@ -806,3 +807,56 @@ def test_a_retry_of_the_turn_keeps_the_yes_until_someone_else_wrote_in_it(
     assert approval_opener.opener_of(slot, retry) == (None if narrowed else "made-up")
     slot.queue_edit_by_id(qid, "other words")
     assert APPROVAL_OPENER_KEY not in slot._queue[0]
+
+
+def test_a_teammates_turn_passes_its_answer_on_as_theirs() -> None:
+    """A teammate's turn in a session carries their mark to the turn that passes its
+    late answer on, as the owner's does; the crew's own marks drop it."""
+    turn = SimpleNamespace(
+        _directive_user_origin=True,
+        _directive_owner_origin=False,
+        _directive_teammate_origin=("ssm:x",),
+        _directive_channel_origin=False,
+        _directive_source_channels=(),
+        _vouched_sender="",
+        _card_origin=False,
+        _crew_log_actor="user",
+    )
+    marks = approval_opener.marks_of(
+        turn, "made-up/abc", asker=Principal.system("cron"), reply_only=False
+    )
+    assert marks.run_kwargs()["_directive_teammate_origin"] == ("ssm:x",)
+    entry: dict[str, Any] = {}
+    marks.stamp(entry)
+    assert entry["_directive_teammate_origin"] == ("ssm:x",)
+    assert marks.as_the_crews().run_kwargs()["_directive_teammate_origin"] == ()
+
+
+def test_a_late_answer_turn_rests_on_everyone_the_asking_turn_ran() -> None:
+    """Teammates whose words the asking turn ran (``turn_sender.of_turn``) ride to the
+    turn that passes its answer on, started now or queued, so that turn follows the
+    chat's mode only while they are all admitted; the crew's marks keep them."""
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY
+
+    slot = SimpleNamespace(
+        _turn_teammate_sent=True, _turn_teammate_who=("ssm:a",), _turn_contributors=("ssm:b",)
+    )
+    turn = SimpleNamespace(
+        slot=slot,
+        _directive_user_origin=True,
+        _directive_owner_origin=False,
+        _directive_teammate_origin=("ssm:a",),
+        _directive_channel_origin=False,
+        _directive_source_channels=(),
+        _vouched_sender="",
+        _card_origin=False,
+        _crew_log_actor="user",
+    )
+    marks = approval_opener.marks_of(
+        turn, "made-up/abc", asker=Principal.system("cron"), reply_only=False
+    )
+    assert set(marks.run_kwargs()["_directive_rests_on"]) == {"ssm:a", "ssm:b"}
+    entry: dict[str, Any] = {}
+    marks.stamp(entry)
+    assert set(entry[RESTS_ON_KEY]) == {"ssm:a", "ssm:b"}
+    assert set(marks.as_the_crews().run_kwargs()["_directive_rests_on"]) == {"ssm:a", "ssm:b"}

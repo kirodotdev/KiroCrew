@@ -21,6 +21,11 @@ from kiro_crew.dashboard.crew_api_app_turn import (
     grant_allows_knowledge_change,
     knowledge_document_refusal,
 )
+from kiro_crew.dashboard.external_turns import (
+    EXTERNAL_TURN_CODE,
+    EXTERNAL_TURN_ERROR,
+    external_turn_active,
+)
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -258,6 +263,9 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # What an outside message brought in stays out of every library, Global included.
+    if external_turn_active(request.app.get("state"), request.headers.get("X-Session-Key", "")):
+        return refusal("agent_document.add", EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     # Decided after the body is in, so a grant lost or a chat turned incognito
     # during the upload stops the write.
     # A bot's document goes to that bot's own source, read from its session.

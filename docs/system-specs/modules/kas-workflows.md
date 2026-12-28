@@ -359,9 +359,9 @@ The router answers a claimed step request in this order:
 
    | Whose | Which runs | An ordinary call | A deny rule, a held limit, a first AWS use |
    |---|---|---|---|
-   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode, one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
+   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode (a Shared Crew teammate's in a session included, while they are admitted), one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
    | `CHANNEL` | one a channel message's turn started, or a turn such a message was steered into; one on a turn with no named author (a listed sender's, a cron delivery while the Shared Crew preview is on); one first seen while no turn runs; one with no record (read first from Kiro Agent: a reattach, boot recovery, a list) | the chat's Trust and a YOLO turned on in Settings; never the `gateway --approval yolo` grant or the chat's own YOLO | none |
-   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's or a teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
+   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's, a teammate's in a Bot's chat, or a revoked teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
 
    The router reads it from the turn that runs when the run's first notification arrives
    (`_kas_turn_channel_reader`, `router_gate._note_first_sight`). A chat's own run was judged
@@ -369,7 +369,15 @@ The router answers a claimed step request in this order:
    (`answering_mode.chat_mode`'s *granted*); a channel's run takes what a channel's turn
    takes when it asks (`yolo_reaches`, [cli.md](cli.md)). The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
-   starts there is recorded as the ended run was. An auto-approval
+   starts there is recorded as the ended run was. A `CHAT` or `CHANNEL` run whose turn ran
+   a Shared Crew teammate's words when the run was first seen (the sender, or one who had steered
+   it) is kept with them (`router_base.HeldOrigin`): each read of its origin asks whether
+   they are all still admitted, and the first that finds one revoked makes the run
+   `OUTSIDE` for good, a later invite included (`router_gate._run_origin`,
+   `_note_outside`), so the next step waits for a person.
+   The turn that reads such a run's end, an observe turn or the turn Kiro Agent folds
+   the end into (`_mark_running_turn`), takes them as its contributors
+   (`observe_senders`), checked at each of its calls. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.
@@ -402,7 +410,12 @@ commands and requests a person is answering are left alone.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the
-runtime's stdin write lock, so a request is written at most once. A Stop marks its
+runtime's stdin write lock, so a request is written at most once. A person's answer
+is logged before its send; when its frame is never written (refused at the write, the
+claim withdrawn, the session gone) a second row on the same request id says
+`not_delivered`, and a frame the pipe took whose drain then failed counts as answered,
+is never sent again, and gets a `delivery_unconfirmed` row
+(`router_answers._audit_delivery`). A Stop marks its
 step stopped before its `session/cancel` is queued: every open claim of that step is
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
@@ -680,6 +693,9 @@ turn has claimed is not removed by the pre-warm limit or eviction
 finished one and one with no live process hold nothing.
 The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
 selection and in its re-check before the close), so it never archives such a chat.
+The Crew API's Bot health asks it too, and answers `unknown` for such a Bot, not `idle`;
+it does the same while a reconnect turn after a crash is due (`kas_workflow_triggers.reconnect_due`)
+and, for every Bot, until the boot recovery task has ended, however it ends.
 The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it
@@ -938,7 +954,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   only their held steps can be approved.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
-  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
+  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, waits until every saved chat is back
+  (`owed_tabs.wait_for_all`: before that a chat with no slot is not a closed one; a start
+  whose restore ended early recovers nothing), and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
   chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
   chat Pause all holds: its runs wait for its first turn after Resume all.

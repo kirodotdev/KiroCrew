@@ -32,6 +32,24 @@ def _fresh_decision_provider_error_warnings():
 
 
 @per_test_guard
+def _forget_decision_model_failures():
+    """No decision model has failed yet: ``decisions.pause._failures`` holds a model's last
+    one, and one an earlier test left would keep this test's decision from being sent."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.decisions.pause")
+        if module is not None:
+            module.on_change(lambda: None)
+            module.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_decision_model_offers():
     """No edition entry's check has answered yet: ``decision_models._offers`` keeps the
     last answer of each registered entry's check, and the gate sends nothing to an entry

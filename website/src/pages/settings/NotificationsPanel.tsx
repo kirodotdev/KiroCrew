@@ -11,7 +11,7 @@ import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import type { NotificationChannel } from '../../types'
 import {
-  SOUND_PRESETS, SOUND_CATEGORIES, type SoundPreset, type SoundChoice, type SoundCategory, type SoundSettings, type ToneStep,
+  SMART_SOUND, SOUND_PRESETS, SOUND_CATEGORIES, type SoundPreset, type SoundChoice, type SoundCategory, type SoundSettings, type ToneStep,
   type CustomTones, type CustomFiles, type CustomFileMeta, type StoredFileMeta, validateCustomTone, validateCustomFile, allCustomSounds,
   loadSoundSettings, saveSoundSettings, playPreset, presetForKind, customSoundId, fileSoundId, userSoundName, isTimedMuteRunning,
   type SoundHours, MINUTES_PER_DAY,
@@ -20,6 +20,8 @@ import { putSoundFile, getSoundFile, deleteSoundFile, newSoundFileKey } from '..
 import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
+import { LearnedRulesSection } from './NotificationsLearnedRules'
+import { channelLabel } from '../../components/notifications/notificationChannels'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
 import { BatteryLevelSelect } from './NotificationsBatteryLevel'
 import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
@@ -34,6 +36,7 @@ import { compareText, fmtTime, fmtUnit, fmtWeekday } from '../../i18n/format'
 import { MUTE_CHOICES, MUTED_NOW, muteEnd, muteLabel, type MuteChoice } from './muteChoices'
 import { DoNotDisturbRow } from './NotificationsDndRow'
 import { SmartNotificationSetting } from './SmartNotificationSetting'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 const PRESET_OPTIONS: SoundPreset[] = ['none', ...SOUND_PRESETS]
 
 /** localStorage key the sound settings persist under. Mirrors the private
@@ -101,10 +104,13 @@ const presetLabels = (s: SoundSettings): string[] => [
   ...customOptions(s).map(id => i18nT('pages.settings.notificationsPanel.custom_sound_option', { name: userSoundName(id) ?? id })),
 ]
 
-/** …plus the leading "inherit the default sound" row the per-category selects
- *  carry, aligned with `OVERRIDE_OPTIONS`. */
-const overrideLabels = (s: SoundSettings): string[] => [
-  i18nT('pages.settings.notificationsPanel.use_default'),
+/** …plus the leading "no sound of its own" row the per-category selects carry,
+ *  aligned with `OVERRIDE_OPTIONS`. With Smart notification on that can be its
+ *  sound, which is not the one the Default row shows, so the row says which. */
+const overrideLabels = (s: SoundSettings, inherited: SoundChoice): string[] => [
+  inherited === SMART_SOUND
+    ? i18nT('pages.settings.notificationsPanel.smart_sound')
+    : i18nT('pages.settings.notificationsPanel.use_default'),
   ...presetLabels(s),
 ]
 
@@ -210,35 +216,6 @@ const minTurnLabel = (seconds: number): string => {
  *  visually identical, so both compose from this one string. */
 const TEST_BTN_CLASS = 'px-3 py-1.5 rounded-md border border-border text-[12px] font-medium cursor-pointer bg-transparent text-muted hover:text-text hover:border-border-strong disabled:opacity-40 disabled:cursor-not-allowed transition-all font-body'
 
-/** Channels whose bare id is not a word a user would look for. A crewmate's
- *  messages arrive on `system.member`, but the product calls them crewmates. */
-const CHANNEL_LABELS: Record<string, () => string> = {
-  'system.member': () => i18nT('pages.settings.notificationsPanel.channel_member'),
-  // The bare id is "apps", which reads as "every app's notifications" -- the
-  // opposite of what muting it does, which is silence only the gateway's
-  // "a newer version is published" notes.
-  'system.apps': () => i18nT('pages.settings.notificationsPanel.channel_apps'),
-  // The bare id "update" reads as a button; this channel carries the product's
-  // own update notices, from the gateway and from an agent asking to update.
-  'system.update': () => i18nT('pages.settings.notificationsPanel.channel_update'),
-  // The bare id is "turn", which reads as the "turn" sound category (conversation
-  // handoffs) and is jargon besides -- this channel carries the bell entry a chat
-  // raises when it STOPS with an error, so it is labelled in task language.
-  'system.turn': () => i18nT('pages.settings.notificationsPanel.channel_turn'),
-  // The bare id is "memory", which reads as memory in general; this channel
-  // carries only the opt-in weekly note that tool failures keep coming back.
-  'system.memory': () => i18nT('pages.settings.notificationsPanel.channel_memory'),
-  // The bare id is "relay", which names the transport; this channel carries only
-  // the note that a team Crew can now be opened, so it is named for that list.
-  'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
-  // The bare id is "battery", which reads as the phone's own battery; this
-  // channel carries only the note that the computer running the gateway is low.
-  'system.battery': () => i18nT('pages.settings.notificationsPanel.channel_battery'),
-  // The bare id is "crew_api", the API's name; this channel carries the notes apps
-  // connected through it send, so it is named for those apps.
-  'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
-}
-
 /** Catalog KEY for each system channel's "when does this fire?" tip, one entry
  *  per id in the backend's `SYSTEM_CHANNELS` (notifications/bus.py), pinned by
  *  test/test_notification_channel_tips.py. A channel with no entry (an app's,
@@ -266,14 +243,6 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
   'system.battery': 'pages.settings.notificationsPanel.channel_tip_battery',
   'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
-}
-
-/** Human label for a channel within its group (drop the source prefix apps
- *  and system channels share with their group header). */
-function channelLabel(c: NotificationChannel): string {
-  const named = CHANNEL_LABELS[c.channel]
-  if (named) return named()
-  return c.channel.startsWith(`${c.source}.`) ? c.channel.slice(c.source.length + 1) : c.channel
 }
 
 /** `bridge_transports`: the chat apps the bridge has a sink for, the only ones a
@@ -785,6 +754,9 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
   }
 
   const fallback = settings.perCategory.all ?? 'chime'
+  const smartOn = useSmartNotificationKept()
+  // What a notification with no sound of its own plays: `fallback`, or Smart notification's.
+  const usual = presetForKind(undefined, settings)
   const now = Date.now()
   const muted = isTimedMuteRunning(settings, now)
 
@@ -936,6 +908,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               <SmartNotificationSetting />
               <ChannelsSection patch={patchChannel} />
               <AppSessionMuteSection />
+              <LearnedRulesSection />
             </>
           )
 
@@ -1047,8 +1020,8 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               className="w-full accent-[var(--accent)]"
             />
           </div>
-          {/* Plays the fallback ('all') preset at the current volume — the same
-              sample a real notification with no category override would play —
+          {/* Plays, at the current volume, the same sample a real notification
+              with no category override would play (`usual`),
               so the user can dial in volume without triggering a real event.
               Labelled "Test sound", not "Test notification": no notification is
               created or delivered, and a user debugging missing notifications
@@ -1064,8 +1037,8 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           <div className="py-1.5">
             <button
               type="button"
-              onClick={() => playPreset(fallback, settings.volume)}
-              disabled={!settings.enabled || fallback === 'none' || settings.volume === 0}
+              onClick={() => playPreset(usual, settings.volume)}
+              disabled={!settings.enabled || usual === 'none' || settings.volume === 0}
               className={TEST_BTN_CLASS}
             >
               {i18nT('pages.settings.notificationsPanel.test_sound')}
@@ -1089,13 +1062,15 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             const effective: SoundChoice = cat === 'all'
               ? fallback
               : presetForKind(cat, settings)
+            // What the row plays with no sound of its own.
+            const inherited = presetForKind(cat, { ...settings, perCategory: { ...settings.perCategory, [cat]: undefined } })
             const selectValue: string = cat === 'all'
               ? fallback
               : (hasOverride ? (settings.perCategory[cat] as SoundChoice) : DEFAULT_SENTINEL)
             const opts = [...(cat === 'all' ? PRESET_OPTIONS : OVERRIDE_OPTIONS), ...customOptions(settings)]
-            const optLabels = cat === 'all' ? presetLabels(settings) : overrideLabels(settings)
+            const optLabels = cat === 'all' ? presetLabels(settings) : overrideLabels(settings, inherited)
             return (
-              <div key={cat} className="flex items-end gap-2">
+              <div key={cat} className="flex flex-wrap items-end gap-x-2">
                 <div className="flex-1 min-w-0">
                   <SettingsSelect
                     label={i18nT(CATEGORY_LABEL_KEY[cat])}
@@ -1105,7 +1080,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                     optionLabels={optLabels}
                     onChange={v => {
                       if (v === DEFAULT_SENTINEL) {
-                        if (clearCategoryOverride(cat) && fallback !== 'none') playPreset(fallback, settings.volume)
+                        if (clearCategoryOverride(cat) && inherited !== 'none') playPreset(inherited, settings.volume)
                       } else if (setCategoryPreset(cat, v as SoundChoice) && v !== 'none') {
                         playPreset(v as SoundChoice, settings.volume)
                       }
@@ -1121,6 +1096,9 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                 >
                   {i18nT('pages.settings.notificationsPanel.test')}
                 </button>
+                {cat === 'all' && smartOn && (
+                  <p className="basis-full text-[12px] text-muted pb-2">{i18nT('pages.settings.notificationsPanel.category_all_smart_note')}</p>
+                )}
               </div>
             )
           })}

@@ -261,7 +261,7 @@ async def test_a_wake_opens_a_chat_that_was_never_opened_and_runs_there(world) -
     assert world.slot.memory_mode != "incognito" and not world.slot._app
     world.end()
     await world.over()
-    assert _events() == [{"bot": BOT, "wake_ref": "a", "result": "completed"}]
+    assert _events() == [{"bot": BOT, "wake_ref": "a", "result": "completed", "turn_refs": ["a"]}]
 
 
 @pytest.mark.asyncio
@@ -462,9 +462,9 @@ async def test_refs_wait_for_a_busy_bot_and_one_turn_takes_them_all(world) -> No
     world.end("failed")
     await world.over()
     assert _events() == [
-        {"bot": BOT, "wake_ref": "first", "result": "completed"},
-        {"bot": BOT, "wake_ref": "b", "result": "failed"},
-        {"bot": BOT, "wake_ref": "c", "result": "failed"},
+        {"bot": BOT, "wake_ref": "first", "result": "completed", "turn_refs": ["first"]},
+        {"bot": BOT, "wake_ref": "b", "result": "failed", "turn_refs": ["b", "c"]},
+        {"bot": BOT, "wake_ref": "c", "result": "failed", "turn_refs": ["b", "c"]},
     ]
 
 
@@ -508,8 +508,19 @@ async def test_a_paused_or_stopped_bot_waits_and_runs_when_it_is_let_go(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("held", ["busy", "stopped"])
-async def test_a_chat_closed_while_a_ref_waits_ends_it_cancelled(world, held) -> None:
+@pytest.mark.parametrize("flush_looks", ["before-the-close", "after-the-close"])
+async def test_a_chat_closed_while_a_ref_waits_ends_it_cancelled(
+    world, monkeypatch, flush_looks, held
+) -> None:
     """The close itself ends it, so a chat opened again at once never gets the old ref."""
+    reopened, settle = asyncio.Event(), owner_wake.settle
+
+    async def _settle_once_reopened(*args: Any) -> set[str]:
+        await reopened.wait()
+        return await settle(*args)
+
+    if flush_looks == "after-the-close":
+        monkeypatch.setattr(owner_wake, "settle", _settle_once_reopened)
     await world.open()
     slot = world.slot
     if held == "busy":
@@ -517,13 +528,18 @@ async def test_a_chat_closed_while_a_ref_waits_ends_it_cancelled(world, held) ->
     else:
         mate_thread_wakes.hold_after_stop(world.state, slot)
     assert (await world.wake())[1]["status"] == "queued"
+    if flush_looks == "before-the-close":
+        await world.held_back()
     note_slot_closed(world.state, _key())
     world.state._slots.pop(_key())
+    owner_wake.chat_closed(world.state, _key())
     if held == "busy":
         slot.task.cancel()
     await world.open()
+    reopened.set()
     world.let_go()
     await world.over()
+    await async_wait_until(lambda: not world.flush_runs)
     assert world.turns == [] and _ends() == [("a", "cancelled")]
 
 

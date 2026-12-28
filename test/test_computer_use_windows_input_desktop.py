@@ -499,9 +499,7 @@ def pointing(monkeypatch: pytest.MonkeyPatch) -> _Pointing:
 
 
 def _point_target() -> str:
-    answer = WindowsBackend().point_target(
-        _APP, (473.0, 356.0), origin=(0.0, 0.0, 800.0, 600.0), text_limit=40
-    )
+    answer = WindowsBackend().point_target(_APP, (473.0, 356.0), origin=(0.0, 0.0, 800.0, 600.0))
     assert isinstance(answer, str)
     return answer
 

@@ -35,6 +35,7 @@ HANDLERS_DIR = Path(hooks.__file__).resolve().parent
 _OWNERS = (
     "kiro_crew.dashboard.handlers.hooks_webhook_intake",
     "kiro_crew.dashboard.handlers.hooks_scripts",
+    "kiro_crew.dashboard.handlers.hooks_webhook_admission",
     "kiro_crew.dashboard.handlers.hooks_webhooks",
 )
 
@@ -130,6 +131,7 @@ def test_the_owners_log_under_the_facade_name() -> None:
     }
     assert set(loggers) == {
         "kiro_crew.dashboard.handlers.hooks_scripts",
+        "kiro_crew.dashboard.handlers.hooks_webhook_admission",
         "kiro_crew.dashboard.handlers.hooks_webhooks",
     }
     assert all(found is hooks.logger for found in loggers.values())

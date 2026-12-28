@@ -177,6 +177,7 @@ def _interrupted_opener_kind(row: dict) -> str:
         "cron": "a scheduled job",
         "mcp_app": "an app message",
         "resource": "a resource subscription wake",
+        "webhook": "a webhook message",
         "synthesis": "a sub-agent synthesis",
     }.get(kind if isinstance(kind, str) else "", "an automated message")
 

@@ -89,6 +89,23 @@ def _unmarked_utf16(raw: bytes) -> bool:
     return nul in ([False, True, False, True], [True, False, True, False])
 
 
+def wide_text_codec(raw: bytes) -> str | None:
+    """The codec to decode *raw* with when it is UTF-16/UTF-32 text, else ``None``.
+
+    Named by its mark, or UTF-16 saved with no mark: text opens with two ASCII
+    characters and UTF-16 pairs each with a NUL, after it little-endian
+    (``utf-16-le``) and before it big-endian (``utf-16-be``). UTF-8 text holds no NUL
+    there. Read as UTF-8, wide text keeps a NUL beside every character, and no
+    credential pattern matches it.
+    """
+    for bom, family in _WIDE_BOMS:
+        if raw.startswith(bom):
+            return family.lower()
+    if _unmarked_utf16(raw):
+        return "utf-16-le" if raw[1] == 0 else "utf-16-be"
+    return None
+
+
 def strip_utf8_bom(text: str) -> str:
     """Drop ONE leading UTF-8 byte-order mark from decoded text, if present."""
     return text.removeprefix(_BOM_CHAR)
@@ -194,6 +211,16 @@ def loads_user_jsonc(text: str) -> Any:
             return json.loads(_drop_trailing_commas(strip_json_comments(strip_utf8_bom(text))))
         except json.JSONDecodeError:
             raise exc from None
+
+
+def jsonc_error_line(exc: json.JSONDecodeError) -> int | None:
+    """The line a :func:`loads_user_jsonc` failure is on, or ``None`` when it is not known.
+
+    *exc* is the strict parser's error, and that parser stops at the first comment or
+    trailing comma, which is valid here. The line is right only for a text with neither.
+    """
+    plain = _drop_trailing_commas(strip_json_comments(exc.doc)) == exc.doc
+    return exc.lineno if plain else None
 
 
 def has_json_comments(text: str) -> bool:

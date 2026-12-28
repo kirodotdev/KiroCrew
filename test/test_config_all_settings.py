@@ -279,9 +279,16 @@ _REVIEWED_EDITABLE = frozenset(
         "dashboard.shared_crew.principal_concurrency",
         "dashboard.shared_crew.crew_concurrency",
         "dashboard.shared_crew.typing_idle_seconds",
+        # The port of the direct tailnet listener's HTTPS site. It takes effect on a
+        # restart, the change card classifies turning it on or moving it as widening,
+        # and it serves the same gated routes as the plain listener.
+        "dashboard.shared_crew.tailnet_direct_https_port",
         # Which tier a lesson from a turn no person sent lands in; an enum whose
         # opt-in values only tighten that, so it is not a reach or run boundary.
         "memory.lesson_origin_gate",
+        # Whether a webhook message is kept on disk until its turn: durability only;
+        # every check a message takes is the same with it on or off.
+        "channel_servers.webhook_inbox",
         # Whether a pref.* / user.* fact from a turn no person sent is written; an
         # enum whose opt-in values only hold writes back.
         "memory.fact_origin_gate",
@@ -947,12 +954,12 @@ def test_a_theme_route_link_names_a_real_settings_control() -> None:
 
 
 def test_a_preview_flag_links_to_feature_previews() -> None:
-    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.webhooks"]) == {
+    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.artifact_deploy"]) == {
         "mode": "control",
         "page": {"tab": "developer", "sub": "feature-previews"},
     }
     # Its curated rule (the Feature Previews toggle's writer) stays; no generic one is added.
-    assert all_settings.generic_spec("dashboard.feature_previews.webhooks") is None
+    assert all_settings.generic_spec("dashboard.feature_previews.artifact_deploy") is None
 
 
 @pytest.mark.parametrize(

@@ -43,6 +43,7 @@ async def _run_registered_session(
     """Drive an edition provider with the same redaction, caps, endpointing and audit."""
     from kiro_crew import speech_providers
     from kiro_crew.dashboard import stt_stream
+    from kiro_crew.transcribe import CODE_PROVIDER_UNAVAILABLE
 
     with stt_stream._audited_setup(caller):
         provider = speech_providers.stt_provider(cfg.stt.provider)
@@ -50,6 +51,16 @@ async def _run_registered_session(
             raise RuntimeError(f"STT provider {cfg.stt.provider!r} cannot stream")
         endpointer = stt_stream._build_endpointer(ws, cfg, request)
         session = provider.open_stream(cfg.stt)
+
+    async def refusal() -> tuple[str, str] | None:
+        """Why the provider cannot run now and the account it asks for, each ``""`` when
+        it names none. None when it can run, or when its check failed: only an answered
+        one is a prerequisite."""
+        status = await speech_providers.check_status(provider, cfg.stt)
+        if status.available or status.error:
+            return None
+        return status.reason or "", status.action.label if status.action is not None else ""
+
     await stt_stream._drive_helper_session(
         ws,
         caller,
@@ -58,4 +69,6 @@ async def _run_registered_session(
         start_failure_code=lambda: stt_stream._CODE_SESSION_FAILED,
         label=f"STT provider {cfg.stt.provider!r}",
         capped=not speech_providers.owns_session_limit(provider),
+        relayed_codes=stt_stream.RELAYED_SESSION_ERROR_CODES | {CODE_PROVIDER_UNAVAILABLE},
+        refusal=refusal,
     )

@@ -446,9 +446,8 @@ app. Every app, first-party included, lives in a dedicated GitHub repository
 listed in the official registry
 ([kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps)), and the
 official catalog row below is what lists it; the catalog repository holds listing
-data, never app code. The built-in apps that still ship inside the package are
-being moved out the same way, so do not copy one of them as a pattern for where a
-new app goes
+data, never app code. The 20 former built-in apps moved out the same way, so do not
+take what is left of them in the package as a pattern for where a new app goes
 ([decision](../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)).
 
 There are two listing surfaces, and they take different paths:
@@ -711,6 +710,9 @@ installed one.
   request from a terminal through a running gateway; it is not available on
   native Windows, which has no dashboard Unix socket, so use the Update button
   there.
+- A version that gains something the moment it lands (a `permissions` entry that no
+  approval on the app's page holds back, or a `desktop` window or shortcut) is listed
+  to the user, who is asked once before the update.
 - A user can let installed apps update themselves (Settings → About → Installed
   app updates, or per app on its page). The gateway checks every 6 hours. An
   automatic update takes the same steps once your app is idle: no session it

@@ -25,12 +25,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.dashboard.instance_pane_route_class import (
     _ALLOW,
     _DENY_CREDENTIAL,
     _DENY_LISTED,
+    APP_REFUSED_READS,
     OWNER_ONLY_READS,
+    _as_routed,
+    _canonical_path,
+    _resource_matches,
+    _routed_pattern,
+    app_refused_read,
     is_credential_route,
     is_owner_only_read,
 )
@@ -53,6 +60,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # Putting the earlier settings back is the machine owner's own step too.
+        ("GET", "/api/security/bots-missing"),
+        ("POST", "/api/security/bots-missing/put-back"),
+        ("POST", "/api/security/bots-missing/undo"),
+        ("POST", "/api/security/bots-missing/keep"),
         # A narrower soft-confirm allow is the machine owner's own write.
         ("PATCH", "/api/security/soft-confirm-allows"),
         # The Computer Use live view's two routes, described above.
@@ -78,12 +90,20 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/members/{slug}/channels/restart"),
         # Usage details are a host-owner read; CrewGoals renders in relayed panes.
         ("GET", "/api/members/{slug}/usage"),
+        # The owner's standing grants for an app's owner actions are the owner's own
+        # consent on this machine (owner_actions/grants.py): a pane relayed from another
+        # crew must neither read nor revoke them.
+        ("GET", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # The saved session list a page draws before its gateway is up. Only a top-level
+        # page asks for it (``website/index.html``), and a relayed pane is a frame.
+        ("GET", "/api/chat/short-list"),
         # A Bot's definition is the host owner's write ("The Bot's definition and
         # every other members write stay denied", instance_pane_route_class): its
         # removal, avatar, capabilities and worker kit, and their previews, in both
@@ -114,6 +134,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The note a terminal run leaves in the chat: a relayed pane has no terminal.
         ("POST", "/api/chat/slots/{slot}/terminal-run"),
         # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        # Start now is owner-only and moves a turn ahead of fair admission; a relayed
+        # pane stays deny-other until relaying it is decided.
+        ("POST", "/api/chat/slots/{slot}/start-now"),
         ("POST", "/api/chat/slots/{slot}/question/answer"),
         # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
         ("POST", "/api/chat/slots/{slot}/question/dismiss"),
@@ -158,8 +181,6 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"),
         ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"),
-        # A Bot's home channel open, the stream on its Bot page.
-        ("PUT", "/v1/crew/bot-messaging/bots/{bot}/home"),
         (
             "PUT",
             "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}"
@@ -303,6 +324,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),
@@ -550,6 +572,26 @@ def test_reader_keeps_a_browser_get_beside_a_transport_call(tmp_path: Path) -> N
     assert {("GET", "/api/x"), ("GET", "/api/y/x1")} <= calls, sorted(calls)
 
 
+def test_reader_keeps_a_builder_an_importer_hands_to_a_non_transport_call(
+    tmp_path: Path,
+) -> None:
+    """A builder a transport call consumes is still a GET when a file importing
+    it hands its result to another call (``openTab(exportUrl(id))``)."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "export const exportUrl = (id: string) => `/api/exports/${encodeURIComponent(id)}`\n"
+        "post(exportUrl(id), {})\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import {\n  exportUrl,\n} from './client'\nopenTab( exportUrl(item.id))\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert {("POST", "/api/exports/x1"), ("GET", "/api/exports/x1")} <= calls, sorted(calls)
+
+
 def test_spa_resolution_gaps_fail_closed_and_reject_stale_exceptions() -> None:
     samples = {("GET", "/api/ok"), ("GET", "/api/missing")}
     locations = {
@@ -787,6 +829,7 @@ def test_reader_expands_literal_union_parameter(
     } <= spa_call_sites(tmp_path)
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_pane_route_class")
 @pytest.mark.asyncio
 async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: Any) -> None:
     """Every HTTP call the SPA makes resolves to a live route classified ALLOW,
@@ -797,7 +840,8 @@ async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: An
 
     from kiro_crew.dashboard.instance_pane_route_class import _resolve
 
-    locations = spa_call_site_lines()
+    with source_corpus.untraced():
+        locations = spa_call_site_lines()
     calls = set(locations)
     assert len(calls) > 300, "the SPA call-site reader found almost nothing"
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
@@ -1109,3 +1153,210 @@ def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
     it, is read as it was before the entry."""
     for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
         assert not is_owner_only_read(method, path), (method, path)
+
+
+# ── the reads an app's pod call is refused beside the owner-only ones ──
+
+
+def test_the_app_refused_reads_are_known_get_routes_on_no_other_list() -> None:
+    """Each is a GET route the classification knows (a pane read or a baseline row), and
+    none repeats an owner-only read or a listed credential route."""
+    assert {canonical for _method, canonical in APP_REFUSED_READS} == {
+        "/api/browse-files",
+        "/api/file-search",
+        "/api/sel/events",
+        "/api/memory/history",
+        "/api/chat/slots/{slot}/export",
+        "/api/knowledge/export",
+        "/api/telemetry/prompt-as-sent",
+    }
+    known = _ALLOW | _read_baseline()
+    for route, kind in APP_REFUSED_READS.items():
+        assert route[0] == "GET" and kind, route
+        assert route in known, route
+        assert route not in OWNER_ONLY_READS and route not in _DENY_LISTED, route
+
+
+def test_an_app_refused_read_matches_in_every_spelling_and_says_what_it_reads() -> None:
+    for (method, canonical), kind in APP_REFUSED_READS.items():
+        path = _instantiated(canonical)
+        last = f"%{ord(path[-1]):02X}"
+        for spelled in (
+            path,
+            path.upper(),
+            path + "/",
+            path + "/.",
+            path + "?a=b",
+            path + "#frag",
+            "/api/x/.." + path[4:],
+            "/api//" + path[5:],
+            path.replace("/", "\\"),
+            path[:-1] + last,
+            path[:-1] + last.lower(),
+            path[:-1] + last.replace("%", "%25"),
+            "%2f".join(path.rsplit("/", 1)),
+            "%2F".join(path.rsplit("/", 1)),
+            "/api/status/%2e%2e" + path[4:],
+        ):
+            for read in ("GET", "HEAD", "get"):
+                assert is_owner_only_read(read, spelled), (read, spelled)
+                assert app_refused_read(read, spelled) == kind, (read, spelled)
+        for write in ("POST", "PUT", "PATCH", "DELETE"):
+            assert not is_owner_only_read(write, path), (write, canonical)
+            assert app_refused_read(write, path) == "", (write, canonical)
+        assert not is_credential_route(method, path), canonical
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/chat/slots/..%2F..%2Foutbox/export",
+        "/api/chat/slots/..%2F..%2Fws%2Fterminal/export",
+        "/api/x/../file-read",
+    ],
+)
+def test_a_read_refused_before_keeps_its_refusal_and_gains_no_words(path: str) -> None:
+    """A spelling the listed set or the owner-only set refuses is refused as before; the
+    words are only for a read that set of seven alone refuses."""
+    assert is_credential_route("GET", path) or is_owner_only_read("GET", path)
+    assert app_refused_read("GET", path) == ""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/health",
+        "/api/kas-login",
+        "/api/kas-bundle",
+        "/api/status",
+        "/api/version",
+        "/api/sessions",
+        "/api/sessions/search/messages?q=x",
+        "/api/brand-new-feature",
+        "/api/browse-filesx",
+        "/api/x/browse-files",
+        "/api/file-searches",
+        "/api/sel",
+        "/api/sel/eventsx",
+        "/api/memory/historyx",
+        "/api/chat/slots/export",
+        "/api/chat/slots/s1/exports",
+        "/api/knowledge/exportx",
+        "/api/telemetry/prompt-as-sentx",
+    ],
+)
+def test_a_read_beside_an_app_refused_one_is_read_as_before(path: str) -> None:
+    """The entries are those seven routes: a read the app's docs name, a route the lists
+    do not know and a route spelled near one of the seven are not refused."""
+    for read in ("GET", "HEAD"):
+        assert not is_owner_only_read(read, path), (read, path)
+        assert not is_credential_route(read, path), (read, path)
+        assert app_refused_read(read, path) == "", (read, path)
+
+
+# ── the path as the pod's router reads it ──
+
+#: What a caller may write where a route has a ``{token}``: plain, a dot segment, an
+#: encoded one, an encoded slash or percent sign, a backslash, more than one segment,
+#: a brace, a byte no text decodes.
+_TOKEN_SPELLINGS = (
+    "x",
+    ".",
+    "..",
+    "a.b",
+    "%2e",
+    "%2E%2e",
+    "a%2Fb",
+    "a%2fb",
+    "..%2F..",
+    "a%25b",
+    "a%2525b",
+    "a\\..",
+    "%5C..",
+    "a/b",
+    "a/../b",
+    "a{b}",
+    "%7Bb%7D",
+    "a%20b",
+    "a;b=1",
+    "%E9",
+    "",
+)
+
+
+@pytest.mark.asyncio
+async def test_the_routed_match_is_the_live_routers_own(tmp_path: Path, monkeypatch: Any) -> None:
+    """For every route on the three lists, ``_routed_pattern`` on ``_as_routed`` says what
+    the live router's own resource says of the path the router reads
+    (``rel_url.path_safe``), token spelling by token spelling. A token whose shape
+    changes in the router, or a new token that spans segments, fails here."""
+    from test_dashboard_server_startup_coverage import _dashboard
+    from yarl import URL
+
+    from kiro_crew.dashboard import server
+
+    monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
+    async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
+        live: dict[str, list[Any]] = {}
+        for resource in runner.app.router.resources():
+            live.setdefault(_canonical_path(resource) or "", []).append(resource)
+    listed = {route[1] for route in _DENY_LISTED | OWNER_ONLY_READS | set(APP_REFUSED_READS)}
+    with_token = 0
+    for canonical in sorted(listed):
+        assert live.get(canonical), f"{canonical} is on a list and no live route"
+        pattern = _routed_pattern(canonical)
+        literals = re.split(r"\{[^{}]*\}", canonical)
+        with_token += len(literals) > 1
+        for token in _TOKEN_SPELLINGS if len(literals) > 1 else ("",):
+            written = token.join(literals)
+            for spelled in (written, written + "/", "/api/" + written[4:], written.upper()):
+                read = URL.build(path=spelled, encoded=True).path_safe
+                routed = _as_routed(spelled + "?a=b#c")
+                # The two differ only in how they write what stays inside a token: the
+                # router upper-cases a kept ``%2f`` and keeps a byte it cannot decode.
+                if "%2f" not in spelled and "%E9" not in spelled:
+                    assert routed == read, spelled
+                served = any(_resource_matches(resource, read) for resource in live[canonical])
+                assert (pattern.match(routed) is not None) == served, (canonical, spelled)
+    assert with_token, "no route with a token on any list: the test checks nothing"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/chat/slots/../export"),
+        ("HEAD", "/api/chat/slots/./export"),
+        ("GET", "/api/c%68at/slots/%2e%2e/export"),
+        ("GET", "/api/chat/slots/a\\../export"),
+        ("GET", "/api/skills/../-/file"),
+        ("GET", "/api/skills/x/../../y/-/file"),
+        ("GET", "/api/outbox/.."),
+        ("DELETE", "/api/connections/oauth-clients/.."),
+    ],
+)
+def test_a_token_the_router_reads_as_a_dot_segment_reaches_its_route(
+    method: str, path: str
+) -> None:
+    """The router resolves no dot segment, so a ``{token}`` written ``.`` or ``..`` (or so
+    once decoded, or behind a backslash) is one segment of the listed route, and the
+    match says so."""
+    assert is_credential_route(method, path) or is_owner_only_read(method, path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/chat/slots/..%2Fexport",
+        "/api/chat/slots///export",
+        "/api/chat/slots/x/../../y/z/export",
+        "/api/chat/slots/../EXPORT",
+        "/api/x/../health",
+        "/api/health/..",
+        "/api/sessions/../health",
+    ],
+)
+def test_a_dot_path_the_router_serves_as_no_listed_route_is_read_as_before(path: str) -> None:
+    for read in ("GET", "HEAD"):
+        assert not is_credential_route(read, path), (read, path)
+        assert not is_owner_only_read(read, path), (read, path)

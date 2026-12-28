@@ -139,6 +139,7 @@ _CONTEXT_SEAMS = {
     "pods": 79,
     "source": 97,
     "hosts": 105,
+    "webhook_connections": 112,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -149,6 +150,7 @@ _HOST_ROUTE_NAMESPACE = "/api/gateway"
 _HOST_ROUTE_LEVELS = {
     gateway_cutover.POINTER_PATH: 34,
     gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.RESTORE_PATH: 117,
     gateway_cutover.LEASE_PATH: 34,
 }
 
@@ -303,8 +305,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
     ``permissions.unattended`` at level 44,
     ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59,
-    ``permissions.pods`` at level 79, ``permissions.pullRequests`` at level 97 and
-    ``permissions.hosts`` at level 105), the context
+    ``permissions.pods`` at level 79, ``permissions.pullRequests`` at level 97,
+    ``permissions.hosts`` at level 105, ``permissions.webhookConnections`` at
+    level 112, a fifth ``desktop.windows`` entry at level 119 and
+    ``permissions.chatLaunch.ownKey`` at level 120), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -364,6 +368,9 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(s, dict) and "platformAccelerators" in s for s in shortcuts
     ):
         uses["app.json desktop.shortcuts platformAccelerators"] = 8
+    windows = desktop.get("windows")
+    if isinstance(windows, list) and len(windows) > 4:
+        uses["app.json desktop.windows fifth window"] = 119
     contributes = raw.get("contributes")
     if isinstance(contributes, dict) and contributes.get("memoryProviders"):
         uses["app.json contributes.memoryProviders"] = 8
@@ -373,6 +380,9 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+        launch = permissions["chatLaunch"]
+        if isinstance(launch, dict) and launch.get("ownKey") is True:
+            uses["app.json permissions.chatLaunch ownKey"] = 120
     ui = raw.get("ui")
     pages = ui.get("pages") if isinstance(ui, dict) else None
     if isinstance(pages, list) and any(
@@ -401,6 +411,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.pullRequests"] = 97
     if permissions.get("hosts") is True:
         uses["app.json permissions.hosts"] = 105
+    if permissions.get("webhookConnections") is True:
+        uses["app.json permissions.webhookConnections"] = 112
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)

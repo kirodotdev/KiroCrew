@@ -246,6 +246,45 @@ async def test_a_yes_after_the_turn_starts_one_that_can_use_it(prompts: list) ->
     assert [request for request, _ in _answered(record.then, "approve_tool")] == ["req-9"]
 
 
+@pytest.mark.asyncio
+async def test_a_plain_no_after_the_turn_is_told_in_the_next_prompt(prompts: list) -> None:
+    """The agent was told that the card is open: it hears that it is not."""
+    held: list[TurnContext] = []
+    await run_turn(
+        _own_turn(
+            events=[_ask(), Do(held.append), _click_later(20, _click(approved=False)), _DONE],
+            then=_own_turn(events=[Wait(30), _DONE], user_row=False),
+        )
+    )
+    [told] = held[0].slot._pending_subagent_failures or [""]
+    assert told.startswith(APPROVAL_ANSWERED_RECOVERY_PREFIX)
+    assert "The person rejected the call" in told and "make deploy" in told
+    assert prompts == [], "no turn starts by itself"
+
+
+@pytest.mark.asyncio
+async def test_a_call_of_several_steps_holds_up_only_the_step_that_waits() -> None:
+    record = await run_turn(_own_turn(events=[_ask(), _AFTER, _DONE]))
+    [notice] = [call.args[0] for call in record.calls("steer")]
+    assert "no part of it ran" in notice
+    assert "do the others now, in calls of their own" in notice
+    # Where every call asks, the agent cannot see which step the card is about.
+    assert "it is the one that deletes something or cannot be undone" in notice
+    # A split must not become a second card, or a way around the first one.
+    assert "do not put the step that waits in any other call" in notice
+    assert "do not look for another way to do it" in notice
+
+
+def test_a_yes_does_not_repeat_the_steps_done_meanwhile() -> None:
+    told = deferred_approvals.answer_text("make deploy", True)
+    nothing, rest, exact = (
+        told.index("If nothing it does is left to do, do not run it again."),
+        told.index("make one call for only the steps that are left."),
+        told.index("In every other case make the same call now, with exactly the same arguments"),
+    )
+    assert nothing < rest < exact, "the exact call is what is left when no other case fits"
+
+
 def _channel_joins(slot: Any) -> None:
     """What a linked channel's message steered into the running turn leaves on the chat."""
     slot._turn_channel_narrowed = True
@@ -1131,8 +1170,9 @@ async def test_only_a_turn_of_the_owners_alone_is_told_by_a_steer(
     turn = MagicMock(_over=False, _card_origin=False)
     if theirs == "started":
         chat_runner._leave_open_cards(turn)
+    entry = MagicMock(key="k", asked_by=approval_opener.OpenerMarks(), saves_nothing=False)
     passing = asyncio.ensure_future(
-        chat_runner._pass_on_answer(turn, state, slot, "k", no, "use staging")
+        chat_runner._pass_on_answer(turn, state, slot, entry, no, "use staging")
     )
     asyncio.get_running_loop().call_soon(running.set)
     await passing

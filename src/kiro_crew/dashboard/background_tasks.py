@@ -9,9 +9,10 @@ adapters). This module ties it to chat slots:
   watch.
 * :func:`install` (once per gateway) makes a chat with a running KAS job busy: the
   session manager's idle hold names it, and the RSS recycle stops one of its jobs
-  instead of recycling it (:func:`_rss_relief`). It caps running KAS jobs per gateway
-  (:data:`kas_background_jobs.MAX_RUNNING_JOBS`), ends a crashed engine's jobs as
-  ``outcome_unknown`` with one notice per chat, and stops a job whose call ran under a
+  instead of recycling it (:func:`_rss_relief`). It stops a job at the run-time limit
+  (:mod:`dashboard.background_job_limits`), ends a crashed engine's jobs as
+  ``outcome_unknown`` with one notice per chat (and one turn in an idle one,
+  :mod:`kiro_crew.dashboard.interrupted_job_turns`), and stops a job whose call ran under a
   time-limited Trust grant when that grant ends (:func:`on_timed_grant_expired`).
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
@@ -31,9 +32,15 @@ import logging
 import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, TypeGuard
+from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.agent_sdk.background_settle import run_key
+from kiro_crew.dashboard import background_job_relief, background_job_swap_watch
+from kiro_crew.dashboard import background_stop_notices as stop_notices
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.background_job_limits import RunTimeLimit
 
 logger = logging.getLogger(__name__)
 
@@ -51,16 +58,16 @@ WAKE_CAP = 60
 GATEWAY_WAKE_CAP = 240
 WAKE_WINDOW_SECS = 3600.0
 
-#: ``meta.kind`` of the notice rows this module writes.
+#: ``meta.kind`` of this module's notice rows that report no stop: the chat may fold them.
+#: One that does carries ``background_stop_notices.STOP_NOTICE_KIND``.
 NOTICE_KIND = "background_tasks"
+
+#: The meta every row about a stopped or lost job carries.
+_STOP_ROW: dict[str, object] = {"kind": stop_notices.STOP_NOTICE_KIND}
 
 #: How long a job cancel Crew sends on its own waits for KAS's answer.
 _CANCEL_TIMEOUT_SECS = 60.0
 
-_JOB_CAP_NOTICE = (
-    "⚠ Kiro Crew is stopping a background job in this chat: {count} jobs already run "
-    "on this computer, the most it runs at once. Stop one, then ask again."
-)
 _MEMORY_NOTICE = (
     '⚠ Kiro Crew is stopping the background job "{description}" in this chat to free '
     "memory: the chat's engine used {rss} MB, above its {limit} MB limit."
@@ -115,6 +122,9 @@ def _registry(state: Any) -> dict[str, Any]:
             "announced": {},
             "gateway_wakes": deque(),
             "thread_wakes": {},
+            "crash_turns": {},
+            "crash_turn_tasks": {},
+            "owed_turns": {},
         }
         state._background_tasks_registry = reg
     return reg
@@ -153,7 +163,7 @@ def _prune_closed(state: Any, reg: dict[str, Any]) -> None:
         session_id = reg["sid_by_slot"].pop(slot_key)
         if reg["slot_by_sid"].get(session_id) == slot_key:
             reg["slot_by_sid"].pop(session_id, None)
-    for name in ("wakes", "paused_until", "announced"):
+    for name in ("wakes", "paused_until", "announced", "crash_turns", "crash_turn_tasks"):
         for slot_key in [k for k in reg[name] if k not in live]:
             reg[name].pop(slot_key, None)
 
@@ -203,15 +213,19 @@ def is_kas_wake_slot(state: Any, slot: Any) -> bool:
         return False
 
 
-def _notice(state: Any, slot_key: str, text: str) -> None:
-    """One notice row in the chat *slot_key*. Best-effort."""
+def _notice(state: Any, slot_key: str, text: str, meta: dict[str, object] | None = None) -> None:
+    """One notice row in the chat *slot_key*, of :data:`NOTICE_KIND` unless *meta* names a
+    kind. Best-effort."""
     try:
         slot = state._slots.get(slot_key)
         if slot is None:
             return
-        from kiro_crew.dashboard.state import append_and_surface
+        from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
 
-        append_and_surface(state, slot, "notice", text, "msg msg-warn", meta={"kind": NOTICE_KIND})
+        row_meta = {"kind": NOTICE_KIND, **(meta or {})}
+        # A turn may be streaming: its text so far stays whole above the row.
+        _cut_streamed_segment(slot)
+        append_and_surface(state, slot, "notice", text, "msg msg-warn", meta=row_meta)
     except Exception:  # noqa: BLE001
         logger.debug("background task notice not written", exc_info=True)
 
@@ -221,9 +235,11 @@ def _provider_for(state: Any, session_id: str) -> Any:
     slot = state._slots.get(slot_key) if slot_key else None
     if slot is None:
         # A cron run's or a sub-agent's session has no chat slot; the run holds it.
+        # A native Slack thread's is the one bound to its key.
         from kiro_crew.agent_sdk.background_settle import provider_for_session
+        from kiro_crew.dashboard.background_thread_stop import bound_provider
 
-        return provider_for_session(session_id)
+        return provider_for_session(session_id) or bound_provider(state, session_id)
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     try:
@@ -232,12 +248,13 @@ def _provider_for(state: Any, session_id: str) -> Any:
         return None
 
 
-def _spawn(state: Any, coro: Any) -> None:
+def _spawn(state: Any, coro: Any) -> asyncio.Task[Any]:
     task = asyncio.get_running_loop().create_task(coro)
     tasks = getattr(state, "_background_tasks", None)
     if isinstance(tasks, set):
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+    return task
 
 
 async def cancel_job(provider: Any, task_id: str) -> dict[str, Any] | None:
@@ -248,20 +265,33 @@ async def cancel_job(provider: Any, task_id: str) -> dict[str, Any] | None:
 
 
 def crew_stop(
-    state: Any, session_id: str, task: bt.BackgroundTask, reason: str, notice: str
+    state: Any,
+    session_id: str,
+    task: bt.BackgroundTask,
+    reason: str,
+    notice: str,
+    *,
+    notice_meta: dict[str, object] | None = None,
 ) -> bool:
     """Stop *task* for Kiro Crew's own *reason*: record why, tell the chat, ask KAS.
 
-    False when the chat's session is gone, so nothing could be asked.
+    The person's chat and the model both hear it (``background_stop_notices``).
+    *notice_meta* is the chat row's gateway notice token, when it has one
+    (``gateway_notice.gateway_notice_meta``). False when the chat's session is gone,
+    so nothing could be asked. True, with nothing recorded, for a job the macOS swap
+    watch has already killed: its stop is under way and tells the chat.
     """
     provider = _provider_for(state, session_id)
     if provider is None:
         return False
-    bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
-    slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
-    _notice(state, slot_key, notice)
+    if not background_job_swap_watch.claim(session_id, task.id):
+        return True  # the macOS swap watch killed it, and that stop tells the chat
+    tell, told = _record_and_tell(state, session_id, task, reason, notice, notice_meta)
 
     async def _go() -> None:
+        # Before the cancel: the turn the job's end starts then reads it at its first
+        # model call.
+        await stop_notices.tell_model(provider, session_id, task, notice)
         failed = False
         try:
             # KAS answers once it asked the job to stop; the end itself arrives as
@@ -271,22 +301,79 @@ def crew_stop(
             logger.warning("background job %s: Kiro Crew's stop failed", task.id, exc_info=True)
             failed = True
         if failed:
-            # The stop did not happen: the job counts against every limit again, no
-            # limit asks to stop it again (the RSS recycle then runs), and the chat
-            # is told.
+            # The stop did not happen: the job is under every limit again, the memory
+            # relief does not ask to stop it again (the RSS recycle then runs), and the
+            # chat is told.
             bt.STORE.clear_crew_stop(session_id, task.id)
-            _notice(
-                state, slot_key, _STOP_FAILED_NOTICE.format(description=task.description or task.id)
-            )
+            background_job_swap_watch.release(session_id, task.id)
+            if told is not None:
+                await asyncio.wait({told})  # the thread's last word is that it still runs
+            # Read last: the job may end while KAS is asked or the first notice is posted.
+            now = bt.STORE.get(session_id, task.id)
+            if now is not None and now.status != bt.STATUS_RUNNING:
+                return  # its end is told
+            tell(_STOP_FAILED_NOTICE.format(description=task.description or task.id))
+            await stop_notices.tell_model_failed(provider, session_id, task)
 
     _spawn(state, _go())
     return True
 
 
+def crew_stopped(
+    state: Any,
+    session_id: str,
+    task: bt.BackgroundTask,
+    reason: str,
+    notice: str,
+    *,
+    notice_meta: dict[str, object] | None = None,
+) -> None:
+    """Record that Kiro Crew ended *task* itself for *reason*, and tell the chat.
+
+    For a stop that killed the job's processes: KAS is not asked, the job ends on its own,
+    and the model is told why as for any stop Kiro Crew makes.
+    """
+    _record_and_tell(state, session_id, task, reason, notice, notice_meta)
+    provider = _provider_for(state, session_id)
+    if provider is not None:
+        _spawn(state, stop_notices.tell_model(provider, session_id, task, notice))
+
+
+def _record_and_tell(
+    state: Any,
+    session_id: str,
+    task: bt.BackgroundTask,
+    reason: str,
+    notice: str,
+    notice_meta: dict[str, object] | None,
+) -> tuple[Callable[..., asyncio.Task[Any] | None], asyncio.Task[Any] | None]:
+    """Mark *task* stopped for *reason* and tell its chat *notice*; the teller and its post."""
+    bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
+    slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
+    channel = ""
+    if slot_key not in state._slots:
+        slot_key, channel = stop_notices.stop_place(state, session_id)
+        if not slot_key and not channel:
+            logger.warning(
+                "background job %s: no chat to tell that Kiro Crew stops it (%s, session=%s)",
+                task.id,
+                reason,
+                run_key(session_id) or bt.STORE.session_key_of(session_id) or session_id,
+            )
+
+    def tell(text: str, meta: dict[str, object] | None = None) -> asyncio.Task[Any] | None:
+        if channel:
+            return _spawn(state, stop_notices.post_to_channel(state, channel, text))
+        _notice(state, slot_key, text, {**_STOP_ROW, **(meta or {})})
+        return None
+
+    return tell, tell(notice, notice_meta)
+
+
 # ── gateway-wide limits, installed once ──
 
 
-def _on_any_change(state: Any) -> bt.Listener:
+def _on_any_change(state: Any, limit: RunTimeLimit | None = None) -> bt.Listener:
     def heard(session_id: str, task: bt.BackgroundTask) -> None:
         if task.backend != bt.BACKEND_KAS:
             return
@@ -297,7 +384,7 @@ def _on_any_change(state: Any) -> bt.Listener:
         # chat_api/slot_approval.py) counts too, unless that YOLO has no end.
         running = task.status == bt.STATUS_RUNNING
         if not running:
-            _NOTED_JOB_HOLDERS.pop((session_id, task.id), None)
+            task.timed_grant_holder = None
         chat = bt.STORE.session_key_of(session_id)
         # A cron run's or a sub-agent's job (no chat slot), first seen: no chat card
         # records who approved its call, so a time-limited grant on now, or one that
@@ -315,30 +402,15 @@ def _on_any_change(state: Any) -> bt.Listener:
         late = run_since is not None and (_timed_grant_active() or _GRANT_ENDED_AT[0] > run_since)
         if running and (by_card or late):
             if _timed_for(held_by) and not (noted is not None and noted[1]):
-                bt.STORE.mark_under_timed_grant(session_id, task.id)
-                if by_card:
-                    _NOTED_JOB_HOLDERS[(session_id, task.id)] = held_by
-                    _bound(_NOTED_JOB_HOLDERS)
+                bt.STORE.mark_under_timed_grant(session_id, task.id, held_by if by_card else None)
             elif not by_card or not _permanent_for(held_by):
                 # The grant that approved it ended before its card named the call (a
                 # grant on now is another one), or, for a run with no card, at any
                 # time during the run.
                 notice = _TRUST_NOTICE.format(description=task.description or task.id)
                 crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
-        if not bt.STORE.first_running(session_id, task.id):
-            return
-        if bt.STORE.running_count(bt.BACKEND_KAS) <= bt.MAX_RUNNING_JOBS:
-            return
-        # The job that just crossed the cap stops, never one admitted before it.
-        current = bt.STORE.get(session_id, task.id)
-        if current is not None:
-            crew_stop(
-                state,
-                session_id,
-                current,
-                bt.STOP_JOB_CAP,
-                _JOB_CAP_NOTICE.format(count=bt.MAX_RUNNING_JOBS),
-            )
+        if bt.STORE.first_running(session_id, task.id) and limit is not None:
+            limit.arm()
 
     return heard
 
@@ -368,9 +440,6 @@ _GRANT_CALLS: OrderedDict[str, tuple[str, bool]] = OrderedDict()
 #: :data:`_CARD_CALLS` (:func:`_bound`). A call whose result came back is gone already,
 #: so these are calls whose end was never seen, such as a turn cut off before it.
 _GRANT_CALLS_MAX = 1024
-#: A running job tied from a note or an answered card -> the chat whose YOLO holds it,
-#: ``""``: the gateway's alone. Bounded by :data:`_GRANT_CALLS_MAX` (:func:`_bound`).
-_NOTED_JOB_HOLDERS: OrderedDict[tuple[str, str], str] = OrderedDict()
 
 
 def note_timed_grant_call(
@@ -565,7 +634,7 @@ def on_timed_grant_expired(state: Any, *, marked: bool = False) -> int:
     How many were stopped. Called on the loop when the gateway's time-limited grant
     lapses, is turned off or is revoked by policy (:func:`_on_grant_transition`). A job
     whose call the chat's own YOLO reached, or whose card it answered (the chat its
-    :data:`_NOTED_JOB_HOLDERS` entry names), is left while that YOLO is on; it stops once
+    ``timed_grant_holder`` names), is left while that YOLO is on; it stops once
     no YOLO holds that chat (:func:`_on_chat_yolo_change`). *marked*: the end is in
     :data:`_GRANT_ENDED_AT` already, stamped at the transition itself.
     """
@@ -576,7 +645,7 @@ def on_timed_grant_expired(state: Any, *, marked: bool = False) -> int:
     _end_pending_calls(state, every=True)
     stopped = 0
     for session_id, task in bt.STORE.under_timed_grant():
-        held_by = _NOTED_JOB_HOLDERS.get((session_id, task.id), "")
+        held_by = task.timed_grant_holder or ""
         if held_by and _chat_yolo_left(held_by) != 0:
             continue
         notice = _TRUST_NOTICE.format(description=task.description or task.id)
@@ -621,103 +690,21 @@ def _on_grant_transition(state: Any, loop: asyncio.AbstractEventLoop) -> Callabl
 
 def _on_chat_yolo_change(state: Any) -> None:
     """Stop each job a time-limited grant approved once no YOLO holds the chat its note or
-    card names (:data:`_NOTED_JOB_HOLDERS`), or its own chat when it has neither."""
+    card names (``timed_grant_holder``), or its own chat when it has neither."""
     _end_pending_calls(state, every=False)
     for session_id, task in bt.STORE.under_timed_grant():
         chat = bt.STORE.session_key_of(session_id)
-        if not _held_for(_NOTED_JOB_HOLDERS.get((session_id, task.id), chat)):
+        holder = task.timed_grant_holder
+        if not _held_for(chat if holder is None else holder):
             notice = _TRUST_NOTICE.format(description=task.description or task.id)
             crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
-
-
-def _process_groups(engine_pid: int) -> list[tuple[float, int]]:
-    """``(start time, RSS MiB)`` of each process group under *engine_pid* but its own.
-
-    KAS runs each shell job in a process group of its own, so a group is one job's
-    command with everything it started. The start time is the group leader's, in
-    epoch seconds. Linux only (``/proc``); elsewhere, or unreadable, empty.
-    """
-    import sys
-
-    if sys.platform != "linux" or engine_pid <= 1:
-        return []
-    from kiro_crew.platform_compat import process_age_secs, read_proc_stat
-    from kiro_crew.session_pid import _PAGE_SIZE, _build_child_map, _read_rss_pages
-
-    def stat(pid: int) -> tuple[int, int] | None:
-        info = read_proc_stat(pid)  # one bytes read: a non-UTF-8 name cannot break it
-        if info is None or info.pgrp is None or info.start_ticks is None:
-            return None
-        return info.pgrp, info.start_ticks
-
-    own = stat(engine_pid)
-    if own is None:
-        return []
-    child_map = _build_child_map()
-    now = time.time()
-    pages: dict[int, int] = {}
-    started: dict[int, float] = {}
-    seen: set[int] = set()
-    frontier = list(child_map.get(engine_pid, ()))
-    while frontier:
-        pid = frontier.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        frontier.extend(child_map.get(pid, ()))
-        info = stat(pid)
-        if info is None or info[0] == own[0]:
-            continue
-        pages[info[0]] = pages.get(info[0], 0) + _read_rss_pages(pid)
-        age = process_age_secs(info[1]) if pid == info[0] else None
-        if age is not None:
-            started[pid] = now - age
-    return [
-        (started[g], (n * _PAGE_SIZE) // (1024 * 1024)) for g, n in pages.items() if g in started
-    ]
-
-
-def _heaviest_job(
-    running: list[bt.BackgroundTask], groups: list[tuple[float, int]]
-) -> bt.BackgroundTask | None:
-    """The job whose process group holds the most memory; None when none matched.
-
-    A group belongs to the job that started nearest before it (within a minute):
-    KAS reports no pid for a job, only when it started.
-    """
-    best: tuple[int, bt.BackgroundTask] | None = None
-    for started, mb in groups:
-        owners = [
-            (started - when, t)
-            for t in running
-            if (when := _epoch(t.started_at)) is not None and -5.0 <= started - when <= 60.0
-        ]
-        if not owners:
-            continue
-        job = min(owners, key=lambda o: abs(o[0]))[1]
-        if best is None or mb > best[0]:
-            best = (mb, job)
-    return None if best is None else best[1]
-
-
-def _epoch(iso: str | None) -> float | None:
-    if not iso:
-        return None
-    try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
 
 
 def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
     picking: set[str] = set()
 
     def eligible(session_id: str) -> list[bt.BackgroundTask]:
-        return [
-            t
-            for t in bt.STORE.running(session_id)
-            if t.backend == bt.BACKEND_KAS and t.stop_reason is None and not t.stop_failed
-        ]
+        return [t for t in bt.STORE.running(session_id) if background_job_relief.stoppable(t)]
 
     def stop(session_id: str, victim: bt.BackgroundTask, rss: int, limit: int) -> bool:
         notice = _MEMORY_NOTICE.format(
@@ -728,10 +715,10 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
     async def pick(session_id: str, rss: int, limit: int, pid: int) -> None:
         # The /proc pass runs off the loop; the jobs are read again after it.
         try:
-            groups = await asyncio.to_thread(_process_groups, pid)
+            groups = await asyncio.to_thread(background_job_relief.job_groups, pid)
             running = eligible(session_id)
             if running:
-                victim = _heaviest_job(running, groups) or min(
+                victim = background_job_relief.heaviest_job(running, groups) or min(
                     running, key=lambda t: t.started_mono
                 )
                 stop(session_id, victim, rss, limit)
@@ -774,20 +761,27 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
 def gateway_stopping(state: Any) -> int:
     """End every running job as ``outcome_unknown`` and say so in its chat.
 
-    Called by the gateway's exit path before it saves the chats: the engines stop
-    with the gateway, and the record lives only in memory, so without this a job
-    would vanish with no line in its chat. How many jobs it ended. Never raises.
+    Called by every stop path before it saves the chats
+    (``interrupted_job_turns.record_stop``): the engines stop with the gateway, and the
+    record lives only in memory, so without this a job would vanish with no line in its
+    chat. A job a cron or sub-agent run waits for is left to that run's own stop: ended
+    here, the run would finish on it, and the next start would not resume it. How many
+    jobs it ended. Never raises.
     """
     count = 0
     try:
+        from kiro_crew.agent_sdk.background_settle import provider_for_session
+
         reg = _registry(state)
         for session_id in list(bt.STORE.live_session_ids()):
+            if provider_for_session(session_id) is not None:
+                continue
             ended = bt.STORE.end_running(
                 session_id, bt.STATUS_OUTCOME_UNKNOWN, notice=_RESTART_TASK_NOTICE
             )
             slot_key = reg["slot_by_sid"].get(session_id, "")
             if ended and slot_key:
-                _notice(state, slot_key, _RESTART_NOTICE.format(count=len(ended)))
+                _notice(state, slot_key, _RESTART_NOTICE.format(count=len(ended)), _STOP_ROW)
             count += len(ended)
     except Exception:  # noqa: BLE001 -- on the exit path: never raise
         logger.debug("background tasks: gateway stop not recorded", exc_info=True)
@@ -807,7 +801,7 @@ def _interrupted_path() -> Any:
 def save_interrupted(snapshot: dict[str, Any] | None = None) -> None:
     """Write the interrupted jobs for the next gateway start. Blocking; never raises.
 
-    The exit path takes *snapshot* (``STORE.interrupted_snapshot()``) on the loop after
+    A stop takes *snapshot* (``STORE.interrupted_snapshot()``) on the loop after
     :func:`gateway_stopping` and writes it here off the loop, so the jobs it ended are
     in the file and the next start's job list still shows them.
     """
@@ -897,18 +891,34 @@ def interrupted_loaded(state: Any) -> None:
 
 
 def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
-    def died(runtime: object, _death: object) -> None:
+    def died(runtime: object, death: object) -> None:
         try:
+            # Read first: the end below clears the stops Kiro Crew had asked for.
+            stopping = {
+                (session_id, task.id)
+                for session_id in bt.STORE.busy_session_ids()
+                for task in bt.STORE.running(session_id)
+                if task.stop_reason in bt.CREW_STOP_REASONS
+            }
             ended = bt.STORE.runtime_exited(
                 bt.runtime_tag(runtime),
                 "The engine that ran this job stopped; how the job ended is not known.",
             )
             reg = _registry(state)
+            by_chat: dict[str, list[bt.BackgroundTask]] = {}
             for session_id, tasks in ended.items():
                 slot_key = reg["slot_by_sid"].get(session_id, "")
                 # The job ran, so its chat hears how.
                 if slot_key:
-                    _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)))
+                    _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)), _STOP_ROW)
+                    # A job Kiro Crew was stopping wakes no chat (``_kas_jobs``).
+                    woken = [t for t in tasks if (session_id, t.id) not in stopping]
+                    if woken:
+                        by_chat[slot_key] = woken
+            if by_chat and getattr(death, "expected", True) is False:
+                from kiro_crew.dashboard import interrupted_job_turns
+
+                interrupted_job_turns.wake_after_crash(state, runtime, by_chat)
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
             logger.debug("background tasks: runtime exit not recorded", exc_info=True)
 
@@ -919,11 +929,18 @@ _UNINSTALL: list[Callable[[], None]] = []
 
 
 def install(state: Any) -> None:
-    """Hold busy chats, cap running jobs, end a crashed engine's jobs. Replaces an earlier install."""
+    """Hold busy chats, limit how long a job runs, end a crashed engine's jobs. Replaces an
+    earlier install."""
     from kiro_crew import runtime_death
+    from kiro_crew.dashboard import background_move_limits
+    from kiro_crew.dashboard.background_job_limits import RunTimeLimit
 
     uninstall()
-    _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state)))
+    limit = RunTimeLimit(state)
+    _UNINSTALL.append(limit.close)
+    _UNINSTALL.append(bt.STORE.add_global_listener(_on_any_change(state, limit)))
+    _UNINSTALL.append(background_move_limits.install(state))
+    limit.check()  # a job an earlier install saw start sets no timer here
     _UNINSTALL.append(runtime_death.subscribe(_on_runtime_death(state)))
     from kiro_crew.dashboard import chat_yolo
 
@@ -953,6 +970,8 @@ def install(state: Any) -> None:
     if callable(set_relief):
         set_relief(_rss_relief(state))
         _UNINSTALL.append(lambda: set_relief(None))
+    _UNINSTALL.append(background_job_relief.install(state))
+    _UNINSTALL.append(background_job_swap_watch.install(state))
 
 
 def uninstall() -> None:
@@ -977,6 +996,35 @@ WAKE_DECLINE_NOTICE = (
 WAKE_DECLINE_REASON = "a turn a background job started in a Bot's chat has nobody to approve it"
 
 
+def bot_slot_check() -> Callable[[Any], bool]:
+    """:func:`is_bot_slot` with its ``kiro_crew.members`` reads taken once, for a loop.
+
+    Each facade read costs a ``MirroredModule.__getattr__``, so a caller asking for every
+    slot (a slots flush, ``slots_frame``) takes the check once per pass, not per row.
+    The reads happen here, at the call, so a patch of the facade made before it applies.
+    """
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    dm_mode = members.DM_SLOT_MODE
+    checks = (
+        members.is_member_session_key,
+        members.is_member_app_turn_key,
+        members.is_crewmate_worker_session,
+    )
+
+    def check(slot: Any) -> bool:
+        try:
+            if getattr(slot, "mode", "") == dm_mode:
+                return True
+            key = effective_session_key(slot)
+            return any(test(key) for test in checks)
+        except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
+            return True
+
+    return check
+
+
 def is_bot_slot(slot: Any) -> bool:
     """Whether *slot* is a Bot's: its thread, an app's turn for it, or its worker. Never raises.
 
@@ -985,12 +1033,7 @@ def is_bot_slot(slot: Any) -> bool:
     Unreadable reads as a Bot's.
     """
     try:
-        from kiro_crew import members
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-        return getattr(slot, "mode", "") == members.DM_SLOT_MODE or is_bot_session(
-            effective_session_key(slot)
-        )
+        return bot_slot_check()(slot)
     except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
         return True
 
@@ -1029,16 +1072,7 @@ def jobs_held(provider: Any) -> bool:
     a job whose wake never comes stops holding the session then. Read by the
     context cap (``chat_turn.context_cap``). Unknown reads as held. Never raises.
     """
-    if provider is None:
-        return False
-    try:
-        session_id = bt.provider_session(provider)[0]
-        held = bool(session_id) and bool(
-            bt.STORE.running(session_id) or bt.STORE.wake_may_follow(session_id)
-        )
-    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
-        return True
-    return held or agent_turn_pending(provider)
+    return bt.provider_jobs_held(provider)
 
 
 def end_outside_mark(state: Any, slot: Any, message: str) -> None:
@@ -1147,15 +1181,15 @@ def slot_asks_nobody(slot: Any) -> bool:
     """:func:`wake_asks_nobody` for *slot*'s current or last turn, read from the slot alone.
 
     For the checks that see no turn (a card or ask that would open, Trust reads and
-    Approve for me): a Bot slot whose turn is a job's wake
-    (``_turn_kas_wake_sid``) or a typed turn that read one. Trust and YOLO do not read
-    it (:func:`wake_takes_no_grant`). Never raises.
+    Approve for me): a Bot slot whose turn is a job's wake (``_turn_kas_wake_sid``, or
+    ``_turn_job_wake`` for one with no session yet) or a typed turn that read one. Trust
+    and YOLO do not read it (:func:`wake_takes_no_grant`). Never raises.
     """
     try:
         if not wake_has_no_asker(slot):
             return False
         wake_sid = getattr(slot, "_turn_kas_wake_sid", "")
-        if isinstance(wake_sid, str) and wake_sid:
+        if (isinstance(wake_sid, str) and wake_sid) or getattr(slot, "_turn_job_wake", 0) is True:
             return True
         mark = getattr(slot, "_kas_typed_mark", None)
         return _is_mark(mark) and bt.STORE.wakes_unread_since(mark[0], mark[1])
@@ -1417,9 +1451,11 @@ def wake_turn_started(state: Any, slot_key: str, session_id: str) -> None:
     dashboard could not stop or mark the turn while it thinks or runs a tool.
     """
     _registry(state).setdefault("announced", {})[slot_key] = True
-    _broadcast(
-        state, WS_WAKE_TURN, {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
-    )
+    payload: dict[str, Any] = {"slot": slot_key, "task_id": bt.STORE.wake_task_id(session_id)}
+    if bt.STORE.wake_check_in(session_id):
+        # A check-in names no job; without this the dashboard reads it as a job's end.
+        payload["reason"] = "check_in"
+    _broadcast(state, WS_WAKE_TURN, payload)
 
 
 def wake_turn_ended(state: Any, slot_key: str) -> None:

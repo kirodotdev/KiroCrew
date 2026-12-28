@@ -29,6 +29,7 @@ from kiro_crew.cli_config_values import (
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
+from kiro_crew.config.config_put_back import ack_changed_values
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -71,7 +72,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom
+from kiro_crew.user_json import loads_user_json, strip_utf8_bom
 from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
@@ -222,22 +223,6 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
                 f"workspace {name!r}: dir {entry.dir!r} is not an existing directory"
             )
     return data
-
-
-def _ack_edited_values(prefix: str, old: object, new: object) -> None:
-    """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
-
-    Values the edit left as they were are not acked: they are not a choice made now.
-    """
-    if isinstance(old, dict) and isinstance(new, dict):
-        for child, child_value in new.items():
-            key = f"{prefix}.{child}" if prefix else child
-            if child in old:
-                _ack_edited_values(key, old[child], child_value)
-            else:
-                ack_explicit_write_tree(key, child_value)
-    elif not strict_json_equal(old, new):
-        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -483,7 +468,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 else:
                     try:
                         base = json.loads(read_endorsed_config_text(config_path()))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         base = {}
                     if not isinstance(base, dict):
                         base = {}
@@ -806,8 +791,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         from kiro_crew.cli_config_pending import pending_cmd
 
         pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults,pending}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -846,7 +835,7 @@ def _read_config_for_edit() -> str:
     window, so the edit's reads do too.
     """
     path = config_path()
-    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -876,7 +865,7 @@ def _edit_config_endorsed(editor: str) -> None:
     # A corrupt original (the repair path) counts as empty: every edited value is new.
     try:
         original_raw: object = json.loads(strip_utf8_bom(original_text))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
     parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
@@ -909,7 +898,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return
         try:
             data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:
             print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
             sys.exit(1)
         if not isinstance(data, dict):
@@ -934,7 +923,7 @@ def _edit_config_endorsed(editor: str) -> None:
                     "config.json changed while the editor was open, so this edit was not saved"
                 )
             # Under the lock and before the write, so the next load keeps the choice.
-            _ack_edited_values("", original_doc, data)
+            ack_changed_values("", original_doc, data)
             return data
 
         try:
@@ -1006,7 +995,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -1265,7 +1254,7 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
@@ -1276,7 +1265,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1317,14 +1306,14 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     """
     out: list[tuple[str, ...]] = []
 
-    def walk(path: tuple[str, ...], v: object) -> None:
-        if not isinstance(v, dict) or not v:
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
             out.append(path)
-            return
-        for child, child_value in v.items():
-            walk(path + (str(child),), child_value)
-
-    walk(tuple(key.split(".")), value)
     return out
 
 
@@ -1433,7 +1422,7 @@ def _loaded_at(key: str, overlay_value: object) -> object:
     """
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
     if overlay_value is _MISSING:

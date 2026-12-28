@@ -474,6 +474,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": None,
     # Every member: kiro-cli and KAS credits, claude/opencode/goose prompt-result tokens.
     "ACP_BACKENDS_REPORT_USAGE": None,
+    # kiro-cli 2.32.0 meteringUsage and KAS 0.66.70 promptTurnSummaries, both unit=credit.
+    "ACP_BACKENDS_BILL_CREDITS": None,
     # Strands CLI 0.2.3: the -32603 a disposed backend answers, then a load in a
     # second process.
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": None,
@@ -539,6 +541,14 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
         "Crew-side: which servers Crew puts in the standard session/new array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": "standard ACP: a mcpServers element's sse type",
+    "ACP_BACKENDS_MCP_SSE_RELAY": "Crew-side: an SSE server is carried by Crew's own stdio relay",
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "standard ACP: a session/new error when one mcpServers element does not connect"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (

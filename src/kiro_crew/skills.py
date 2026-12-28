@@ -28,7 +28,7 @@ import sys as _sys
 import threading
 from collections import OrderedDict
 from collections.abc import Collection
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
 
@@ -304,6 +304,9 @@ _DIR_FD_SUPPORTED = pinned_fs.supports_pinned_walk() and {
     os.rename,
     os.rmdir,
 }.issubset(os.supports_dir_fd)
+
+
+_IS_WINDOWS = os.name == "nt"
 
 
 def _unlink_clearing_readonly(path: str, stuck: list[str]) -> bool:
@@ -634,6 +637,8 @@ class SkillsLoader:
     _cached_frontmatter = _body_reads._cached_frontmatter
     _confined_frontmatter_and_size = _body_reads._confined_frontmatter_and_size
     load_skill = _body_reads.load_skill
+    load_selected_skill = _body_reads.load_selected_skill
+    load_visible_skill = _body_reads.load_visible_skill
     _read_global_skill_text = _body_reads._read_global_skill_text
     _emit_lazy_load_metric = staticmethod(_body_reads._emit_lazy_load_metric)
     read_scoped_skill = _body_reads.read_scoped_skill
@@ -861,6 +866,8 @@ class SkillsLoader:
             and not PurePosixPath(name).is_absolute()
             and not PureWindowsPath(name).is_absolute()
             and not PureWindowsPath(name).drive
+            # Windows drops a trailing dot or space, so "foo." would name skill "foo".
+            and not (_IS_WINDOWS and any(p.endswith((".", " ")) for p in PurePosixPath(name).parts))
         )
 
     def create_skill(self, name: str, content: str) -> bool:
@@ -1091,7 +1098,12 @@ class SkillsLoader:
 
         Contract and rationale: ``skill_runtime.authoring.set_inject_on_trigger``.
         """
-        return _authoring.set_inject_on_trigger(self, name, inject)
+        with ExitStack() as held:
+            try:
+                held.enter_context(_builtin_sync.inject_switch_lock(self._dir))
+            except OSError:
+                return False
+            return _authoring.set_inject_on_trigger(self, name, inject)
 
     def _archive_root(self) -> Path:
         return _auto_skills._archive_root(self)

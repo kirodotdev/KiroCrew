@@ -188,6 +188,55 @@ def test_beat_re_pets_armed_timer() -> None:
         wd.stop()
 
 
+def test_the_exit_comes_later_while_apps_start() -> None:
+    """An app's ``on_startup`` may block the loop for longer than the budget. Ended for it,
+    the gateway would end at every start."""
+    longer = _EXIT_BUDGET + loop_watchdog.APP_START_GRACE_SECS
+    wd, arms, _cancels = _make_armed(exit_after=_EXIT_BUDGET)
+    wd.start()
+    try:
+        with wd.while_an_app_starts():
+            with wd.while_an_app_starts():
+                wd.beat()
+            wd.beat()
+        wd.beat()
+        assert arms == [_EXIT_BUDGET] + [longer] * 5 + [_EXIT_BUDGET] * 2
+    finally:
+        wd.stop()
+    with wd.while_an_app_starts():
+        pass
+    assert len(arms) == 8, "a stopped watchdog arms nothing"
+
+
+def test_the_managed_exit_comes_later_while_an_app_starts() -> None:
+    """There the daemon thread makes the exit, at the budget in force for the silence."""
+    clock, exits = _Clock(), []
+    wd = LoopStallWatchdog(
+        stall_after=30.0,
+        exit_after=90.0,
+        now=clock,
+        dump=lambda: None,
+        arm_later=lambda _t: None,
+        cancel_later=lambda: None,
+        exit_now=lambda: exits.append(clock.t),
+        log=logging.getLogger("test.loop_watchdog"),
+    )
+    wd._later_active = True
+
+    def _silent_for(seconds: float) -> None:
+        for _poll in range(int(seconds // 5)):
+            clock.advance(5.0)
+            wd.check()
+
+    with wd.while_an_app_starts():
+        _silent_for(300.0)
+        assert exits == []
+    _silent_for(85.0)
+    assert exits == []
+    _silent_for(5.0)
+    assert len(exits) == 1
+
+
 def test_stop_cancels_armed_timer() -> None:
     wd, arms, cancels = _make_armed(exit_after=25.0)
     wd.start()

@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -120,6 +122,30 @@ class _Recorder:
 
     def call(self, method: str, **_: Any) -> dict[str, Any]:
         return {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the lint opens its DevTools pipe on POSIX only")
+def test_the_browser_never_asks_the_macos_keychain(
+    lint: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression: without these switches a fresh profile's Chrome asks the macOS
+    keychain for its Safe Storage key, and a "Keychain Not Found" dialog stays up
+    until the draw is killed."""
+    launched: list[list[str]] = []
+
+    def _popen(argv: list[str], **_: Any) -> object:
+        launched.append(argv)
+        return object()
+
+    # The lint gets its own stand-in for ``subprocess``: patching ``Popen`` on the
+    # real module would also catch any other child this pytest worker starts.
+    stand_in = SimpleNamespace(Popen=_popen, DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(lint, "subprocess", stand_in)
+    browser = lint.Browser("/opt/chrome", tmp_path, False)
+    os.close(browser.to_browser)
+    os.close(browser.from_browser)
+    assert "--use-mock-keychain" in launched[0]
+    assert "--password-store=basic" in launched[0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the lint opens its DevTools pipe on POSIX only")
@@ -366,7 +392,10 @@ def test_the_browser_gets_its_profile_as_home(
         return _Proc()
 
     monkeypatch.setenv("XDG_CACHE_HOME", "/real/cache")
-    monkeypatch.setattr(lint.subprocess, "Popen", _popen)
+    # The lint gets its own stand-in for ``subprocess``: patching ``Popen`` on the
+    # real module would also catch any other child this pytest worker starts.
+    stand_in = SimpleNamespace(Popen=_popen, DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(lint, "subprocess", stand_in)
     browser = lint.Browser("/opt/chrome", tmp_path, False)
     os.close(browser.to_browser)
     os.close(browser.from_browser)

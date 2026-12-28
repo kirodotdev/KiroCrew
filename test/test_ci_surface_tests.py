@@ -374,6 +374,7 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_host_pod_attached_sign_in_floor.py",
         "test_host_pod_driver.py",
         "test_host_pod_job_env.py",
+        "test_host_pod_key_rules.py",
         "test_host_pod_overlap.py",
         "test_host_pod_upstream.py",
         "test_source_providers.py",

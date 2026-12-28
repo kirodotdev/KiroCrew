@@ -31,6 +31,16 @@ READ_ONLY_OPS = frozenset(
     }
 )
 
+#: The ops that ask the user on an Allow card on every call, and what each can do,
+#: for the card (``dashboard/handlers/browser_card_ask``). Here so the MCP shim,
+#: which cannot import the dashboard, reads the same set.
+CARD_OPS: dict[str, str] = {
+    "js": "runs a script that can read and change anything the page shows",
+    "cdp": "can read every site's cookies and control every tab",
+    "http_get": "fetches a URL directly, outside the browser",
+    "upload": "sends files from this computer to the page",
+}
+
 #: Browser Harness's own helpers served as ops (``browser_harness.raw_ops``). They
 #: act whatever they are asked to do, so they are acting ops and never in a read class.
 HARNESS_HELPER_OPS: tuple[str, ...] = ("js", "cdp", "http_get")
@@ -120,6 +130,7 @@ def host_trust_class(op: str, op_args: dict[str, Any]) -> str:
 
 
 __all__ = [
+    "CARD_OPS",
     "CLASS_ACT",
     "CARD_ONLY_OPS",
     "CLASS_READ",

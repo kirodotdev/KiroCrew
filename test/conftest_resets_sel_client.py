@@ -8,6 +8,7 @@ never collected.
 from __future__ import annotations
 
 import os
+import signal
 import sys
 
 from conftest_guards import per_test_guard
@@ -34,6 +35,9 @@ def _settle_and_forget_sel_route_clients() -> None:
         client.close(_SEL_CLIENT_SETTLE_SECS)
     with client_module._clients_lock:
         client_module._clients.clear()
+    # A client built on the main thread takes SIGTERM over for the whole process.
+    if signal.getsignal(signal.SIGTERM) is client_module._drain_on_sigterm:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 #: The most a test's teardown waits for a route client's queued rows to be sent.

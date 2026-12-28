@@ -506,6 +506,11 @@ export default [
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
 
+              // What the gateway answers in place of a saved MCP header or env value
+              // (`MCP_REDACTED_HEADER_VALUE`), compared to tell a kept value from a typed
+              // one. Never shown: a translated one would save the mark as the value.
+              String.raw`^\[REDACTED: credential\]$`,
+
               // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
               // and the like), matched with `startsWith`/`includes` to tell a masked text from
               // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
@@ -1205,6 +1210,9 @@ export default [
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
               '^(get|send)JSON$',
+              // The argument is an action id from `teammate_rules.py`, compared with the
+              // ids `/api/auth/me` sends. The hook returns a boolean and renders nothing.
+              '^useOwnerOnlyAction$',
               'setAttribute', 'getAttribute', 'removeAttribute', 'classList\\.\\w+',
               // STRING COMPARISON. The argument is the value being compared AGAINST,
               // so that call cannot render it — the same reason the plugin already

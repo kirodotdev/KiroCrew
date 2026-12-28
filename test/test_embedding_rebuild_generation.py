@@ -6,6 +6,8 @@ import struct
 from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from member_memory_helpers import write_member_home
 
 from kiro_crew import context
@@ -496,11 +498,23 @@ async def test_status_reports_closed_scope_without_claiming_repair_done(rebuild_
         "model_download_manager",
         lambda: SimpleNamespace(status={"step": "idle", "error": "", "attempt": 0}),
     )
-    state = SimpleNamespace(
-        context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store))
+    app = web.Application()
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store)),
     )
-    response = await memory.api_memory_embedding_status(SimpleNamespace(app={"state": state}))
-    result = json.loads(response.body)
+
+    async def read(user):
+        request = make_mocked_request("GET", "/api/memory/embedding-status", app=app)
+        request["app"], request["user"] = "", user
+        return json.loads((await memory.api_memory_embedding_status(request)).body)
+
+    # An account that is no teammate learns how many stores wait, and the owner also which ones.
+    guest = (await read("guest"))["repair"]
+    assert guest["deferred_stores"] == 2
+    assert "deferred_names" not in guest
+    result = await read("owner")
+    assert result["repair"]["deferred_names"] == ["legacy", "member-late"]
     assert result["repair"]["scope"] == "open_stores"
     assert result["repair"]["pending_invalidation"] == 1
     assert result["repair"]["deferred_stores"] == 2

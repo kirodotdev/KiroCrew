@@ -4,7 +4,7 @@ import { Trans } from 'react-i18next'
 import { SettingsCard, SettingsGroupHeader, SettingsSection, SettingsToggle, SettingsSelect, SettingsInput, SettingsButtonGroup, SettingsMultiSelect, SettingsStepper } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Btn } from '../../components/ui'
-import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
+import { MessageSquare, PenLine, Layers, Star, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
@@ -15,6 +15,7 @@ import { api } from '../../api/client'
 import { fmtNumber } from '../../i18n/format'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { FieldHint, LinkPatternsEditor, type LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
+import { SessionFavoritesEditor } from './ChatPanelSessionFavoritesEditor'
 import {
   RESTORE_OPTIONS, restoreLabels, COMPACT_OPTIONS, compactLabels, ROLE_OPTIONS, roleLabels,
   TECH_OPTIONS, techLabels, SOFT_STOP_MIN, SOFT_STOP_MAX, SOFT_STOP_DEFAULT, TURN_LIMIT_MIN,
@@ -25,7 +26,7 @@ import {
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
   IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
-  COMPACTION_METHOD_OPTIONS, compactionMethodLabels,
+  COMPACTION_METHOD_OPTIONS, compactionMethodLabels, BACKGROUND_COMPACTION_PATH,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
@@ -45,6 +46,7 @@ import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
 import { EFFORT_LEVELS } from '../../lib/effort'
+import { isRelayedPane } from '../../lib/basePath'
 import { isMac } from '../../utils/platform'
 import { readBusySendDefault, setBusySendDefault, type BusySendMode } from '../../components/BusySendButton'
 import { platformShortcut } from '../../utils/platform'
@@ -129,7 +131,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
 
   const {
     dashQ, dashCfg, shownDefaultMemoryMode, tipsQ, tipsMut, tipsConfigOff, shownOptedOut, fvQ,
-    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut,
+    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut, saveFavorites,
   } = useChatPanelDashboard({ qc, setPathSaveError, clearOwnPathError, overlay })
 
   // ── KiroCrew config (server-side) ──
@@ -206,6 +208,28 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       i18nT('pages.settings.chatPanel.failed_to_save_compaction_method')
     )
   )
+  // ── Background compaction (server-side; on unless stored false) ──
+  // Beside Auto-compact: both set how a chat's history is shortened. The gateway
+  // reads it at each turn (background_compaction_scope.enabled).
+  const shownBackgroundCompaction = overlay.shown(
+    BACKGROUND_COMPACTION_PATH,
+    mcCfg?.session?.background_compaction !== false
+  )
+  const backgroundCompactionMut = useMutation({
+    ...overlay.mutationOpts<boolean>({
+      queryKey: ['kirocrewConfig'],
+      mutationFn: (v: boolean) => api.patchConfig(BACKGROUND_COMPACTION_PATH, v),
+      path: () => BACKGROUND_COMPACTION_PATH,
+      displayValue: v => v,
+      applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, BACKGROUND_COMPACTION_PATH, v),
+      onFailure: (err: unknown) => {
+        setPathSaveError(BACKGROUND_COMPACTION_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_background_compaction')))
+        setChatSaveFailTick(t => t + 1)
+      },
+      onSupersede: clearOwnPathError,
+    }),
+    scope: { id: BACKGROUND_COMPACTION_PATH },
+  })
   const titleRefreshMut = useMutation({
     ...overlay.mutationOpts<number>({
       queryKey: ['kirocrewConfig'],
@@ -404,6 +428,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     { key: 'transcript', label: i18nT('pages.settings.chatPanel.transcript'), icon: <MessageSquare size={16} /> },
     { key: 'composer', label: i18nT('pages.settings.chatPanel.composer'), icon: <PenLine size={16} /> },
     { key: 'sessions', label: i18nT('pages.settings.chatPanel.sessions'), icon: <Layers size={16} /> },
+    ...(isRelayedPane() ? [] : [
+      { key: 'favorite-sessions', label: i18nT('pages.settings.chatPanel.session_favorites'), icon: <Star size={16} /> },
+    ]),
     { key: 'sidepanel', label: i18nT('pages.settings.chatPanel.side_panel'), icon: <PanelRight size={16} /> },
     { key: 'models', label: i18nT('pages.settings.chatPanel.model'), icon: <Bot size={16} /> },
     { key: 'aboutyou', label: i18nT('pages.settings.chatPanel.about_you'), icon: <UserRound size={16} /> },
@@ -906,6 +933,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.background_compaction')}
+            description={i18nT('pages.settings.chatPanel.background_compaction_cost')}
+            hint={i18nT('pages.settings.chatPanel.background_compaction_desc')}
+            checked={mcQ.data !== undefined && shownBackgroundCompaction}
+            onChange={v => backgroundCompactionMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+            configKey="session.background_compaction"
+          />
           <SettingsSelect
             label={i18nT('pages.settings.chatPanel.compaction_method')}
             description={i18nT('pages.settings.chatPanel.compaction_method_desc')}
@@ -1203,6 +1239,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         </SettingsCard>
         </SettingsSection>
         </>
+          )
+
+        // Its own page, so the favorites the create menu lists are one rail row
+        // away instead of a control among the Sessions page's many.
+        case 'favorite-sessions':
+          return (
+        <SettingsCard>
+          <SessionFavoritesEditor label={i18nT('pages.settings.chatPanel.session_favorites')} hint={i18nT('pages.settings.chatPanel.session_favorites_hint')} favorites={dashCfg.session_favorites ?? []} onSave={saveFavorites} loaded={dashQ.isSuccess} />
+        </SettingsCard>
           )
 
         case 'sidepanel':

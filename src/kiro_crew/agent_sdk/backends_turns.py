@@ -16,8 +16,9 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+from typing import Any
 
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
@@ -857,6 +858,18 @@ ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS = frozenset({ACP_BACKEND_KAS})
 #: The ``_meta.kiro.type`` of such a row; the only type forwarded.
 ADVERTISED_PROMPT_TYPE = "prompt"
 
+
+def advertises_prompt(commands: Iterable[Mapping[str, Any]], name: str) -> bool:
+    """Whether *commands*, the rows a session advertised, list the prompt *name*: a row
+    of :data:`ADVERTISED_PROMPT_TYPE` under that name or under the name as written.
+    """
+    return any(
+        row.get("type") == ADVERTISED_PROMPT_TYPE
+        and name in (row.get("name"), row.get("original_name"))
+        for row in commands
+    )
+
+
 # Backends where the dashboard answers ``/clear`` itself, by dropping the
 # conversation the way ``reset_conversation`` does, instead of sending it on.
 #
@@ -1106,6 +1119,12 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
         ACP_BACKEND_ANTIGRAVITY,
     }
 )
+
+# The members of ACP_BACKENDS_REPORT_USAGE whose turns are billed in CREDITS: kiro-cli
+# (acp_frames/kiro/compaction-live.jsonl) and KAS (acp_frames/kas/turn-usage-live.jsonl).
+# A turn's credit cap runs on these alone: on any other backend the credits stay 0, so the
+# cap would never be reached.
+ACP_BACKENDS_BILL_CREDITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
 # Backends whose AcpClient reads stdout between turns, so a turn the agent starts
 # on its own (a background task finished) is seen when it happens rather than by

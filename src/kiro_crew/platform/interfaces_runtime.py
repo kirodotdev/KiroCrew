@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.config.loader import TelemetryConfig
     from kiro_crew.diagnostics import BundleResult
+    from kiro_crew.mcp_gateway.remote_sign_in import SignInProvider
 
 
 # ── runtime-service / frontend extension points ──
@@ -239,6 +240,19 @@ class RemoteProvisioner:
     #: Whether this lane's hosts are attached by the owner rather than launched: such a
     #: lane cannot be launched, and removing one of its hosts detaches it.
     attaches: bool = False
+    #: What a machine of this lane is billed for, as plain words an app shows as it likes:
+    #: ``"instance"`` (by the hour), ``"run_command"`` and ``"session"`` (per call, as on a
+    #: hybrid-activated node). ``()`` when the lane does not say.
+    billing: Tuple[str, ...] = ()
+    #: The machine each size key launches, as ``(size_key, machine, vcpu, memory_gb)``.
+    #: When given, an app is offered only these keys, and of keys that launch the same
+    #: machine only the first the owner allows, with the shape beside each. ``()`` when the
+    #: lane does not say: the owner's sizes are offered as they are.
+    size_shapes: Tuple[Tuple[str, str, int, int], ...] = ()
+    #: Seconds a running pod's ``status`` answer may be reused on this lane's hosts (its
+    #: transport's ``status_cache_secs`` once the host's job ended), so an app can say how
+    #: long a pod's status may read stale. ``0`` for a lane that reads the host every time.
+    status_cache_secs: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -516,6 +530,23 @@ class AcceptanceCheckProvider(Protocol):
         ...
 
 
+class RemoteSignInProvider(Protocol):
+    """The sign-in the gateway presents to a remote (``url``) MCP server."""
+
+    def provider_for(self, url: str) -> "Optional[SignInProvider]":
+        """The provider that mints a bearer for *url*'s exact endpoint, or ``None``.
+
+        WIRED: ``kiro_crew.mcp_gateway.remote_sign_in.provider_for``, read by the
+        remote resource holder for every connect. Match on
+        :func:`kiro_crew.mcp_gateway.remote_sign_in.url_key` (scheme and host
+        case-folded, port, path and query exact). The public Default returns
+        ``None``: the holder then presents the entry's own ``headersHelper``
+        bearer, and refuses a server with neither. v1 addition (no
+        ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
 @dataclass(frozen=True)
 class BrowserCredentialTarget:
     """The browser :meth:`BrowserCredentialProvider.cookies` is filling.
@@ -780,7 +811,11 @@ class SttStreamSession(Protocol):
     ``{"type": "partial"|"final", "text": str}`` or ``{"type": "error",
     "message": str, "code": str}``, where ``code`` is optional and core relays it
     only when it is one of ``stt_stream.RELAYED_SESSION_ERROR_CODES`` (any other
-    code, or none, reaches the client as ``stt_session_failed``); ``finish()``
+    code, or none, reaches the client as ``stt_session_failed``). A provider that
+    cannot go on for want of a sign-in names ``stt_provider_unavailable``: its
+    ``message`` is then the reason shown, with what to sign in to as an optional
+    ``account``. When ``start()`` answers a reason or ``feed()`` takes no more audio,
+    core asks ``check()`` for the two; ``finish()``
     ends the input so the trailing finals arrive;
     ``close()`` releases everything and is idempotent.
     """
@@ -1097,6 +1132,16 @@ class DecisionModelEntry:
     boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
     ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
 
+    ``latency_ms`` and ``max_in_flight`` declare the entry's speed, the way a
+    built-in provider declares its own: the typical answer time in milliseconds (1
+    to the entry's ``timeout_ms``) and how many requests it takes at once without
+    queueing them (1 to ``decision_models.MAX_IN_FLIGHT``). A caller that adapts to
+    the provider reads them through ``gate.capabilities()`` and never the entry's
+    name: the browser and the desktop agent ask a provider whose ``latency_ms`` is
+    above their own 500 ms wait nothing that waits on it. An
+    entry that leaves them out is read as 1000 ms and one request, as every entry was
+    before these fields existed; only a value it does declare is checked at boot.
+
     ``provider(provider_config, model)`` builds the provider for one decision.
     *model* is always this entry's ``model``. Core then awaits ``ask(state,
     questions, call=DecisionCall(point, time_left_s))``, which returns every answer
@@ -1136,6 +1181,10 @@ class DecisionModelEntry:
     position: str = DECISION_MODEL_LAST
     #: The ``provider.timeout_ms`` written when the entry is picked.
     timeout_ms: int = 1000
+    #: Declared typical answer time in milliseconds, 1 to ``timeout_ms``.
+    latency_ms: "int | None" = None
+    #: Declared requests taken at once without queueing, 1 to 8.
+    max_in_flight: "int | None" = None
 
 
 class DecisionModelRegistry(Protocol):
@@ -1234,7 +1283,13 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the whole application answers, so its work delays every start.
+        Every enabled app is still owed its start here (``apps.boot_start``), and none
+        starts before this has returned: a wait for an app here that has no bound would
+        stop the start for good. Do that in a task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
-    ADVERTISED_PROMPT_TYPE,
+    advertises_prompt,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -219,12 +219,7 @@ async def _is_advertised_prompt(
     provider = state.sessions.get_provider(session_key)
     if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
         return False
-    name = first_word[1:]
-    return any(
-        row.get("type") == ADVERTISED_PROMPT_TYPE
-        and name in (row.get("name"), row.get("original_name"))
-        for row in provider.advertised_commands()
-    )
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(
@@ -796,6 +791,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     # Whose turn it is, for its cards and their late answers
                     # (``approval_opener``): the nested turn is the same request.
                     _directive_owner_origin=turn._directive_owner_origin,
+                    _directive_teammate_origin=turn._directive_teammate_origin,
                     _live_sender_key=turn._vouched_sender,
                     _outside_text=turn._outside_text,
                     _turn_provenance_restored=turn._turn_provenance_restored,
@@ -808,6 +804,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _current_message=turn._current_replay_message,
                     _message_is_typed=turn._message_is_typed,
                     _queued_entries=turn._queued_entries,
+                    _capped_request=getattr(turn, "_counts_to_cap", False),
                     # A package's prompt body is context; the words
                     # typed after the name stay the person's.
                     _typed_beside_mention=(

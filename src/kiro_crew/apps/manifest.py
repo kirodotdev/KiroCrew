@@ -970,6 +970,10 @@ class AppManifest:
         from kiro_crew.apps.app_frame import process_backed
 
         errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
         errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
@@ -1387,7 +1391,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})
@@ -1514,7 +1520,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)

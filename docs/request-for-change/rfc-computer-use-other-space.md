@@ -1,10 +1,10 @@
 ---
 title: Computer Use drives a macOS app on another Space
-status: draft
+status: partial
 author: unstablebrainiac
 created: 2026-12-10
-last-audited: 2026-12-15
-audited-at: 6cd6311a1b
+last-audited: 2026-12-26
+audited-at: b08be9936ce
 doc-pr:
 implementation-prs: []
 tracking-issues: []
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Computer Use drives a macOS app on another Space
 
-- Status: draft. It builds on
+- Status: partial. The pull request that sets it builds everything but the menu-bar New
+  window of §3.4, see [As built](#9-as-built); acceptance is asked for there. The RFC builds on
   [rfc-computer-use-background-operation.md](rfc-computer-use-background-operation.md)
   ([#49357](https://github.com/kirodotdev/KiroCrew/pull/49357), accepted 2026-12-08), which
   keeps Computer Use behind the user's app on the current Space and defers "a separate
@@ -294,3 +295,52 @@ refused by the app's own hidden windows (§6).
 - **ScreenCaptureKit for capture.** Not needed while `CGWindowListCreateImage` returns an image
   for off-Space windows. It would need a helper binary, since main binds frameworks through
   ctypes.
+
+## 9. As built
+
+`other_space_macos.py` holds the lookup, and `computer-use.md` ("A window on another Space")
+describes the behaviour. Measured again on macOS 26.7.4 with scratch documents in full
+screen on their own Space, another app in front, and the driver's own code; the active Space,
+the app in front and the pointer were compared after each step and never changed.
+
+| Step | PowerPoint | Excel | TextEdit |
+|---|---|---|---|
+| listed by `AXWindows` | no | no | no |
+| tree and live picture | works | works | works |
+| `AXPress` or `AXSetValue` | works | not run | works |
+| typing with the borrowed key window | works after a click | works | works |
+| `app_post` | arrives, selects nothing | arrives, selects nothing | arrives, caret not moved |
+| `sky_click` | works | works | works |
+
+A Chromium page took text, `set_value` and `sky_click` there; its picture stood still and its tree
+came seconds late. `AXPress` reached it when the page had been on the screen once with
+Chromium's complete accessibility mode on, and never before that. The editor of VS Code took no text in the background, on
+another desktop or on the current one. With two browser windows, one titled Kiro Crew and
+focused on another desktop, text and keys for the other window went into that one only.
+
+It differs from §3 in these points:
+
+- **`AXWindows` is not required (§3.1).** PowerPoint, Excel, TextEdit, Chrome, Finder and System Settings
+  leave it empty for a window elsewhere and answer `AXFocusedWindow` and `AXMainWindow`
+  with it, so listing needs the Space read only, and a read asks those two as well. An app
+  that hands out neither (Calendar did) is listed, and reading it is refused with that reason.
+- **`sky_click` and the key-window borrow are allowed (§3.1, §7).** Both land and switch no
+  Space, so `_window_is_current` accepts such a window. Without the borrow PowerPoint takes no
+  text there.
+- **`window_above_target` skips the app's windows on no Space (§3.1).** They are drawn nowhere,
+  and counting them would refuse every `app_post` click in an app that keeps hidden helpers.
+- **A denied title there refuses its window and not the app (§3.1, §5).** The owner decided on
+  2026-12-26 that the desktop an app is on must not matter, and many people keep a dashboard
+  tab, a repository folder or a web page with that name open. Such a window is never listed,
+  chosen or pictured, and `other_space_macos.has_keys` keeps keys out of it. On
+  the screen the rule is as before.
+- **The picture of a web page stands still there (§3.2).** Chromium counts the page as hidden.
+  Its picture can show what the tree holds no more, so none is taken, and a read says that and
+  that the tree is late.
+- **The blank picture has no text of its own (§3.2).** No blank one was seen, and the shared
+  capture note says that the tree is complete.
+- **Hidden and minimized windows are found too (§3.1 left them out).** The owner decided on
+  2026-12-26 that it must not matter where an app's window is. `computer-use.md` ("A hidden or
+  minimized window") has what was measured and what is done.
+- **File > New for an app that makes no window (§3.4, step 2) is not built.** The launch waits
+  and reports that no window appeared, as before.

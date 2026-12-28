@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import overload
 
 from kiro_crew.config.fields import _meta
+from kiro_crew.config.sections_dashboard_favorites import SESSION_FAVORITES_MAX, SessionFavorite
 from kiro_crew.config.sections_limits import (
     CHAT_ENTRY_CACHE_BYTES_DEFAULT,
     CHAT_ENTRY_CACHE_ENTRIES_DEFAULT,
@@ -77,6 +78,7 @@ LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
 
 FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
+    "wecom_v2": ("mcp_events",),
 }
 
 #: Feature previews that read as on while the config does not name them. A person's
@@ -89,10 +91,12 @@ FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
-#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+#: ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer, and
+#: ``bot_messaging``, whose built-in chat server must respect an unread opt-out.
 FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
     *FEATURE_PREVIEW_DEFAULT_ON,
     "ask_kiro_crew",
+    "bot_messaging",
 )
 
 
@@ -161,10 +165,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
-    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
-    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
-    # threshold compaction on them.
-    "background_compaction",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -181,6 +181,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
@@ -205,7 +207,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
-    "webhooks",
+    # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
+    # channel servers (channel_servers.servers) at gateway start only while it and
+    # mcp_events are on.
+    "wecom_v2",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
@@ -371,7 +376,8 @@ class DashboardConfig:
             "for a reverse proxy on this computer that forwards callers on other "
             "machines. The port serves the Crew API only, reads no cookie, never "
             "treats a request as a direct local request (it always counts as "
-            "forwarded by the proxy) and refuses Owner routes. "
+            "forwarded by the proxy) and refuses Owner routes, except the few open to a "
+            "credential made with kirocrew grants create-remote. "
             "The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a "
             "request to a Crew API route with any other Host is refused with 400. "
             "A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is "
@@ -502,8 +508,10 @@ class DashboardConfig:
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
-            "installed_app_crew_api, which reads as on until it is set false. Takes "
-            "effect on the next dashboard read; no restart.",
+            "installed_app_crew_api, which reads as on until set false. "
+            "The dashboard reads a change on its next read; a preview the "
+            "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
+            "channel_servers) starts or stops only after a gateway restart.",
             properties={
                 name: {
                     "type": "boolean",
@@ -769,8 +777,8 @@ class DashboardConfig:
             "Cautious Boot After Crash",
             "When the gateway starts and finds a recent loop-stall crash dump "
             "(under 30 minutes old) from the previous instance, stagger the "
-            "startup burst — MCP servers, cron scheduler, app backends, "
-            "session restores — with short pauses instead of launching "
+            "startup burst (MCP servers, cron scheduler, app backends) "
+            "with short pauses instead of launching "
             "everything at once, so a host still under memory pressure is "
             "not pushed straight back into the same collapse.",
             restart=True,
@@ -1377,6 +1385,15 @@ class DashboardConfig:
             "turning it off shows them again. Read at each delivery; no restart.",
         ),
     )
+    smart_notification_remote_crews: bool = field(
+        default=True,
+        metadata=_meta(
+            "Smart notification: remote crews",
+            "While Smart notification is on, the bell also lists what waits on you on "
+            "every connected remote crew, and you answer it there. Each crew "
+            "needs its own Smart notification on. No restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(
@@ -1533,6 +1550,14 @@ class DashboardConfig:
             "below the minimum version) is shown either way.",
         ),
     )
+    note_feedback: bool = field(
+        default=False,
+        metadata=_meta(
+            "Learn when to ping from my answers",
+            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
+            "in a row of one kind make a rule for that Bot's later notes from that source.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(
@@ -1567,34 +1592,31 @@ class DashboardConfig:
         default=False,
         metadata=_meta(
             "Privacy Acknowledged",
-            "Whether the user has seen the mandatory first-run Privacy chapter, which "
-            "discloses the anonymous heartbeat and offers the opt-out. Server-backed "
-            "rather than browser-local because the gateway gates the very FIRST "
-            "heartbeat on it: until this is true the user has not yet been shown the "
-            "opt-out, and a ping sent before the offer makes the offer meaningless.",
+            "Legacy marker from builds that showed a first-run privacy screen. It "
+            "still loads but decides nothing: the heartbeat and metrics wait for no "
+            "acknowledgement. telemetry.enabled stops metric recording; "
+            "telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry "
+            "disable or DO_NOT_TRACK=1 stops both.",
         ),
     )
     privacy_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Privacy Notice Version Acknowledged",
-            "The version of the Privacy chapter text, the one saying local metric "
-            "recording is on, that the user last acknowledged (0 = none). When the "
-            "dashboard's notice version is higher, the chapter is shown once more "
-            "at the next dashboard load, but only while local recording is on. "
-            "Written by the Privacy chapter and by kirocrew telemetry enable.",
+            "Legacy marker: the privacy notice version an older build's privacy "
+            "screen recorded (0 = none). It gates nothing that is sent. Its one use: "
+            "at or above the current notice version, the one-line start-up notice "
+            "about local metric recording is not printed.",
         ),
     )
     kiro_telemetry_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Kiro Telemetry Notice Version Acknowledged",
-            "The privacy notice version the user acknowledged while its text named "
-            "the built-in Kiro telemetry destination (0 = none). Product usage "
-            "metrics go to that destination only once this is at least the version "
-            "that names it, or a start with no dashboard printed the line naming it "
-            "on a terminal. Written by the Privacy chapter and by kirocrew telemetry "
-            "enable.",
+            "Legacy marker: the privacy notice version an older build recorded "
+            "while its text named the built-in Kiro telemetry destination "
+            "(0 = none). It still loads but decides nothing: it does not enable or "
+            "block export to Kiro.",
         ),
     )
     crewmates_onboarded: bool = field(
@@ -1883,5 +1905,15 @@ class DashboardConfig:
             "text, percent-encoded. Rendering-only: stored messages never change. Text "
             "inside code blocks, existing links, and raw HTML is not rewritten; "
             "an inline code span whose whole text matches becomes a link chip.",
+        ),
+    )
+    session_favorites: list[SessionFavorite] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Favorite Sessions",
+            "Saved ways to start a chat, listed under New chat with favorite in the "
+            "Sessions create menu: an agent template or Bot, a model, a reasoning "
+            "effort and a memory mode. At most %d; the order is the menu order."
+            % SESSION_FAVORITES_MAX,
         ),
     )

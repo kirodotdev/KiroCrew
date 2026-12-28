@@ -589,6 +589,7 @@
           "values": [
             "auto_permission_mode",
             "backend_not_chat_shareable",
+            "desktop_agent_chat",
             "harness_switched_off",
             "kas_engine_not_shareable",
             "mcp_registry_governed",
@@ -1003,6 +1004,7 @@
           "values": [
             "browser.step",
             "compaction.keep",
+            "computer.task",
             "memory.recall",
             "message.steer",
             "model.route",
@@ -1898,6 +1900,7 @@
             "stt_codex_sandbox_unavailable",
             "stt_codex_voice_unavailable",
             "stt_consent_required",
+            "stt_custom_model_unusable",
             "stt_decode_failed",
             "stt_extra_missing",
             "stt_import_failed",
@@ -1906,6 +1909,7 @@
             "stt_model_missing",
             "stt_native_probe_crashed",
             "stt_no_wheel_for_platform",
+            "stt_provider_unavailable",
             "stt_session_failed",
             "stt_streaming_disabled",
             "stt_transcribe_sdk_outdated",

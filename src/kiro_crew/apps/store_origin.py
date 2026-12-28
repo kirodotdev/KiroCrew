@@ -411,7 +411,7 @@ def public_app_ids() -> PublicAppIds:
         if _is_sidecar_entry(entry.name) or not _maybe_app_folder(entry):
             continue
         try:
-            meta = _read_installed(entry.name)
+            meta = _read_installed(entry.name, check_consent=False)
         except (InstalledRecordShapeError, OSError, ValueError) as exc:
             logger.debug("public app ids: skipping %s: %s", entry.name, exc)
             unread.add(entry.name)

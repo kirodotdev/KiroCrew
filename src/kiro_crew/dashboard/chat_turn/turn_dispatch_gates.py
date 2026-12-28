@@ -428,8 +428,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         turn._prompt_hooks_fired = True
     else:
         injected = []
-    # The hooks run for what the owner typed; what they print stays out of a guest's session.
-    all_injected = [] if turn._guest_session else spawn_injected + injected
+    # The hooks run for what the owner typed; what they print stays out of a session others read.
+    all_injected = [] if turn._shared_session else spawn_injected + injected
     if all_injected:
         hook_ctx = "\n\n".join(all_injected)
         if turn._sender_tags:
@@ -1216,6 +1216,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _crew_log_turn_no,
         _turn_start_mid or "",
         crew_api_chat_stream.sent_ids(turn),
+        getattr(slot, "_active_turn_session_key", ""),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # The chat goes on, so the bell's note that it had stopped waits for nothing.

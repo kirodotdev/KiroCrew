@@ -1041,6 +1041,10 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     executor = guard_executor()
     candidates = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
     if candidates is None:
+        relieve = getattr(manager, "memory_guard_job_relief", None)
+        if relieve is not None and trigger == "critical":
+            if await relieve(_was_low(status, trigger)):
+                return
         if not state.unsupported_warned:
             state.unsupported_warned = True
             logger.warning(

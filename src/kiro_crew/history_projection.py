@@ -27,7 +27,12 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import owner_only_files, platform_compat
+from kiro_crew import (  # noqa: F401
+    history_line_writes,
+    history_patience,
+    owner_only_files,
+    platform_compat,
+)
 
 # ``replace_with_retry`` is facade surface with no reader here: its inventory,
 # test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
@@ -77,6 +82,7 @@ from kiro_crew.history_rewrite import (
     rewrite_metadata_line,
     rewrite_transcript,
 )
+from kiro_crew.history_tab_chains import TabChainReads  # noqa: F401 - facade surface
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -120,6 +126,37 @@ def _split_transcript_head(data: bytes) -> tuple[list[str], bool]:
         # corrupt-line rewrite and replaces it with a real metadata line.
         return ["\n", *lines], True
     return lines, False
+
+
+def _head_and_undecodable_rows(data: bytes) -> tuple[str, bytes] | None:
+    """``(line 0 as text, the raw bytes after it)`` when those bytes are not UTF-8.
+
+    A metadata-line write changes no row, so for such a file it rebuilds line 0
+    from this text and appends the rows' bytes unchanged: every byte, ``\r\n``
+    ends included, stays as it was. Only when line 0 is a whole metadata record
+    that ends at its ``\n``: a line 0 that is not UTF-8 or not JSON, a message row
+    (a legacy file), or one a bare ``\r`` joins to the next row gives ``None``, as
+    does a file whose rows decode, and the caller takes its usual text path.
+    """
+    head, newline, rest = data.partition(b"\n")
+    try:
+        rest.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        return None
+    try:
+        first = (head + newline).decode("utf-8")
+        record = json.loads(first)
+    except ValueError:
+        return None
+    if "\r" in first.rstrip("\r\n") or not isinstance(record, dict):
+        return None
+    if record.get("_type") != "metadata":
+        return None
+    # Re-serialized, so a U+2028 inside one of its strings is escaped and the
+    # caller's splitlines() cannot cut the record in two.
+    return json.dumps(record) + "\n", rest
 
 
 def _split_transcript_bytes(data: bytes) -> list[str]:
@@ -282,12 +319,19 @@ class SessionMetadataProjection:
                     return False
                 # The chunk store holds data derived from this text under the
                 # same contract: drop() succeeds when no store file exists and
-                # fails when one exists and cannot be opened or erased.
+                # fails when one exists and cannot be opened or erased. A store
+                # that is only busy fails too, so the warning states no damage.
+                # Its -wal or -journal can hold chat text and outlives the file, so
+                # the warning names them, and a linked store's target, not the link.
                 vector_store = self._log._catalog_projection.vector_store
                 if existed and not vector_store.drop(identities):
                     _HISTORY_LOGGER.warning(
-                        "delete_session: could not remove the session's chunk rows, "
-                        "not deleting key=%s",
+                        "delete_session: chunk store %s could not be opened or erased, "
+                        "so a copy of this session's text may remain; not deleting "
+                        "key=%s (with the gateway stopped, and together with any -wal, "
+                        "-shm or -journal file beside it: if the store is damaged, "
+                        "remove the file to proceed)",
+                        os.path.realpath(vector_store.db_path),
                         key,
                     )
                     return False
@@ -489,7 +533,7 @@ class SessionMetadataProjection:
                     # segment that retention removed. A stop in between leaves a record
                     # that can only make a later chat of this key stricter.
                     for stem in archive_stems:
-                        forget_rotated_record(adir, stem)
+                        forget_rotated_record(adir, stem, created_at)
                 except OSError:
                     self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)
@@ -609,8 +653,8 @@ class SessionMetadataProjection:
         window this closes, so the caller cannot do it for itself beforehand.
         ``after_commit_under_lock`` runs after the atomic metadata rewrite but
         before that lock is released. It is for an in-process witness whose
-        ordering against readers must match the line commit; it must not perform
-        I/O or mutate event-loop-affine state.
+        ordering against readers must match the line commit; it must not mutate
+        event-loop-affine state, nor do I/O beyond the small turn state file.
 
         Off by default, per caller rather than for everyone, because creating the
         line is the documented behaviour some callers depend on:
@@ -695,9 +739,10 @@ class SessionMetadataProjection:
         # as written. A durable caller still rewrites, because the line it reads
         # may not have been synced yet.
         unchanged = False
+        new_head: bytes | None = None
 
         def replace_head(head: str) -> bytes | KeepHead | None:
-            nonlocal unchanged
+            nonlocal unchanged, new_head
             new_head = self._metadata_replacement(key, head, fields)
             if new_head is not None and not durable and new_head == _reserialized(head):
                 unchanged = True
@@ -707,6 +752,7 @@ class SessionMetadataProjection:
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
         count_before = stamp_before_append(path)
+        file_before = history_line_writes.file_identity(path)
         streamed = rewrite_head_streaming(
             path,
             replace_head,
@@ -716,16 +762,27 @@ class SessionMetadataProjection:
         if unchanged and streamed is False:
             return True
         if streamed is not None:
-            if streamed:
+            if streamed and new_head is not None:
                 _history_facade()._restore_mtime(path, previous_mtime)
-                # The rows are unchanged, so their stored count still holds.
+                # The rows are unchanged, so their stored count still holds and
+                # the chat's next save can still append to them.
                 bump_after_append(path, count_before, "")
+                file_after = history_line_writes.file_identity(path)
+                history_line_writes.note(path, file_before, file_after)
                 self._log._invalidate_cache(key)
             return streamed
         # An undecodable first line comes back as a blank placeholder, so the
         # corrupt-line rewrite below can replace it (see _split_transcript_bytes).
-        text = "".join(_split_transcript_bytes(path.read_bytes())) if path.exists() else None
-        content = self._metadata_replacement(key, text, fields)
+        data = path.read_bytes() if path.exists() else None
+        split = _head_and_undecodable_rows(data) if data is not None else None
+        if split is not None:
+            # Rows that are not UTF-8: only line 0 is rebuilt, their bytes stay.
+            new_head = self._metadata_replacement(key, split[0], fields)
+            content = None if new_head is None else new_head + split[1]
+        else:
+            text = "".join(_split_transcript_bytes(data)) if data is not None else None
+            content = self._metadata_replacement(key, text, fields)
+        del data, split
         if content is None:
             return False
         if not durable:
@@ -823,7 +880,14 @@ class SessionMetadataProjection:
             if not path.exists():
                 return
             previous_mtime = _history_facade()._safe_mtime(path)
-            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            # Rows that are not UTF-8 are carried through as bytes, as every
+            # metadata-line write carries them (_head_and_undecodable_rows).
+            split = _head_and_undecodable_rows(path.read_bytes())
+            rows = b""
+            if split is not None:
+                lines, rows = [split[0]], split[1]
+            else:
+                lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
             if not lines:
                 return
             try:
@@ -852,7 +916,7 @@ class SessionMetadataProjection:
             lines[0] = json.dumps(metadata) + "\n"
             # Synced: the replacement carries every row, not just the cleared flag.
             # Bytes, so no newline translation turns the LF ends into CRLF on Windows.
-            rewrite_transcript(path, "".join(lines).encode("utf-8"))
+            rewrite_transcript(path, "".join(lines).encode("utf-8") + rows)
             _history_facade()._restore_mtime(path, previous_mtime)
             # Invalidate before releasing the lock so no preserved-mtime fill
             # can publish the pre-clear metadata under the current generation.

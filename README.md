@@ -294,7 +294,7 @@ the dashboard. Or from a terminal:
 ```bash
 kirocrew telemetry disable        # local metrics and the heartbeat; persists to config.json
 export KIROCREW_TELEMETRY_DISABLED=1   # heartbeat only, per-shell / per-container
-export DO_NOT_TRACK=1             # everything: local metrics and the heartbeat
+export DO_NOT_TRACK=1             # local metrics, the heartbeat and receipts; not OTLP trace export
 kirocrew telemetry status         # print both switches and exactly what would be sent
 ```
 
@@ -307,6 +307,15 @@ after an upgrade and is not asked again. That includes the written
 `telemetry.enabled: false` that builds before recording was on by default put
 into every new config: it stays off until you turn recording on in Settings >
 Privacy or with `kirocrew telemetry enable`.
+
+The two environment switches do not stop the same senders:
+
+| Sender | `DO_NOT_TRACK=1` | `KIROCREW_TELEMETRY=0` |
+|--------|------------------|------------------------|
+| Daily heartbeat | stopped | still sent |
+| Official-app install receipt | stopped | still sent |
+| Local performance metrics and their Kiro telemetry export | stopped | stopped |
+| OTLP trace export (`telemetry.traces_enabled`, off by default) | still sent | still sent |
 
 **Exactly these five fields are sent, at most once per day, and nothing else:**
 

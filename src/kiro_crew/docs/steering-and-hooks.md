@@ -29,7 +29,8 @@ retype every conversation.
 Two different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
-directory. On the Claude Code, Codex, OpenCode and Pi backends, which do not read an agent
+directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
+OpenCode, Pi and Antigravity), which do not read an agent
 spec's `resources` array, the gateway loads them explicitly —
 `steering_target_admissible` and `_load_steering_resources` in
 `src/kiro_crew/context_assembly/agent_spec.py` anchor each `file://` entry the
@@ -39,8 +40,8 @@ bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
 and the project's steering root and `AGENTS.md` when a project is bound. Codex,
-OpenCode and Pi read the project's `AGENTS.md` themselves from their working
-directory, so there the gateway leaves that file out. On Claude Code it leaves it
+OpenCode and Pi read the project's `AGENTS.md` themselves from their
+working directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
 which a project that owns its `.claude/settings.local.json` turns off. A rule
@@ -104,7 +105,7 @@ Endpoints are plural nouns. Errors carry a stable `code` field.
 
 **On kiro-cli, Kiro Crew reports and edits the declaration; it does not decide
 delivery from it.** The two loads Kiro Crew runs itself, folder steering and the
-Claude Code, Codex, OpenCode and Pi global-root load, apply one rule
+`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends' global-root load, apply one rule
 (`every_session_body` in `src/kiro_crew/folder_steering.py`): a document
 declaring `manual`, `auto` or `fileMatch` is withheld, and the front matter is
 stripped from every document they deliver. What a mode causes on kiro-cli is the
@@ -228,7 +229,10 @@ on the path where the gateway is the one approving the call:
 
 - **0** — a delivered allow.
 - **2** — a delivered deny. stderr goes to the model, so write a reason the agent
-  can act on.
+  can act on. In the dashboard tab of a group chat (a Webex space, a Feishu or
+  WhatsApp group) or of a channel guest, other people read what the agent answers,
+  so the model is told only that a hook refused the call. The activity feed shows
+  you the hook and its reason.
 - **anything else**, including a timeout, a crash, a command that will not
   execute, and a plain exit 1 — the gate did not decide, so it resolves to
   **deny** and the tool is blocked. This is deliberate: breaking or deleting a
@@ -273,7 +277,8 @@ runs, and the activity feed says the note was not shown. A dashboard chat turn
 that a cron, a heartbeat or a linked Slack reply started gets the note too. It
 is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
 the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
-sub-agent's call, or at the informational run described below. In each of those
+sub-agent's call, in the tab of a group chat or a channel guest (see exit code 2
+above), or at the informational run described below. In each of those
 cases the hook still runs and decides the call as before; only the note is not
 sent.
 
@@ -283,6 +288,14 @@ the gateway, as kiro-cli does, a Hooks-tab hook also gets the informational run
 at that notice, described just above, so a hook that counts, rate-limits or
 audits calls sees a call that asks for approval twice there: once at the notice
 and once at its approval request.
+
+The same holds for a turn an app runs on its own bot, when a call runs without
+asking only because the owner approved that tool for the app. The hook is asked
+again at the approval request, and only that second answer counts. If the hook
+blocks then, fails, times out or cannot be read, the call waits for the owner. A
+call the gateway approves by itself, such as a plain file read or a tool in
+`auto_approve_tools`, does not get that second run in such a turn: there the hook
+is informational.
 
 On every other event a non-zero exit is warn-only: the run is recorded against
 the hook with its error, and the turn continues. Any exit other than 0 or 2, on
@@ -781,6 +794,17 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
+**A profile bound to an agent decides for that agent's own hooks.** A profile with `"bind": {"type": "task", "id": "my-agent"}` that names the `capabilities.script_hooks` row has a say over the hooks in `my-agent`'s spec. How much depends on where it lives:
+
+| Spec | The agent's profile |
+| --- | --- |
+| Your own agents folder (`~/.kiro/agents`), when no spec file there is a link and Kiro Crew's sandbox keeps agents from writing that folder | Answers in place of the profile bound to where the hook runs (scheduled jobs, sub-agents), as it does for `my-agent`'s tool calls. It can turn the hooks on or off. |
+| A project's `.kiro/agents`, a Bot's folder, or your agents folder when a spec file there is a link or agents can write it | Is asked after the profile of where the hook runs, and both must allow the hook. It can only keep hooks off. |
+
+Only your own agents folder gets this: not a repository's spec with the same agent name, and not on Windows, with `agent.sandbox` set to `off`, with no sandbox, or when `~/.kiro/agents` is a link to another folder. The agent's own spec file must have been saved since Kiro Crew started, so save it again after each restart; other files in the folder do not count. A spec Kiro Crew writes also needs Kiro Crew to write it again since it started, which each gateway start does for the specs it builds; that write keeps every hook already in the spec narrow-only, and only a hook you add after it can widen. An app's agent, a forked agent, a template copied on the Agents page or imported from an archive, and a spec Kiro Crew rewrites that you had not saved since it started stay narrow-only while the file holds what Kiro Crew wrote, whatever its times say: change the file and save it yourself to end that. If an agent ever runs outside the sandbox, Kiro Crew writes `~/.kiro/agents/.sandbox-unsealed` and stops widening: check your specs, delete that file, restart, then save them. The row's `events`, `hooks` and `commands` lists decide which of those hooks run. A task profile without the row changes nothing. Hooks-page hooks and hook files belong to no agent, and so does every hook Kiro Crew copies into a spec it writes from your hooks folder or config: the agent's profile can only keep those off. The profile is matched by the agent file the session runs, so bind it to the agent a Bot runs on, not the Bot's name.
+
+**Upgrading:** a profile bound to an agent that already names the row now decides that agent's hooks, so `"enabled": false` turns off spec hooks that ran before, a narrower `events`, `hooks` or `commands` list turns off the ones it leaves out, and `"enabled": true` can turn on hooks the profile of where they run keeps off. Remove the row to leave them to the profile of where they run.
+
 **No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
 KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
 the message you typed in a dashboard chat and on a channel turn that runs the
@@ -876,8 +900,22 @@ only logged. On macOS, Kiro Crew only logs a
 warning and the file stays writable through the other name. Windows has no OS sandbox, so
 nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
 that links to a file elsewhere has that file sealed the same way; one with a second hard
-link is still only logged. Agents still read the files.
-You edit them as before, outside a chat. A hook
+link is still only logged. The folder `agent.kiro_hooks_dir`
+names, when Kiro Crew reads your hooks from there, is covered the same way, except
+that the links in it are not followed, so a file a hook there links to outside it
+stays writable and is not checked for a second hard link. A hook file directly in the
+folder with a second hard link is handled as in `~/.kiro/hooks`; one in a subfolder of
+it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
+`KIRO_HOME/hooks`. The
+`agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
+segment or cannot be encoded for filesystem lookup, when it names a file rather
+than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
+`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
+without `..`, to use the configured folder.
+A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
+from the new folder at its next turn, but its sandbox keeps sealing the folder it
+started with, so start a new chat after you change the setting.
+Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 
@@ -951,13 +989,14 @@ with the results.
 
 It takes `hook_id` and `context_summary`, both required, and returns the webhook
 URL (`/api/hooks/agent`), the session key (`hook:<hook_id>`), and the JSON body
-the caller should POST. Calls need a webhook token — created under Settings →
-Webhooks, shown once, then stored hashed; with none configured every call is
-refused with 401. Registration is refused outright in Incognito and Temporary
+the caller should POST. Calls need a webhook token of the older kind — created
+under Settings → Webhooks → Advanced, shown once, then stored hashed; with none
+configured every call is refused with 401. Registration is refused outright in Incognito and Temporary
 sessions, because the resume context it saves is persistent by definition.
 
-See [inbound webhooks](inbound-webhooks.md) for tokens, signatures and run
-history.
+To wake the same chat with its conversation intact, the agent makes a connection
+with `webhook_connection` instead: see [inbound webhooks](inbound-webhooks.md),
+which also covers tokens, signatures and run history.
 
 ## The prompt library
 

@@ -725,9 +725,18 @@ def prefix_rows_after_rotation(
     from kiro_crew.history_projection import _split_transcript_head
 
     try:
-        lines, _undecodable = _split_transcript_head(path.read_bytes())
+        data = path.read_bytes()
     except OSError:
         return None
+    try:
+        lines, _undecodable = _split_transcript_head(data)
+    except UnicodeDecodeError:
+        # Rows that are not UTF-8 read as U+FFFD, as the full read gives them
+        # (the save repairs such a file before it writes): counting them here
+        # must not fail every save of the chat.
+        text = data.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    del data
 
     def key(row: dict) -> object:
         if mid := row_mid(row):

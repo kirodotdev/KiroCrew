@@ -10,7 +10,8 @@ session's calls of those tools with 403 and one sentence the agent can relay:
   ``get_chat_session``. They read the transcripts in their own process, so each asks
   :data:`HISTORY_ACCESS_PATH` first and stops on this refusal. The desktop agent's
   ``sessions_overview``, ``sessions_find`` and ``open_in_app`` answer from their own
-  routes, so those are refused by path;
+  routes, so those are refused by path, and so are its ``screen_draw`` and
+  ``screen_clear``, which draw on the owner's screen;
 * saved memory and lessons: ``memory_recall``, ``memory_rate`` and the ``learn_*`` tools. A session
   only ``member`` people drove keeps the look-up, the lesson list and, in a turn a
   member's own message opened, the lesson save (:data:`_MEMBER_ROUTES`);
@@ -64,7 +65,7 @@ _Shape = tuple[str | None, ...]
 
 #: Every route whose first segment is one of these belongs to the listed tools alone.
 _OWNER_DATA_AREAS = frozenset(
-    {"artifacts", "artifact-folders", "workflows", "desktop-agent-sessions"}
+    {"artifacts", "artifact-folders", "workflows", "desktop-agent-sessions", "desktop-agent-screen"}
 )
 
 #: The other routes the listed tools call, by method (``"*"`` = any method). Each shape
@@ -315,14 +316,6 @@ async def api_history_access(request: web.Request) -> web.Response:
     """``POST /api/sessions/history-access``: the conversation tools may read history.
 
     Internal callers only (``server_internal_paths``). A marked session never gets
-    here: :func:`shared_turn_owner_data_middleware` answers it first. For a caller
-    whose session runs on KAS the answer also carries ``read_budget``, a bound under
-    that engine's tool-result cut, which ``get_chat_session`` fits its reply to.
+    here: :func:`shared_turn_owner_data_middleware` answers it first.
     """
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    budget = kas_read_budget(
-        getattr(request.app.get("state"), "sessions", None),
-        request.headers.get("X-Session-Key", ""),
-    )
-    return web.json_response({"ok": True, **budget})
+    return web.json_response({"ok": True})
