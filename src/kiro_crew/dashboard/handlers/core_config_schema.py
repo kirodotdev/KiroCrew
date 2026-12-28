@@ -199,7 +199,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # schema; the card says so after a save. No install is implied by turning it on:
     # a true value with nothing installed refuses the next KAS spawn by name.
     "agent.kas_bundle": {"type": "bool"},
-    # Remember remote MCP sign-ins across KAS sessions (Settings → Connections).
+    # Remember remote MCP sign-ins across KAS sessions (Settings → Connections & MCP).
     # Read when a KAS process starts, so the schema marks it boot-only.
     "agent.kas_persist_mcp_sign_in": {"type": "bool"},
     # The Auto background switch (Settings → Developer → Feature previews). Read

@@ -219,7 +219,7 @@ def test_an_edit_that_never_took_effect_is_no_version(monkeypatch, caplog, decis
         assert _notes() == ["A", "B", "A"]
     [aside] = _aside()
     assert aside.read_bytes() == edit
-    assert f"set aside in {aside}. To use it, copy all of its text" in caplog.text
+    assert f"set aside in {aside}. To use it, run `kirocrew config edit`" in caplog.text
 
 
 def test_an_applied_edit_is_a_version_and_is_not_set_aside(monkeypatch) -> None:

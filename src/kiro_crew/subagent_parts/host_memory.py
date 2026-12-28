@@ -326,20 +326,13 @@ def _host_available_gb() -> float:
 
 
 def _macos_vm_reclaimable_pages() -> Optional[int]:
-    """The kernel's available memory in **pages** via Mach ``host_statistics64``, or ``None``.
+    """The available memory in **pages**, ``platform_compat.macos_available_pages``, or ``None``.
 
-    The Mach call itself lives in ``platform_compat.macos_vm_statistics``, so
-    the kernel struct is declared in one place; what stays here is the sum.
-
-    Available = ``free_count + active_count + inactive_count``: every page that
-    is neither wired nor held by the compressor. That is the macOS kernel's own
-    figure (xnu ``VM_CHECK_MEMORYSTATUS`` on macOS passes
-    ``AVAILABLE_NON_COMPRESSED_MEMORY``, active + inactive + free + speculative),
-    which ``memory_pressure`` prints as "System-wide memory free percentage" and
-    which drives the pressure level Activity Monitor shows. macOS compresses or
-    swaps idle app pages on demand, so counting only free and cache pages reads
-    a healthy Mac as nearly full. ``free_count`` already holds
-    ``speculative_count``, so speculative is not added again.
+    The sum lives there, so the posture, the spawn floor and
+    ``platform_compat.host_available_mib`` read one figure: free, file-backed and
+    purgeable pages, and the anonymous ones as far as swap can still take them. While
+    swap can grow that is ``free + active + inactive``, the kernel's own figure, which
+    ``memory_pressure`` prints as "System-wide memory free percentage".
 
     Returns ``None`` on any failure (non-macOS, ``libSystem`` absent, non-zero
     ``kern_return_t``) so the caller falls back to the legacy default. It feeds
@@ -352,11 +345,7 @@ def _macos_vm_reclaimable_pages() -> Optional[int]:
     start price after it settles (``_owes_price_once_settled``), and the
     memory-sized counts take what those settled rows hold off it (``_settled_runtime_hold_total_gb``).
     """
-    probe = platform_compat.macos_vm_statistics()
-    if probe is None:
-        return None
-    stats, _filled = probe
-    return int(stats.free_count) + int(stats.active_count) + int(stats.inactive_count)
+    return platform_compat.macos_available_pages()
 
 
 def _macos_available_memory_gb() -> float:

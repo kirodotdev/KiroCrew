@@ -469,14 +469,13 @@ describe('the icon: its motion', () => {
     expect(life()).toBe('work')
   })
 
-  it('at rest it floats with a light around its edge, hidden or under reduced motion neither moves', async () => {
+  it('at rest it is alive with a light around its edge, and hidden it is not', async () => {
     mount(state('idle'))
     await ready()
     expect(life()).toBe('rest')
-    expect(document.querySelector('[data-desktop-agent-blink]')).not.toBeNull()
+    expect(screen.getByTestId('desktop-agent-light')).toBeInTheDocument()
     act(() => panelHidden())
     expect(life()).toBe('none')
-    expect(document.querySelector('[data-desktop-agent-blink]')).toBeNull()
   })
 
   it('under reduced motion every state has its own still form', async () => {

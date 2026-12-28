@@ -332,6 +332,11 @@ def build_pull_request_probe_result(
             reason_code=reason_code,
             head_changed=head_changed,
             conditions=conditions,
+            # The fingerprint above leaves pending checks out, so the stall
+            # fold needs this to tell a blocked board that still runs from one
+            # that finished.
+            in_flight=status is MonitorObservationStatus.ACTIONABLE
+            and any(check.state == "pending" for check in facts.checks),
         ),
         ended_at=ended_at if facts.state in ("merged", "closed") else "",
     )

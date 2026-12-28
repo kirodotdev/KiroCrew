@@ -3489,6 +3489,8 @@ shape would be the quiet failure this module exists to avoid.
 `aws` CLI + `session-manager-plugin` + Python are present, then hand off to
 `kirocrew cloud launch`. They install *client* prerequisites only — the gateway
 always runs on the Linux EC2 box, never on Windows.
+On Linux `cloud-install.sh` installs the two AWS tools with `sudo` where it is
+there, for root too, and directly where it is not, so root without `sudo` works.
 `cloud-install.sh --voice` additionally installs the existing `voice` extra in
 the launcher's managed client venv; the EC2 bootstrap includes that extra by
 default regardless of this client-side flag.

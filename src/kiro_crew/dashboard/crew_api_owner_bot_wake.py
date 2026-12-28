@@ -28,7 +28,9 @@ its own chat, with its memory, its workers and the approval mode the owner chose
   again (:func:`note_turn_end`); a continuation of one that did not fail runs at once, as
   part of the same wake, or not at all. A Stop or a pause that cuts the turn itself ends
   the ref ``cancelled``; what Continue or Resume then carries on is the owner's, not the
-  wake's, and has no end of its own.
+  wake's, and has no end of its own. When a turn ran, the event also says which refs it
+  took, what the engine billed it (on the first ref's event alone) and what served it.
+  The workers the Bot started are not in that figure.
 - **Restart.** The store is in memory. A stop with a ref waiting or running marks the
   stream lost, so its reader is told to resync. A kept ``Idempotency-Key`` still answers
   its first 202 then, so a wake sent again needs a new key.
@@ -42,7 +44,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
@@ -67,6 +69,10 @@ from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
 from kiro_crew.dashboard.turn_dispatch import TURN_CUT
 from kiro_crew.dashboard.turn_end_event import RESULT_CANCELLED, RESULT_FAILED, RESULT_INCOMPLETE
+from kiro_crew.llm_helpers import _sum_usage, crew_api_usage
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +139,13 @@ class _Running:
     stops: tuple[int, int] = (0, 0)
     #: The messages its own turn that runs now took in (:func:`note_taken_steer`).
     taken: list[tuple[str, dict, set[str]]] = field(default_factory=list)
+    #: Whether a turn of its own started, what those turns were billed in all, the ``usage``
+    #: fields that every one of them gave, and what served the last one
+    #: (``turn_end_event.served_by``).
+    ran: bool = False
+    billed: TurnUsage | None = None
+    given: set[str] = field(default_factory=set)
+    ran_on: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -378,7 +391,16 @@ def _stopped(state: Any, running: _Running) -> bool:
     return slot_stops != running.stops[0] or session_stops not in (running.stops[1], 0)
 
 
-def note_turn_end(state: Any, slot: Any, result: str | None, *, actor: str, turn_id: str) -> None:
+def note_turn_end(
+    state: Any,
+    slot: Any,
+    result: str | None,
+    *,
+    actor: str,
+    turn_id: str,
+    billed: TurnUsage | None = None,
+    ran_on: dict[str, str] | None = None,
+) -> None:
     """The turn *turn_id* of *actor* on *slot* ended with *result* (``_end_turn_tail``), and
     nothing has started after it yet.
 
@@ -390,6 +412,7 @@ def note_turn_end(state: Any, slot: Any, result: str | None, *, actor: str, turn
 
     A wake's result comes from its own turns alone. When another turn ends in the chat and
     the wake has none, its turn did not run to an end there, and the wake ends as that.
+    So does what it was *billed* and what it *ran_on*: another turn's are not the wake's.
     """
     from kiro_crew import crew_pause
 
@@ -403,6 +426,15 @@ def note_turn_end(state: Any, slot: Any, result: str | None, *, actor: str, turn
     mine = not running.turns or (actor == _ACTOR and bool(running.queued - own))
     over = result in (None, RESULT_FAILED)
     if mine:
+        if result is not None:
+            whole = billed is not None and not billed.unbilled_answers
+            given = set(crew_api_usage(billed) or ()) if whole else set()
+            running.given = running.given & given if running.ran else given
+            running.ran, running.ran_on = True, ran_on or {}
+        if billed is not None:
+            running.billed = (
+                billed if running.billed is None else _sum_usage(running.billed, billed)
+            )
         cut = result == RESULT_CANCELLED and not crew_pause.holds_slot(slot)
         if cut or (over and TURN_CUT.get()()):
             # Its time limit or the engine ended it, unless someone stopped or closed it.
@@ -555,30 +587,52 @@ def _finish(state: Any, running: _Running, failed: bool = True) -> None:
     elif result == RESULT_FAILED and _stopped(state, running):
         # A person stopped it as it failed: "failed" would have the program send it again.
         result, failed = RESULT_CANCELLED, False
-    if own := _own_queued(running):
+    own = _own_queued(running)
+    if running.queued - own:
+        # A continuation left the queue and never reported its end: a Stop ends the wake
+        # while it runs. What the wake used in all, and on what model, is not known.
+        running.given = set()
+        running.ran_on = {k: v for k, v in running.ran_on.items() if k != "model"}
+    if own:
         _drop_queued(state, own, failed, running)
-    _end_soon(state, _named(running.entry)[0], running.refs, result)
+    _end_soon(state, _named(running.entry)[0], running.refs, result, _used(running))
 
 
 # ── the end ──────────────────────────────────────────────────────────────────
 
 
-def _end_soon(state: Any, bot: str, refs: list[str], result: str | None) -> None:
+def _used(running: _Running) -> dict[str, Any]:
+    """What the wake's event says of its turn beside the result: the refs it took, what
+    served it and its ``usage``; empty when no turn of it started. What was not read is
+    left out, never 0: a figure one of its turns did not give is not known for the wake."""
+    if not running.ran:
+        return {}
+    used: dict[str, Any] = {"turn_refs": list(running.refs), **running.ran_on}
+    whole = crew_api_usage(running.billed) or {}
+    if usage := {name: whole[name] for name in whole if name in running.given}:
+        used["usage"] = usage
+    return used
+
+
+def _end_soon(
+    state: Any, bot: str, refs: list[str], result: str | None, used: dict[str, Any] | None = None
+) -> None:
     """:func:`_write_ends` off the loop, after the ends asked for before it."""
     wakes = wakes_of(state)
 
     async def write() -> None:
         async with wakes.writing:
-            await stream_write(_write_ends, bot, refs, result)
+            await stream_write(_write_ends, bot, refs, result, used or {})
 
     task = asyncio.get_running_loop().create_task(write())
     wakes.ending.add(task)
     task.add_done_callback(wakes.ending.discard)
 
 
-def _write_ends(bot: str, refs: list[str], result: str | None) -> None:
+def _write_ends(bot: str, refs: list[str], result: str | None, used: dict[str, Any]) -> None:
     """Write each ref's ``bot.turn.completed``; *result* ``None`` marks the stream lost.
-    Blocks; never raises."""
+    *used* is kept beside the stream first, for :meth:`InstanceLog.events_after` to put
+    into them. Blocks; never raises."""
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 
@@ -592,7 +646,10 @@ def _write_ends(bot: str, refs: list[str], result: str | None) -> None:
                 log.lost(stream)
                 return
             with log.change((stream,)):
-                for ref in refs:
+                ids = [instance_events.new_event_id() for _ in refs]
+                if used:
+                    log.keep_used(stream, ids, used)
+                for ref, event_id in zip(refs, ids):
                     log.announce(
                         instance_events.BOT_TURN_COMPLETED,
                         None,
@@ -600,6 +657,7 @@ def _write_ends(bot: str, refs: list[str], result: str | None) -> None:
                         bot=bot,
                         wake_ref=ref,
                         result=result,
+                        event_id=event_id,
                     )
     except Exception as exc:  # noqa: BLE001 - the next refs still run
         logger.warning("owner wake end not written: %s", type(exc).__name__)

@@ -119,7 +119,7 @@ async def test_the_built_in_host_has_no_channels_gate_and_is_marked_built_in(
     monkeypatch: pytest.MonkeyPatch, chat: Any
 ) -> None:
     # No channels rule governs bot messaging: its host asks no channels gate,
-    # posts ask only the Bot's messaging grant, and its server's posture gate is
+    # posts ask only that the Bot has a chat, and its server's posture gate is
     # told it is the built-in one.
     host: dict[str, Any] = {}
     await _deliver(monkeypatch, chat, host=host)

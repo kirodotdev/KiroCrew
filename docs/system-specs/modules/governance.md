@@ -2497,10 +2497,11 @@ disposition:
   transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
   the gateway's built-in chat server for Bots, is a feature rather than a
   transport, so it never asks this gate or any other `channels` rule; its Feature
-  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
-  and a `channels` policy that would have held it, or has an entry matching
+  Preview (default off) turns it on or off, its tools ask no `capabilities.messaging`
+  either (that capability still holds every other agent message), and a policy that
+  would have held it, or a `channels` one with an entry matching
   `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
-  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  [2026-12-28](../../decisions/2026-12-28-bot-messaging-is-an-off-by-default-preview-no-governance-rule-holds.md)).
   This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any

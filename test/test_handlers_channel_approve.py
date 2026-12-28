@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
 
 from kiro_crew.channel import _match_trusted_channel_command
 from kiro_crew.dashboard.handlers_channel import api_channel_approve_agent
@@ -48,8 +50,10 @@ def _make_channel(agent):
     return ch
 
 
-def _make_request(body: dict):
+def _make_request(body: dict, claims: dict | None = None):
     request = MagicMock()
+    # The claims token auth published for the caller; none by default.
+    request.get = (claims or {}).get
     request.match_info = {"id": "ch1", "aid": "a1"}
     request.json = AsyncMock(return_value={"approval_id": "open", **body})
     request.app = {"state": MagicMock()}
@@ -411,3 +415,191 @@ async def test_a_click_on_an_earlier_card_never_answers_the_open_one(action, ear
     assert agent._trusted_commands == set()
     resp, _ = await _call({**body, "approval_id": "second"}, agent)
     assert resp.status == 200 and agent._approval_future.done()
+
+
+ACTIONS = ("approved", "rejected", "trust", "trust_command", "trust_base")
+GRANT = "kiro_crew.apps.permissions.app_can_manage_session_approvals"
+
+
+async def _call_as(claims: dict, body: dict, agent, channel_found: bool = True, booting=False):
+    """Post *body* as the caller token auth published *claims* for; also the audit log."""
+    ch = _make_channel(agent)
+    audit = MagicMock()
+    with (
+        patch(
+            "kiro_crew.dashboard.handlers_channel._mgr",
+            return_value=MagicMock(get=MagicMock(return_value=ch if channel_found else None)),
+            side_effect=web.HTTPServiceUnavailable() if booting else None,
+        ),
+        patch("kiro_crew.dashboard.handlers_channel.sel", return_value=audit),
+        # The owner gate has its own suite (test_owner_or_teammate_route_gates).
+        patch(
+            "kiro_crew.dashboard.handlers_channel._refuse_non_teammate",
+            AsyncMock(return_value=None),
+        ),
+    ):
+        resp = await api_channel_approve_agent(_make_request(body, claims))
+    return resp, ch, audit
+
+
+class TestChannelApproveAppGrant:
+    """An app caller answers a channel agent's tool request only with the session
+    approval grant, as on the chat-slot approve route; a path grant is not enough."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ACTIONS)
+    async def test_app_without_the_grant_is_refused_and_nothing_changes(self, action):
+        agent = _make_agent()
+        # The pattern each trust tier accepts for the pending "ls /tmp".
+        pattern = "ls *" if action == "trust_base" else "ls /tmp"
+        # "acme" is not installed, so the real grant read finds no grant.
+        resp, ch, audit = await _call_as(
+            {"app": "acme"}, {"action": action, "pattern": pattern}, agent
+        )
+        assert resp.status == 403
+        answer = json.loads(resp.body)
+        assert answer["code"] == "session_approval_not_granted"
+        assert answer["cause"] == "unavailable"
+        assert not agent._approval_future.done()
+        assert ch.trusted is False
+        ch._save.assert_not_called()
+        assert agent._trusted_commands == set()
+        assert agent._trusted_bases == set()
+        audit.log_api_access.assert_called_once_with(
+            caller="acme",
+            operation="channels.approve_agent",
+            outcome="denied",
+            source="app_isolation",
+            resources="",
+            error="session approval permission not granted",
+        )
+
+    @pytest.mark.asyncio
+    async def test_app_without_the_grant_is_refused_whether_or_not_the_channel_exists(self):
+        resp, _, _ = await _call_as(
+            {"app": "acme"}, {"action": "approved"}, _make_agent(), channel_found=False
+        )
+        assert resp.status == 403
+        assert json.loads(resp.body)["code"] == "session_approval_not_granted"
+
+    @pytest.mark.asyncio
+    async def test_the_grant_refusal_comes_before_the_boot_time_503(self):
+        """While the dashboard boots the route answers 503; an app with no grant is
+        still refused first, with its audit row. Other callers get the 503."""
+        resp, _, audit = await _call_as({"app": "acme"}, {}, _make_agent(), booting=True)
+        assert resp.status == 403
+        audit.log_api_access.assert_called_once()
+        with pytest.raises(web.HTTPServiceUnavailable):
+            await _call_as({"app": ""}, {}, _make_agent(), booting=True)
+
+    @pytest.mark.asyncio
+    async def test_grant_removed_while_the_body_arrives_is_refused(self):
+        agent = _make_agent()
+        with patch(GRANT, side_effect=[True, False]):
+            resp, ch, audit = await _call_as({"app": "acme"}, {"action": "trust"}, agent)
+        assert resp.status == 403
+        assert not agent._approval_future.done()
+        assert ch.trusted is False
+        # The first read let it in; the second, after the body, refused it.
+        outcomes = [c.kwargs["outcome"] for c in audit.log_api_access.call_args_list]
+        assert outcomes == ["allowed", "denied"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["approved", "trust"])
+    async def test_app_with_the_grant_answers_as_before(self, action):
+        agent = _make_agent()
+        with patch(GRANT, return_value=True):
+            resp, ch, audit = await _call_as({"app": "acme"}, {"action": action}, agent)
+        assert resp.status == 200
+        assert agent._approval_future.result() == action
+        assert ch.trusted is (action == "trust")
+        # One row names the app and the grant that let it in.
+        audit.log_api_access.assert_called_once_with(
+            caller="acme",
+            operation="channels.approve_agent",
+            outcome="allowed",
+            source="app_isolation",
+            resources="permissions.sessionApproval",
+            error="",
+        )
+
+    @pytest.mark.asyncio
+    async def test_app_with_the_grant_is_audited_even_when_the_channel_is_unknown(self):
+        with patch(GRANT, return_value=True):
+            resp, _, audit = await _call_as(
+                {"app": "acme"}, {"action": "approved"}, _make_agent(), channel_found=False
+            )
+        assert resp.status == 404
+        audit.log_api_access.assert_called_once()
+        assert audit.log_api_access.call_args.kwargs["outcome"] == "allowed"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("claims", [{"app": ""}, {}, {"app": None}])
+    async def test_a_caller_with_no_app_claim_is_never_asked_for_the_grant(self, claims):
+        """A caller that carries no app claim is not an app caller."""
+        agent = _make_agent()
+        with patch(GRANT) as grant:
+            resp, ch, _ = await _call_as(claims, {"action": "trust"}, agent)
+        assert resp.status == 200
+        assert agent._approval_future.result() == "trust"
+        assert ch.trusted is True
+        grant.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    async def test_an_audit_fault_does_not_change_the_answer(self, granted):
+        agent = _make_agent()
+        audit = MagicMock()
+        audit.log_api_access.side_effect = RuntimeError("audit sink down")
+        with (
+            patch(GRANT, return_value=granted),
+            patch("kiro_crew.dashboard.handlers_channel.sel", return_value=audit),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._mgr",
+                return_value=MagicMock(get=MagicMock(return_value=_make_channel(agent))),
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._refuse_non_teammate",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            resp = await api_channel_approve_agent(
+                _make_request({"action": "approved"}, {"app": "acme"})
+            )
+        assert resp.status == (200 if granted else 403)
+        assert agent._approval_future.done() is granted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("granted", [True, False])
+    @pytest.mark.parametrize("warm", [True, False])
+    async def test_a_log_that_did_not_warm_is_written_off_the_event_loop(self, warm, granted):
+        """A log whose start failed reads files on its first write; a warm one only enqueues."""
+        agent = _make_agent()
+        loop_thread = threading.get_ident()
+        audit = MagicMock()
+        reached_on = []
+
+        def log():
+            reached_on.append(threading.get_ident())
+            return audit
+
+        with (
+            patch(GRANT, return_value=granted),
+            patch("kiro_crew.sel.sel_is_warm", return_value=warm),
+            patch("kiro_crew.dashboard.handlers_channel.sel", log),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._mgr",
+                return_value=MagicMock(get=MagicMock(return_value=_make_channel(agent))),
+            ),
+            patch(
+                "kiro_crew.dashboard.handlers_channel._refuse_non_teammate",
+                AsyncMock(return_value=None),
+            ),
+        ):
+            resp = await api_channel_approve_agent(
+                _make_request({"action": "approved"}, {"app": "acme"})
+            )
+        assert resp.status == (200 if granted else 403)
+        # The one row is written before the answer returns, on the loop only when warm.
+        audit.log_api_access.assert_called_once()
+        assert [thread == loop_thread for thread in reached_on] == [warm]

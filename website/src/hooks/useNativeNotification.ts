@@ -55,6 +55,7 @@ import { isWindowAway } from './windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
 import { i18nT } from '../i18n/t'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import { crewApiAppOf } from '../components/notifications/crewApiNote'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
@@ -100,6 +101,8 @@ export function useNativeNotification(botName: string, avatar: string) {
     const smart = smartNotificationOn()
     const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts) && noteShown(note, smart))
       .filter((note) => !quietsWorkerNote(slots, note))
+      // In a crew pane the hub's Do Not Disturb holds a routine toast, judged at the same moment.
+      .filter((note) => !hostDndQuietsNote(note))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {
       // Store order runs oldest to newest, so the last unseen note is the
