@@ -4,6 +4,7 @@ import { Braces, Copy, Ellipsis, Globe, KeyRound, LayoutGrid, LogIn, RefreshCw, 
 import Clickable from '../../components/Clickable'
 import { Btn, IconButton, Toggle } from '../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import { GROUP_MOVE } from '../../hooks/useGroupMoves'
 import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { i18nT } from '../../i18n/t'
 import type { McpHarnessSignInUnused, McpServer } from '../../types'
@@ -90,7 +91,7 @@ export default function McpServerRow({ server: s, kind, reason, checkFailed, sig
   phone: boolean
   /** The server a link named. */
   marked: boolean
-  /** Changes when a server changes group, the only time rows slide (`useMcpRowMoves`). */
+  /** Changes when a server changes group, the only time rows slide (`useGroupMoves`). */
   layoutKey: number
   /** That change was this server's own. */
   moved: boolean
@@ -114,7 +115,7 @@ export default function McpServerRow({ server: s, kind, reason, checkFailed, sig
       layout="position"
       layoutId={layoutId}
       layoutDependency={layoutKey}
-      transition={{ layout: { duration: 0.35, ease: [0.2, 0.8, 0.2, 1] } }}
+      transition={GROUP_MOVE}
       data-layout-id={layoutId}
       data-testid="mcp-server-row"
       data-server={s.name}

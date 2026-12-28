@@ -30,6 +30,15 @@ export function useToolGrants(server: string) {
   return useQuery({ queryKey: toolGrantsKey(server), queryFn: () => api.mcpToolGrants(server) })
 }
 
+/** Take a tool's Always allow away, going by what the gateway holds now: another tab
+ *  can have given one since this page read them. Asked past the query cache, which would
+ *  join a read that started before the press. Rejects when the answer is not known. */
+export async function revokeToolGrant(server: string, ref: string): Promise<McpToolGrants | undefined> {
+  if (!ref) return undefined
+  const held = await api.mcpToolGrants(server)
+  return held.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase()) ? api.mcpToolGrantSet(ref, false) : held
+}
+
 /** The one line above a server's tools when its tools cannot be always allowed. */
 export function McpToolGrantsNote({ server }: { server: string }) {
   const { data, error } = useToolGrants(server)
@@ -47,8 +56,8 @@ export function McpToolGrantsNote({ server }: { server: string }) {
 
 /** Every Always allow grant the page offers no switch for: a server whose tools it
  *  cannot list, a tool its list does not show, a server that is off, a server with
- *  no row (a project's own MCP config). A tool that is off keeps its switch in its
- *  tool list. Each switch only turns its grant off: one turned on here would not
+ *  no row (a project's own MCP config), a tool that a config file keeps off. Any other
+ *  tool that is off keeps its switch in its tool list. Each switch only turns its grant off: one turned on here would not
  *  be bound to the launches the card's grant was given for. */
 export function McpOtherToolGrants({ servers, listsTools }: {
   /** Every server the page lists, before its search; undefined until the list has loaded.
@@ -68,7 +77,7 @@ export function McpOtherToolGrants({ servers, listsTools }: {
   // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
   const notice = error ? <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /> : null
   const switched = new Set(servers.filter(s => s.enabled !== false && listsTools(s)).flatMap(s => (s.tools ?? [])
-    .map(t => toolGrantRef(s.name, t).toLowerCase())))
+    .filter(t => !s.disabledToolsShared?.includes(t)).map(t => toolGrantRef(s.name, t).toLowerCase())))
   const rows = new Map(turnedOff.map(ref => [ref.toLowerCase(), { ref, granted: false }]))
   for (const g of data?.grants ?? []) rows.set(g.ref.toLowerCase(), { ref: g.ref, granted: true })
   // Sorted, so a row keeps its place when its grant goes.

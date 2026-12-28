@@ -302,6 +302,19 @@ def _mcp_config_corrupt(name: str = "global mcp.json") -> web.Response:
     )
 
 
+def _mcp_change_refused(names: list[str]) -> web.Response:
+    """An apply that a config file did not take for *names*: no file holds the server any
+    more, or its key there is ambiguous. What held it before still does."""
+    listed = ", ".join(sorted(names))
+    return web.json_response(
+        {
+            "error": f"Not saved for {listed}: the entry changed in a file. Check the list, then try again.",
+            "code": "mcp_change_refused",
+        },
+        status=409,
+    )
+
+
 def _mcp_config_unreadable(name: str = "global mcp.json") -> web.Response:
     """The MCP config *name* (the global mcp.json unless said) exists but could not be read."""
     return web.json_response(

@@ -37,7 +37,7 @@ const storedDraft = () => JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_K
 const store = (draft: object) => sessionStorage.setItem(MCP_STAGED_CHANGES_KEY, JSON.stringify(draft))
 
 beforeEach(() => {
-  Object.values(mockApi).forEach(m => m.mockReset())
+  vi.resetAllMocks()
   mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
   mockApi.mcpApply.mockResolvedValue({ applied: 1 })
@@ -64,6 +64,19 @@ describe('McpTab — staged changes survive leaving the page (#25962)', () => {
     await waitFor(() => expect(screen.getByTestId('staged-flag')).toHaveTextContent('true'))
     view.rerender(tree(false))
     await waitFor(() => expect(screen.getByTestId('staged-flag')).toHaveTextContent('false'))
+  })
+
+  it('keeps only the change that no file took when the others were saved', async () => {
+    store({ pending: { alpha: { scopes: { kiroGlobal: true } }, beta: { scopes: { kiroGlobal: true } } }, pendingTools: { beta: { send: false } } })
+    renderTab()
+    await findRow('alpha')
+    expect(stagedBar()).toHaveTextContent('2 changes not applied yet')
+    mockApi.mcpApply.mockRejectedValueOnce(new Error('Not saved for alpha'))
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('beta'), disabledTools: ['send'], presence: { kirocrew: true, kiroGlobal: true } }])
+    fireEvent.click(applyButton())
+    await waitFor(() => expect(stagedBar()).toHaveTextContent('1 change not applied yet'))
+    expect(screen.getByTestId('mcp-apply-error')).toHaveTextContent('Not saved for alpha')
+    expect(storedDraft()).toEqual({ pending: { alpha: { scopes: { kiroGlobal: true } } }, pendingTools: {} })
   })
 
   it('brings a staged scope toggle back after an unmount and applies it', async () => {

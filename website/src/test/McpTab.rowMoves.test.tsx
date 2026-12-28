@@ -5,8 +5,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { useGroupMoves } from '../hooks/useGroupMoves'
 import type { McpGroup } from '../pages/overview/mcpServerModel'
-import { useMcpRowMoves } from '../pages/overview/useMcpRowMoves'
 import type { McpServer } from '../types'
 import { findRow, groupOf, queryRow, renderMcpTab, rowOf } from './McpTabTestUtils'
 
@@ -84,11 +84,11 @@ describe('the rows that stay', () => {
   })
 })
 
-describe('useMcpRowMoves', () => {
+describe('useGroupMoves', () => {
   const groups = (over: Record<string, McpGroup> = {}) => new Map<string, McpGroup>(Object.entries({ a: 'attention', b: 'ready', ...over }))
 
   it('gives one key for the same groups, and names only the servers that moved', () => {
-    const { result, rerender } = renderHook(({ g }) => useMcpRowMoves(g), { initialProps: { g: groups() } })
+    const { result, rerender } = renderHook(({ g }) => useGroupMoves(g), { initialProps: { g: groups() } })
     const first = result.current.layoutKey
     rerender({ g: groups() })
     expect(result.current.layoutKey).toBe(first)
@@ -100,7 +100,7 @@ describe('useMcpRowMoves', () => {
   })
 
   it('keeps its key when a server is added or removed, so no row slides', () => {
-    const { result, rerender } = renderHook(({ g }) => useMcpRowMoves(g), { initialProps: { g: groups() } })
+    const { result, rerender } = renderHook(({ g }) => useGroupMoves(g), { initialProps: { g: groups() } })
     const first = result.current.layoutKey
     rerender({ g: groups({ c: 'off' }) })
     expect(result.current.layoutKey).toBe(first)

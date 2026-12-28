@@ -52,7 +52,7 @@ function ToolList({ pendingTools, onToggleTool, ...props }: Partial<PanelProps>)
   const [pending, setPending] = useState(pendingTools)
   return (
     <McpToolsPanel
-      server="notes" tools={['lookup']} disabledTools={[]} locked={false} notice={null}
+      server="notes" tools={['lookup']} disabledTools={[]} offInFile={[]} locked={false} notice={null}
       {...props}
       pendingTools={pending}
       onToggleTool={(tool, on) => { onToggleTool?.(tool, on); setPending(prev => ({ ...prev, [tool]: on })) }}
@@ -233,6 +233,54 @@ describe('the tool rules', () => {
     expect(onToggleTool).not.toHaveBeenCalled()
     release()
     await waitFor(() => expect(onToggleTool).toHaveBeenCalledWith('lookup', true))
+  })
+
+  it('Ask takes away a grant that was given after the page read them', async () => {
+    grantServer([])
+    const onToggleTool = vi.fn()
+    wrap(<ToolList disabledTools={['lookup']} onToggleTool={onToggleTool} />)
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
+    grantServer(['@notes/lookup'])
+    choose('lookup', 'ask')
+    await waitFor(() => expect(onToggleTool).toHaveBeenCalledWith('lookup', true))
+    expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
+  })
+
+  it('Ask does not go by a read of the grants that started before the press', async () => {
+    grantServer([])
+    const onToggleTool = vi.fn()
+    const { queryClient } = wrap(<ToolList disabledTools={['lookup']} onToggleTool={onToggleTool} />)
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
+    // This read left before another tab gave the grant, and is still on its way.
+    let answer: (list: unknown) => void = () => {}
+    grants.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    void queryClient.refetchQueries({ queryKey: ['mcp-tool-grants', 'notes'] })
+    grantServer(['@notes/lookup'])
+    choose('lookup', 'ask')
+    answer({ grants: [], server: 'notes', refusal: '' })
+    await waitFor(() => expect(onToggleTool).toHaveBeenCalledWith('lookup', true))
+    expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
+  })
+
+  it('a grant of a tool that the Kiro CLI file switches off can be taken away in the list below', async () => {
+    grantServer(['@notes/lookup'])
+    const notes = { name: 'notes', enabled: true, tools: ['lookup'], disabledTools: ['lookup'], disabledToolsShared: ['lookup'] } as unknown as McpServer
+    wrap(<McpOtherToolGrants servers={[notes]} listsTools={() => true} />)
+    const other = await screen.findByTestId('mcp-other-tool-grants')
+    expect(other).toHaveTextContent('@notes/lookup')
+    fireEvent.click(within(other).getByRole('switch'))
+    await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/lookup', false))
+  })
+
+  it('offers no choice for a tool that the Kiro CLI file switches off, and names the file', async () => {
+    grantServer([])
+    wrap(<ToolList tools={['lookup', 'search']} disabledTools={['lookup', 'search']} offInFile={['lookup']} />)
+    await waitFor(() => expect(optionOf('search', 'ask')).toBeEnabled())
+    expect(ruleOf('lookup')).toHaveValue('off')
+    for (const rule of ['always', 'ask'] as const) expect(optionOf('lookup', rule)).toBeDisabled()
+    const lines = screen.getAllByTestId('mcp-tool-off-in-file')
+    expect(lines).toHaveLength(1)
+    expect(lines[0].closest('[data-tool]')).toHaveAttribute('data-tool', 'lookup')
   })
 
   it('turns the tool on all the same when its details were closed before the answer', async () => {

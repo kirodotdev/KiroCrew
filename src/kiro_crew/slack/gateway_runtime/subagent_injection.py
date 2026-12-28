@@ -458,8 +458,12 @@ async def _route_completion(
     Tab open: that tab (a channel-born tab mirrors on to its channel), ``"tab"``.
     Channel or session parent with no tab: its own session and channel,
     ``"channel"``. Cron parent or none: the cron session and the bell, ``"cron"``.
+    So does a run beside its job's chat: that tab is another agent's.
     """
-    if slot_name and self.dashboard_state:
+    from kiro_crew.cron_service.identity import cron_run_principal
+
+    beside_tab = cron_run_principal(getattr(self, "cron_svc", None), parent_key) != parent_key
+    if slot_name and self.dashboard_state and not beside_tab:
         # A cron parent's completion, fresh or a parked one already counted,
         # is held and settled by the one cron wrapper.
         tab_kwargs: dict[str, Any] = {}

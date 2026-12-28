@@ -527,5 +527,6 @@
   "pages.mcpServers.in_connections",
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
-  "pages.mcpServers.own_ignored"
+  "pages.mcpServers.own_ignored",
+  "pages.connectionsPage.copy_addresses"
 ]
