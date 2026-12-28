@@ -695,21 +695,21 @@ async def _run_inner_impl(
         await _separate_next_answer()
         return _next
 
-    async def _separate_next_answer() -> None:
-        """Start the answer of the next prompt of this run (a Stop-hook continuation,
-        the turn a background job's end started) on its own."""
+    async def _separate_next_answer(heading: str = "") -> None:
+        """Start the answer of the next prompt of this run (a Stop-hook continuation, a
+        job's end, an approval card's answer) on its own, under *heading* if any."""
         nonlocal _final_segment, result_text, _result_file_started
         # The next Stop judges the next prompt's own answer.
         _final_segment = ""
         # The parent gets both prompts' answers, a blank line apart, in the
         # result, the live partial and result.txt alike.
         if result_text:
-            result_text += "\n\n"
+            result_text += (between := f"\n\n{heading}\n\n" if heading else "\n\n")
             if _attempt_has_text:
                 await _send_text(_text.flush())
-                info.streaming_text += "\n\n"
+                info.streaming_text += between
             if _result_file_started:
-                _result_file_started = await self._manager._append_result_chunk(info, "\n\n")
+                _result_file_started = await self._manager._append_result_chunk(info, between)
 
     # KAS background jobs this run started: it reads the turns their ends start before
     # it ends (``agent_sdk.background_settle``); a session with jobs off waits for none.
@@ -1319,7 +1319,7 @@ async def _run_inner_impl(
             usage,
             _persist_usage_row,
             lambda request: tool_permission.bail(
-                tool_permission.Ask(request, _wire, session_key), _policy, cause
+                tool_permission.Ask(request, _wire, session_key, agent), _policy, cause
             ),
             result_text,
             cause,
@@ -1444,7 +1444,7 @@ async def _run_inner_impl(
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
             keep_post_tool_input(_pending_tool_inputs, event, permission_request=True)
-            _ask = tool_permission.Ask(event, _wire, session_key)
+            _ask = tool_permission.Ask(event, _wire, session_key, agent)
             # A run that is being stopped bails every request as ``stopped``
             # before any grant or person is consulted: audited, and rejected
             # bare on the wire. The stop cancels this task only after its

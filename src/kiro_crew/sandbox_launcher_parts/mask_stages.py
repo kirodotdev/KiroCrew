@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         _MS_REMOUNT,
         _O_PATH,
         _PR_SET_DUMPABLE,
+        _SEAL_ATTEMPTS,
         _any_kind,
         _carried_occupant,
         _cover_stage,
@@ -401,10 +402,41 @@ def seal_readonly(launch):
 
 
 def _seal_path(launch, d, bind_flags, require_present):
+    """Seal *d* as :func:`_seal_once` does, trying again when a gateway save got in between.
+
+    The one seal :func:`seal_readonly` and :func:`seal_operator_readonly` share. The
+    gateway saves the files its publication record names with a rename. A save that lands
+    during a try takes the file the try looked at off the name, so the try refuses with
+    nothing sealed. The next try makes every check again on the file the name reaches then,
+    so it seals exactly what a launch that started later would seal, or refuses. A name
+    that reaches the same file as before the try, and every other sealed name, refuses at
+    once.
+    """
+    target = _path_bytes(d)
+    if _path_text(target) in launch.published_file_record.get("names", ()):
+        for _ in range(_SEAL_ATTEMPTS - 1):
+            reached = _name_reaches(target)
+            try:
+                return _seal_once(launch, d, bind_flags, require_present)
+            except SystemExit:
+                if _name_reaches(target) == reached:
+                    raise
+    return _seal_once(launch, d, bind_flags, require_present)
+
+
+def _name_reaches(target):
+    """The entry at *target* and the file it leads to, or ``None`` when one is missing."""
+    try:
+        return [(st.st_dev, st.st_ino) for st in (os.lstat(target), os.stat(target))]
+    except OSError:
+        return None
+
+
+def _seal_once(launch, d, bind_flags, require_present):
     """Bind *d* over itself with *bind_flags*, remount it ``MS_RDONLY``, or refuse.
 
-    The one seal :func:`seal_readonly` and :func:`seal_operator_readonly` share. Returns
-    ``False`` when *d* is absent and nothing required it, ``True`` once it is sealed.
+    Returns ``False`` when *d* is absent and nothing required it, ``True`` once it is
+    sealed.
     """
     target = _path_bytes(d)
     # Any KIND passes: a governance ceiling is a plain file (``security_policy.json``),
@@ -1284,6 +1316,11 @@ def _open_unreadable_stand_in(launch, what):
     an O_TMPFILE inode.
     """
     if not launch.nondumpable:
+        sys.stderr.write(
+            "sandbox: WARNING -- could not make the launcher non-dumpable "
+            "(prctl PR_SET_DUMPABLE refused or missing), so there is no private stage "
+            "for the unreadable mask over %s; that mask reads as empty instead.\n" % what
+        )
         return None
     _stage = _stage_mkdtemp(launch)
     # Read after the create: a retry moves the stand-in root, and the stage is compared

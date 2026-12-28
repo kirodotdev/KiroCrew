@@ -1729,6 +1729,8 @@ Writer: `apps/bridges_agents.py::_apply_agent_mcp_policy`, `apps/bridges_mcp_con
 `dashboard/agent_admin/app_mcp_ownership.py::_merge_unowned_servers` and
 `_drop_unbacked_app_entries` for the PUT side.
 
+Both files can hold MCP credentials and sit outside the data home, where `atomic_write`'s default is the umask mode, so the app writers pass a mode. `_write_mcp_json_unlocked` and `kirocrew doctor`'s MCP Tools auto-fix (`cli_doctor_parts/mcp_sections.py`) write `kirocrew.json` through `bridges_mcp_config.write_owner_only`, which takes the spec rebuild's mode rule (an existing file keeps its owner bits only, a new one is 0600, Windows gets an owner-only DACL). `_scrub_legacy_shared_mcp` rewrites the shared `~/.kiro/settings/mcp.json` through `mcp_cleanup._replace_mcp_json`, which keeps the mode and POSIX ACL it had, replaces a symlink's target and refuses a file another user owns. `test/test_mcp_config_writer_modes.py` pins all three under umask 022 and 002.
+
 App agent registration materializes a host-managed server for both a whole-server
 reference (`@kirocrew-core`) and a specific tool reference
 (`@kirocrew-core/memory_recall`). It resolves the server portion for its launch
@@ -13732,6 +13734,7 @@ that wants one helper does not pay for the security stack.
 | Git hooks, unsandboxed (level 98) | `git_hook_disable_args_unsandboxed(cwd, *, env, git)` | `git_config_hooks.config_hook_disable_args`, looked up at call time, with its default runner (each listing git started in the calling process) and `git=` checked by `backend_sdk.git_hooks._checked_git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
+| Process and locks (`win_offset` level 126) | `file_lock(fd, *, exclusive, required, wait, timeout, win_offset)` | `platform_compat.file_lock`, `win_offset` passed through unchanged: the byte the mandatory Windows lock holds, so a data file is locked far past its data and any range a reader asks for (`_KEYWORD_LEVELS`) |
 | Process and locks (`tree` level 75, `grace` level 101) | `kill_and_reap(proc, *, timeout, tree, grace)` | `tree=False`: `platform_compat.kill_and_reap`, as before; `tree=True`: `backend_sdk.limited_spawn.kill_tree_and_reap`, only for a `Process` in its weak map of `spawn_limited` and `spawn_python` (level 87) children, each with the start id `platform_compat.get_process_start_id` read as it started: on POSIX, while the child is unreaped, `platform_compat.pinned_descendants` on a worker thread, kept only when the child's pid still carries that start id after the walk, then `terminate_pids_pinned` (Linux) and `_signal_pinned_pid` for each `(pid, start id)`, leaf first; on Windows `platform_compat.terminate_windows_asyncio_tree`; then `platform_compat.kill_and_reap`, all under `platform_compat._run_cleanup_shielded`; with `grace` on POSIX, after the walk, `platform_compat._isolated_group_of_live_child`, then `platform_compat.terminate_and_reap(proc, grace=, reap_timeout=timeout, pinned=)` with the walk leaf first, for a child that leads its own group |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
@@ -15606,7 +15609,11 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   code is a credential no text pass can see). The gateway holds no router of the pod, so
   `is_credential_route` matches that set erring toward a match: the path as sent and
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
-  and each `{token}` matching any run of characters. A read the pane keeps but whose
+  and each `{token}` matching any run of characters. The pod's router resolves no dot
+  segment, so the path is also matched as that router reads it (decoded once, an encoded
+  slash kept, nothing resolved or merged) against the route as the router matches it,
+  each `{token}` one segment; `test_pane_route_class.py` pins that reading to the live
+  router. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
   (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
@@ -15615,7 +15622,14 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   (`/api/<channel>/config`), each webhook token's preview with the webhook list that
   carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
-  and the config's env maps (`/api/config/kirocrew`). Every other answer takes the app
+  and the config's env maps (`/api/config/kirocrew`). Seven more reads are refused the
+  same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
+  and a search of the files of the computer the pod runs on (`/api/browse-files`,
+  `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
+  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
+  knowledge export (`/api/knowledge/export`) and a prompt as it was sent
+  (`/api/telemetry/prompt-as-sent`). That refusal names the read and, for a pod on this
+  computer, the owner's `kirocrew pod api`. Every other answer takes the app
   credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod
   calls"), and a host that cannot run it hands back no answer. It returns
   `PodApiAnswer(status, body)`, a non-2xx answer included. The whole answer must arrive
@@ -19964,9 +19978,52 @@ same scope makes `update_app` refuse a source whose version is not newer than th
 installed one (`app_update_not_newer`), so an index row ahead of its source cannot
 downgrade an app, and makes `install_from_registry` refuse a registry entry that has
 turned self-managed (`resources: "app"`), whose registration would bypass
-`update_app`. The
-manual Update path is unchanged: there an added `api`/`events` entry is held back and
-an added `sessionApproval` disables the app until re-consent.
+`update_app`.
+
+**A pressed Update asks once for what works at once** (`apps/update_ask.py`; decision
+[2026-12-27](../../decisions/2026-12-27-an-app-update-that-asks-for-more-lists-it-and-asks-once.md)).
+There an added grant of a staged family (`STAGED_GRANT_FAMILIES`: `api`, `events`, `bots`
+and so on) is held back until the owner approves it on the app's page, and an added
+`sessionApproval` or `memberThreads` turns the app off until re-consent. Everything else
+`widened_permissions` and `widened_desktop` name (`chatLaunch`, `cron`, `spawn`, `mcpTools`,
+the `desktop` block and the rest of `test/fixtures/app_update_added.json`) works the moment
+the version lands, so the update is refused with 409, `code` `app_update_adds_permissions`,
+the new `version`, what is `added` (manifest fragments that hold only the new entries: of a
+known window its id, kind, displays and whether it opens by itself, of a shortcut its keys,
+of a changed `chatLaunch` what changed and, in `gains`, which agents get which memory modes with it)
+and `consent`, a digest over the app, the version and exactly those fields, with a shortcut's keys
+as each platform holds them (one binding has many spellings) and the whole new `chatLaunch`, whose
+agents, modes, key and folder admit a chat only together. The same request with that digest as `permissionsConsent` goes through. Nothing
+stores it. It is compared with the manifest that is about to be registered, under the app's
+lifecycle lock (`settled`): in `update_app` before any file moves, and for a self-managed app
+before `register_external_app`. `update_app` parses `app.json` once and refuses the swap when
+the staged copy has other bytes, since nothing locks the source folder. The question comes
+earlier too, so that a no finds nothing replaced or stopped: a local folder is asked before the
+take-down; a registry app on the prefetched manifest and on the cloned one (a row with no pin
+can answer the prefetch from the installed checkout), then on what the build left (the one read
+that the identity and admission checks judge and `onInstall` is taken from), and on what `onInstall` left, before a dependency is installed or the app is
+taken down. The first two ask only a request without a digest. A no after the clone also removes a checkout
+this update made, since the next prefetch would read the refused manifest from it. A build or a script that adds
+more asks again, and `consent` then holds the digests already given with the new one, joined
+by `.` (at most 8; anything else counts as no consent), so the next request passes each check.
+A version that is another one after 8 answers ends the update with an error and no question
+(`consent` is null). Every refusal, and the yes at the last check, is a `update_permissions`
+row in the security log. The page leaves out the key a new `chatLaunch` stores its chats
+under; the terminal names it. An installed manifest that cannot be read makes all of the
+new version's permissions new, an empty `mcpTools` (every tool) included. The scope is
+`update_ask.asking`, which the Update route and both store install routes enter for an installed app; an automatic update and an adoption
+never do.
+
+The app's page shows the list in the trust prompt's words (`AddedPermissions.tsx`) and
+sends the yes, for a store update and for Sync. When the repository needs trust as well,
+the `app_execution_denied` answer carries the same fields when the new manifest could be
+read first, the trust window lists them, and its one yes covers both. Otherwise the list
+comes after the trust, and a no there leaves the trust given. A row in Library or Discover opens that page, and Update All skips
+the app, names it and links its update. `kirocrew app update` lists it and asks
+(`cli_app_update.py`); `--approve-permissions` stands for the yes where nobody can type
+one, and a command inside the agent's sandbox is refused (the launch mark or
+`agent_confinement_evidence`). This keeps an agent from answering by habit; it is no fence,
+since with the sandbox off a command cannot be told from the person's own.
 
 `auto-app-updates.json` under the data home records, per app, the version last tried
 and its outcome (an app uninstalled while the check ran records nothing and posts
@@ -20374,7 +20431,9 @@ installed grant cannot run a turn now: not active, or its App off or reinstalled
 preview off, or the owner's approval, read and settled, keeps none of its scopes
 (`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
 or record that cannot be read, an update in flight in any process (its marker or its
-open tree swap) and a re-registration that can still roll back stop none. A rollback stops
+open tree swap) and a re-registration that can still roll back stop none. Ticked Bots that
+cannot be read (`bot_grants.read_app_granted_bots` raises) stop a turn a few seconds later,
+unless they can be read again by then and hold its Bot. A rollback stops
 none, and a narrowing that keeps a scope stops only a `POST /v1/responses` turn that lost what it
 needs (`crew_api_response_background.stop_withdrawn`: `responses:write`, `bots:chat` or
 its Bot, and for a local grant also the work folder it runs in), which ends `incomplete` with `grant_unverified`; a local

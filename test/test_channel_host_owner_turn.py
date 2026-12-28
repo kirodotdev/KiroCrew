@@ -163,7 +163,7 @@ async def _host_delivery(
     # The save is not what these tests read; a refused one would be retried on a timer.
     state.flush_slot_now = MagicMock(return_value=True)
     cfg = KiroCrewConfig()
-    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
+    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "wecom_v2": True, "mcp_events": True}
     if workflows:
         # Kiro Workflows can run: the switch on a Kiro Agent gateway.
         cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -673,6 +673,90 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
 
     assert _asked(slot, client)
     assert _header(slot) == "[Channel message, untrusted]"
+
+
+_LISTED = (OWNER, OTHER)
+_REPLY_MARK = {
+    "live": ({}, OWNER, _LISTED, True, True),
+    # The decision covers a message the server itself received, read back after a
+    # restart included.
+    "read back after a restart": ({"live": "false"}, OWNER, _LISTED, True, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
+    "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
+    # ``*`` covers everyone in a listed channel, never a one-to-one direct message.
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
+    # A page the running server did not vouch for proves nothing, a replay included.
+    "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "sender", "allow", "vouched", "marked"),
+    _REPLY_MARK.values(),
+    ids=_REPLY_MARK.keys(),
+)
+async def test_a_heard_message_marks_where_its_text_reply_may_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, str],
+    sender: str,
+    allow: tuple[str, ...],
+    vouched: bool,
+    marked: bool,
+) -> None:
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, **data)
+    # As the shim sets them: ``vouched`` on a live event of a vouched page only, and
+    # the page's own proof on every event of it, a read-back one included.
+    event["page_vouched"] = (lambda: True) if vouched else None
+    event["vouched"] = event["page_vouched"] if event["data"]["live"] == "true" else None
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, allow_senders=allow
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sender", "marked"), [(OWNER, True), (OTHER, False)])
+async def test_a_wecom_one_to_one_message_marks_its_chat_for_a_text_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str, marked: bool
+) -> None:
+    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``, never Trust.
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, channel_type="wecom", conversation_id=f"u:{sender}")
+    event["page_vouched"] = event["vouched"]
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, channel_type="wecom", allow_senders=(OWNER,)
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", f"u:{OWNER}")}) if marked else frozenset()]
 
 
 @pytest.mark.asyncio

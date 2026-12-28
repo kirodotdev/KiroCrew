@@ -93,6 +93,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
+        # A wake's event leaves out a model or version name the redactor would change: it
+        # compares the two and gives the name as it was, or none.
+        "dashboard/turn_end_event.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -1035,6 +1038,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:

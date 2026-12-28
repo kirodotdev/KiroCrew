@@ -51,6 +51,9 @@ export interface EmbeddingSetupFields {
     pending_invalidation?: number
     pending_vectors?: number
     deferred_stores?: number
+    /** Those stores. Sent only where the store list shows them too: to the owner, a Shared
+     *  Crew teammate, and an app that asks on the owner's session. */
+    deferred_names?: string[]
     unknown_scope?: boolean
   }
 }

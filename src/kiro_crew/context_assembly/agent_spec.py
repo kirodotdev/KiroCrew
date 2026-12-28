@@ -1018,13 +1018,8 @@ def _resolve_prompt_templates(
         # Read live, not snapshotted per session like the host-derived tokens: it is
         # what carries the line to a running chat after the switch flips. A prompt
         # the harness holds then differs from it, so a compaction re-sends it whole.
-        told = False
-        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
-            try:
-                told = pinned_memory.may_pin(session_key)
-            except Exception:
-                # Unreadable now: the next turn's intro asks again.
-                logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        # A chat unreadable now is asked again by the next turn's intro.
+        told = pinned_memory.is_told(session_key)
         prompt = _sections.resolve_pinned_memory(prompt, told)
         if told:
             pinned_memory_upkeep.told(session_key)

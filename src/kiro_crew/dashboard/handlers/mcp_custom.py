@@ -715,7 +715,7 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
             entries[name] = entry
         # The secure store write applies an owner-only DACL to its temp file on
         # Windows — blocking filesystem work kept off the event loop.
-        await _mcp._offload_config_write(_mcp._atomic_write, _mcp._kirocrew_mcp_json(), data)
+        await _mcp._offload_named_write(_mcp._atomic_write, _mcp._kirocrew_mcp_json(), data)
 
     if enable:
         # A Connections card adds its entry here and then starts the sign-in for it.
@@ -844,7 +844,7 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
             return blocked
         # Same offload rationale as the add path: the store write is blocking
         # file IO (owner-only lockdown included, in-process on Windows).
-        replaced = await _mcp._offload_config_write(_replace_kirocrew_spec, name, spec)
+        replaced = await _mcp._offload_named_write(_replace_kirocrew_spec, name, spec)
     if not replaced:
         return web.json_response({"error": f"server '{name}' not found"}, status=404)
 

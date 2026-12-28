@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn, write_sse_or_abort
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -34,7 +35,7 @@ from kiro_crew.dashboard.crew_api_errors import (
 from kiro_crew.dashboard.crew_api_response_feed import Feed, Part, feed_events
 from kiro_crew.dashboard.crew_api_response_stream import ASK, CALL, RESULT, Events, encode, writes
 from kiro_crew.dashboard.openai_compat import _redact, _TurnOutcome
-from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta
+from kiro_crew.dashboard.state import DashboardState, is_stop_event_row, parse_cls_meta, row_mid
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, native_cancel_ack_timeout_secs
 from kiro_crew.llm_helpers import crew_api_usage
 
@@ -226,6 +227,14 @@ def _stop_took_effect(slot: Any) -> bool:
     return _STOPPED[ending, card]
 
 
+def _look_secs(told: float | None, now: float) -> float:
+    """How long the next wait may last: up to *WAKE_SECS*, or, for a refused turn's
+    reader last sent a keepalive at *told*, only until the next one is due."""
+    if told is None:
+        return WAKE_SECS
+    return max(0.0, told + WAKE_SECS - now)
+
+
 async def _answer(
     request: web.Request | None,
     state: DashboardState,
@@ -256,6 +265,12 @@ async def _answer(
             await said(parts)
 
     ended = False
+    # Set once the drain reaches the note of a turn of this request that admission
+    # refused. The session lives until the queued message behind it ends, so the rows are
+    # still read for that end, and no part of them is the answer's.
+    past_refusal = False
+    #: When a refused turn's reader was last sent a keepalive; ``None`` before the first.
+    told: float | None = None
     while not ended:
         # Recovery hands the cycle to a new task. Keep its ending, not the
         # predecessor's; the terminal done row clears slot.task before settling.
@@ -267,7 +282,15 @@ async def _answer(
         asked = False
         ready: list[Part] = []
         for row in slot.drain():
-            outcome.observe(row)
+            refused_at = slot._request_unstarted_row
+            past_refusal = past_refusal or (bool(refused_at) and row_mid(row) == refused_at)
+            if past_refusal:
+                if row.get("cls") == "done":
+                    ended = True
+                    break
+                continue
+            if not turn_credit_cap.is_no_failure(slot, row):
+                outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
@@ -275,12 +298,25 @@ async def _answer(
             asked = asked or row.get("role") == "permission"
             ready += feed.from_row(row)
         # Never final here: an approval whose id is still read waits for the read below.
-        await _tell(ready + feed.from_record(final=False))
+        unstarted = slot._request_unstarted_row is not None
+        await _tell(ready + ([] if unstarted else feed.from_record(final=False)))
         if ended or finished:
             break
+        # A queued message's rows are not sent, and each one cuts the wait short: the
+        # reader of a refused turn is kept alive by the clock, here alone, and no wait
+        # below outlasts the next keepalive.
+        if (
+            unstarted
+            and said is not None
+            and (told is None or not _look_secs(told, time.monotonic()))
+        ):
+            told = time.monotonic()
+            await said([])
         if asked and turn_stream is not None:
             await turn_stream.approvals_raised(state, slot.key)
-        if request is not None and _client_gone(request):
+        # A refused turn left nothing of the caller's to stop: what runs now is queued work.
+        # The marker is read here, after the writes above: admission can refuse during one.
+        if request is not None and slot._request_unstarted_row is None and _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
             raise CallerGone(500, "internal_error", "the caller closed the connection")
@@ -289,22 +325,26 @@ async def _answer(
         row_written = asyncio.ensure_future(slot.event.wait())
         waits: set[asyncio.Future[Any]] = {row_written, task}
         waits.update(asyncio.ensure_future(signal.wait()) for signal in changed)
+        wait_secs = WAKE_SECS if told is None else _look_secs(told, time.monotonic())
         try:
             woke, _ = await asyncio.wait(
-                waits, timeout=WAKE_SECS, return_when=asyncio.FIRST_COMPLETED
+                waits, timeout=wait_secs, return_when=asyncio.FIRST_COMPLETED
             )
         finally:
             for waiting in waits - {task}:
                 waiting.cancel()
-        if not woke and said is not None:
+        if not woke and said is not None and told is None:
             await said([])
     failure = await _settled(task)
     # An approval whose id is still being read gets it: bounded by the reader's own wake.
     reads = feed.pending()
-    if reads:
+    # A refused turn's answer reads none of them, and its reader hears nothing meanwhile.
+    if reads and slot._request_unstarted_row is None:
         await asyncio.wait(reads, timeout=WAKE_SECS)
     # What the record still holds once the turn ended, read before the answer is built.
-    await _tell(feed.from_record(final=True))
+    unstarted = slot._request_unstarted_row is not None
+    if not unstarted:
+        await _tell(feed.from_record(final=True))
 
     text = _redact("".join(answering.collected))
 
@@ -321,6 +361,28 @@ async def _answer(
         answering.kept.update(answering.reply(status, "" if status == "failed" else text, **fields))
         return answering.response(status, items, omitted=feed.omitted, **fields)
 
+    def completed() -> dict[str, Any]:
+        live = respond("completed", output("completed"))
+        bounded = feed.bounded
+        if bounded is not None:
+            # Its live record passed a bound while the turn ran on: the live answer's tool
+            # items are cut short. The reply is the rows' and the record stays ``completed``.
+            live = answering.response(
+                "incomplete", output("incomplete"), incomplete=bounded, omitted=feed.omitted
+            )
+        return live
+
+    # A capped turn is not retried after an error, so a result it handed in is given,
+    # whatever the turn then ended on.
+    data = structured.turn_of(slot) if slot._max_credits is not None else None
+    given = data is not None and data.result is not None
+    if unstarted:
+        # Whatever the queued message ended on, a turn of this request never ran. The one
+        # refused can be its continuation, after it handed its result in.
+        if given:
+            return completed()
+        ran = [item for item in output("failed") if item["type"] != "message"]
+        return respond("failed", ran, error=_redact(slot._request_error) or None)
     if isinstance(failure, TurnTimeoutError):
         return respond("incomplete", output("incomplete"), incomplete="turn_time_limit")
     cancelled = isinstance(failure, asyncio.CancelledError)
@@ -332,24 +394,24 @@ async def _answer(
     # cancel and still ends its cycle.
     if cancelled or _stop_took_effect(slot):
         return respond("cancelled", output("cancelled"))
+    if slot._credit_stopped and not given:
+        return respond(
+            "incomplete", output("incomplete"), incomplete=turn_credit_cap.BUDGET_EXCEEDED
+        )
     if not ended:
         # It ended without the row that closes a turn's cycle.
         logger.warning("Crew API turn %s failed: no end", answering.response_id)
         raise Refusal(500, "internal_error", "the turn could not be run")
-    if outcome.reason is not None:
+    # The kept error was read inside the chat turn, where the owner's setting can leave a
+    # text unredacted, so it is redacted here, before the answer and its record are built.
+    kept = slot._request_error
+    error = outcome.reason if kept is None else (_redact(kept) or None)
+    if error is not None and not given:
         # Its calls and approvals, as its stream gives them; its reply text stays out,
         # as a failed JSON answer has always given it.
         ran = [item for item in output("failed") if item["type"] != "message"]
-        return respond("failed", ran, error=outcome.reason)
-    live = respond("completed", output("completed"))
-    bounded = feed.bounded
-    if bounded is not None:
-        # Its live record passed a bound while the turn ran on: the live answer's tool
-        # items are cut short. The reply is the rows' and the record stays ``completed``.
-        live = answering.response(
-            "incomplete", output("incomplete"), incomplete=bounded, omitted=feed.omitted
-        )
-    return live
+        return respond("failed", ran, error=error)
+    return completed()
 
 
 @dataclass(frozen=True)
@@ -454,6 +516,8 @@ async def _stream(
     #: text the reader was sent, which a stream cut short keeps.
     written: list[str] = []
 
+    #: Set once nothing more is written: the turn was taken from the caller, or the
+    #: reader left a refused turn.
     refused = False
 
     async def _send(frame: bytes, number: int | None = None) -> bool:
@@ -462,7 +526,15 @@ async def _stream(
             return False
         error = await hold.error_now() if hold is not None else None
         if hold is None or error is None:
-            await write_sse_or_abort(request, resp, frame)
+            try:
+                await write_sse_or_abort(request, resp, frame)
+            except ConnectionResetError:
+                if slot._request_unstarted_row is None:
+                    raise
+                # A turn of this request was refused, so there is nothing of the caller's
+                # to stop: what runs now is queued work, read to its end and not sent.
+                refused = True
+                return False
             return True
         refused = True
         hold.stop(running=not (slot.task or task).done())
@@ -526,10 +598,16 @@ async def _stream(
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
         except Refusal as refusal:
-            batch = events.error(refusal.message)
             sent = _reply_sent()
             record = answering.reply("failed", error=refusal.message)
-            closed_on_error = True
+            if hold is not None and hold.raised(refusal, record):
+                # Stopped as unverified: the stream closes on that end, as the record does.
+                batch = events.end(record)
+                record = sent.end(record)[-1]["response"]
+                closed_on_error = False
+            else:
+                batch = events.error(refusal.message)
+                closed_on_error = True
         else:
             if hold is not None:
                 hold.mark(answering.kept, final)

@@ -484,6 +484,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone: starts a turn in the Bot's own chat, the body
     # a ref alone (crew_api_owner_bot_wake). Contract test: test_crew_api_owner_bot_wake.py.
     ("POST", "/v1/crew/owner/bots/{slug}/wake"): RouteAccess("crew_api.owner_bots.wake", PREVIEW),
+    # Owner gate, then the machine owner alone: whether the Bot's own chat moves
+    # (crew_api_owner_bot_health).
+    # Contract test: test_crew_api_owner_bot_health.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
+        "crew_api.owner_bots.health", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.
@@ -991,6 +997,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # owner only, never an app credential. Contract test: test_crew_api_chat_close.py.
     ("POST", crew_api_chat_names.CLOSE_PATH): RouteAccess("crew_api.chats.close", PREVIEW),
     ("POST", crew_api_chat_names.REOPEN_PATH): RouteAccess("crew_api.chats.reopen", PREVIEW),
+    # Stops the running turn of one of those chats (crew_api_chat_cancel), through the
+    # dashboard's own Stop: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_cancel.py.
+    ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -1134,10 +1144,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gives each source to the callers its own read gives it. It first marks read the
     # notes whose wait has ended elsewhere (inbox_settle.settle_ended_waits).
     ("GET", "/api/notifications/inbox"): RouteAccess("notifications.inbox.refresh", UNSTABLE),
+    # Owner dashboard only: a relay Crew's inbox reply, read by the desktop app, redacted for
+    # that same bell. It stores nothing.
+    ("POST", "/api/relay-viewer/redact"): RouteAccess("relay_viewer.redact", UNSTABLE),
     # Takes waits off that list without answering them (messaging_api/notifications.py):
     # the owner or a teammate, as every other feed write.
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
         "notifications.inbox.dismiss", UNSTABLE
+    ),
+    # A Bot's note (messaging_api/notifications.py): the owner gate admits the owner or
+    # an admitted teammate and refuses app tokens, internal callers and other dashboard
+    # sessions. A relayed pane is also refused for the answer and Undo.
+    ("POST", "/api/notifications/feedback"): RouteAccess("notifications.feedback.record", UNSTABLE),
+    ("GET", "/api/notifications/bot-rules"): RouteAccess("notifications.bot_rules.read", UNSTABLE),
+    ("DELETE", "/api/notifications/bot-rules"): RouteAccess(
+        "notifications.bot_rules.remove", UNSTABLE
     ),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.

@@ -43,7 +43,7 @@ Rotation-on-use races when a refresh POST is duplicated (network retry / double-
 
 ### Refresh rate-limit bucket bounding (fail-closed cap)
 
-`POST /api/auth/refresh` is rate-limited per source IP. The per-IP bucket map is bounded two ways: a periodic sweep reclaims stale or empty buckets without evicting a live bucket, and a hard cap fails closed so a previously unseen source IP is denied rather than admitted by evicting a live bucket (`test_tr_u_15g_rate_buckets_hard_capped`). Under a sustained flood or heavy IP churn, a legitimate previously unseen source can be denied refresh; an unconditional sweep runs when insertion is refused to reclaim dead buckets without dropping a live one. Any change to the cap, eviction or sweep behavior, or this availability trade changes this security contract and must update this section in the same commit.
+`POST /api/auth/refresh` charges a call that hands out a credential (a grace replay or a mint) to its refresh chain, after the signature, peer-binding, reuse and credential-family checks have passed, so a refused call never spends a chain's allowance and reuse detection still revokes a chain whose bucket is full. A refused call (no refresh cookie, an invalid token, a peer-binding or family refusal) is charged to its source IP instead, and a request with no source IP is refused with 429 before any check. Because a valid call is no longer charged before the work it queues on the shared executor (a peer-bound call's tailnet identity check, a duplicate's wait for its pending rotation), at most `_REFRESH_WORKER_SLOTS_MAX` (8) such jobs run at once. Over that, an identity check is refused with 429, and a duplicate whose rotation is still pending gets the 503 retry answer, both before anything is queued. A consumed token with no pending rotation needs no wait and still revokes its chain. Behind a proxy every client shares one source IP, so a flood of refused calls there limits only other refused calls, never a valid chain's refresh (`test_auth_refresh_limiter_key.py`). Chain and per-IP buckets share one map. The map is bounded two ways: a periodic sweep reclaims stale or empty buckets without evicting a live bucket, and a hard cap fails closed so a previously unseen key is denied rather than admitted by evicting a live bucket (`test_tr_u_15g_rate_buckets_hard_capped`). Under a sustained flood or heavy key churn, a legitimate previously unseen chain or source can be denied refresh; an unconditional sweep runs when insertion is refused to reclaim dead buckets without dropping a live one. Any change to the cap, eviction or sweep behavior, or this availability trade changes this security contract and must update this section in the same commit.
 
 ### Dashboard client: who owns browser-side recovery
 
@@ -136,8 +136,9 @@ graph LR
    `dashboard/relay_headers.py`) sits just inside it and is the one place a
    client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
    (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
-   Crew API's shape, on `POST /v1/crew/chats` and
-   `POST /v1/crew/chats/{chat_id}/messages` alone. A `Host` that `parse_app_host` or
+   Crew API's shape, on `POST /v1/crew/chats`,
+   `POST /v1/crew/chats/{chat_id}/messages`, and
+   the same chat's `/cancel`, `/close` and `/reopen` alone. A `Host` that `parse_app_host` or
    `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
    aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
@@ -1159,6 +1160,9 @@ their handlers ask for the machine owner.
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
 handler on a clone of the request that keeps the caller's identity and `request.remote`,
 so a caller the Kiro relay named is still a remote one there.
+
+`POST /v1/crew/chats/{chat_id}/cancel` (`crew_api_chat_cancel`) has the same two checks
+under `crew_api.chats.turn.cancel`.
 
 The four `/v1/crew/inbound-webhooks` operations (`crew_api_inbound_webhooks`) have the same two
 checks under `crew_api.inbound_webhooks.list`, `.create`, `.delete` and `.rotate`, with no scope in
@@ -2622,8 +2626,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork`, `…/stop`, `…/interrupt`, `…/slack-link`, `…/mirror-link` and
-  `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt`, `…/side/stop`, `…/slack-link`, `…/mirror-link`
+  and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2643,6 +2647,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   another session while the handler awaits is refused 403 `owner_only`. Stop and
   interrupt check the session of the turn they cancel (`_cancel_target`) the same
   way, so a turn that started before its slot was rebound is the owner's to stop.
+  The side stop is held at the checkpoint only: its handler makes no
+  point-of-use check, for the session or for a cron's creator.
   To stop a session it manages, an agent uses `session_stop`, which has its own
   fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,

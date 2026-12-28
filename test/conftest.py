@@ -312,6 +312,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _no_live_catalog_network,
     _no_live_kernel_memory_pressure,
     _no_managed_venv_override,
+    _no_mcp_server_check_left_running,
     _no_release_feed_network,
     _no_restart_ready_timeout_override,
     _published_redaction_verdict_on,
@@ -567,6 +568,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_backend_sandbox,
     _no_call_meta_provider_kept,
     _no_first_sight_measure,
+    _no_inherited_reply_limit,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
     _reset_handed_mcp_path_dirs,
@@ -578,6 +580,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
+    _reset_saved_answer_sweep,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
@@ -604,6 +607,7 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
+from conftest_resets_patrol_shadow import _no_patrol_shadow_left_running  # noqa: E402,F401
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_detached_pod_children,
@@ -651,6 +655,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unpersisted_scratch_refusals,
+    _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
     _reset_kept_tree_warnings,
@@ -695,6 +700,7 @@ from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound f
     _fresh_thread_reply_watermarks,
 )
 from conftest_resets_slack_wake import _no_slack_wake_state_carried  # noqa: E402,F401
+from conftest_resets_slot_close import _no_closing_chat_carried  # noqa: E402,F401
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
 )

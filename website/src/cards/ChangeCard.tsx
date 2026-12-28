@@ -24,7 +24,7 @@ import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
-import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import { isTerminalProblem, problemFrom, problemText, recordedProblem, wantsRefresh, type CardProblem } from './refusals'
 import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
 import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
@@ -281,7 +281,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           setSigninUrl(typeof url === 'string' ? safeHttpUrl(url) || null : null)
         },
       })
-      if (!outcome.ok) report(problemFrom(outcome.error))
+      if (!outcome.ok) report(problemFrom(outcome.error, op))
       else {
         // Every `theme.install` refreshes the catalog so the picker and a
         // reinstalled active pack see the new files.
@@ -345,7 +345,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [card, preview, reload, report])
 
   const failure: CardProblem | null = problem
-    ?? (card.error && (card.status === 'failed' || card.status === 'partial' || card.status === 'applied') ? { code: card.error.code, message: card.error.message } : null)
+    ?? (card.status === 'failed' || card.status === 'partial' || card.status === 'applied' ? recordedProblem(card.error) : null)
   const failureKey = failure ? JSON.stringify([failure.code, failure.message]) : null
   // The kind's lead row (what the change does) reads above the warning; the rest below it.
   const rows = cardChanges(card)
@@ -402,7 +402,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           headingId={headingId}
           undoing={running === 'undo' || stepRunning}
           statusText={running === 'undo' || stepRunning ? statusText : ''}
-          problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
+          problem={problem ?? (errorKey !== dismissedError ? recordedProblem(card.error) : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
           onClearError={() => {

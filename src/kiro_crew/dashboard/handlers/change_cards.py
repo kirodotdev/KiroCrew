@@ -45,6 +45,7 @@ from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard import chat_cards, full_chat_waits, memory_send_notice
 from kiro_crew.dashboard.change_cards import CardError, CardStore, card_store_for
+from kiro_crew.dashboard.handlers import change_cards_goal_guard
 from kiro_crew.dashboard.handlers._bounded_read import (
     TIMED_OUT,
     bounded_read,
@@ -962,6 +963,7 @@ async def api_cards_preview(request: web.Request) -> web.Response:
             app=request.app,
             session_key=proposer,
             agents=agents,
+            heartbeat_untouched=catalog.heartbeat_untouched(rec, params),
         )
         store.revise(
             rec,
@@ -1540,35 +1542,16 @@ async def _run_card_step(
                     )
             else:
                 if cards.undo_snapshot_changed(rec["kind"], current, rec.get("after")):
-                    store.abort_step(rec)
-                    rec["error"] = {
-                        "code": "changed_since_apply",
-                        "message": "changed after it was applied",
-                    }
-                    unsaved = await _published_or_refusal(request, rec, revert)
-                    if unsaved is not None:
-                        return unsaved
-                    return _deny(
-                        409,
-                        "changed_since_apply",
-                        "this changed after the card was applied; undo refused",
-                    )
+                    return await _undo_refused(request, rec, revert)
+                # Before the first step, so a card that also turned the Heartbeat on
+                # keeps it on; the goal route asks again under its lock.
+                linked = await asyncio.to_thread(change_cards_goal_guard.linked_goal, rec)
+                if linked is not None:
+                    return await _undo_refused(request, rec, revert, linked.code, str(linked))
         elif op == catalog.OP_UNDO and await cards.resumed_undo_is_stale(
             rec, index, state=state, app=request.app
         ):
-            store.abort_step(rec)
-            rec["error"] = {
-                "code": "changed_since_apply",
-                "message": "changed after it was applied",
-            }
-            unsaved = await _published_or_refusal(request, rec, revert)
-            if unsaved is not None:
-                return unsaved
-            return _deny(
-                409,
-                "changed_since_apply",
-                "this changed after the card was applied; undo refused",
-            )
+            return await _undo_refused(request, rec, revert)
         before = await _before_value(route, body, route_match_info(request))
         if mutates:
             # Persist-before-you-publish: the admission is on disk before the
@@ -1639,7 +1622,13 @@ async def _run_card_step(
             await _complete(request, rec, partial=True)
         return await _published_or_refusal(request, rec, revert) or resp
     outcome = record_step_result(
-        store, rec, op=op, index=index, data=data, pre_write=request.get(REQ_CARD_PRE_WRITE)
+        store,
+        rec,
+        op=op,
+        index=index,
+        data=data,
+        pre_write=request.get(REQ_CARD_PRE_WRITE),
+        left=request.get(change_cards_goal_guard.REQ_CARD_LEFT),
     )
     survivors: list[str] = []
     if outcome == "done" and op == catalog.OP_UNDO:
@@ -1739,13 +1728,16 @@ def record_step_result(
     index: int,
     data: Any,
     pre_write: Any,
+    left: dict[str, Any] | None = None,
 ) -> str:
     """Record one step's successful write on *rec*; ``record_success``'s outcome.
 
     *data* is the write's answer, from which the step's evidence is taken; *pre_write*
     the records a key-results write replaced, read under its own lock
     (:data:`REQ_CARD_PRE_WRITE`), so the Undo derived from ``before`` puts back what
-    was there at Apply. Shared by the owner's card step and a Bot's own applied change.
+    was there at Apply; *left* what a goal write left, read under that lock too, which
+    waits in the private ``after`` for :func:`_complete`. Shared by the owner's card step
+    and a Bot's own applied change.
     """
     evidence = catalog.extract_evidence(
         rec["kind"], op, index, data if isinstance(data, dict) else None
@@ -1757,7 +1749,10 @@ def record_step_result(
         and isinstance(rec.get("before"), dict)
     ):
         rec["before"] = {**rec["before"], cards.KR_RECORDS_KEY: pre_write}
-    return store.record_success(rec, op=op, index=index, evidence=evidence)
+    if left is not None:
+        rec["after"] = left
+    outcome = store.record_success(rec, op=op, index=index, evidence=evidence)
+    return "done" if change_cards_goal_guard.undo_is_over(rec, op, data) else outcome
 
 
 async def _published_or_refusal(
@@ -1771,6 +1766,21 @@ async def _published_or_refusal(
         await send_card_update(request.app["state"], _store(request).public(rec))
         return _refusal(exc)
     return None
+
+
+async def _undo_refused(
+    request: web.Request,
+    rec: dict[str, Any],
+    revert: dict[str, Any],
+    code: str = "changed_since_apply",
+    message: str = "this changed after the card was applied; undo refused",
+) -> web.Response:
+    """Withdraw an Undo step before its write; the card and the answer both say why."""
+    _store(request).abort_step(rec)
+    # Refused is an end, as a failed step is: the card can be hidden.
+    rec["progress"] = None
+    rec["error"] = {"code": code, "message": message}
+    return await _published_or_refusal(request, rec, revert) or _deny(409, code, message)
 
 
 async def _record_failed_step(
@@ -1834,7 +1844,8 @@ async def _complete(
     store = card_store_for(request.app["state"])
     applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
     if after is None:
-        after = await read_after(request, rec, rec["evidence"])
+        now = await read_after(request, rec, rec["evidence"])
+        after = change_cards_goal_guard.undo_baseline(rec, now)
     if rec["kind"] == catalog.KIND_SECRET_SAVE and rec["evidence"]:
         # The save reported the revision it wrote, under the vault's lock; the
         # read above could already see a value another tab saved over it.

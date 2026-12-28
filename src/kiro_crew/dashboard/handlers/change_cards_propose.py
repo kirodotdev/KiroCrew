@@ -26,12 +26,14 @@ async def propose_in_slot(
     reason: Any,
     app: Any = None,
     claim: Callable[[], Awaitable[Callable[[], Awaitable[None]]]] | None = None,
+    heartbeat_untouched: bool = False,
 ) -> dict[str, Any]:
     """Propose one card of *kind* in *slot_key* and return its public record.
 
     Raises ``CardError`` or ``CardCatalogError`` with the refusal. *app* is passed
     to the readers of the kinds that need one; *claim* is
-    :func:`change_cards.propose_for_caller`'s, with the same contract.
+    :func:`change_cards.propose_for_caller`'s, with the same contract;
+    *heartbeat_untouched* is :func:`change_cards.build`'s.
     """
     from kiro_crew.dashboard.handlers import change_cards as routes
 
@@ -53,7 +55,12 @@ async def propose_in_slot(
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)
         preview, before, context = await cards.build(
-            kind, params, state=state, app=app, session_key=sk
+            kind,
+            params,
+            state=state,
+            app=app,
+            session_key=sk,
+            heartbeat_untouched=heartbeat_untouched,
         )
         await routes._settle_state(state)
     except catalog.CardCatalogError as exc:

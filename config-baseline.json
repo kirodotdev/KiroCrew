@@ -28,6 +28,7 @@
         "provider": "acp",
         "mcp_registry_mode": false,
         "mcp_quarantine_after_failures": 3,
+        "scratch_rescue_cap_gb": 10,
         "acp_backend": "kas",
         "member_acp_backend": "kas",
         "acp_failover": {},
@@ -432,6 +433,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 3
+    },
+    {
+      "path": "agent.scratch_rescue_cap_gb",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Scratch Rescue Size Cap (GB)",
+      "help": "Total size, in GB, of <data home>/rescue, where the hourly scratch sweep saves the unpushed commits (a git bundle) and uncommitted changes (a patch) of a dead agent's git repositories before it deletes them. Each saved entry is deleted 14 days after it was saved; while the folder is over this size, the oldest entries are deleted first. Work larger than this on its own is moved whole into the scratch quarantine instead. Values below 1 count as 1.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 10
     },
     {
       "path": "agent.acp_backend",
@@ -1634,7 +1649,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Critical Threshold (GB)",
-      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all; on macOS only when the kernel's memory pressure level cannot be read. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
+      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all; on macOS critical kernel memory pressure with too little room left for swap to grow decides that instead, and this figure only when the level cannot be read. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2.0
@@ -7407,7 +7422,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Remote Server Subscriptions",
-      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on, and at least one stdio MCP server routed through the gateway: remote subscriptions run in the service the gateway's broker starts. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on; no stdio MCP server has to be routed through the gateway. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -12457,6 +12472,7 @@
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
         "update_reminders": true,
+        "note_feedback": false,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -14626,6 +14642,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "dashboard.note_feedback",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Learn when to ping from my answers",
+      "help": "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers in a row of one kind make a rule for that Bot's later notes from that source.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.translucent_panels",

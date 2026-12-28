@@ -6,7 +6,7 @@ import { getImageDims, rememberImageDims } from '../../utils/imageDims'
 import { ImageCommentCtx } from '../../utils/imageComments'
 import { ImageCommentLayer } from '../ImageCommentLayer'
 import { mediaKindOf } from '../../utils/mediaExts'
-import { WINDOWS_ABS_PATH_RE, decodeLocalPath } from '../../utils/urlTransform'
+import { WINDOWS_ABS_PATH_RE, decodeLocalPath, decodeUnwrappedPath } from '../../utils/urlTransform'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../ErrorNotice'
 import { BasePathCtx, CompactImagesCtx, ImageVersionCtx, MdBlockStartCtx, MdSourceCtx, QuotedContentCtx } from './contexts'
@@ -470,16 +470,20 @@ export function ImgWithFallback({
     // micromark percent-encodes destinations in BOTH forms, so wrap-ness is
     // recovered from the source text at this node's position: only a
     // `<…>`-wrapped destination is producer-emitted (mdImageDest) and safe to
-    // decode back to the on-disk path. An unwrapped one is legacy content —
-    // a file literally named `photo%20copy.png` must stay verbatim, exactly
-    // as it resolved before destinations were ever encoded. decodeLocalPath
+    // decode whole. An unwrapped one is what an agent types: only the
+    // sequences micromark added are decoded, so `演示.mp4` is found and a file
+    // literally named `photo%20copy.png` stays verbatim. decodeLocalPath
     // keeps the raw form on malformed sequences and on decoded control
     // characters (a `%00` NUL would crash the backend's realpath).
     const start = node?.position?.start?.offset
     const end = node?.position?.end?.offset
-    const wrapped = source != null && start != null && end != null
-      && /\]\(\s*</.test(source.slice(start, end))
-    const localPath = wrapped ? decodeLocalPath(src) : src
+    const written = source != null && start != null && end != null ? source.slice(start, end) : null
+    const wrapped = written != null && /\]\(\s*</.test(written)
+    // An inline image's text ends with `)`. `![alt][ref]` ends with `]` and holds
+    // no destination: its definition is elsewhere in the source.
+    const localPath = wrapped ? decodeLocalPath(src)
+      : source != null && written != null ? decodeUnwrappedPath(src, written.endsWith(')') ? written : source)
+        : src
     // See ImageVersionCtx: without this every impression of a rewritten file
     // shares one cache entry and a new message renders the previous bytes. The
     // backend reads only `path`, so the extra parameter is inert server-side.

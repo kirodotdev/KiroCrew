@@ -64,6 +64,7 @@ class _ChatSlot:
         "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
+        "_handed_over_ids",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -164,6 +165,11 @@ class _ChatSlot:
         "_live_thinking",
         "_last_stop_reason",
         "_billed_usage",
+        "_max_credits",
+        "_credit_stopped",
+        "_request_credits",
+        "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -390,6 +396,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -568,6 +575,11 @@ class _ChatSlot:
     _summary_turn_generation: int
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
+    _max_credits: float | None
+    _credit_stopped: bool
+    _request_credits: float
+    _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
@@ -643,6 +655,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None
@@ -650,6 +663,7 @@ class _ChatSlot:
     _queue_repository: SlotQueueRepository
     _closing: int
     _close_recorded: bool
+    _handed_over_ids: frozenset[str] | None
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object
@@ -839,7 +853,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
-    _prestream_exhausted_cycles: int
+    _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
     _session_not_found_retry_used: bool

@@ -46,8 +46,16 @@ _OUTSIDE = (
 def signed_event(
     row: dict[str, Any], occurrence: str, text: str, payload: dict[str, Any], due: float
 ) -> dict[str, Any]:
-    """One MCP event wake, signed as never following the chat's mode. Blocking."""
-    from kiro_crew.channel_host import wake_rights
+    """One MCP event wake, signed as never following the chat's mode. Blocking.
+
+    For a Bot's address it raises ``Fault("unavailable")`` while this process cannot read
+    the signing key: a Bot runs only signed events, so an unsigned one would be dropped
+    after any later start. Raised, it stays owed in the row's outbox and is sent again."""
+    from kiro_crew.channel_host import bot_inbox, wake_rights
+    from kiro_crew.portable_events.api import Fault
+
+    if bot_inbox.slug_in(row["to"]) is not None and not wake_rights.key_readable():
+        raise Fault("unavailable")
 
     source = row["source"]
     return wake_rights.signed_event(
@@ -123,8 +131,13 @@ def binding_of(slot: Any) -> tuple[str, str]:
 def _gone_for(state: Callable[[], Any]) -> Callable[[str], Any]:
     async def gone(address: str) -> bool:
         """Whether the conversation *address* names was deleted or replaced for good."""
+        from kiro_crew.channel_host import bot_inbox
         from kiro_crew.scheduling.chat_wakes import _GONE_SECS, _is_gone, conversation_in
 
+        slug = bot_inbox.slug_in(address)
+        if slug is not None:
+            # A Bot's address goes with its Bot: deleted for good, its rows end.
+            return await asyncio.to_thread(bot_inbox.bot_is_gone, slug)
         current = state()
         chat = conversation_in(address)
         if current is None or chat is None:
@@ -137,14 +150,24 @@ def _gone_for(state: Callable[[], Any]) -> Callable[[str], Any]:
 class McpEvents:
     """The MCP source of one gateway and the servers its sessions may ask about."""
 
-    def __init__(self, source: McpSource, holders: Any, servers: Callable[[], frozenset[str]]):
+    def __init__(
+        self,
+        source: McpSource,
+        holders: Any,
+        servers: Callable[[], frozenset[str]],
+        bots: Any = None,
+    ):
         self.source = source
         self.holders = holders
         self.servers = servers
+        #: The Bot handler, which takes what is sent to a Bot's address.
+        self.bots = bots
 
     async def close(self) -> None:
         await self.source.close()
         await self.holders.close()
+        if self.bots is not None:
+            await self.bots.stop()
 
 
 async def start_mcp_events(
@@ -167,7 +190,10 @@ async def start_mcp_events(
             "off); MCP event subscriptions stay off"
         )
         return None
-    inbox = ChatInbox(lambda: getattr(orch, "_wakes", None))
+    from kiro_crew.channel_host.bot_inbox import BotInbox
+
+    bots = BotInbox(orch, lambda: getattr(orch, "_wakes", None))
+    inbox = ChatInbox(lambda: getattr(orch, "_wakes", None), bots)
     # Opened off the loop: another connection may hold the file's write lock.
     events = await asyncio.to_thread(LocalEvents, store_path(home), inbox)
     source = McpSource(
@@ -185,9 +211,10 @@ async def start_mcp_events(
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
     )
     source.bind(holders)
-    found = McpEvents(source, holders, servers)
+    found = McpEvents(source, holders, servers, bots)
     try:
         await source.start()
+        await bots.start()
     except BaseException:
         # Not published: nothing may make a holder through a service nobody will close.
         await found.close()
@@ -280,23 +307,64 @@ async def answer(
             )
             return _answer(page, outside=True)
         if op == "list":
-            # Only this conversation's rows: two tabs can share a session.
-            if chat is None:
-                return "No MCP event wakes this chat."
-            page = await found.source.rows(session_key, chat.inbox, _text_arg(body, "after", 64))
-            return _answer(page, outside=True) if page["rows"] else "No MCP event wakes this chat."
+            # Only this conversation's rows, or its Bot's: two tabs can share a session.
+            to, refused = await _target(state, chat, body)
+            none = f"No MCP event wakes {_whom(body)}."
+            if to is None:
+                return refused or none
+            page = await found.source.rows(session_key, to, _text_arg(body, "after", 64))
+            return _answer(page, outside=True) if page["rows"] else none
         if op == "cancel":
-            if chat is not None and await found.source.cancel(
-                session_key, chat.inbox, str(body.get("id"))
-            ):
+            # The chat's own rows first, then, from a Bot's own thread, its Bot's.
+            row_id = str(body.get("id"))
+            if chat is None:
+                return "No such subscription wakes this chat."
+            if await found.source.cancel(session_key, chat.inbox, row_id):
                 return "Cancelled. Nothing more from it wakes this chat."
+            bot = await _bot_of(state, chat)
+            if bot is not None and await found.source.cancel(session_key, bot, row_id):
+                return (
+                    "Cancelled. Nothing new from it wakes this Bot; an event it sent already "
+                    "may still come once."
+                )
             return "No such subscription wakes this chat."
-        return await _subscribe(found, session_key, chat, body, binding)
+        return await _subscribe(found, session_key, chat, body, binding, state)
     except Refused as refused:
         # A reason may quote the server, so it is outside data too.
         return f"Refused ({refused.code}). {_OUTSIDE}\n" + json.dumps(
             {"outside_data": refused.reason}, ensure_ascii=False
         )
+
+
+async def _bot_of(state: Any, chat: "Conversation | None") -> Optional[str]:
+    """The address of the Bot whose own thread *chat* is, else None."""
+    from kiro_crew.channel_host.bot_inbox import own_address
+
+    return await own_address(state, chat.tab) if chat is not None else None
+
+
+def _whom(body: dict[str, Any]) -> str:
+    return "this Bot" if body.get("to") == "bot" else "this chat"
+
+
+async def _target(
+    state: Any, chat: "Conversation | None", body: dict[str, Any]
+) -> tuple[Optional[str], str]:
+    """The address a call is for, or None and the refusal in words. ``to`` absent or
+    ``self``: this chat's own. ``to=bot``: the Bot whose own thread this chat is, and only
+    from that thread, so no other chat can aim an event at a Bot."""
+    to = body.get("to")
+    if to in (None, "self"):
+        return (chat.inbox if chat is not None else None), ""
+    if to != "bot":
+        return None, "Refused (bad_arguments): to must be self or bot."
+    address = await _bot_of(state, chat)
+    if address is None:
+        return None, (
+            "Refused (not_your_address): only a Bot's own thread may subscribe or list for "
+            "its Bot."
+        )
+    return address, ""
 
 
 async def _subscribe(
@@ -305,6 +373,7 @@ async def _subscribe(
     chat: "Conversation | None",
     body: dict[str, Any],
     binding: tuple[str, str],
+    state: Any = None,
 ) -> str:
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX
 
@@ -326,9 +395,21 @@ async def _subscribe(
         )
     if server not in found.servers():
         return f"Refused (server_not_attached): {server!r} is not a server this gateway holds."
-    held = await found.source.subscribe(
-        session_key, chat.inbox, server, event, arguments, text, binding=binding
-    )
+    to, refused = await _target(state, chat, body)
+    if to is None:
+        return refused
+    try:
+        held = await found.source.subscribe(
+            session_key, to, server, event, arguments, text, binding=binding
+        )
+    except Refused as refused:
+        if refused.code != "server_not_attached" or to == (chat.inbox if chat else None):
+            raise
+        # Only the servers the Bot's own chat has: never its workers' or its kit's.
+        return (
+            f"Refused (server_not_attached): {server!r} is not a server of this Bot's own "
+            "chat, and a Bot subscribes only to the servers its own chat has."
+        )
     since = (
         "once its pause ends"
         if held.get("paused")
@@ -338,8 +419,9 @@ async def _subscribe(
             else "from its first stored poll on; the server has not answered one yet"
         )
     )
+    whom = "this Bot's own thread" if body.get("to") == "bot" else "this chat"
     text = (
-        f"Subscribed. Each {event!r} event of {server!r} wakes this chat once, {since}, as "
+        f"Subscribed. Each {event!r} event of {server!r} wakes {whom} once, {since}, as "
         f"an untrusted turn that repeats your text. id: {held['id']}"
     )
     if held.get("paused"):
