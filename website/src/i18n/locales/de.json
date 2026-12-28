@@ -14545,6 +14545,7 @@
         "always_allow_refused_set_elsewhere": "„Immer erlauben“ wird von einer lokalen Einstellungsdatei auf diesem Computer verwaltet und kann hier nicht geändert werden.",
         "always_allow_refused_crew_owned": "Die eigenen Tools von {{productName}} fragen immer.",
         "always_allow_refused_other": "Diese Tools können gerade nicht immer erlaubt werden.",
+        "ask_refused_allowed_elsewhere": "Die immer erlaubten Tools legt {{productName}}, eine App oder eine Einstellungsdatei fest. Für sie ist „Fragen“ nicht verfügbar.",
         "share_refused_one": "{{count}} Server, den du teilen willst, wird nicht geteilt: {{names}}. Jeder Chat startet seinen eigenen MCP-Server.",
         "share_refused_other": "{{count}} Server, die du teilen willst, werden nicht geteilt: {{names}}. Jeder Chat startet seinen eigenen MCP-Server.",
         "share_refused_review": "Freigabe öffnen",
