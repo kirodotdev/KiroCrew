@@ -42,6 +42,7 @@ from kiro_crew.computer_use.app_identity import (
 from kiro_crew.computer_use.types import (
     AppRef,
     ComputerUseError,
+    WindowRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -337,6 +338,51 @@ def resolve_app(query: str) -> AppRef:
     raise ComputerUseError(_ERR_NO_MATCH.format(query=query))
 
 
+def _same_app(candidate: AppRef, app: AppRef) -> bool:
+    """Whether *candidate* is another window of the application *app* names.
+
+    The pid AND the published identity, never the pid alone: a broker such as
+    ``ApplicationFrameHost.exe`` fronts unrelated packaged apps under one pid, and
+    :func:`_app_ref` gives each of those windows its own title as its identity.
+    Matching on the pid would list Settings' window as one of HP Audio Control's;
+    matching on both keeps each hosted app its own one-window application.
+    """
+    return (
+        candidate.pid == app.pid
+        and candidate.bundle_id == app.bundle_id
+        and candidate.name == app.name
+    )
+
+
+def _apps_read_in_full() -> "list[AppRef]":
+    """The :func:`list_apps` entries, less any window whose title was not read in full.
+
+    A title cut at a NUL (``WindowInfo.title_read``) is judged by the target policy as
+    the text before the NUL, so a denied word after it would pass. The window is left
+    out by its top-level handle, whichever window under that handle :func:`_apps_of`
+    published. :func:`list_apps` itself keeps it, with the title it reads.
+    """
+    infos = windows_ffi.window_list()
+    cut = {info.root_hwnd for info in infos if not info.title_read}
+    return [ref for ref in _apps_of(infos) if ref.window_id not in cut]
+
+
+def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
+    """The on-screen top-level windows of *app*, front to back.
+
+    The same entries :func:`list_apps` publishes (this module already lists one
+    entry per window), less those whose title was not read in full
+    (:func:`_apps_read_in_full`), narrowed to *app*'s pid and identity (see
+    :func:`_same_app`), with each window's screen rect from :func:`window_bounds`, so
+    it shares the coordinate space of the element frames.
+    """
+    return tuple(
+        WindowRef(window_id=ref.window_id, title=ref.window_title, bounds=window_bounds(ref))
+        for ref in _apps_read_in_full()
+        if _same_app(ref, app)
+    )
+
+
 def find_window_for(name: str) -> "AppRef | None":
     """The on-screen window of the app *name* identifies, or ``None``.
 
@@ -616,6 +662,7 @@ __all__ = [
     "hwnd_owns_point",
     "point_in_owned_popup",
     "list_apps",
+    "list_windows",
     "resolve_app",
     "window_bounds",
 ]

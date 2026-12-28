@@ -649,6 +649,7 @@ class LinuxBackend(ComputerUseBackend):
     _apps = _ld_apps._apps
     list_apps = _ld_apps.list_apps
     resolve_app = _ld_apps.resolve_app
+    list_windows = _ld_apps.list_windows
     _find_launched = _ld_apps._find_launched
     launch_app = _ld_apps.launch_app
     _await_tree = _ld_apps._await_tree
@@ -899,6 +900,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         LAUNCH_TREE_WAIT_SECS,
         _find_in,
         _launch_keys,
+        _on_screen,
         _per_process,
         _place,
         _runs_launched,
@@ -926,6 +928,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ERR_DBUS_TIMEOUT,
         _ERR_FOCUS_NOT_HELD,
         _ERR_LAUNCH_UNREAD,
+        _ERR_LIST_WINDOWS_WAYLAND,
         _ERR_MIDDLE_BUTTON,
         _ERR_NEEDS_INDEX,
         _ERR_NO_KEY_FOCUS,

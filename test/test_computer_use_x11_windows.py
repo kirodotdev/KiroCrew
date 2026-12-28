@@ -300,6 +300,128 @@ def test_the_title_is_net_wm_name_then_wm_name(tmp_path: Path) -> None:
     }
 
 
+def test_a_name_that_gives_no_text_is_not_read_and_one_that_is_absent_or_empty_is(
+    tmp_path: Path,
+) -> None:
+    """A ``_NET_WM_NAME`` that is there and gives no text leaves the title unknown, and so
+    does a ``WM_NAME`` that is there and gives no text where there is no ``_NET_WM_NAME``
+    text, so the listing leaves the window out; a window with no name property, or whose
+    only name property is an empty ``_NET_WM_NAME`` of type ``UTF8_STRING`` in format 8 or
+    an empty ``WM_NAME`` in format 8, is untitled. A window whose only name property is an
+    empty ``WM_NAME`` in format 16 is not read, nor is one whose empty ``_NET_WM_NAME`` in
+    format 16 sits over a ``WM_NAME`` that gives text, while one whose ``_NET_WM_NAME``
+    gives its text in full is read under that title over an empty ``WM_NAME`` in format
+    32."""
+    d = FakeDisplay(own_pid=OWN_PID)
+    windows = [0x00600002 + 0x20 * at for at in range(13)]
+    for xid in windows:
+        _titled(d, xid, CALC_PID)
+    utf8 = "UTF8_STRING"
+    d.set_property(windows[1], "_NET_WM_NAME", utf8, 8, b"")
+    d.set_property(windows[2], "_NET_WM_NAME", utf8, 8, b"\0Payroll")
+    d.set_property(windows[3], "_NET_WM_NAME", "STRING", 8, b"Payroll")
+    d.set_property(windows[4], "WM_NAME", "STRING", 32, [1, 2])
+    d.set_property(windows[5], "_NET_WM_NAME", utf8, 8, b"\0Payroll")
+    d.set_property(windows[5], "WM_NAME", "STRING", 8, b"Payroll")
+    d.set_property(windows[6], "_NET_WM_NAME", utf8, 8, b"Pay\xffroll")
+    d.set_property(windows[7], "WM_NAME", "STRING", 8, b"\0Payroll")
+    d.set_property(windows[8], "_NET_WM_NAME", "STRING", 8, b"Payroll")
+    d.set_property(windows[8], "WM_NAME", "STRING", 8, b"")
+    d.set_property(windows[9], "WM_NAME", "STRING", 8, b"")
+    d.set_property(windows[10], "WM_NAME", "STRING", 16, b"")
+    d.set_property(windows[11], "_NET_WM_NAME", utf8, 16, b"")
+    d.set_property(windows[11], "WM_NAME", "STRING", 8, b"Payroll")
+    d.set_property(windows[12], "_NET_WM_NAME", utf8, 8, b"Payroll")
+    d.set_property(windows[12], "WM_NAME", "STRING", 32, b"")
+
+    read = {w.xid: (w.title, w.title_read) for w in _listed(d, _default_proc(tmp_path))}
+
+    assert read == {
+        windows[0]: ("", True),
+        windows[1]: ("", True),
+        windows[2]: ("", False),
+        windows[3]: ("", False),
+        windows[4]: ("", False),
+        windows[5]: ("Payroll", False),
+        windows[6]: ("Pay\ufffdroll", True),
+        windows[7]: ("", False),
+        windows[8]: ("", False),
+        windows[9]: ("", True),
+        windows[10]: ("", False),
+        windows[11]: ("Payroll", False),
+        windows[12]: ("Payroll", True),
+    }
+
+
+_NET_NAMES_THAT_GIVE_NO_TEXT = [
+    ("UTF8_STRING", 8, b"\0Payroll"),
+    ("STRING", 8, b"Payroll"),
+    ("UTF8_STRING", 16, b"P\0a\0y\0r\0"),
+    ("UTF8_STRING", 32, b"Payr"),
+]
+_NET_IDS = ["nul-first", "type-string", "format-16", "format-32"]
+
+
+@pytest.mark.parametrize("net", _NET_NAMES_THAT_GIVE_NO_TEXT, ids=_NET_IDS)
+def test_a_net_wm_name_that_gives_no_text_leaves_the_title_unread_whatever_wm_name_gives(
+    tmp_path: Path, net: tuple[str, int, bytes]
+) -> None:
+    """A ``_NET_WM_NAME`` that is there and gives no text hides what the window calls
+    itself, so the title is not read even when ``WM_NAME`` reads in full: the target
+    policy would judge ``WM_NAME``'s text and never the word in the other property. The
+    title kept is ``WM_NAME``'s, the one every other reader reads."""
+    d = FakeDisplay(own_pid=OWN_PID)
+    windows = [0x00600002 + 0x20 * at for at in range(4)]
+    for xid in windows:
+        _titled(d, xid, CALC_PID)
+        d.set_property(xid, "_NET_WM_NAME", *net)
+    d.set_property(windows[0], "WM_NAME", "STRING", 8, b"Safe")
+    d.set_property(windows[2], "WM_NAME", "STRING", 8, b"")
+    d.set_property(windows[3], "WM_NAME", "STRING", 16, b"S\0a\0")
+
+    read = {w.xid: (w.title, w.title_read) for w in _listed(d, _default_proc(tmp_path))}
+
+    assert read == {
+        windows[0]: ("Safe", False),
+        windows[1]: ("", False),
+        windows[2]: ("", False),
+        windows[3]: ("", False),
+    }
+
+
+def test_a_name_cut_by_a_nul_or_its_length_is_not_read_in_full(tmp_path: Path) -> None:
+    """The text stops at a NUL wherever it is, and a name past ``MAX_TITLE_CHARS`` or
+    the read is cut, so the title is not read in full and the listing leaves the
+    window out; the title kept is the one every other reader reads."""
+    d = FakeDisplay(own_pid=OWN_PID)
+    windows = [0x00600002 + 0x20 * at for at in range(7)]
+    for xid in windows:
+        _titled(d, xid, CALC_PID)
+    utf8 = "UTF8_STRING"
+    d.set_property(windows[0], "_NET_WM_NAME", utf8, 8, b"Safe\0Payroll")
+    d.set_property(windows[1], "_NET_WM_NAME", utf8, 8, b"Safe\0")
+    d.set_property(windows[2], "_NET_WM_NAME", utf8, 8, b"Safe\0\0Payroll")
+    d.set_property(windows[3], "WM_NAME", "STRING", 8, b"Safe\0Payroll")
+    d.set_property(windows[4], "_NET_WM_NAME", utf8, 8, b"x" * (xwin.MAX_TITLE_CHARS + 1))
+    # Four bytes a character: the read stops at MAX_TITLE_CHARS characters, so only
+    # the bytes left after it tell that the name goes on.
+    d.set_property(windows[5], "_NET_WM_NAME", utf8, 8, "😀".encode() * (xwin.MAX_TITLE_CHARS + 1))
+    d.set_property(windows[6], "_NET_WM_NAME", utf8, 8, b"z" * xwin.MAX_TITLE_CHARS)
+
+    read = {w.xid: (w.title, w.title_read) for w in _listed(d, _default_proc(tmp_path))}
+
+    cap = xwin.MAX_TITLE_CHARS
+    assert read == {
+        windows[0]: ("Safe", False),
+        windows[1]: ("Safe", False),
+        windows[2]: ("Safe", False),
+        windows[3]: ("Safe", False),
+        windows[4]: ("x" * cap, False),
+        windows[5]: ("😀" * cap, False),
+        windows[6]: ("z" * cap, True),
+    }
+
+
 def test_wm_class_takes_utf8_and_falls_back_to_latin1(tmp_path: Path) -> None:
     d = FakeDisplay(own_pid=OWN_PID)
     _app(d, CALC, CALC_PID, wm_class=None)

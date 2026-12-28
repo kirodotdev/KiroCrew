@@ -51,7 +51,15 @@ _ELEMENTS = "kiro_crew.computer_use.linux_driver_elements"
 #: Each owner the class binds members from, and those members, frozen at the split.
 _MOVED_MEMBERS: dict[str, frozenset[str]] = {
     _APPS: frozenset(
-        {"_apps", "list_apps", "resolve_app", "_find_launched", "launch_app", "_await_tree"}
+        {
+            "_apps",
+            "list_apps",
+            "resolve_app",
+            "list_windows",
+            "_find_launched",
+            "launch_app",
+            "_await_tree",
+        }
     ),
     _KEYS: frozenset({"_focus_for_keys", "type_text", "_type", "press_key"}),
     _POINTER: frozenset(
@@ -272,10 +280,13 @@ _APP = AppRef(name="calculator", pid=3101, bundle_id="gnome-calculator", window_
 _REC = ElementRec(index=1, role="push button")
 #: The ``ComputerUseBackend`` members that answer with something other than a result.
 _NOT_VERBS = frozenset({"platform_id", "status", "probe_permissions", "close"})
+#: Verbs the seam gives a refusing default, which this driver overrides.
+_DEFAULTED_VERBS = frozenset({"list_windows"})
 #: Each verb, called with arguments its own checks accept, so it reaches its session or bus.
 _VERB_CALLS: dict[str, Callable[[LinuxBackend], DriverResult]] = {
     "list_apps": lambda b: b.list_apps(),
     "resolve_app": lambda b: b.resolve_app("calculator"),
+    "list_windows": lambda b: b.list_windows(_APP),
     "launch_app": lambda b: b.launch_app("gnome-calculator"),
     "snapshot": lambda b: b.snapshot(_APP, SnapshotRequest(want_image=False)),
     "click": lambda b: b.click(_APP, _REC, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY)),
@@ -289,7 +300,9 @@ _VERB_CALLS: dict[str, Callable[[LinuxBackend], DriverResult]] = {
 
 
 def test_the_verb_table_names_every_verb_of_the_seam() -> None:
-    assert set(_VERB_CALLS) == set(ComputerUseBackend.__abstractmethods__) - _NOT_VERBS
+    abstract = set(ComputerUseBackend.__abstractmethods__) - _NOT_VERBS
+    assert set(_VERB_CALLS) == abstract | _DEFAULTED_VERBS
+    assert all(LinuxBackend.__dict__.get(verb) is not None for verb in _DEFAULTED_VERBS)
 
 
 @pytest.mark.parametrize("verb", sorted(_VERB_CALLS))

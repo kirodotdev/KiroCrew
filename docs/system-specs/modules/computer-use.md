@@ -433,7 +433,7 @@ Linux-only calls after it by that read.
 
 ---
 
-## The 11-tool contract
+## The 12-tool contract
 
 Server `kirocrew-computer` (slash-free: kiro-cli splits an agent `@server`
 reference on `/`). All tools prefixed `computer_` so the GUI plane is
@@ -442,6 +442,7 @@ namespace-distinct from every other server's tools.
 | Tool | Required | Optional | Class |
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
+| `computer_list_windows` | `app` | — | mutate (the class table's default) |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
 | `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
@@ -529,8 +530,9 @@ pins the decoded and the refused spellings, the forwarded values and both strict
 **The advertised list is pinned three ways, so a later edit to it is a choice made in
 review rather than a drift.**
 
-- `test/fixtures/computer_use_tools_list.json` holds the eleven tools as `tools/list`
-  advertises them on macOS, Linux and Windows. `test_computer_use_advertised_tools.py`
+- `test/fixtures/computer_use_tools_list.json` holds the twelve tools as `tools/list`
+  advertises them on macOS, Linux and Windows (`computer_list_windows` only where the
+  driver lists windows). `test_computer_use_advertised_tools.py`
   compares the shape strictly: every key of every tool except the descriptions, in
   order, and the same on every platform. A change there is a change to this contract,
   and the same diff updates the fixture. The wording is pinned per group of platforms
@@ -553,7 +555,13 @@ no approval card on their host-stamped identity ([security](security.md));
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
-see [governance.md](governance.md).
+see [governance.md](governance.md). `computer_list_windows` only reads, yet has no
+row there, so it carries the table's default, `mutate`, as `computer_launch_app`
+does, and it sits in `MUTATING_TOOLS`, with the input tools:
+`_cu_read_only_auto_approve`, which reads this table, does not pass it, and the
+desktop agent's hold refuses it in a held run (see "Window listing" below). Pinned by
+`test_the_read_only_auto_approve_helper_does_not_pass_the_listing` and
+`test_the_gate_prompts_for_list_windows_without_a_read_only_kind`.
 
 All three spool writers (`service._persist_image`, `capture_macos.persist_jpeg`
 and `capture_windows.persist_jpeg`) name their files with `tempfile.mkstemp`, not
@@ -579,6 +587,194 @@ bundle id nor a display name is dropped because there is nothing to show. Termin
 and password managers appear in the list like everything else. Every listing ends
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
+
+### Window listing (`computer_list_windows`)
+
+`computer_list_windows(app)` lists the resolved app's on-screen windows, one line
+each with its `window_id`, title and screen rect (`render.render_windows`), front to
+back. On Linux it lists on route `x` only: on a Wayland desktop (routes `wa` and
+`wx`) the call is refused (below). The agent otherwise sees one window per app:
+`apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
+66x20 helper titled "Window" in front of a document window wins, and nothing tells
+the agent the document window exists. The `window_id` only identifies a window in
+the listing: no tool accepts it as an argument.
+
+Windows already lists one entry per top-level HWND, and its `resolve_app` also
+matches a title fragment, so there a listed title passed as `app` can reach that
+window. `apps_windows.resolve_app` tries the name and bundle id first (an exact
+match, then the `.exe` stem, then a substring of either) and window titles only
+after that, so a short title can resolve to a DIFFERENT APPLICATION whose name or
+bundle id contains it: `Window` resolves to `WindowsTerminal.exe` before any window
+titled "Window". Among titles, the fragment tier returns the frontmost window whose
+title CONTAINS the query, so a title contained in another window's title
+(`a.txt - Notepad` inside `data.txt - Notepad`) or shared by two windows can resolve
+to the other window, and a title longer than 200 characters is clipped in the
+listing (`render._clip`). The skill therefore tells the model to check both the
+`App=` line and the `Window:` line of the tree it gets back before it acts. Pinned
+by `test_windows_a_short_title_can_resolve_to_another_application` and
+`test_windows_a_title_inside_another_or_shared_can_reach_the_other_window`.
+
+- **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid in
+  `point_guard_macos.on_screen_windows`, titled or not and however small, the same
+  filter `list_apps` applies before it collapses, so an app-modal dialog on the
+  modal-panel layer (`_is_modal_panel`, for a pid that also owns a layer-0 window)
+  is listed first, as `list_apps` keeps it first. A window whose entry carries no
+  `kCGWindowName` string, or one that does not decode in full (`WindowInfo.title_read`
+  false: macOS leaves the name out of another app's windows without Screen
+  Recording, and a NUL ends the decode, so the decoded text must have as many UTF-16
+  units as `CFStringGetLength` counts), is left out, because the
+  per-window check below judges a window by its title, and a title read in part, or
+  "" there, is unknown, not untitled; an untitled window, whose entry carries an empty name, is listed as
+  `(untitled)` when accessibility hands it out with a title the policy allows (below). Every
+  driver keeps the rule for a title that was not read (`ComputerUseBackend.list_windows`).
+  A title the window list shortened, with `…` (`other_space_macos.ELIDED`) for the part
+  of a long one it left out, is read in part too. Such a window is listed only when
+  accessibility hands it out now with a title that spells the list's title out and that
+  the target policy does not refuse (`apps_macos._spelled_out`); the row keeps the
+  list's title. The two titles are compared in NFC, since the two sources can give one
+  title in two Unicode normal forms. One that accessibility hands out to nobody, whose
+  title was not read or
+  is another one, or that the policy refuses is left out, and the closing note counts it
+  with the titles that could not be read. A window with a title that is not shortened
+  asks accessibility nothing. The app is asked as the app list asks one
+  (`apps_macos._answers`), for one window at a time, and no more once `ASK_SECS` are
+  over. An app that does not answer uses them up with its first window, so it costs a
+  listing one wait.
+  A window without a title can be a part of another window of its app, as a sheet or an
+  alert is ("What could not be read is no yes" below). It is listed, as `(untitled)`,
+  only when accessibility hands it out now with a title the target policy does not
+  refuse. `other_space_macos.handed_out` gives such a window the title of the window a
+  sheet is on, a refused title of another window of its app when there is one, and none
+  otherwise. The listing asks for it as for a shortened title, one window at a time
+  inside the same `ASK_SECS`. One that accessibility hands out to nobody, as every
+  window is without the Accessibility grant, or for which the app did not answer in
+  full, is left out. The closing note counts such a window with the blocked ones or
+  with the titles that could not be read.
+  `MacOSBackend` has the verb from `apps_macos.MacOSWindows`, a mixin named in its
+  bases as `live_capture_macos.MacOSLiveFrame` is, which runs the enumeration under
+  `backend.run_guarded`.
+  This is a separate
+  read from `ComputerUseBackend.app_windows`, which `window_change` takes around an
+  action from the app's own `AXWindows`: the listing reads the CoreGraphics list,
+  which carries each window's rect. A window on another Space
+  ("A window on another Space (macOS)" below) is not listed: the listing reads the
+  on-screen window list only, so an app whose windows are all there gets an empty
+  listing.
+- **Windows** (`apps_windows.list_windows`): the `list_apps` entries with the same
+  pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
+  fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
+  scope. A minimized window and one on another virtual desktop are not listed:
+  `windows_ffi.window_list` keeps on-screen windows only. No listed window is
+  untitled: `windows_ffi.window_list` drops every window
+  whose title reads "", and `window_text` reads "" for a copy that fails and for text
+  that begins with a NUL too. A title with a NUL later on reads as the text before it,
+  shorter than the copy in UTF-16 units (`WindowInfo.title_read` false, from
+  `window_text_read`), and the listing leaves that window out too
+  (`apps_windows._apps_read_in_full`), while `list_apps` keeps it with that text. A
+  title that grew between `GetWindowTextLengthW` and the copy is not read either: the
+  buffer has one slot past the length, the copy then answers more than the length, and
+  the text is the first `length` units, as `window_text` read it with no spare slot. So
+  a title that could not be read in full is never listed.
+- **Linux, native driver** (`LinuxBackend.list_windows`), route `x`: every window of
+  the pid in the X11 window list `list_apps` groups by pid, topmost first, each with
+  its xid and its client rect in root coordinates. A window is left out when it is not
+  viewable, when it is marked `_NET_WM_STATE_HIDDEN`, when its `_NET_WM_DESKTOP` names a
+  workspace other than the root window's `_NET_CURRENT_DESKTOP`, or when its bounds lie
+  wholly outside the root window (`linux_driver_apps._on_screen`,
+  `x11_windows.on_other_desktops`). A window with no `_NET_WM_DESKTOP`, or with the
+  value for every workspace, is kept. Where a window manager shows a different
+  workspace on each monitor, `_NET_CURRENT_DESKTOP` names one of them, so a window
+  whose `_NET_WM_DESKTOP` names another monitor's workspace is left out too. The
+  workspace reads cost two atom lookups and one property read of the root, then one
+  property read per window of the app that is still listed, and only
+  `computer_list_windows` makes them. A window whose title could not be read is
+  left out: one whose `_NET_WM_NAME` is there and gives no text (a type or
+  format that is not decoded, a value that begins with a NUL), whatever its `WM_NAME`
+  gives; one with no `_NET_WM_NAME`, or an empty one, whose `WM_NAME` is there and gives
+  no text; and one whose title comes from a value that gives only part of it (a value
+  that holds a NUL anywhere, or that is longer than `MAX_TITLE_CHARS` or the read).
+  `WM_NAME` is not read when `_NET_WM_NAME` gives text (`X11Window.title_read`,
+  `x11_windows._whole`; the title kept is the one `list_apps` reads). A window is
+  listed as untitled when neither name property gives text and each one it has is an
+  empty value `_title` decodes: a `_NET_WM_NAME` of type `UTF8_STRING` in format 8, a
+  `WM_NAME` in format 8; one with no name property at all is untitled too. An empty
+  `_NET_WM_NAME` of another type or format is not read, so that window is left out
+  whatever its `WM_NAME` gives. An empty `WM_NAME` in another format is not read
+  either, so that window is left out where there is no `_NET_WM_NAME` text.
+- **Linux on a Wayland desktop** (routes `wa` and `wx`): the call is refused with
+  `linux_driver._ERR_LIST_WINDOWS_WAYLAND`, which names `computer_list_apps` and
+  `computer_get_state` on the app as what still works, before any window is read:
+  before any connection where the environment shows the route, and before any
+  window or AT-SPI call on an Xwayland server only its answer shows. The windows
+  there are AT-SPI frames, and a frame on another workspace or a minimized one stays
+  showing: nothing tells the driver which frames are on the user's screen, and every
+  listing ends by saying that a window that is not on the user's screen now is not
+  listed. Pinned by `test_on_route_wa_the_listing_is_refused_and_nothing_is_read` and
+  `test_on_route_wx_the_listing_is_refused_and_no_frame_is_read`. A maintainer who
+  wants the Wayland listing can ask for it; it needs a state or protocol that reports
+  which frames are on the screen, or a closing note in `render.render_windows` that
+  says which kind of listing it ends.
+- **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
+  resolved app before anything is listed; on macOS that resolution already surfaces
+  a denied window of the process (the `list_apps` collapse rule), so a process
+  showing Kiro Crew's own dashboard is refused outright when the resolution sees
+  that window. The resolution and the listing read the window list separately, so
+  a dashboard window that opens between the two reads is left out by the
+  per-window check instead, and the process's other windows are listed. Then
+  `tools._permitted_windows` holds each listed window to `policy.check_app` on the
+  window's own identity where the driver reads one (`WindowRef.app`: on Linux each
+  window's `WM_CLASS`, so one process can show windows of different apps), else the
+  resolved app's, and on the window's own title, with the dispatch's
+  anchor verifier, so a sibling an operator
+  `extra_denied_apps` pattern or the built-in floor denies is left out, as
+  `computer_list_apps` leaves it out, and an `allowed_apps` entry covers the same
+  windows it covers there (without the verifier, every anchored window would be
+  refused as unchecked; pinned on the Windows driver, whose refs are anchored, by
+  `test_list_windows_keeps_the_windows_an_allowed_entry_covers`). Every listing
+  ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
+  reads as every window the app has; the note says that denied windows and windows
+  whose title could not be read are never listed, and that a window that is not on
+  the user's screen now is not listed either (the words of `render.OTHER_SPACE_MARK`),
+  and names no hidden window and counts none.
+- **Output.** The tool declares the `window_titles` channel to the gate, as
+  `computer_list_apps` does, and its reply goes, each title under the app list's
+  title key, through `gate.apply_observation_ceiling` (`tools_shape._render_windows`, the twin
+  of `_render_apps`) and ends with `policy.redact_result`, so a credential in a window
+  title is redacted. The app label and the titles are cleaned together
+  (`credential_fields.clean_rows`, as `render_apps` cleans an app list) before each is clipped
+  to 200 characters: a cut through a credential leaves a prefix too short for the redaction
+  patterns to match, so the final pass over the whole listing could not catch it.
+  A listing over `TREE_RESPONSE_BUDGET` keeps the leading windows that fit and counts
+  the rest (`render.WINDOWS_CUT_NOTE`), as `render_apps` does.
+- **Approval.** No approval rule names the listing: it gets the decision the gate
+  gives any `kirocrew-computer` tool of its class, as the tool table says.
+- **The desktop agent.** `tools._dispatch` step 1c reads `MUTATING_TOOLS` for a
+  desktop action, and the listing is in it, so in a desktop agent run the hold
+  refuses the listing while the run is paused or stopped, or for a chat that is not
+  the run's own, as it refuses a click. The listing never names its app to
+  `desktop_agent.note_target`: it acts on nothing, so listing another app names it to
+  nobody: the takeover poll keeps watching the apps the run has driven
+  (`RunState.driven`) and no other. For the same reason it takes no
+  drawing down: `desktop_agent.acting()` runs for the other verbs in
+  `MUTATING_TOOLS`, as their act may change what a drawing points at, and not for
+  the listing, as not for `computer_list_apps`. Pinned by
+  `test_a_held_run_refuses_the_desktop_sessions_window_listing_as_it_refuses_a_click`,
+  `test_a_desktop_sessions_window_listing_leaves_the_takeover_poll_where_it_is`
+  and `test_the_runs_acting_calls_take_down_what_is_drawn_on_a_window`.
+- `ComputerUseBackend.list_windows` is not abstract: its default refuses with
+  `backend.LIST_WINDOWS_UNSUPPORTED`, which names the tool and the platform, so a
+  driver that does not enumerate windows refuses by inheritance, as `live_frame`
+  does for one that does not stream. `UnsupportedBackend` refuses it like its
+  other methods.
+- **Where it is listed.** `mcp_computer._list_tools` offers the tool only where
+  `backend.driver_lists_windows()` is true: the platform is one of
+  `backend.WINDOW_LISTING_PLATFORMS`, those whose driver overrides `list_windows`,
+  read without building a driver as `platform_could_be_supported` is. Elsewhere
+  every call would refuse, after an approval where the gate asks for one. The macOS,
+  Windows and Linux drivers override it, so the tool is listed on each; a call that
+  still arrives elsewhere is refused in band. Pinned by
+  `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
+  `test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows`.
 
 ### Result shape: text only, by construction
 
@@ -1239,7 +1435,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | A macOS `app_post` or `sky_click` point outside the target window | `point_refusals_macos.outside_target_window`, in `macos_driver.click` and `macos_driver.drag` | Both routes deliver to the target (its pid, or its window id) and never ask the window server what is drawn at the point, so another application cannot receive the click. The pid alone still takes a point anywhere on screen, so a point outside the window the call names reached the app somewhere no snapshot shows (another of its windows, or nothing) while the result said it was sent. The driver reads that window's live rect by window id, checked against the pid (`apps_macos.window_bounds`), and refuses any point outside it with nothing sent (`ERR_POINT_OUTSIDE_TARGET_WINDOW`); a drag counts every point `macos_ffi.drag_path` posts, so a curved path that bows out of the window refuses, and unknown bounds refuse as `floors.ERR_POINT_UNCONFINED`, or as `ERR_POINT_ON_MODAL_DIALOG` when the window is an app-modal dialog (`point_refusals_macos.modal_dialog`). A `sky_click` whose window is gone keeps its own refusal. `global` keeps its own question (does the pixel belong to the app, `point_verdict`). Pinned by `test_computer_use_app_post_confine_macos.py`. |
 | A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses unless it is on another Space ("A window on another Space"). A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
 | A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
-| A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took an app the run drove back; or no request from the panel is going for the caller's own desktop chat (its work ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
+| A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took an app the run drove back; or no request from the panel is going for the caller's own desktop chat (its work ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse, and `computer_list_windows` with them; the other reads answer. See [The desktop agent](#the-desktop-agent-macos). |
 | A desktop agent's pointer-moving call while the person uses the mouse or keyboard | `desktop_agent.pointer_refusal`, `tools` step 3e | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
 | A desktop agent's single or double left `global` click on an app not known to be in front, before the request tried `sky_click` on that window | `desktop_agent.click_behind_refusal`, `tools` step 5b | It takes the person's mouse and brings the app over what they are doing. `sky_click` does neither. A drag, another button and a triple click are not asked, since `sky_click` has none of them. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
@@ -9018,7 +9214,7 @@ overlay built at the gateway's start, the answer the MCP tab gives. On every oth
 backend the line names only the Kiro CLI backend, routed or not. The projection's
 own withhold warnings are silenced for this one question: no session runs in it.
 
-### `call` is a harness, not an eleventh tool
+### `call` is a harness, not a thirteenth tool
 
 `call` runs the existing tools through `tools.dispatch_tool` — **the same ordered
 chokepoint an agent call traverses**. The fail-closed primary enable, the
@@ -9053,7 +9249,7 @@ reply carries the `Error: ` prefix.
 
 `call` has **no MCP twin**, and that is the MCP-first rule being followed rather
 than bent: the rule exists so the model gets a structured tool instead of being
-told to shell out, and the model already has all eleven tools. A tool that runs other
+told to shell out, and the model already has all twelve tools. A tool that runs other
 tools would let a model launder one per-call gate decision into many.
 
 ### Deliberately not ported from the reference implementation
@@ -9298,7 +9494,8 @@ computer use.
   never auto-approves it: a *read* tool added without a row needlessly prompts, which is
   the safe direction. Computer use is not governed by scope rules, so no matcher expands
   an action class; the table is read only for that observe auto-approve. The coverage tests enumerate the registered tool set; the
-  next author adds the row.
+  next author adds the row. `computer_list_windows` is the one read tool left without a
+  row on purpose: the default keeps it out of that auto-approve.
 - **The shell plane is a separate plane.** `osascript` / `cliclick` / `xdotool` /
   `screencapture` typed into a Bash tool are `commands`-scope items, never
   re-parsed into GUI sub-effects, and the **web terminal PTY**
@@ -9374,7 +9571,7 @@ runner's display.
 ## The desktop agent (macOS)
 
 The desktop agent is a chat the owner starts from a small panel over the app they are
-using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
+using on a Mac. The agent runs the same twelve tools through the same chokepoint; the
 desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
 session, ten owner-only routes, three session tools for its own chat
 ([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)), and
@@ -9651,7 +9848,8 @@ Stop for, and every ask answers `desktop_agent_busy`. A second press joins the s
 hold refuses all desktop acts from the first moment.
 
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
-  (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
+  (`MUTATING_TOOLS`, `computer_list_windows` included though it only reads) runs only
+  while the run is `running` and the caller's root is
   the run's own session. A caller with an unattested key has no root, and is a
   desktop caller while a desktop turn is live. A session whose root is another
   chat's (an earlier desktop chat and its sub-agents, after New started the next
@@ -9666,7 +9864,8 @@ hold refuses all desktop acts from the first moment.
   started from the panel, with no Stop on screen and no takeover poll: a turn the chat
   page, a channel or an injected event (`[Cron notification]`, `[auto-nudge cycle N]`)
   ran on the desktop chat after the run's work ended, and any desktop session after the
-  gateway restarted. Reads still answer, the screenshot switch still applies to them (it keys on
+  gateway restarted. A tool outside `MUTATING_TOOLS` still answers, the screenshot switch
+  still applies to it (it keys on
   the broad classification, not the root), and every other session is untouched.
   Only a call step 1c let through names the run's target, a launch's included.
 - **Approvals** (`desktop_agent.approval_declined`, read by the chat runner's
@@ -12066,7 +12265,7 @@ on the entry has one line. A message typed to the desktop chat in the main windo
 rule is in the conversation from the ask that made the chat. The addressee question
 of `voice.addressed` says that a question about the person's sessions or a place in
 Kiro Crew is `reply` and a request to be taken to one is `act`, so hands-free voice
-sends both to the agent. The 11 `computer_*` tools and their refusal of Kiro Crew's own
+sends both to the agent. The 12 `computer_*` tools and their refusal of Kiro Crew's own
 window are unchanged. The chat's approval mode decides on a card, as for every tool: Normal
 asks for each of the three; Reads runs the two reads
 (`hooks._FIRST_PARTY_READ_ONLY_MCP_TOOLS`) and asks for `open_in_app`, which moves a window;
@@ -12274,7 +12473,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | File | Purpose |
 |---|---|
 | `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
-| `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
+| `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages; and the window reference a window listing returns (`WindowRef`) |
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
@@ -12290,7 +12489,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
-| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
+| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list, window list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
 | `computer_use/structured.py` | One tool call as data for a caller inside the gateway: `dispatch_structured` over the unchanged `tools.dispatch_tool`, the redacted rows of the window its text shows (`export`, `note`), and `call`, the same off the event loop inside the session's frame scope |
@@ -12372,7 +12571,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path. `MacOSWindows` is `MacOSBackend`'s window-listing verb, a mixin over `list_windows` |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
