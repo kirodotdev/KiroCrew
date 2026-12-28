@@ -1939,3 +1939,18 @@ def test_main_keeps_the_exit_code_when_the_terminal_is_gone(monkeypatch):
     assert code == h.EXIT_INTERRUPTED
     sys.stderr.write("x")  # a working stream for the interpreter's exit flush
     sys.stderr.close()
+
+
+def test_main_raises_a_result_write_failure_other_than_a_closed_terminal(monkeypatch):
+    class Full:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(h, "run", lambda opts, client, cfg: h.Result(status="done"))
+    monkeypatch.setattr("kiro_crew.port_resolution.resolve_client_port", lambda port=None: 1)
+    monkeypatch.setattr(sys, "stdout", Full())
+    with pytest.raises(OSError):
+        h.main(_parse(["--headless", "-m", "go", "--json"]))

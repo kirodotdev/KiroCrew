@@ -25,6 +25,7 @@ dashboard owner can already make, the create's ``start_mode`` aside.
 from __future__ import annotations
 
 import argparse
+import errno
 import http.cookies
 import json
 import math
@@ -1509,7 +1510,9 @@ def main(args: argparse.Namespace) -> int:
                 file=sys.stderr,
                 flush=True,
             )
-    except OSError:
+    except OSError as exc:
+        if exc.errno != errno.EIO:
+            raise
         # The terminal is gone (EIO after a hangup): the run is already stopped, so
         # keep its exit code, and give the interpreter's exit flush a stream that works.
         sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
