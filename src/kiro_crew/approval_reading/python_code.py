@@ -13,7 +13,21 @@ from typing import Any, NamedTuple
 
 #: Names and attributes that can rebind a name without spelling a store of it.
 _REBINDERS = frozenset(
-    {"globals", "locals", "vars", "exec", "eval", "setattr", "__dict__", "modules"}
+    {
+        "globals",
+        "locals",
+        "vars",
+        "exec",
+        "eval",
+        "setattr",
+        "__setattr__",
+        "getattr",
+        "__import__",
+        "__builtins__",
+        "builtins",
+        "__dict__",
+        "modules",
+    }
 )
 
 

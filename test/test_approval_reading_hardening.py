@@ -380,6 +380,9 @@ def test_a_partial_python_path_is_not_shown(code: str) -> None:
         "PWD=build; cd /home/u/project; rm -rf $PWD",
         "_=report; true /home/u/work; rm -rf $_",
         "IFS=e; dest=report; rm -rf $dest",
+        "BASH_REMATCH=safe; [[ /data =~ /data ]]; rm -rf $BASH_REMATCH",
+        "GROUPS=build; rm -rf $GROUPS",
+        "status=build; rm -rf $status",
     ],
 )
 def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
@@ -392,6 +395,9 @@ def test_a_value_the_shell_changes_is_not_named(command: str) -> None:
     [
         "cat > x.sh <<A <<B\necho safe\nA\nrm -rf /data\nB\nbash x.sh",
         "cat <<A > x.sh < other\necho safe\nA\nbash x.sh",
+        "cat > x.sh 3<<A\necho safe\nA\nbash x.sh",
+        "cat <<A > x.sh > y.sh\necho safe\nA\nbash x.sh",
+        "cat <<A > x.sh >&2\necho safe\nA\nbash x.sh",
     ],
 )
 def test_a_written_script_with_a_second_input_is_not_previewed(command: str) -> None:
@@ -413,3 +419,16 @@ def test_bundled_flags_still_delete_a_branch(command: str) -> None:
 def test_an_attribute_store_leaves_no_constant() -> None:
     code = 'import os, __main__\np="draft"\n__main__.p="other"\nos.unlink(p)'
     assert "'path': 'draft'" not in str(analyzer.analyze(f"python3 -c '{code}'"))
+
+
+@pytest.mark.parametrize(
+    "store",
+    ['__main__.__setattr__("p", "other")', 'getattr(__builtins__, "x")(__main__, "p", "other")'],
+)
+def test_a_store_by_call_leaves_no_constant(store: str) -> None:
+    code = f'import os, __main__\np="draft"\n{store}\nos.unlink(p)'
+    assert "'path': 'draft'" not in str(analyzer.analyze(f"python3 - <<'E'\n{code}\nE"))
+
+
+def test_a_value_glued_to_a_flag_is_not_a_delete() -> None:
+    assert analyzer.analyze("git branch -uorigin/Dev topic")["losses"] == []

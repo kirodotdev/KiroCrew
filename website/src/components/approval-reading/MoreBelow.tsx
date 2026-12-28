@@ -20,8 +20,9 @@ function cutAt(node: HTMLElement): number | null {
 /** Scrolls the box that holds *node* on by most of a page, so no step is passed unseen. */
 function pageOn(node: HTMLElement) {
   for (let box = node.parentElement; box; box = box.parentElement) {
-    if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) {
-      box.scrollBy({ top: box.clientHeight * 0.8 })
+    if (box.scrollTop + box.clientHeight < box.scrollHeight - 1 && /auto|scroll/.test(getComputedStyle(box).overflowY)) {
+      const { top, bottom } = box.getBoundingClientRect()
+      box.scrollBy({ top: (Math.min(bottom, window.innerHeight) - Math.max(top, 0)) * 0.8 })
       return
     }
   }

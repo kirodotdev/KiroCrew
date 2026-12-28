@@ -55,11 +55,9 @@ _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.DOTALL)
 _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
-#: Variables the shell rewrites itself, so an assignment does not fix their value.
-_SHELL_SET = frozenset(
-    "_ PWD OLDPWD RANDOM SRANDOM SECONDS EPOCHSECONDS EPOCHREALTIME LINENO REPLY SHLVL "
-    "PPID UID EUID BASHPID HISTCMD FUNCNAME BASH_COMMAND".split()
-)
+#: Lower-case variables a shell rewrites itself. The upper-case ones are too many to
+#: list, so a name with no lower-case letter is never taken as known.
+_SHELL_SET = frozenset({"status", "pipestatus", "match"})
 
 #: How much a step's heading deserves an effect over the others of the same step.
 _DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
@@ -250,7 +248,7 @@ def _leading_values(source: str) -> dict[str, str]:
     at = 0
     while match := _LEADING.match(source, at):
         name = match.group(1)
-        if mentions[name] == 1 and name not in _SHELL_SET:
+        if mentions[name] == 1 and name.upper() != name and name not in _SHELL_SET:
             values[name] = next(v for v in match.group(2, 3, 4) if v is not None)
         at = match.end()
     return values
@@ -455,9 +453,11 @@ class _Shell:
                     and program == "cat"
                     and [w.raw for w in argv[1:]] in ([], ["-"])
                     and (body.quoted or "$" not in body.body)
-                    # A second input would be what ``cat`` really reads.
-                    and len(command.heredocs) == 1
-                    and not any(re.match(r"\d*<(<<|[^<]|$)", w.raw) for w, _ in command.redirects)
+                    # Only this shape: the heredoc feeds stdin and stdout goes to this file.
+                    and re.fullmatch(
+                        r"0?<<(?!<)[^ ]* 1?>\|?|1?>\|? 0?<<(?!<)[^ ]*",
+                        " ".join(w.raw for w, _ in command.redirects),
+                    )
                 )
                 reading.written[joined] = (
                     body.body if body is not None and literal and not append else None
@@ -793,7 +793,7 @@ class _Shell:
             step.say("s.clean_untracked", _DELETE, "bad")
             reading.lose(step, "untracked_files")
         elif sub == "branch" and (
-            "D" in (short := "".join(f[1:] for f in flags if not f.startswith("--")))
+            "D" in (short := "".join(re.split("[ut]", f[1:])[0] for f in flags if f[1:2] != "-"))
             or (("d" in short or "--delete" in flags) and force)
         ):
             step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))
