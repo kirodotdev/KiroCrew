@@ -18,7 +18,9 @@ the frame for the same fact, so the two have one order:
   give it (:func:`approval_raised`); ``approval.decided`` once the approval index has
   stored how it ended.
 * ``question.requested`` and ``question.resolved``: where the question's wait begins
-  and ends (``crew_api_question_index``), with its ``que_`` id.
+  and ends (``crew_api_question_index``), with its ``que_`` id. One that ends while a
+  close has its chat out of the registry has no end here; if that close fails and puts
+  the chat back, the chat's stream is marked lost (:func:`chat_restored`).
 * ``message.created`` and ``turn.completed``: beside the instance stream's
   ``chat.turn.completed`` (``chat_turn/queue_cycle.py``), ``message.created`` first
   when the turn wrote a reply.
@@ -61,9 +63,11 @@ from kiro_crew.dashboard.crew_api_event_records import (
     APPROVAL_DECIDED,
     APPROVAL_REQUESTED,
     MESSAGE_CREATED,
+    QUESTION_REQUESTED,
     TURN_COMPLETED,
     TURN_STARTED,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +88,13 @@ class _Chats:
     #: An event of an open stream was dropped because shutdown began: every stream keeps its marker.
     dropped: bool = False
     opened: set[str] = field(default_factory=set)
+    #: The chat whose stream owes its readers the end of each question, by the question's
+    #: id. The stream was open when the question began. One whose announcement was dropped
+    #: is here too: its readers read again and find the question waiting. Under ``lock``.
+    asked: dict[str, str] = field(default_factory=dict)
+    #: The slot of each question that began before the streams were known, by its id.
+    #: On the loop.
+    early: dict[str, Any] = field(default_factory=dict)
     key: bytes | None = None
     pending: int = 0
     overflow: bool = False
@@ -97,6 +108,11 @@ _TURNS: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
 _SEEN: weakref.WeakKeyDictionary[Any, tuple[set[str], set[str]]] = weakref.WeakKeyDictionary()
 #: The chat id of each slot whose running turn queued an event for an open stream.
 _TURN_CHATS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+#: The state, chat id and ended questions of each slot whose questions ended while a close
+#: had it out of the registry. A chat that never comes back keeps nothing here.
+_ENDED_AWAY: weakref.WeakKeyDictionary[Any, tuple[Any, str, list[str]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def _chats(state: Any) -> _Chats:
@@ -143,6 +159,18 @@ def _load(chats: _Chats) -> None:
             gateway_chat_log().lost(chat)
 
 
+async def _find(state: Any, chats: _Chats) -> None:
+    """Find the streams, then those of them that owe the end of an early question."""
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
+    await stream_write(_load, chats)
+    if state not in list_events._SERVED:
+        return
+    while chats.early:
+        question_id, slot = chats.early.popitem()
+        _owe(state, slot, chats, question_id)
+
+
 async def open_chat_event_streams(app: Any) -> None:
     """An ``on_startup`` step: find the chat streams a gateway before left, without
     waiting for it."""
@@ -153,7 +181,7 @@ async def open_chat_event_streams(app: Any) -> None:
         chats = _chats(state)
     except TypeError:  # a state with no weak reference keeps no chat streams
         return
-    task = asyncio.create_task(asyncio.to_thread(_load, chats))
+    task = asyncio.create_task(_find(state, chats))
     tracked = getattr(state, "_background_tasks", None)
     if isinstance(tracked, set):
         tracked.add(task)
@@ -174,14 +202,10 @@ def opened(state: Any, chat: str) -> None:
 
 def closed(chat: str, state: Any = None) -> None:
     """*chat* left the chat list: remove its stream. Blocks; never raises."""
-    if state is not None:
-        chats = _chats(state)
+    for chats in list(_CHATS.values()) if state is None else [_chats(state)]:
         with chats.lock:
             chats.opened.discard(chat)
-    else:
-        for chats in list(_CHATS.values()):
-            with chats.lock:
-                chats.opened.discard(chat)
+            chats.asked = {key: held for key, held in chats.asked.items() if held != chat}
     try:
         log = gateway_chat_log()
         if chat in log.chats():
@@ -195,9 +219,22 @@ def _chat_of(state: Any, slot: Any, chats: _Chats) -> tuple[str, dict[str, Any]]
 
     A found chat is remembered for *slot*'s running turn, so a turn whose end comes
     after a close took the chat out marks that stream lost, however late it opened."""
+    if state._slots.get(slot.key) is not slot:
+        return None
+    found = _open_stream(state, slot, chats)
+    if found is not None:
+        with contextlib.suppress(TypeError):  # a slot with no weak reference is not remembered
+            if slot in _TURNS:
+                _TURN_CHATS[slot] = found[0]
+    return found
+
+
+def _open_stream(state: Any, slot: Any, chats: _Chats) -> tuple[str, dict[str, Any]] | None:
+    """*slot*'s chat id and row when its stream is open, also while a close has the slot
+    out of the registry. On the loop."""
     from kiro_crew.dashboard import crew_api_chat_rows
 
-    if chats.key is None or state._slots.get(slot.key) is not slot:
+    if chats.key is None:
         return None
     row = state.serialize_slot(slot)
     history = row.get("history_key")
@@ -207,23 +244,24 @@ def _chat_of(state: Any, slot: Any, chats: _Chats) -> tuple[str, dict[str, Any]]
     with chats.lock:
         if chat not in chats.opened:
             return None
-    with contextlib.suppress(TypeError):  # a slot with no weak reference is not remembered
-        if slot in _TURNS:
-            _TURN_CHATS[slot] = chat
     return chat, row
 
 
-def _write(owner_id: str, row: dict[str, Any], slot: Any, chat: str, kind: str, data: Any) -> None:
-    """Write one event when the chat list still lists the chat to the owner. Blocks."""
+def _listed(owner_id: str, row: dict[str, Any], slot: Any) -> bool:
+    """Whether the chat list lists the chat of *slot* to the owner. Blocks."""
     from kiro_crew.dashboard import crew_api_chat_rows
     from kiro_crew.dashboard.crew_api_chats import owner_test
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
 
     is_owner = owner_test(owner_principal_ids(owner_id))
-    if not crew_api_chat_rows.listed(row, slot, is_owner, shared=preview_enabled()):
-        return
-    gateway_chat_log().put(chat, kind, **data)
+    return crew_api_chat_rows.listed(row, slot, is_owner, shared=preview_enabled())
+
+
+def _write(owner_id: str, row: dict[str, Any], slot: Any, chat: str, kind: str, data: Any) -> None:
+    """Write one event when the chat list still lists the chat to the owner. Blocks."""
+    if _listed(owner_id, row, slot):
+        gateway_chat_log().put(chat, kind, **data)
 
 
 def _lose_all(chats: _Chats) -> None:
@@ -261,7 +299,8 @@ def _queue(state: Any, chats: _Chats, make: Any, *, on_loop: bool = False) -> No
 
 
 def _publish(state: Any, slot: Any, kind: str, /, **data: Any) -> None:
-    """Queue one event of *slot*'s chat. On the loop; never raises."""
+    """Queue one event of *slot*'s chat, or drop it when too many wait. On the loop;
+    never raises."""
     try:
         from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 
@@ -276,8 +315,6 @@ def _publish(state: Any, slot: Any, kind: str, /, **data: Any) -> None:
         if not chats.loaded:
             with chats.lock:
                 chats.missed = True
-            if not chats.opened:
-                return
         if not chats.opened:
             return
         found = _chat_of(state, slot, chats)
@@ -367,14 +404,100 @@ def on_frame(state: Any, msg_type: str, data: Any) -> None:
         logger.warning("Crew API chat frame not read: %s", type(exc).__name__)
 
 
-def question_event(state: Any, slot: Any, event: str, /, **data: Any) -> None:
+def _owe(state: Any, slot: Any, chats: _Chats, question_id: str) -> str | None:
+    """Note that the open stream of *slot*'s chat owes its readers the end of
+    *question_id*, and return the chat; ``None`` when no stream of it is open. On the
+    loop."""
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
+    found = _open_stream(state, slot, chats)
+    if found is None:
+        return None
+    chat, row = found
+    with chats.lock:
+        chats.asked[question_id] = chat
+    owner_id = str(getattr(state, "owner_id", "") or "")
+    if not chats.overflow and chats.pending < list_events.QUEUE_MAX:
+        # With no place left the note stays: at worst a reader reads once more.
+        _queue(
+            state, chats, functools.partial(_forget_hidden, chats, question_id, owner_id, row, slot)
+        )
+    return chat
+
+
+def _forget_hidden(
+    chats: _Chats, question_id: str, owner_id: str, row: dict[str, Any], slot: Any
+) -> None:
+    """A question asked in a tab the chat list leaves out is on no stream: the tab can
+    share the stream of a listed chat, whose readers never knew it. Blocks."""
+    if not _listed(owner_id, row, slot):
+        with chats.lock:
+            chats.asked.pop(question_id, None)
+
+
+def question_event(state: Any, slot: Any, event: str, /, *, question_id: str, **data: Any) -> None:
     """A question *slot*'s chat waits on began or ended (``crew_api_question_index``).
     An MCP App view's question can come while no turn runs, and carries no ``turn``.
     On the loop; never raises."""
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
+    if state not in list_events._SERVED:
+        # Shutdown began: what ``asked`` holds says which streams owe an end.
+        return
     turn = None
     with contextlib.suppress(TypeError):
         turn = _TURNS.get(slot)
-    _publish(state, slot, event, **data, **({} if turn is None else {"turn": turn}))
+    named = {} if turn is None else {"turn": turn}
+    _publish(state, slot, event, question_id=question_id, **data, **named)
+    try:
+        chats = _chats(state)
+        if event == QUESTION_REQUESTED:
+            # Read after the publish: once the streams are known they are all in ``opened``.
+            if chats.loaded:
+                _owe(state, slot, chats, question_id)
+            else:
+                chats.early[question_id] = slot
+            return
+        chats.early.pop(question_id, None)
+        with chats.lock:
+            chats.asked.pop(question_id, None)
+        if state._slots.get(slot.key) is slot:
+            return
+        # Owed until the chat is back, or until its stream goes (:func:`closed`).
+        chat = _owe(state, slot, chats, question_id)
+        if chat is not None:
+            _ENDED_AWAY.setdefault(slot, (state, chat, []))[2].append(question_id)
+    except Exception as exc:  # noqa: BLE001 - a question never fails for its record
+        logger.warning("Crew API chat question not noted: %s", type(exc).__name__)
+
+
+def chat_restored(slot: Any) -> None:
+    """A close that failed put *slot*'s chat back: when a question of it ended meanwhile,
+    mark the chat's stream lost, so its readers read again. On the loop; never raises."""
+    try:
+        held = _ENDED_AWAY.pop(slot, None)
+    except TypeError:  # a slot with no weak reference holds nothing
+        return
+    if held is None:
+        return
+    from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+
+    state, chat, ended = held
+    if state not in list_events._SERVED:
+        return  # The stream keeps its marker, so the next gateway tells its readers.
+    try:
+        # On the chain, so :func:`_forget_hidden` has run for each of them.
+        list_events._chain(state, functools.partial(_lose_owed, _chats(state), chat, ended))
+    except Exception as exc:  # noqa: BLE001 - the close reports its own failure
+        logger.warning("Crew API chat stream loss not queued: %s", type(exc).__name__)
+
+
+def _lose_owed(chats: _Chats, chat: str, ended: list[str]) -> None:
+    """Mark *chat*'s stream lost when it still owes the end of one of *ended*. Blocks."""
+    with chats.lock:
+        owed = [chats.asked.pop(question_id, None) for question_id in ended]
+    if chat in owed:
+        gateway_chat_log().lost(chat)
 
 
 def _feed_stream(state: Any, msg_type: str, data: Any) -> None:
@@ -489,11 +612,11 @@ async def _announce_raised(
         (rec for rec, _future in raised if str(rec.get("request_id", "")) == request_id), None
     )
     if record is None:
-        await asyncio.to_thread(gateway_chat_log().lost, asked.chat)
+        await stream_write(gateway_chat_log().lost, asked.chat)
         return
     asked.record = record
     data = {"turn": turn, "approval_id": record["id"]}
-    await asyncio.to_thread(
+    await stream_write(
         _write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_REQUESTED, data
     )
 
@@ -524,7 +647,7 @@ async def _decided_once_stored(slot: Any, index: Any, asked: _Asked) -> None:
         await index.store()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Crew API chat approval end not stored: %s", type(exc).__name__)
-        await asyncio.to_thread(gateway_chat_log().lost, asked.chat)
+        await stream_write(gateway_chat_log().lost, asked.chat)
         return
     if record["state"] == "pending":
         # The gateway's stop cut it; the next process reads it as ended by the restart.
@@ -532,32 +655,27 @@ async def _decided_once_stored(slot: Any, index: Any, asked: _Asked) -> None:
     data = {"approval_id": record["id"], "state": record["state"]}
     if record.get("expired_reason") is not None:
         data["expired_reason"] = record["expired_reason"]
-    await asyncio.to_thread(
-        _write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_DECIDED, data
-    )
+    await stream_write(_write, asked.owner_id, asked.row, slot, asked.chat, APPROVAL_DECIDED, data)
 
 
 def unfinished_chats(state: Any = None) -> frozenset[str]:
     """The chats whose stream must keep its marker through a clean shutdown: every
-    open stream of *state* while any of its turns still runs, while a question its
-    reader may know has no written end, or once shutdown dropped one of its events,
-    since a turn's end (and an approval it waits on) is then never written. Otherwise
-    the chats whose turn wrote an event and has not ended. On the loop."""
-    from kiro_crew.dashboard import crew_api_question_index
-
+    open stream of *state* while any of its turns still runs, or once shutdown dropped
+    one of its events, since a turn's end (and an approval it waits on) is then never
+    written. So does every one while a question that began before the streams were known
+    waits for them to be found. Otherwise the chats whose turn wrote an event and has not
+    ended, and those whose stream owes the end of a question. On the loop."""
     chats = None if state is None else _CHATS.get(state)
     running = frozenset(_TURN_CHATS.values())
     if chats is None:
         return running
     slots = getattr(state, "_slots", None) or {}
-    # A question can wait with no turn (an MCP App view's).
-    busy = chats.dropped or crew_api_question_index.unfinished(state)
+    busy = chats.dropped or bool(chats.early)
     with contextlib.suppress(TypeError):
         busy = busy or any(slot in _TURNS for slot in list(slots.values()))
-    if not busy:
-        return running
     with chats.lock:
-        return frozenset(chats.opened) | running
+        # A question can wait with no turn (an MCP App view's).
+        return running | frozenset(chats.opened if busy else chats.asked.values())
 
 
 def close_streams() -> None:
@@ -573,6 +691,7 @@ def close_streams() -> None:
 __all__ = [
     "FRAMES",
     "approval_raised",
+    "chat_restored",
     "close_streams",
     "unfinished_chats",
     "closed",

@@ -29,7 +29,8 @@ retype every conversation.
 Two different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
-directory. On the Claude Code, Codex, OpenCode and Pi backends, which do not read an agent
+directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
+OpenCode, Pi and Antigravity), which do not read an agent
 spec's `resources` array, the gateway loads them explicitly —
 `steering_target_admissible` and `_load_steering_resources` in
 `src/kiro_crew/context_assembly/agent_spec.py` anchor each `file://` entry the
@@ -39,8 +40,8 @@ bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
 and the project's steering root and `AGENTS.md` when a project is bound. Codex,
-OpenCode and Pi read the project's `AGENTS.md` themselves from their working
-directory, so there the gateway leaves that file out. On Claude Code it leaves it
+OpenCode and Pi read the project's `AGENTS.md` themselves from their
+working directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
 which a project that owns its `.claude/settings.local.json` turns off. A rule
@@ -104,7 +105,7 @@ Endpoints are plural nouns. Errors carry a stable `code` field.
 
 **On kiro-cli, Kiro Crew reports and edits the declaration; it does not decide
 delivery from it.** The two loads Kiro Crew runs itself, folder steering and the
-Claude Code, Codex, OpenCode and Pi global-root load, apply one rule
+`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends' global-root load, apply one rule
 (`every_session_body` in `src/kiro_crew/folder_steering.py`): a document
 declaring `manual`, `auto` or `fileMatch` is withheld, and the front matter is
 stripped from every document they deliver. What a mode causes on kiro-cli is the
@@ -792,6 +793,17 @@ list: in `deny` mode it refuses only that exact string, and a trailing space
 gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
+
+**A profile bound to an agent decides for that agent's own hooks.** A profile with `"bind": {"type": "task", "id": "my-agent"}` that names the `capabilities.script_hooks` row has a say over the hooks in `my-agent`'s spec. How much depends on where it lives:
+
+| Spec | The agent's profile |
+| --- | --- |
+| Your own agents folder (`~/.kiro/agents`), when no spec file there is a link and Kiro Crew's sandbox keeps agents from writing that folder | Answers in place of the profile bound to where the hook runs (scheduled jobs, sub-agents), as it does for `my-agent`'s tool calls. It can turn the hooks on or off. |
+| A project's `.kiro/agents`, a Bot's folder, or your agents folder when a spec file there is a link or agents can write it | Is asked after the profile of where the hook runs, and both must allow the hook. It can only keep hooks off. |
+
+Only your own agents folder gets this: not a repository's spec with the same agent name, and not on Windows, with `agent.sandbox` set to `off`, with no sandbox, or when `~/.kiro/agents` is a link to another folder. The agent's own spec file must have been saved since Kiro Crew started, so save it again after each restart; other files in the folder do not count. A spec Kiro Crew writes also needs Kiro Crew to write it again since it started, which each gateway start does for the specs it builds; that write keeps every hook already in the spec narrow-only, and only a hook you add after it can widen. An app's agent, a forked agent, a template copied on the Agents page or imported from an archive, and a spec Kiro Crew rewrites that you had not saved since it started stay narrow-only while the file holds what Kiro Crew wrote, whatever its times say: change the file and save it yourself to end that. If an agent ever runs outside the sandbox, Kiro Crew writes `~/.kiro/agents/.sandbox-unsealed` and stops widening: check your specs, delete that file, restart, then save them. The row's `events`, `hooks` and `commands` lists decide which of those hooks run. A task profile without the row changes nothing. Hooks-page hooks and hook files belong to no agent, and so does every hook Kiro Crew copies into a spec it writes from your hooks folder or config: the agent's profile can only keep those off. The profile is matched by the agent file the session runs, so bind it to the agent a Bot runs on, not the Bot's name.
+
+**Upgrading:** a profile bound to an agent that already names the row now decides that agent's hooks, so `"enabled": false` turns off spec hooks that ran before, a narrower `events`, `hooks` or `commands` list turns off the ones it leaves out, and `"enabled": true` can turn on hooks the profile of where they run keeps off. Remove the row to leave them to the profile of where they run.
 
 **No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
 KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets

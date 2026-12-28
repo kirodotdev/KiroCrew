@@ -8,6 +8,7 @@ structural rather than cryptographic.
 import pytest
 
 from kiro_crew import session_directive as sd
+from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 
 # One representative argument payload per directive kind. ``args`` is opaque to
 # the protocol (it is just round-tripped as JSON), so any dict suffices.
@@ -115,6 +116,59 @@ def test_strip_quoted_markers_drops_only_the_lines_a_quoted_marker_fills():
         f'{sd.SENTINEL}{{"kind":"not_a_tool"}}'
     )
     assert sd.strip_quoted_markers(kept) == kept
+
+
+_MARKER = sd.encode("monitor_start", {"x": 1}, "Started.").split("\n")[-1]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "\ufeff" + _MARKER,
+        "\u200b" + _MARKER,
+        "\u200d " + _MARKER + "\u2060",
+        _MARKER + _MARKER,
+        _MARKER + " " + _MARKER,
+        sd.SENTINEL + ' {"kind":"monitor_stop"}',
+    ],
+)
+def test_strip_quoted_markers_drops_a_line_with_nothing_visible_beside_its_markers(line):
+    """Zero-width characters around a marker, or a second marker beside it, show the
+    person nothing else, so the line is dropped like a bare marker line."""
+    assert sd.strip_quoted_markers(f"before\n{line}\nafter") == "before\nafter"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Done. " + _MARKER,
+        _MARKER + " done",
+        _MARKER + sd.SENTINEL + '{"kind":"not_a_tool"}',
+        "\u200b" + sd.SENTINEL + '{"kind":"not_a_tool"}',
+        sd.SENTINEL[:4] + "\u200b" + sd.SENTINEL[4:] + '{"kind":"monitor_stop"}',
+        _MARKER * (sd.MAX_TOOL_RESULT_CHARS // len(_MARKER) + 1),
+    ],
+)
+def test_strip_quoted_markers_keeps_a_line_with_anything_else_beside_its_markers(line):
+    """Text beside a marker, a look-alike that is not a directive, a zero-width
+    character inside the sentinel, or a chain of markers past the stream's hold
+    bound keeps the line."""
+    assert sd.strip_quoted_markers(f"{line}\n") == f"{line}\n"
+
+
+def test_stream_filter_releases_a_line_whose_trailing_space_rules_out_a_marker():
+    """``[ `` cannot begin a sentinel, so the stream passes it on at once."""
+    assert QuotedDirectiveFilter().feed("[ ") == "[ "
+
+
+@pytest.mark.parametrize("chunk", range(1, 41))
+def test_stream_filter_drops_the_same_lines_at_every_chunk_size(chunk):
+    """The stream holds a zero-width-prefixed or doubled marker line to its newline,
+    so it drops what the whole-text rule drops, and a CRLF reply stays intact."""
+    text = f"before\r\n\ufeff{_MARKER}\r\n\u200b{_MARKER}{_MARKER}\nafter\r\n"
+    f = QuotedDirectiveFilter()
+    out = "".join(f.feed(text[i : i + chunk]) for i in range(0, len(text), chunk)) + f.flush()
+    assert out == "before\r\nafter\r\n"
 
 
 def test_encode_allows_a_payload_at_the_limit():

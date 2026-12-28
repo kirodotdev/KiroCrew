@@ -1,18 +1,19 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
-import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
+import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
+import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
-import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading } from '../store/dashboardSlice'
+import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
 import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
 import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
-import { fetchHistory, deleteHistorySession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
+import { fetchHistory, deleteHistorySession, selectOpeningSession, switchSlot, clearHistorySessions, requestFolderReveal } from '../store/chatSlice'
 import { SharedCrewReadNotices, useSharedCrewListView } from './chat-sidebar/CreatorFilter'
 import { isUnknownPrincipal } from '../api/sharedCrewUi'
 import { useSidebarCreators } from './chat-sidebar/creators'
@@ -20,7 +21,7 @@ import { PEOPLE_POLL_ID, PEOPLE_REFRESH_MS, sharedCrewKeys } from '../hooks/shar
 import { requestRefresh } from '../lib/pollRule'
 import { SharedCrewBylineContext } from './chat-sidebar/SessionCreatorByline'
 import { SessionRefStageContext } from '../components/sessionRefStage'
-import { RowStatusContext, selectActiveSlot, selectNoSlot, useActiveRowAmong, useRowStatusSelect, useRowStatusStore, useStableKeySet, type RowStatus } from './chat-sidebar/rowStatus'
+import { RowStatusContext, selectActiveSlot, selectNoSlot, selectOpeningSlot, useActiveRowAmong, useRowStatusSelect, useRowStatusStore, useStableKeySet, type RowStatus } from './chat-sidebar/rowStatus'
 import { codeChannelCrews } from './chat-sidebar/codeChannelCrew'
 import { ChatDropTargetContext } from './chat-sidebar/dnd/targets'
 import { api, SEARCH_MIN_CHARS } from '../api/client'
@@ -107,6 +108,7 @@ import { createListLanes } from './chat-sidebar/listLanes'
 import { createBoardLane } from './chat-sidebar/boardLane'
 import ErrorNotice from '../components/ErrorNotice'
 import { isChatPageSurface, isLegacySlackSlotKey } from '../utils/channelOrigin'
+import { linkSlotKey } from '../utils/sessionKeys'
 import { renderSidebarHeader } from './chat-sidebar/SidebarHeader'
 import { renderSearchDock } from './chat-sidebar/SearchDock'
 export { FILTER_LABEL_KEY, FILTER_DESCRIPTION_KEY, SORT_LABEL_KEY, FOLDER_SORT_LABEL_KEY } from './chat-sidebar/SearchDock'
@@ -387,7 +389,21 @@ function ChatSidebarBody({
   const [manageTagsOpen, setManageTagsOpen] = useState(false)  // header ⋮ → "Manage tags…" panel (list-view tag CRUD)
   const [broadcastOpen, setBroadcastOpen] = useState(false)  // header ⋮ → "Broadcast message…" panel
   // 'folders': the board notice's Show opened the menu for its folder list (SearchDock).
-  const [filterSortOpen, setFilterSortOpen] = useState<boolean | 'folders'>(false)
+  const [filterSortOpen, setFilterSortOpenRaw] = useState<boolean | 'folders'>(false)
+  // Its trigger is held offline and its folder-order and sort rows write to the
+  // gateway, so a Sort and filter menu left open closes on the drop and every
+  // open request (the trigger, the board notice's Show) is refused while
+  // offline: a pick made now would queue and run on reconnect.
+  const filterMenuHeld = readsOffline() && !connected && !gatewayConnecting
+  const filterMenuHeldRef = useRef(filterMenuHeld)
+  filterMenuHeldRef.current = filterMenuHeld
+  const setFilterSortOpen = useCallback<Dispatch<SetStateAction<boolean | 'folders'>>>((v) => {
+    setFilterSortOpenRaw((prev) => {
+      const next = typeof v === 'function' ? v(prev) : v
+      return filterMenuHeldRef.current && next !== false ? false : next
+    })
+  }, [])
+  useEffect(() => { if (filterMenuHeld) setFilterSortOpenRaw(false) }, [filterMenuHeld])
   // The preview excludes the open session, so the panel reads it while it is open.
   const cleanupOpenSlot = useRowStatusSelect(cleanupOpen ? selectActiveSlot : selectNoSlot)
   const sessionCleanup = useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot: cleanupOpenSlot, dispatch, queryClient })
@@ -409,9 +425,10 @@ function ChatSidebarBody({
     return dashboardSlots.find(s => !s.peer_id && isChatPageSurface(s.surface ?? s.mode) && [s.history_key, s.linked_session_key]
       .some(key => !!key && stems(key).some(stem => hitKeys.includes(stem))))?.key ?? null
   }, [dashboardSlots])
+  const openingSlot = useRowStatusSelect(selectOpeningSlot)
   const bulkSlots = useMemo(() => dashboardSlots.filter(s => !s.peer_id), [dashboardSlots])
   const bulkModel = useBulkModelSwitch({ localSlots, slots: bulkSlots })
-  const resumeAll = useResumeAll({ localSlots, connected })
+  const resumeAll = useResumeAll({ localSlots, connected, restoring: useAppSelector(selectSlotListRestoring) })
 
   const pendingPinnedSortSave = useRef<Promise<boolean> | null>(null)
   const {
@@ -1110,7 +1127,9 @@ function ChatSidebarBody({
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) {
+    // The link can drop while the confirm is open: a delete sent then would
+    // fail against the unreachable gateway.
+    if (ok && !readsOfflineNow(store.getState().dashboard)) {
       const action = await dispatch(clearHistorySessions())
       if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
       dispatch(fetchHistory(false))
@@ -1131,7 +1150,7 @@ function ChatSidebarBody({
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
     }).then(async ok => {
-      if (!ok) return
+      if (!ok || readsOfflineNow(store.getState().dashboard)) return
       const action = await dispatch(deleteHistorySession(key))
       if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
     })
@@ -1189,7 +1208,7 @@ function ChatSidebarBody({
     laneSwitchLabel, lineage, listNarrowed, localSlots, missingLanes, modelFilterInverted, modelFilterRows,
     moveByDrag, moveFolderTo, nativeSessionDrag, navigate, newChatError, newChatNotice, newChatMenuOpen, nextLane, prStatusRefreshError,
     onDropSessionRef, onShowSessionInPane, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
-    openHistoryPane, openHitSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
+    openHistoryPane, openHitSlot, openingSlot, orderedColumns, paintedSidebarWidth, pinned, pinnedBandCaption, pinnedOrderError, popoverPos, queryClient, rawColumns,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, refetchTags,
     remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId, remoteSessionsError, renameCommit,
     renameError, reorderColumnsMutation, reportDndActive, restorePreBoardWidth, resumeAll, revealedContainers,
@@ -1413,7 +1432,9 @@ function ChatSidebar({ activeSlot, unreadSlots, canStageSessionRef, chatDropTarg
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const crewMode = useCrewMode()
   const crewWindow = useCrewWindow()
-  const openFailed = useAppSelector(s => s.chat.slotOpenFailed != null && s.chat.slotOpenFailed === activeSlot)
+  const opening = useAppSelector(selectOpeningSession)
+  const openingSlot = opening && linkSlotKey(opening.key)
+  const notShown = useAppSelector(s => s.chat.slotOpenFailed != null && s.chat.slotOpenFailed === activeSlot) || !!opening
   // The caller recomputes the unread keys on every chat switch; the set keeps its
   // identity while they hold.
   const unread = useStableKeySet(unreadSlots)
@@ -1425,7 +1446,7 @@ function ChatSidebar({ activeSlot, unreadSlots, canStageSessionRef, chatDropTarg
   // Settings -> Chat -> Side panel can turn the open row's side-panel click off.
   // Only a stored false does: the loader coerces anything else to on.
   const reclickOff = useChatSetting('sidePanelReclick') === false
-  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, openFailed, reclickOff, unread, forking })
+  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, notShown, openingSlot, reclickOff, unread, forking })
   return (
     <SessionRefStageContext.Provider value={!!canStageSessionRef}>
       <ChatDropTargetContext.Provider value={chatDropTarget ?? null}>

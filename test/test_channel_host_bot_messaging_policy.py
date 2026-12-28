@@ -1,17 +1,19 @@
-"""Kiro bot messaging is a built-in feature, not a chat app the ``channels`` policy governs.
+"""Kiro bot messaging is a built-in feature, not a chat app the policy governs.
 
-No ``channels`` rule holds its start, events or posting: only the Feature Preview
-turns it on or off, and each Bot's posting still asks its ``capabilities.messaging``
-grant. A ``channels`` policy that refuses it as a chat app, or has an entry that
-matches it, is logged at start as not limiting it.
+No ``channels`` rule and no ``capabilities.messaging`` rule holds its start, events or
+tools: only the Feature Preview turns it on or off. A policy that would have held it,
+or a ``channels`` one with an entry that matches it, is logged at start as not limiting
+it. An outside server that only takes its name is held by both.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from governance_chokepoints_helpers import _isolate  # noqa: F401
@@ -39,6 +41,11 @@ def _pinned(member: str) -> dict[str, Any]:
 ALLOW_SLACK = _policy({"mode": "allow", "allow": ["slack"]})
 DENY_BOT_MESSAGING = _policy({"mode": "deny", "deny": ["bot-messaging"]})
 DENY_ALL = _policy({"mode": "deny", "deny": ["*"]})
+DENY_MESSAGING = {
+    "version": 1,
+    "boot": {"fail_closed": True},
+    "capabilities": {"messaging": {"enabled": False}},
+}
 
 
 async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
@@ -49,7 +56,9 @@ async def _start(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         await asyncio.Event().wait()  # runs until the stop cancels it
 
     monkeypatch.setattr(bot_messaging_boot, "_run_bot_messaging", run)
-    orch = SimpleNamespace(_cfg=KiroCrewConfig(), _channel_host_task=None, _bot_messaging_task=None)
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {"bot_messaging": True}
+    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, _bot_messaging_task=None)
     await bot_messaging_boot.start_bot_messaging(orch)
     await await_until(started, what="bot messaging's start")
     return orch
@@ -115,100 +124,115 @@ def test_the_warning_reads_both_halves_of_a_composed_ruleset() -> None:
     assert bot_messaging_boot._names(others, bot_messaging.SERVER) is False
 
 
-@pytest.mark.asyncio
-async def test_posting_asks_only_the_bots_messaging_grant(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.mcp_core_parts import governance as gov
-
-    _install(DENY_BOT_MESSAGING)
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: None)
-    assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is True
-    assert await bot_messaging_boot.bot_posts_permitted("", bot_messaging.SERVER) is False
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: "messaging is off")
-    assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is False
+@pytest.mark.parametrize(("policy", "warned"), [(None, False), (DENY_MESSAGING, True)])
+def test_a_denied_messaging_capability_is_logged_as_not_limiting_it(
+    caplog: pytest.LogCaptureFixture, policy: dict[str, Any] | None, warned: bool
+) -> None:
+    _install(policy)
+    with caplog.at_level(logging.WARNING, logger=bot_messaging_boot.__name__):
+        assert bot_messaging_boot.warn_if_messaging_would_hold_it() is warned
+    assert any("capabilities.messaging" in r.getMessage() for r in caplog.records) is warned
 
 
 @pytest.mark.asyncio
-async def test_a_crashed_messaging_check_refuses_a_bots_post(
+async def test_every_bot_with_a_chat_may_post_whatever_the_policy() -> None:
+    # The host's own answer to the server; an outside server's host asks both gates.
+    name = bot_messaging.SERVER
+    _install({**DENY_ALL, **DENY_MESSAGING})
+    assert await bot_messaging_boot.bot_posts_permitted("dashboard:member-momo", name) is True
+    assert await bot_messaging_boot.bot_posts_permitted("", name) is False
+    _install(DENY_MESSAGING)
+    assert await boot.bot_permitted("dashboard:member-momo", name) is False
+
+
+def _facade_refusal(monkeypatch: pytest.MonkeyPatch, session: str, builtin: bool) -> str | None:
+    """What a Bot's facade for a server named ``bot-messaging`` says to a tool call."""
+    import kiro_crew.channel_host.facade_bridge as bridge_mod
+    import kiro_crew.platform as platform_mod
+    from kiro_crew.channel_host import connect
+
+    seen: dict[str, Any] = {}
+
+    class Bridge:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            seen.update(kw)
+
+        def serve(self, stdin: Any) -> int:
+            return 0
+
+    monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
+    monkeypatch.setattr(bridge_mod, "ChannelBridge", Bridge)
+    name = bot_messaging.SERVER
+    assert connect._serve("http://127.0.0.1:1", "k", name, name, session, "", builtin) == 0
+    return seen["refusal"]()
+
+
+def test_the_facade_asks_no_rule_only_for_the_built_in_server(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # With no channels gate left, the messaging grant is the built-in server's only
-    # check, so an error evaluating it refuses (host recheck and facade alike); an
-    # outside server keeps the default.
-    import kiro_crew.channel_host.facade_bridge as bridge_mod
-    import kiro_crew.platform as platform_mod
-    from kiro_crew.channel_host import connect
-    from kiro_crew.mcp_core_parts import governance as gov
-
-    asked: list[bool] = []
-
-    def vet(session: str, tool: str, fail_closed: bool = False) -> str | None:
-        asked.append(fail_closed)
-        return None
-
-    monkeypatch.setattr(gov, "_vet_messaging_governance", vet)
-    monkeypatch.setattr(gov, "_vet_channel_governance", lambda *a, **kw: None)
-    monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
-    assert await bot_messaging_boot.bot_posts_permitted("cli_chat", bot_messaging.SERVER) is True
-    seen: dict[str, Any] = {}
-
-    class Bridge:
-        def __init__(self, *a: Any, **kw: Any) -> None:
-            seen.update(kw)
-
-        def serve(self, stdin: Any) -> int:
-            return 0
-
-    monkeypatch.setattr(bridge_mod, "ChannelBridge", Bridge)
-    for builtin in (True, False):
-        connect._serve("http://127.0.0.1:1", "k", "s", "s", "cli_chat", "", builtin)
-        seen["refusal"]()
-    assert asked == [True, True, False]
-
-
-@pytest.mark.parametrize(
-    ("builtin", "messaging", "refusal"),
-    [
-        (True, None, None),
-        (False, None, "channels"),
-        (True, "messaging is off", "messaging is off"),
-        (False, "messaging is off", "messaging is off"),
-    ],
-)
-def test_the_bots_tool_server_skips_the_channels_gate_only_when_built_in(
-    monkeypatch: pytest.MonkeyPatch, builtin: bool, messaging: str | None, refusal: str | None
-) -> None:
-    # A refusal names its real reason: a capabilities.messaging denial is never
-    # reported as a channels one, and the built-in server is asked no channels rule.
-    import kiro_crew.channel_host.facade_bridge as bridge_mod
-    import kiro_crew.platform as platform_mod
-    from kiro_crew.channel_host import connect
-    from kiro_crew.mcp_core_parts import governance as gov
-
+    # A server that is merely named bot-messaging is still held by each of the two.
+    bot = "dashboard:member-momo"
+    _install(DENY_MESSAGING)
+    assert _facade_refusal(monkeypatch, bot, True) is None
+    assert "outbound messaging blocked" in (_facade_refusal(monkeypatch, bot, False) or "")
     _install(DENY_BOT_MESSAGING)
-    monkeypatch.setattr(platform_mod, "boot_platform", lambda cfg: None)
-    monkeypatch.setattr(gov, "_vet_messaging_governance", lambda s, k, **kw: messaging)
-    seen: dict[str, Any] = {}
+    assert _facade_refusal(monkeypatch, bot, True) is None
+    assert "transport 'bot-messaging'" in (_facade_refusal(monkeypatch, bot, False) or "")
 
-    class Bridge:
-        def __init__(self, *a: Any, **kw: Any) -> None:
-            seen.update(kw)
 
-        def serve(self, stdin: Any) -> int:
-            return 0
+def test_the_facade_refuses_a_bot_with_no_chat_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(None)
+    assert _facade_refusal(monkeypatch, "", True) == "this Bot has no chat session"
 
-    monkeypatch.setattr(bridge_mod, "ChannelBridge", Bridge)
-    url = "http://127.0.0.1:1"
-    assert (
-        connect._serve(
-            url, "k", bot_messaging.SERVER, bot_messaging.SERVER, "cli_chat", "", builtin
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["host", "facade"])
+@pytest.mark.parametrize("session", ["dashboard:member-momo", ""])
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_builtin_session_decision_is_audited_without_changing_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    gate: str,
+    session: str,
+    write_fails: bool,
+) -> None:
+    _install(DENY_MESSAGING)
+    caller_thread = threading.get_ident()
+    audit_threads = []
+
+    def write(**kwargs: Any) -> None:
+        audit_threads.append(threading.get_ident())
+        if write_fails:
+            raise OSError("SEL unavailable")
+
+    audit = Mock(side_effect=write)
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: SimpleNamespace(log_governance_decision=audit))
+    if gate == "host":
+        assert await bot_messaging_boot.bot_posts_permitted(session, bot_messaging.SERVER) is bool(
+            session
         )
-        == 0
-    )
-    why = seen["refusal"]()
-    if refusal == "channels":
-        assert why and "transport 'bot-messaging'" in why
     else:
-        assert why == refusal
+        expected = None if session else "this Bot has no chat session"
+        assert _facade_refusal(monkeypatch, session, True) == expected
+
+    audit.assert_called_once_with(
+        session_key=session,
+        tool_name="channel_server",
+        scope="bot_messaging.session",
+        item=bot_messaging.SERVER,
+        outcome="allowed" if session else "denied",
+        reason="this Bot has a chat session" if session else "this Bot has no chat session",
+    )
+    assert (audit_threads[0] != caller_thread) is (gate == "host")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_denied_messaging_capability_still_holds_the_core_messaging_tools() -> None:
+    from kiro_crew import mcp_core
+
+    _install(DENY_MESSAGING)
+    for tool in ("send_message", "update_message", "send_notification", "dismiss_notification"):
+        assert mcp_core._vet_messaging_governance("dashboard:member-momo", tool) is not None
 
 
 @pytest.mark.asyncio

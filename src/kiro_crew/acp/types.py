@@ -828,6 +828,9 @@ class TurnUsage:
     #: Entries the engine listed that ``request_ids`` does not carry (malformed,
     #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
     request_ids_dropped: int = 0
+    #: Prompt answers the turn took that gave no token counts
+    #: (``claude_queued_steer``): with one, the counts above are not the whole turn's.
+    unbilled_answers: int = 0
 
 
 #: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
@@ -1256,10 +1259,11 @@ class AcpEvent:
     # callers that gate on these get no match).
     tool_name: str = ""
     mcp_server_name: str = ""
-    #: The tool id a harness states on a ``session/request_permission`` in
-    #: ``_meta.kiro.toolId`` (KAS: ``run_command`` for a shell command). Set only
-    #: on a permission event, and only from that engine-written field, never from
-    #: the title or the model's arguments. Empty when the frame carries none.
+    #: The harness's own id for the tool: KAS's ``_meta.kiro.toolId``
+    #: (``run_command``), else ``backend#name`` from the preceding ``tool_call``
+    #: frame's stated name (``claude#Grep``; see ``acp.harness_tool_names``).
+    #: Strands and Antigravity have their own sources. Never the model's arguments.
+    #: Empty when the harness identifies no tool.
     harness_tool_id: str = ""
     #: KAS said this request is an organisation's ``ask``: its ``_meta.kiro.consent``
     #: names a ``matchedRule`` of effect ``ask`` under scope ``organization`` or
@@ -1607,6 +1611,8 @@ class AcpPromptStats:
     request_ids: tuple[str, ...] = ()
     # The frame's entries ``request_ids`` does not carry; assigned with it.
     request_ids_dropped: int = 0
+    # See ``TurnUsage.unbilled_answers``. PER-TURN.
+    unbilled_answers: int = 0
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1843,6 +1849,7 @@ class AcpPromptStats:
             context_sum_tokens=context_sum,
             request_ids=self.request_ids,
             request_ids_dropped=self.request_ids_dropped,
+            unbilled_answers=self.unbilled_answers,
         )
 
     @staticmethod

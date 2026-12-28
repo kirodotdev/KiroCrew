@@ -396,6 +396,43 @@ def test_a_stop_the_host_job_refused_keeps_the_pod_and_its_folder(world, monkeyp
     assert (world.host.home / "kirocrew-host-pods" / "pods" / "p1").is_dir()
 
 
+def test_a_pod_whose_down_ran_out_of_time_is_tried_once_more(world, monkeypatch) -> None:
+    """Another pod's fetch can hold the shared clone's lock past a ``down``'s time: the pod
+    is stopped and only its folder is left, so the detach tries it again at its end."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    job = _with_pod(world)
+    real, downs = tr.run_verb, []
+
+    def run_verb(transport: Any, verb: str, *args: Any, **kwargs: Any) -> dict:
+        if verb == "down":
+            downs.append(args[0])
+            if len(downs) == 1:
+                raise tr.HostPodError("down_failed", "down ran out of its seconds")
+        return real(transport, verb, *args, **kwargs)
+
+    monkeypatch.setattr(tr, "run_verb", run_verb)
+    _updated, info = _run(ha.detach(world.state, job, clean=True))
+    assert downs == ["p1", "p1"]
+    assert info["pods_stopped"] == ["p1"] and info["pods_left"] == [] and info["cleaned"] is True
+
+
+@pytest.mark.parametrize("how", ["removed", "forgotten"])
+def test_a_detach_after_another_one_ended_does_nothing_more(world, how) -> None:
+    """The sweep's detach can end just before the owner's begins, on an older copy."""
+    job = _with_pod(world)
+    store = world.state.cloud_launch_store
+    older = store.get(job.id)
+    _run(ha.detach(world.state, job))
+    if how == "forgotten":
+        store.delete(job.id)
+    before = len(calls(world.log))
+    _updated, info = _run(ha.detach(world.state, older, clean=True))
+    assert calls(world.log)[before:] == [], "nothing more is asked of the machine"
+    assert info["pods_left"] == [] and info["cleaned"] is False
+    assert info["left_behind"] == ha.ALREADY_DETACHED
+
+
 def test_clean_refuses_a_symlinked_pods_folder(world, tmp_path) -> None:
     job = _attach(world)
     target = tmp_path / "elsewhere"
@@ -440,6 +477,37 @@ def test_the_recovery_command_runs_the_job_the_host_has(world, tmp_path) -> None
     )
     assert done.returncode == 0, done.stderr
     assert seen.read_text(encoding="utf-8") == "down p1 1"
+
+
+def test_the_recovery_command_skips_a_cut_write_and_runs_the_jobs_own_python(tmp_path) -> None:
+    """A host with no bare ``python3``, whose newest ``job-*`` folder a write cut short."""
+    import shutil
+    import subprocess
+
+    home = tmp_path / "home"
+    older = home / "kirocrew-host-pods" / "job-0123older"
+    older.mkdir(parents=True)
+    seen = tmp_path / "seen.txt"
+    (older / "host_pod_job.py").write_text(
+        f"import sys\nopen({str(seen)!r}, 'w').write(' '.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    (older / "python").write_text(sys.executable, encoding="utf-8")
+    os.utime(older, (1_000_000_000, 1_000_000_000))
+    (home / "kirocrew-host-pods" / "job-4567newer").mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for tool in ("ls", "head", "cat"):
+        (tools / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
+    done = subprocess.run(
+        ["/bin/sh", "-c", ha.recover_down() + " p1"],
+        env={"HOME": str(home), "PATH": str(tools)},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, done.stderr
+    assert seen.read_text(encoding="utf-8") == "down p1"
 
 
 # ── the app is uninstalled ──
@@ -909,7 +977,15 @@ def test_a_check_the_host_job_refused_made_the_folder(monkeypatch) -> None:
     assert ha.preflight_facts(seen)["folder_made"] is True
 
 
-def test_a_check_refused_before_the_folder_is_made_made_nothing(monkeypatch) -> None:
+def test_a_check_refused_before_the_job_is_written_claimed_the_folder(monkeypatch) -> None:
+    """The folder's owner check runs before the tools' (``attach_engine.owner_check``)."""
     _lane_answering(monkeypatch, 'KCHP-RESULT {"ok": false, "code": "no_tools", "detail": "x"}\n')
     seen = _run(ha.preflight(SimpleNamespace(profile=DEST, attach={})))
+    assert ha.preflight_facts(seen)["folder_made"] is ha.preflight_facts(seen)["claimed"] is True
+
+
+def test_a_check_another_attachments_folder_refused_made_nothing(monkeypatch) -> None:
+    _lane_answering(monkeypatch, 'KCHP-RESULT {"ok": false, "code": "folder_claimed"}\n')
+    seen = _run(ha.preflight(SimpleNamespace(profile=DEST, attach={})))
+    assert seen["missing"] == [ha.FOLDER_CLAIMED_TEXT]
     assert "folder_made" not in ha.preflight_facts(seen)

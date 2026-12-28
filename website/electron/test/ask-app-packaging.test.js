@@ -906,7 +906,7 @@ describe("verifyNestedApps", () => {
 
 describe("scripts/ask-app-stage.js", () => {
   const stage = () => require("../scripts/ask-app-stage.js");
-  const PROJECT = "/work/website/electron";
+  const PROJECT = path.resolve("/work/website/electron");
 
   /** A beforePack context as electron-builder builds it for *platform* and *appOutDir*. */
   function context({ platform = "darwin", appOutDir = "/work/dist/mac-universal", id = "dev.kiro.crew.askproof" } = {}) {

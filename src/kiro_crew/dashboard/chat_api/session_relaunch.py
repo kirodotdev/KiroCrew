@@ -695,8 +695,9 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
     """Judge a project directory the way a person's pick is judged.
 
     Returns ``(resolved, is_dir, sensitive)``, or ``None`` when the text cannot
-    name a path. Blocking: call it off the loop. Shared by the project route and
-    a create that carries its project (``slot_create``), so both refuse alike.
+    name a path or its lookup fails. Blocking: call it off the loop. Shared by the
+    project route and a create that carries its project (``slot_create``), so both
+    refuse alike.
     """
     # A NUL byte, or a lone surrogate the filesystem encoding cannot carry,
     # makes expanduser/realpath raise ValueError; refuse it lexically first.
@@ -705,7 +706,12 @@ def probe_project_dir(raw: str) -> tuple[str, bool, bool] | None:
             return None
     except UnicodeEncodeError:
         return None
-    resolved = os.path.realpath(os.path.expanduser(raw))
+    try:
+        resolved = os.path.realpath(os.path.expanduser(raw))
+    except OSError:
+        # Such as a relative path once the gateway's own start folder is deleted.
+        logger.warning("A project folder could not be looked up", exc_info=True)
+        return None
     is_dir = os.path.isdir(resolved)
     # *resolved* is canonical, so the canonical gate judges it: it answers
     # inline off the loop, where a resolver stall cannot read as a match.
@@ -782,6 +788,7 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         if not is_dir:
             from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
 
+            # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
             hint = await asyncio.to_thread(wsl_spelling_hint, typed)
             return web.json_response(
                 {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400

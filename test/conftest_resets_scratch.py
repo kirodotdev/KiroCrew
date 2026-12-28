@@ -51,6 +51,27 @@ def _forget_unpersisted_scratch_refusals():
 
 
 @per_test_guard
+def _forget_unsaveable_scratch_trees():
+    """Start and end each test with no quarantined tree marked as unsaveable.
+
+    ``agent_scratch._UNSAVEABLE`` names, for the life of the process, quarantined trees
+    whose work could not be saved, so the sweep does not retry them. Tests reuse those
+    names under fresh data homes, so a mark one test left would skip a tree in the next.
+    """
+
+    def clear():
+        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_UNSAVEABLE", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _fresh_update_ownership(_floor_monkeypatch):
     """Give every test its own update-ownership registry, and fail one that leaks a step.
 
@@ -109,6 +130,27 @@ def _reset_stripped_quarantine_trees():
 
     def clear():
         held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_STRIPPED_TREES", None)
+        if held is not None:
+            held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_kept_tree_warnings():
+    """Start each test with no kept tree's live user already named.
+
+    ``agent_scratch._KEPT_WARNED`` silences the keep WARNING for a day per tree
+    and pid. A test that sweeps a tree a live process holds would otherwise find
+    the line already given by an earlier test that used the same pid.
+    """
+
+    def clear():
+        held = getattr(sys.modules.get("kiro_crew.agent_scratch"), "_KEPT_WARNED", None)
         if held is not None:
             held.clear()
 

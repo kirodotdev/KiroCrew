@@ -821,7 +821,12 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     By default (no limit), reads the full chained history from disk across
     gateway restarts. Pagination params are retained for backwards compatibility.
     """
-    state: DashboardState = request.app["state"]
+    return await _slot_detail(request, request.app["state"])
+
+
+async def _slot_detail(request: web.Request, state: DashboardState) -> web.Response:
+    """:func:`api_chat_slot_detail` on *state*. ``first_stage_chat`` calls it too, while the
+    application that serves *request* has not got its state yet."""
     name = request.match_info["slot"]
     slot = state._slots.get(name)
     if not slot:
@@ -1151,10 +1156,14 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
         # A sidebar row whose window has not loaded holds no rows in memory, so
         # its page is read straight from disk and the window stays unloaded:
         # opening a restored tab reads the page it shows, not its whole window.
+        # A chat that owes the "not saved" row gets it with its window, so it loads.
+        from kiro_crew.dashboard import unsaved_notice
+
         if (
             state.conversation_log
             and not requires_full_reader
             and getattr(slot, "window_pending", False) is True
+            and not unsaved_notice.waits_for_rows(slot)
         ):
             from kiro_crew.dashboard import slot_window_tail as _window_tail
 

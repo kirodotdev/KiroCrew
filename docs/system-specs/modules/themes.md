@@ -209,8 +209,8 @@ the stored art, as it keeps the render cache.
 in the shell's own userData directory and refuses any other type, an empty body
 or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
 `?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
-place of the ghosts and of the closing wordmark, over the theme accent the splash
-already follows; with no art, or art that fails to load, the stock ghosts play.
+place of the ghosts, over the theme accent the splash already follows; with no
+art, or art that fails to load, the stock ghosts play.
 Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
 decodes it, and one frame is painted onto a canvas, as the dashboard's
 `PackLoaderImage` does, so an animated SVG holds still.
@@ -420,9 +420,12 @@ dashboard load into header-only round trips.
   direction, from the parent to each live theme iframe.
 - **CSS containment** — install-time denylist (no `@import`, external `url()`,
   dangerous functions/bindings, forbidden selectors, `z-index` >
-  `_THEME_OVERLAY_MAX_ZINDEX`) via a string-aware top-level rule tokenizer, plus
+  `_THEME_OVERLAY_MAX_ZINDEX`; the layout rules live in
+  `dashboard/theme_css_layout.py`) via a string-aware rule tokenizer that also
+  reads a CSS Nesting rule's own declarations, plus
   a **runtime positive-selector scoper** (`scopeOverridesCss`, `website/src/hooks/themeCss.ts`) that keeps only
-  allowlisted selector forms and drops every non-`@media` at-rule.
+  allowlisted selector forms and drops every non-`@media` at-rule; a nested
+  inner rule is checked as the selector the browser resolves it to.
   The scoper is the **load-bearing runtime boundary** for attacker-authored
   `overrides.css` injected into the main document; both hand-rolled parsers are
   slated for consolidation onto CSSOM rule-walking as a **pre-1.0 blocker**,

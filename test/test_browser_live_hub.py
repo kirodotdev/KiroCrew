@@ -80,6 +80,8 @@ async def _settled(hub: lh.LiveHub) -> None:
     """Wait for the hub's scheduled publishes, which are the signal a sync call leaves."""
     while hub._tasks:
         await asyncio.gather(*list(hub._tasks), return_exceptions=True)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 @pytest.fixture

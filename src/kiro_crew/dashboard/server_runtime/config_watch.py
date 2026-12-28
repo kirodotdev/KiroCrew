@@ -162,6 +162,16 @@ def _register_config_watch(
                 "refused, or the existing spec could not be read)"
             )
         logger.info("agent.role_models.background changed -- background agent specs rebuilt")
+        # The open background sessions keep the model they started on, across
+        # conversations: reset each once no turn holds it, so no running turn is
+        # cut. Best-effort: the specs are written, so a failed reset must not make
+        # the watcher rebuild them again.
+        from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY
+
+        try:
+            await state.sessions.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
+        except Exception:
+            logger.warning("background sessions not reset for the new model", exc_info=True)
 
     default_model_failure_notified = False
 
@@ -362,7 +372,11 @@ def _register_config_watch(
         if change.touched("decisions"):
             state.push_refresh("decisions")
 
-    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+    smart_notification_keys = (
+        "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
+        "session_summary.enabled",
+    )
 
     def _push_smart_notification(change: ConfigChange) -> None:
         # The bell, its badge, the banner and the sounds read the saved value off the

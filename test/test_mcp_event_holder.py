@@ -20,6 +20,7 @@ import os
 import signal
 from contextlib import AsyncExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -215,6 +216,11 @@ async def test_wrong_arguments_are_refused_by_the_server_on_the_first_poll(
 
             described = await source.describe(SESSION, "fake", EVENT)
             assert described["inputSchema"]["required"] == ["topic"]
+            listed = await source.sources(SESSION, {"fake", "not-this-sessions"})
+            assert listed == {
+                "servers": [{"server": "fake", "health": "ok", "events": [EVENT]}],
+                "next": None,
+            }
             assert (await source.rows(SESSION, ADDRESS))["rows"] == []
     finally:
         await _close(source)
@@ -419,9 +425,9 @@ async def test_a_fresh_call_moves_rows_to_the_sessions_new_register(tmp_path: Pa
         def start(self) -> None:
             pass
 
-        def add(self, row_id: str, name: str, arguments: dict, cursor: Any) -> None:
+        def add(self, row_id: str, name: str, arguments: dict, cursor: Any, **_: Any) -> None:
             self._polls[row_id] = type(
-                "P", (), {"name": name, "arguments": arguments, "cursor": cursor}
+                "P", (), {"name": name, "arguments": arguments, "cursor": cursor, "opened": False}
             )
 
         async def close(self) -> None:
@@ -721,6 +727,31 @@ async def test_each_hold_removes_its_own_check(tmp_path: Path) -> None:
     assert holders._checks[(SESSION, "fake")] == [first]
 
 
+@pytest.mark.asyncio
+async def test_a_stub_too_large_to_describe_is_no_answer_and_a_missing_one_is_a_no(
+    tmp_path: Path,
+) -> None:
+    from kiro_crew.mcp_gateway.event_holder import NotAttached
+
+    replies = {
+        "missing": {"type": "session-undescribed", "reason": "no stub", "absent": True},
+        "large": {"type": "session-undescribed", "reason": "the Register is past its bound"},
+    }
+
+    async def describe(path: Path, session_key: str, server: str) -> dict[str, Any]:
+        return replies[server]
+
+    holders = EventHolders(
+        lambda: tmp_path / "sock",
+        HolderSpecStore(tmp_path / "holders.json"),
+        McpSource(LocalEvents(tmp_path / "events.db", _Inbox())),
+        describe=describe,
+    )
+    assert await holders.attached(SESSION, "missing") is False
+    with pytest.raises(NotAttached):
+        await holders.attached(SESSION, "large")
+
+
 def test_the_daemon_says_when_no_stub_exists() -> None:
     from kiro_crew.mcp_gateway.daemon.session_describe import describe_session_reply
 
@@ -784,3 +815,200 @@ async def test_a_refused_description_never_falls_back_to_the_old_backend(tmp_pat
     with pytest.raises(NotAttached):
         await holders.ensure(SESSION, "fake", fresh=True)  # Refused: said, no old backend.
     assert await holders.ensure(SESSION, "fake", fresh=True) is held  # Absent stub only.
+
+
+@pytest.mark.asyncio
+async def test_a_listing_reads_on_until_its_caller_has_enough() -> None:
+    from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX, LIST_PAGES_MAX
+    from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    pages = [[{"name": f"e{n}"}] for n in range(FIND_PAGES_MAX + 5)]
+    asked: list[Any] = []
+
+    async def request(conn: Any, method: str, params: Any = None, **kw: Any) -> dict:
+        assert method == "events/list"
+        at = int(params.get("cursor") or 0)
+        asked.append(at)
+        more = {"nextCursor": str(at + 1)} if at + 1 < len(pages) else {}
+        return {"result": {"events": pages[at], **more}}
+
+    holder._conn = object()  # type: ignore[assignment]
+    holder._live.set()
+    holder._request = request  # type: ignore[method-assign]
+    listed, whole = await holder.list_events(until=lambda found: len(found) == 7)
+    assert len(listed) == 7 and whole is False and asked == list(range(7))
+    asked.clear()
+    # It never reads past the pages a lookup may read, and with no reason to read on
+    # the plain listing keeps its own bound.
+    listed, whole = await holder.list_events(until=lambda found: False)
+    assert len(listed) == FIND_PAGES_MAX and whole is False
+    asked.clear()
+    listed, whole = await holder.list_events()
+    assert len(listed) == LIST_PAGES_MAX and asked == list(range(LIST_PAGES_MAX))
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_offers_no_events_says_so_apart_from_a_paused_one() -> None:
+    from kiro_crew.mcp_gateway.event_holder import NoEvents
+    from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    holder.trouble = "'fake' refused initialize: an older attempt's words"
+    holder._answered(False, "does not offer MCP events")
+    holder._refused.set()
+    with pytest.raises(NoEvents) as none:
+        await holder.wait_live(0.01)
+    # The reason is the one written with the answer, never another attempt's trouble.
+    assert str(none.value) == "'fake' does not offer MCP events"
+    holder._answered(None)  # A refused initialize: no answer about events.
+    with pytest.raises(HolderPaused) as paused:
+        await holder.wait_live(0.01)
+    assert not isinstance(paused.value, NoEvents)
+
+
+@pytest.mark.asyncio
+async def test_a_name_not_fronted_is_asked_the_daemon_as_any_other(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    async def describe(path: Path, session_key: str, server: str) -> dict[str, Any]:
+        asked.append(server)
+        return {"type": "session-undescribed", "reason": "no stub", "absent": True}
+
+    holders = EventHolders(
+        lambda: tmp_path / "sock",
+        HolderSpecStore(tmp_path / "holders.json"),
+        McpSource(LocalEvents(tmp_path / "events.db", _Inbox())),
+        describe=describe,
+        servers=lambda: frozenset({"fronted"}),
+    )
+    assert await holders.attached(SESSION, "fronted") is False
+    assert await holders.attached(SESSION, "nowhere") is False
+    assert asked == ["fronted", "nowhere"]
+
+
+class _Writer:
+    def write(self, data: bytes) -> None: ...
+
+    async def drain(self) -> None: ...
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probe", "offers", "raised", "said"),
+    [
+        # Yes: a list of events, an empty one too.
+        ({"result": {"events": []}}, True, None, ""),
+        ({"result": {"events": [{"name": "a.b"}]}}, True, None, ""),
+        # No events, in exactly two cases.
+        (
+            {"error": {"code": -32601, "message": "Method not found"}},
+            False,
+            "paused",
+            "does not offer MCP events",
+        ),
+        ({"result": {}}, False, "paused", "does not offer MCP events"),
+        # Every other shape: the probe failed.
+        (
+            {"error": {"code": -32603, "message": "see https://u:pw@x/"}},
+            None,
+            "paused",
+            "failed the events/list probe (error -32603)",
+        ),
+        (
+            {"error": {"message": "no code"}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        ({"error": "boom"}, None, "paused", "failed the events/list probe (a malformed answer)"),
+        (
+            {"result": {"events": None}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": {"name": "build.finished"}}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": "a.b"}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": {"events": 3}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        (
+            {"result": ["not", "an", "object"]},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),
+        ({}, None, "paused", "failed the events/list probe (a malformed answer)"),
+        (
+            {"jsonrpc": "2.0", "surprise": {"events": []}},
+            None,
+            "paused",
+            "failed the events/list probe (a malformed answer)",
+        ),  # The default.
+        (
+            asyncio.TimeoutError(),
+            None,
+            "connection",
+            "failed the events/list probe (no answer in time)",
+        ),
+        (
+            ConnectionError("closed"),
+            None,
+            "connection",
+            "failed the events/list probe (the connection failed)",
+        ),
+    ],
+)
+async def test_the_events_probe_says_no_events_only_when_the_server_answered_so(
+    probe: Any, offers: Any, raised: Any, said: str
+) -> None:
+    from kiro_crew.mcp_gateway.event_holder import NoEvents
+    from kiro_crew.mcp_gateway.resource_holder import HolderPaused, HolderSpec
+
+    holder = EventHolder(HolderSpec(SESSION, CHANNEL, "fake", {}, {}), lambda: None, None)  # type: ignore[arg-type]
+    holder._answered(True)  # A previous attempt's answer does not carry over.
+
+    async def request(conn: Any, method: str, params: Any = None, **kw: Any) -> dict:
+        if method == "events/list":
+            if isinstance(probe, BaseException):
+                raise probe
+            return probe
+        if method == "initialize":
+            return {"result": {"capabilities": {}}}
+        return {"error": {"code": -32601, "message": "Method not found"}}
+
+    holder._request = request  # type: ignore[method-assign]
+    conn = SimpleNamespace(writer=_Writer())
+    if raised is None:
+        await holder._initialize(conn)  # type: ignore[arg-type]
+    else:
+        kind = HolderPaused if raised == "paused" else ConnectionError
+        with pytest.raises(kind) as failed:
+            await holder._initialize(conn)  # type: ignore[arg-type]
+        # The text says what the answer says: no events only with offers False.
+        assert str(failed.value) == f"'fake' {said}"
+        assert ("does not offer" in str(failed.value)) is (offers is False)
+        assert "pw@" not in str(failed.value)  # The server's own words never pass.
+    assert (holder.offers_events, holder.offers_reason) == (offers, said)
+    # What a waiting caller hears follows the same answer.
+    if raised == "paused":
+        holder.trouble = str(failed.value)
+        holder._refused.set()
+        with pytest.raises(HolderPaused) as heard:
+            await holder.wait_live(0.01)
+        assert isinstance(heard.value, NoEvents) is (offers is False)
+        assert str(heard.value) == f"'fake' {said}"

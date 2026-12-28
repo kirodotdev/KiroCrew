@@ -96,6 +96,7 @@ async def _resolved_birth_project(
     if probed is None or not probed[1]:
         from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
 
+        # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
         hint = await asyncio.to_thread(wsl_spelling_hint, raw)
         if hint:
             return "", (400, {"error": f"Not a directory. {hint}", "code": "not_a_directory"})
@@ -202,7 +203,13 @@ async def _previous_chat_source(
         return None
     if resolve_agent_identity(cfg, agent, selection_kind=agent_kind)[0]:
         return None
-    source = state._slots.get(_normalize_slot_key(key))
+    # One a start is still bringing back lends its directory once it is here; a New chat
+    # does not fail for it.
+    from kiro_crew.dashboard import owed_tabs
+
+    previous = _normalize_slot_key(key)
+    await owed_tabs.wait_for_tab(state, previous, owed_tabs.CHANGE_WAIT_SECONDS)
+    source = state._slots.get(previous)
     if source is None or not _previous_chat_lends_project(source):
         return None
     return source

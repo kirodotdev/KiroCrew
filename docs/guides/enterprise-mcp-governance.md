@@ -56,7 +56,7 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 `~/.kiro/settings/mcp.json` as bare pointers, `{"type": "registry"}` with no
 `command` or `url`. Kiro Crew carries each pointer into the `kirocrew` agent spec
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
-and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
+and the dashboard lists it as **Not checked** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
 auto-approve rules as any other user server. Sessions on the Claude backend
 still withhold every marked entry, and so do KAS sessions unless the engine takes
@@ -632,7 +632,13 @@ unknown governed key, and with `boot.fail_closed` set they do not start.
 
 `security_policy.json` is Kiro Crew's **enterprise ceiling**: the trust-root
 document that denies tools, commands, filesystem paths and MCP calls at Kiro
-Crew's own gate, and that the agent can neither read nor rewrite. It is a
+Crew's own gate, and that the agent can neither read nor rewrite. Its
+`filesystem.read` and `filesystem.write` rules bind the file read and edit
+tools, and a tool call with no kind that carries a path and no command; a
+shell command is a `commands` item: the `commands` rules judge it, and the
+`filesystem.*` rules are not asked about the paths it names
+([Scope boundaries](../system-specs/modules/governance.md#scope-boundaries-documented-not-gaps)).
+It is a
 different mechanism from the MCP registry above — it governs Kiro Crew rather
 than what `kiro-cli` will connect to — and it needs no enterprise Kiro account.
 
@@ -826,7 +832,9 @@ into a log nobody reads. `--force` skips the cached ETag / Last-Modified
 validators, because a `304` tells you nothing about whether the document you just
 published reads correctly.
 
-`kirocrew policy show` then prints the ceiling actually in effect, and
+`kirocrew policy show` then prints the ceiling as it reads it when you run it (a
+gateway already running keeps its own until it is restarted or refreshes, and
+some controls change only at a restart), and
 `kirocrew policy validate` load-checks the policy plus every profile. No `policy`
 subcommand is exposed as an MCP tool, deliberately: the governed subject does not
 get to enumerate its own ceiling.

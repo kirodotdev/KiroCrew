@@ -637,7 +637,9 @@ def _sanitize_restored_context(raw: object) -> dict[str, Any] | None:
         entry["maxAge"] = max_age
     if "admission" in raw:
         # circular: session_control reaches this module through state.
-        from kiro_crew.dashboard.session_control import QUEUED_CONTAINMENT_META_KEY
+        from kiro_crew.dashboard.session_control_parts.delivery_containment import (
+            QUEUED_CONTAINMENT_META_KEY,
+        )
 
         admission = raw["admission"]
         recorded = (

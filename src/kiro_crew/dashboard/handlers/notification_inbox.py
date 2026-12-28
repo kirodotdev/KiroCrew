@@ -717,23 +717,25 @@ async def live_wait_ids(state: Any, request: web.Request) -> set[str]:
     return {item["id"] for item in items} | replies | chats
 
 
+def _dismiss_id(item: Mapping[str, Any], row: Mapping[str, Any]) -> str:
+    """The id a dismissal names *item* by: its own, or its chat's with that chat's last
+    activity (*row*) for a wait that names only its chat."""
+    from kiro_crew.notifications.inbox_dismissed import chat_wait_id
+
+    item_id = str(item["id"])
+    return chat_wait_id(item["slot"], row) if item_id.startswith("chat:") else item_id
+
+
 async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
     """Every item waiting on the person this caller may see, oldest wait first."""
     rows, items, owner = await _listed(state, request)
     # The owner's own dismissals: a collaborator still sees the questions they can answer.
     dismissed = set(await asyncio.to_thread(state.inbox_dismissed.ids)) if owner else set()
     if dismissed:
-        from kiro_crew.notifications.inbox_dismissed import chat_wait_id
-
         items = [
             item
             for item in items
-            if (
-                chat_wait_id(item["slot"], rows.get(item["slot"]) or {})
-                if item["id"].startswith("chat:")
-                else item["id"]
-            )
-            not in dismissed
+            if _dismiss_id(item, rows.get(item["slot"]) or {}) not in dismissed
         ]
 
     threads = _bot_threads(rows)
@@ -743,6 +745,10 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
     for item in items:
         row = rows.get(item["slot"]) or {}
         item["chat_title"] = str(row.get("title") or "")
+        if owner and item["kind"] != KIND_NOTE:
+            # What ``POST /api/notifications/inbox/dismiss`` calls this wait. A note has
+            # none: it is taken off the list by deleting it.
+            item["dismiss_id"] = _dismiss_id(item, row)
         # The Bot whose chat it is; an app's note about that chat is still the app's.
         source = str((item["payload"].get("note") or {}).get("source") or "")
         by_app = source.startswith(("app:", "crew-api:"))
@@ -762,7 +768,12 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
 
 
 async def api_notification_inbox(request: web.Request) -> web.Response:
-    """GET /api/notifications/inbox — every item waiting on the person."""
+    """GET /api/notifications/inbox — every item waiting on the person.
+
+    ``?whole=1`` waits until every saved chat is back after a restart, 8 s at most, then 409
+    ``session_loading``: for another Crew's bell, which rings for each item that its last
+    list did not hold.
+    """
     refused = _refusal(request)
     if refused is not None:
         return refused
@@ -770,6 +781,12 @@ async def api_notification_inbox(request: web.Request) -> web.Response:
 
     if not enabled():
         return web.json_response({"enabled": False, "items": []})
+    if request.query.get("whole") == "1":
+        from kiro_crew.dashboard import tab_waits
+
+        loading = await tab_waits.hold_for_every_chat(request.app["state"])
+        if loading is not None:
+            return loading
     items = await build_items(request.app["state"], request)
     # A note Do Not Disturb or a mute silenced is listed, so it is never lost, and
     # counted nowhere, as the bell counts it.

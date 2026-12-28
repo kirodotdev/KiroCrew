@@ -6,6 +6,8 @@
  *  status, hides) and the
  *  list-level notices (seed, crew names, read failures, close refusal, folder
  *  writes and order, create, rename, title, peer sessions). */
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
@@ -264,6 +266,9 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
     toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
+  // The folder order is saved on the gateway, so an embedded pane offline
+  // holds the reorder hint's switch.
+  const sortHeld = readsOffline() && !connected && !gatewayConnecting
   // Each list read's notice text, also given to the Retry beside it (HiddenWhileWaiting).
   const foldersNotice = errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong')
   const columnsNotice = errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong')
@@ -293,6 +298,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
         aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
+        readOnly={(readsOffline() && !connected && !gatewayConnecting) || undefined}
+        {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.search_sessions')) : {})}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(
           <>
@@ -369,6 +376,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     ? i18nT('pages.chatSidebar.sort_filter_sessions_hidden', { count: hiddenFolderCount })
                     : i18nT('pages.chatSidebar.sort_filter_sessions')}
                   aria-label={i18nT('pages.chatSidebar.sort_and_filter_sessions')}
+                  {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.filter_sessions')) : {})}
                   badge={filterCounts['unread']}
                   className={hiddenFolderCount > 0 ? 'text-warn' : undefined}
                   data-folder-hide-active={hiddenFolderCount > 0 ? String(hiddenFolderCount) : undefined}
@@ -736,6 +744,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                       // a no-op against the still-Custom cache. A pick that is a
                       // change goes into `folderSortMut`'s one-at-a-time queue.
                       onSelect={() => {
+                        if (readsOffline() && !connected && !gatewayConnecting) return
                         const current = folderSortMut.isPending ? folderSortMut.variables : folderSortMode
                         if (mode !== current) folderSortMut.mutate(mode)
                       }}
@@ -1568,7 +1577,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             className="mt-1 ml-[22px] p-0 border-none bg-transparent rounded-none text-accent hover:bg-transparent hover:underline text-[12px] font-medium active:scale-100"
             data-testid="folder-reorder-hint-switch"
             disabled={folderSortMut.isPending}
-            onClick={() => { if (folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
+            {...(sortHeld ? offlineProps(false, i18nT('utils.offline.move_folders')) : {})}
+            onClick={() => { if (!sortHeld && folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
           >
             {i18nT('pages.chatSidebar.folder_order_switch_custom')}
           </Btn>

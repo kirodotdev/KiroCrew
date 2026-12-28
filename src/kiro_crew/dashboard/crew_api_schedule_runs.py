@@ -77,6 +77,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _answer,
     _Answering,
     _continued,
+    _continued_prompt,
     _input_items,
     _note_turn,
     _record,
@@ -84,6 +85,7 @@ from kiro_crew.dashboard.crew_api_responses import (
     _unkeep,
     parse_request,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
@@ -146,6 +148,11 @@ def is_schedule_job(job: Any) -> bool:
     )
 
 
+def new_response_id() -> str:
+    """A fresh id for the ``Response`` of one run."""
+    return "resp_" + uuid.uuid4().hex
+
+
 @dataclass
 class ScheduleRuns:
     """The gateway's stores for schedule runs, and the ids a manual run was promised."""
@@ -154,6 +161,9 @@ class ScheduleRuns:
     conversations: ConversationStore
     #: The ``resp_`` id ``POST .../run`` answered, by cron job id, until its run takes it.
     promised: dict[str, str] = field(default_factory=dict)
+    #: The ids of the manual runs in flight, from :meth:`expect` until the run ended and
+    #: its Response was kept: a retried ``Idempotency-Key`` reads them. Memory only.
+    accepted: set[str] = field(default_factory=set)
     #: Held from a grant's count of its schedules to the write of its new one, so two
     #: creates at once cannot both take the last place.
     create_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -170,17 +180,19 @@ class ScheduleRuns:
     paused: dict[str, Any] = field(default_factory=dict)
     _tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
-    def expect(self, job_id: str) -> str | None:
-        """Draw the id the next run of *job_id* is kept under, and keep it for that run;
+    def expect(self, job_id: str, response_id: str | None = None) -> str | None:
+        """Keep *response_id*, or an id drawn here, for the next run of *job_id*;
         ``None`` while an earlier promise for *job_id* is not yet taken."""
         if job_id in self.promised:
             return None
-        response_id = "resp_" + uuid.uuid4().hex
+        response_id = response_id or new_response_id()
         self.promised[job_id] = response_id
+        self.accepted.add(response_id)
         return response_id
 
     def forget(self, job_id: str, response_id: str) -> None:
         """Drop the promise of *response_id* when no run of *job_id* took it."""
+        self.accepted.discard(response_id)
         if self.promised.get(job_id) == response_id:
             del self.promised[job_id]
 
@@ -197,6 +209,7 @@ class ScheduleRuns:
         refused it before :func:`fire`), keep a ``failed`` Response under that id, so the
         id the caller was answered reads why nothing ran. Loop only."""
         if self.promised.get(job_id) != response_id:
+            self.accepted.discard(response_id)
             return
         del self.promised[job_id]
         task = asyncio.get_running_loop().create_task(
@@ -204,6 +217,7 @@ class ScheduleRuns:
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _task: self.accepted.discard(response_id))
 
     async def _keep_unstarted(
         self,
@@ -460,7 +474,7 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
-                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                record = await stream_write(conversations.load, conversation_id, caller)
                 if record is not None and WORKSPACE_FIELD in record:
                     # A run here binds no working directory, so it never continues
                     # one that was made with crew.
@@ -469,9 +483,10 @@ async def _turn(
                         "invalid_request",
                         "a conversation made with crew cannot run on a schedule",
                     )
-                prompt = await asyncio.to_thread(
+                messages = await stream_write(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
+                prompt = await asyncio.to_thread(_continued_prompt, parsed, messages)
             except OSError:
                 raise Refusal(503, "instance_unavailable", "the records cannot be read") from None
         if state.live_slot_count() >= MAX_LIVE_SLOTS:
@@ -796,7 +811,7 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
         return None
     grant_id = grant_of_tag(job.created_by)
     caller = OWNER if grant_id is None else Caller(grant_id)
-    response_id = promised or "resp_" + uuid.uuid4().hex
+    response_id = promised or new_response_id()
 
     async def run() -> str | None:
         # Retained until the turn is dispatched (``_turn``), as the fire-time gate
@@ -1013,13 +1028,13 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
             def kept_turn() -> bool:
                 return runs.conversations.kept_turn(runs.store, response_id, caller) is not None
 
-            if await asyncio.to_thread(kept_turn):
+            if await stream_write(kept_turn):
                 return True
             reason = STOPPED if stopped else RUN_FAILED
             await runs._keep_unstarted(
                 response_id, caller, job.agent_id, job.message, reason, readable=readable_run(job)
             )
-            return await asyncio.to_thread(kept_turn)
+            return await stream_write(kept_turn)
 
         kept = False
         try:

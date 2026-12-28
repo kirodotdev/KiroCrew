@@ -151,6 +151,9 @@ graph LR
    record. It is not an auth layer: a request with no app claim passes it
    untouched, except that an internal caller off the host acts only on its own
    slot on a few routes ([below](#session-less-internal-calls-from-a-sandboxed-process)).
+   Behind that decision it holds a request for the saved chats a restart has not
+   brought back yet (`dashboard/tab_waits.py`; an app's request waits before it, and
+   only for a chat of the app's own).
    Contract: [App Kit platform §13](app-kit-platform.md).
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
@@ -1670,7 +1673,8 @@ it before step 1, and no other request is affected: loopback, the unix socket an
    failure or a different node key closes it.
 
 The CSRF origin check still applies: the listener's own origins
-(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`) join
+(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`, and
+`https://<magicdns-name>:<https-port>` when `tailnet_direct_https_port` is set) join
 `allowed_origins` after the listener binds, so the `Host` barrier and `Origin`
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.
@@ -1787,7 +1791,7 @@ avoid it on a shared host is in the security model's
 Making the link single-use was considered and not adopted (a maintainer
 decision). For the gateway's startup link the cost is the printed link: a
 gateway started in a terminal prints the same link that auto-open hands to the
-browser (`service_boot.py` builds one `dashboard_url` for both), so consuming
+browser (`dashboard/start_announcement.py` builds one `dashboard_url` for both), so consuming
 it on the first exchange would refuse the printed link when it is opened in
 another browser or profile inside the window. Single use would also not stop
 a reader who redeems the link first: the owner's own browser
@@ -1817,12 +1821,28 @@ they may be added, renamed, or removed as internal checks evolve.
   200 after shutdown is requested and until the HTTP server exits.
 - `GET /api/ready` — **readiness**:
   - *Startup* → connection failure before bind is the external not-ready
-    signal. After bind, `DashboardState.ready` remains false and the endpoint
-    returns 503 while session restoration, channel relaunch, tunnel setup, and
-    other post-bind initialization finish.
-  - *Serving* → `DashboardState.ready` is set at the same final boundary as the
-    boot-to-ready metric; the endpoint then returns 200 while required state is
+    signal. A staged start binds before most of the gateway is loaded
+    ([slack-gateway](slack-gateway.md#the-staged-start)) and answers 503 from then on, once its
+    credential is published. After bind, `DashboardState.ready` remains false and the endpoint
+    returns 503 while the chats on screen come back, and channel relaunch, tunnel
+    setup, and other post-bind initialization finish.
+  - *A page can open* → that 503 carries `page_ready: true` from the moment a page
+    opened on this machine can sign in and has saved chats to list
+    (`dashboard/page_open.py`): every listener's credential is published and the saved
+    open tabs are known, with the restore still to come. A staged start says it once its own
+    list has a session. The desktop app ends its
+    first-load wait on it. It is left out in a home with no saved tabs, whose page
+    waits for 200, and once a shutdown was requested. Because it says that the home
+    has saved chats, only a direct-local caller with an allowed Host gets it: a remote
+    or proxied caller sees the plain 503. It is a diagnostic field, not part of the
+    frozen contract.
+  - *Serving* → `DashboardState.ready` is set at the same boundary the
+    boot-to-ready metric is measured at; the endpoint then returns 200 while required state is
     wired and no shutdown has been requested.
+  - *Chats still coming back* → from the accept until every saved chat has its slot, 200
+    included, the answer carries `restoring: true`, so a script that needs every chat can
+    wait for the end. Only a direct-local caller gets it, for the reason above, and it is a
+    diagnostic field too.
   - *Shutdown requested* → 503 with `shutting_down: true` as soon as
     `shutdown_event` is set, while liveness remains 200 until server exit. The
     endpoint does not itself impose or promise a minimum load-balancer drain
@@ -1848,7 +1868,7 @@ the matched route handler. The booted app then runs its cold-start
 `GET /api/auth/me` → `POST /api/auth/refresh` recovery using the 30-day refresh
 cookie. Without this, the refresh JS never loads and the app can never recover.
 If `index()` cannot read the static bundle, its `FileNotFoundError` fallback
-body (`_DASHBOARD_HTML_NOT_FOUND` in `handlers/core.py`) is likewise static and
+body (`_DASHBOARD_HTML_NOT_FOUND` in `dashboard/page_files.py`) is likewise static and
 secret-free, honoring the same unauthenticated cold-start contract.
 
 On a `gateway --headless` app, `start_dashboard` sets `HEADLESS_KEY` before
@@ -1872,14 +1892,13 @@ three exclusions:
 
 - `SPA_FALLBACK_EXCLUDED_PREFIXES`: `/api/`, `/v1/` (OpenAI-compat data API),
   the static mounts (`/assets/`, `/static/`, `/sprites/`, `/vendor/`, `/fonts/`,
-  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`) and `/feature-videos/`.
+  `/app-assets/`, `/artifact-app/`, `/sandbox-doc/`), `/feature-videos/` and
+  `/app-windows/` (app window pages, the missing ones included).
   `/apps/` is deliberately not in the tuple.
 - `_APPS_SPA_EXCLUDED_RE` for `/apps/`: only `/apps/<name>/api/…`,
   `/apps/<name>/art/…` and `/apps/<name>/ui/…` have server handlers. Every
   other `/apps/` path (bare `/apps/<name>`, `/apps/detail/<name>`,
   `/apps/migrate/<name>`) is a React Router entry and gets the shell.
-- The app window entry paths `server.py` registers at startup
-  (`register_app_window_paths`), matched exactly.
 
 Both the auth middleware (this bypass) and the SPA fallback middleware in
 `server_runtime/middleware_chain.py` call the same predicate, so they cannot
@@ -1926,6 +1945,11 @@ worker thread (the link exchange and `POST /api/auth/logout` both offload it). T
 store's dict lock is held for dict operations only; the file write runs under a
 second lock that only writers take, and each writer snapshots the dict once it
 holds that lock, so the last write to land carries every nonce revoked before it.
+The rename goes through `atomic_write.replace_with_retry`: on Windows a scanner or a reader
+holding the file for a moment fails a plain rename, and the record, a used sign-in link's
+among them, would be in memory only and gone at the next start. A hold that outlasts the
+retry still leaves it there: this process refuses the credential, `revoke` answers False,
+and the next write stores it.
 A write that takes seconds, as a new file does under on-access antivirus scanning,
 therefore delays only the request that revoked, never the loop
 (`test_is_revoked_answers_while_a_denylist_write_is_stuck`).
@@ -2598,8 +2622,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork`, `…/stop`, `…/interrupt`, `…/slack-link`, `…/mirror-link` and
-  `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt`, `…/side/stop`, `…/slack-link`, `…/mirror-link`
+  and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2619,6 +2643,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   another session while the handler awaits is refused 403 `owner_only`. Stop and
   interrupt check the session of the turn they cancel (`_cancel_target`) the same
   way, so a turn that started before its slot was rebound is the owner's to stop.
+  The side stop is held at the checkpoint only: its handler makes no
+  point-of-use check, for the session or for a cron's creator.
   To stop a session it manages, an agent uses `session_stop`, which has its own
   fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
@@ -2852,7 +2878,7 @@ the owner gates' question, not the transport's):
 |---|---|---|
 | Local-only | `relay_local_only` | the strict internal API paths, and any request presenting `X-Internal-Secret`, `X-Local-Secret` or `X-App-Secret` |
 | Instances | `instances_disabled` | `/api/instances` and everything under it, for everyone remote. The code the instances gate already answers when the feature is off, which the dashboard reads as "no instances here" |
-| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant, or a former built-in's pin row froze from its deleted copy (`apps.builtin_host_grants.is_relay_credential_path`, read on each request, never at import; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), and while the frozen read raises, every path a frozen row could name: below the root of `/api/apps/<app>/` or `/apps/<app>/` for an `<app>` a pin row may carry (`manifest_names.app_name_error`, so never a shared `/api/apps/<segment>` route) that this build ships no copy of ([App Kit §34](app-kit-platform.md#34-what-a-built-in-asks-of-the-host-is-the-built-ins-own-data)), `/api/webhooks/tokens` and `/v1/crew/inbound-webhooks`, each with what is under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
+| Local token and secret routes | `relay_local_credential` | `/api/token/local`, `/api/auth/mobile-link`, `/api/tailnet/mobile/qr`, `/api/auth/refresh`, `/api/apps/<name>/token`, `/api/apps/register`, each path a shipped built-in app declares as a `relay_credential_paths` host grant, or a former built-in's pin row froze from its deleted copy (`apps.builtin_host_grants.is_relay_credential_path`, read on each request, never at import; today Dev Fleet's `/api/apps/dev-fleet/pod-token` and `/apps/dev-fleet/api/pod/token`, a pod's dashboard token), and while the frozen read raises, every path a frozen row could name: below the root of `/api/apps/<app>/` or `/apps/<app>/` for an `<app>` a pin row may carry (`manifest_names.app_name_error`, so never a shared `/api/apps/<segment>` route) that this build ships no copy of ([App Kit §34](app-kit-platform.md#34-what-a-built-in-asks-of-the-host-is-the-built-ins-own-data)), `/api/webhooks/tokens` and `/v1/crew/inbound-webhooks`, each with what is under it (a webhook bearer and signing secret that invoke an agent on their own), `/api/logout`, `/api/logout/link`, `/api/update/revalidate`, `/api/secrets` and under it, `/api/security/redacted-value` (the owner reveal of a redacted credential; the other credential routes `instance_pane_route_class` classes are not in this row yet), `/api/relay-viewer` and under it (the relay viewer calls the control plane with this machine's Kiro sign-in and mints relay access tokens) |
 | Shutdown | `relay_shutdown_refused` | `/api/shutdown` |
 | Non-canonical path | `relay_path_noncanonical` | a path with a `%` left after decoding, an empty segment or a dot segment, checked before any route: a later hop could read it as another path (the app proxy re-encodes what it captured, so `%2574` reaches an app's backend as `t`) |
 
@@ -2993,7 +3019,7 @@ already names where to sign in.
 
 ## Security Properties
 
-1. Persistent HMAC secret (`token_signing.key`, owner-restricted) — signed access and refresh cookies survive a process restart; `token_secret` supplies an ephemeral fallback only when the key cannot be persisted. A persisted key that exists but is shorter than 32 bytes is never accepted and is not repaired in place: the gateway boot preflight (`slack.gateway.signing_key_preflight`, backed by `token_secret.signing_key_health` and, for the bytes actually loaded, `token_secret.load_boot_secret`) refuses to start, logs CRITICAL and prints manual repair steps (stop the gateway and any restore, check the length, delete the file by hand, restart), and `kirocrew doctor` reports the same state, so a truncated key is a loud operator action instead of an ephemeral secret that logs every session out at each restart.
+1. Persistent HMAC secret (`token_signing.key`, owner-restricted) — signed access and refresh cookies survive a process restart; `token_secret` supplies an ephemeral fallback only when the key cannot be persisted. A persisted key that exists but is shorter than 32 bytes is never accepted and is not repaired in place: the gateway boot preflight (`kiro_crew/signing_key_preflight.py`, backed by `token_secret.signing_key_health` and, for the bytes actually loaded, `token_secret.load_boot_secret`) refuses to start, logs CRITICAL and prints manual repair steps (stop the gateway and any restore, check the length, delete the file by hand, restart), and `kirocrew doctor` reports the same state, so a truncated key is a loud operator action instead of an ephemeral secret that logs every session out at each restart.
 2. Dual expiry: link click expiry plus configured cookie-session expiry, enforced by `validate_token()`
 3. Peer-keyed session pinning on first use — prevents token theft across networks. The pin binds to the client address (`ip:<addr>`), or — when the operator opted into `dashboard.tailscale.trust_identity` and the local daemon verified the forwarded peer — to the tailnet identity (`ts:node:<login>|<node>` or `ts:login:<login>` per `pin_scope`, ACL-tagged nodes always node-scoped). Under the Shared Crew preview, the kernel must also prove the loopback client socket belongs to `tailscaled` (`tailnet_proxy_proof.loopback_client_is_daemon`: on Linux the `/proc/net/tcp{,6}` owner uid of the client end is root's and a `tailscaled` runs as root; on macOS `netstat -anv` and `platform_compat.darwin_uid_for_pid` give the same owner uid and the daemon is a root `tailscaled` or Tailscale network-extension process; every other platform proves nothing). Without the preview, the allowlisted `whois` identity binds a `require_peer` session across restarts; the gateway does not verify the loopback socket owner. A verified login outside `allowed_logins` is denied outright. Without the Shared Crew preview an unresolved peer falls through to the token+IP path (fail-closed on identity, fail-open on availability, `rfc-tailnet-dashboard-access`). Under the preview (`KIROCREW_SHARED_CREW_PREVIEW=1`) the allowlist fails closed when no peer resolves (`tailnet.forwarded_peer_refusal`): a forwarded tailnet request (loopback peer, a tailnet address in `X-Forwarded-For`) is admitted only when the daemon's `whois` of its single forwarded address names an allowlisted login and no `Tailscale-User-Login` header disagrees; a chain, an address the daemon cannot name, a disagreeing header or a login off the list is refused (`tailnet identity unverified` or `tailnet login not allowed`). A loopback client the kernel does not prove is the daemon (every platform but Linux and macOS, a same-user daemon, a proof that raised) is such a case: its forwarded address can only refuse the request or admit it as Unknown with the address pin, never name a person, so a local token holder cannot name a tailnet person (`test_shared_crew_identity_spoof.py`, `test_shared_crew_allowlist_fail_closed.py`). A request with no forwarding header is never refused here. A `require_peer` QR link instead fails closed, enrolls one verified allowed peer on its main exchange path, and carries that HMAC-signed original `peer_key` through access cookies, refresh rotation/grace replay, and child mints. A session pinned to a tailnet identity is denied (`tailnet identity unverified`) while the daemon cannot answer and denied on signed-key mismatch after restart — never satisfiable by an unverified proxied request or whichever allowed node presents a stolen cookie first. Transient daemon failures are cached briefly. Behind a non-Tailscale tunnel the pin binds to the tunnel's loopback address and is therefore shared (reported by Security Posture).
 4. Link re-exchange is allowed during the signed link window; each query-param use mints a distinct session cookie (`test_link_token_still_reusable_via_query_param_after_exchange`; `test_url_token_exchanged_for_distinct_session_cookie`)

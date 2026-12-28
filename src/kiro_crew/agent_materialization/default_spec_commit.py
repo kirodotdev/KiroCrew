@@ -15,6 +15,7 @@ from pathlib import Path
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_materialization import auto_approve, mcp_aliases, mcp_sources
+from kiro_crew.build_reuse import drop_if_moved
 from kiro_crew.config import config_dir
 from kiro_crew.mcp_cleanup import prune_dangling_tool_refs
 from kiro_crew.mcp_provenance import is_missing_mute
@@ -45,6 +46,10 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
     the vault is the source of truth and this file is a projection of it, the
     same footing ``headers`` secrets already have here.
 
+    An entry set to use the card's stored access token instead gets that token
+    filled in and no OAuth client: its own header is how it signs in
+    (``kiro_crew.connections.access_token``).
+
     Function-local imports: the connections package is otherwise off the agent
     module's import path, and the vault is only opened when a provider actually
     matches, so a plain rebuild with no pre-registered server never decrypts.
@@ -54,6 +59,7 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
         return entry
 
     from kiro_crew.connections import get_provider, is_preregistered
+    from kiro_crew.connections.access_token import project_entry, uses_access_token
     from kiro_crew.connections.oauth_clients import (
         apply_preregistered_oauth_client,
         keeps_user_client,
@@ -62,6 +68,8 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
         strip_preregistered_oauth_client,
     )
 
+    if uses_access_token(name, entry):
+        return project_entry(name, strip_preregistered_oauth_client(entry))
     if keeps_user_client(name):
         # This provider's client stays in the vault and is never written here, so
         # a client on the entry is the user's own: nothing to bind, nothing to strip.
@@ -119,6 +127,8 @@ def write_default_spec(
     (``mcp_aliases.normalize_server_keys``), so an unresolved entry is found under a
     collision suffix too.
     """
+    # The caller waited for the spec lock to get here, so its kept answers may be old.
+    drop_if_moved()
     kirocrew_mcp = sources.kirocrew
     shared_mcp = sources.kiro_global
     extra_shared_mcp = sources.provider_global

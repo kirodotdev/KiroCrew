@@ -24,13 +24,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from cron_gate_pool_stub import run_gate_inline
+from cron_gateway_integration_helpers import _make_gw
 
 from kiro_crew import cron as cron_module
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.service.run_execution import WITHDRAWN_PAUSED_NOTE
 from kiro_crew.cron_service.store_location import store_path
+from kiro_crew.slack import gateway
 from kiro_crew.testing.clock import ManualClock
 
 _NINE = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc).timestamp()
@@ -38,6 +42,8 @@ _JITTER = 1500.0
 #: Bounds each await the test itself must unblock, well under the suite's
 #: 120 s timeout, so a missed handoff fails at its own line.
 _HANDOFF_SECS = 30
+#: A one-shot, which its run would consume: a withdrawn one has to stay.
+_ONCE = {"at_ts": _NINE, "delete_after_run": True}
 
 
 def _stored_jobs(base_dir: Path) -> list[dict[str, Any]]:
@@ -174,3 +180,61 @@ async def test_a_store_that_fails_to_load_during_the_wait_does_not_drop_the_run(
 
     # The job is unknown, not removed: its run still goes ahead.
     assert run.ran == [run.job.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("when", "trigger", "act", "runs", "filed"),
+    [
+        (_ONCE, "scheduled", "pause", 0, [("cancelled", WITHDRAWN_PAUSED_NOTE)]),
+        ({"every_secs": 300}, "scheduled", "pause", 0, [("cancelled", WITHDRAWN_PAUSED_NOTE)]),
+        (_ONCE, "scheduled", "remove", 0, []),
+        (_ONCE, "manual", "pause", 1, [("success", "")]),
+    ],
+)
+async def test_a_job_paused_or_removed_before_a_cron_worker_takes_its_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    when: dict[str, Any],
+    trigger: str,
+    act: str,
+    runs: int,
+    filed: list[tuple[str, str]],
+) -> None:
+    svc = await CronService.create(base_dir=tmp_path, on_job=_make_gw()._cron_run_command)
+    job = await svc.add_job_async(name="sync", message="", command="sync-it", **when)
+    started: list[Any] = []
+    vetted: list[Any] = []
+
+    async def gate_then_act(*args: Any, **kwargs: Any) -> Any:
+        verdict = await run_gate_inline(*args, **kwargs)
+        # `kirocrew cron pause` or `remove` from a shell, once the run only waits for a worker.
+        other = await CronService.create(base_dir=tmp_path, on_job=None)
+        if act == "pause":
+            assert await other.enable_job_async(job.id, enabled=False) is True
+        else:
+            assert await other.remove_job_async(job.id, actor="test", source="test") is True
+        return verdict
+
+    def run_command(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        started.append(args)
+        return {"status": "ok", "output": ""}
+
+    monkeypatch.setattr(gateway, "run_in_cron_gate_pool", gate_then_act)
+    monkeypatch.setattr(gateway, "vet_job_at_fire_time", vetted.append)
+    monkeypatch.setattr(gateway, "run_command_sandboxed", run_command)
+    monkeypatch.setattr(gateway, "sel", MagicMock())
+
+    await svc._run_job_isolated(job, svc._runs.claim(job.id, trigger))
+
+    assert len(started) == runs
+    # The gate's vet, then the worker's own, which a withdrawn run does not reach.
+    assert len(vetted) == 1 + runs
+    rows, _total = await svc._history.get_job_history(job.id)
+    assert [(row["status"], row["error"]) for row in rows] == filed
+    kept = [
+        (row["enabled"], row.get("last_status"), row.get("last_run_ts") or None)
+        for row in _stored_jobs(tmp_path)
+    ]
+    # No time of a run either: it would put off the next run of a job that is resumed.
+    assert kept == ([(False, None, None)] if (trigger, act) == ("scheduled", "pause") else [])

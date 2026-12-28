@@ -288,6 +288,36 @@ async def test_the_turn_ends_on_the_steers_answer_and_counts_both_answers_usage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("middle", "last", "unbilled"),
+    [
+        pytest.param({"inputTokens": 30}, ("end_turn", {"inputTokens": 7}), 0, id="all counted"),
+        pytest.param({"inputTokens": 0}, ("end_turn", {"inputTokens": 7}), 0, id="taken in"),
+        pytest.param({"inputTokens": 0}, ("cancelled", {"inputTokens": 0}), 1, id="then a Stop"),
+        pytest.param(None, ("end_turn", {"inputTokens": 7}), 1, id="one failed"),
+        pytest.param({"inputTokens": 30}, ("cancelled", {"inputTokens": 0}), 1, id="a Stop"),
+        pytest.param({}, ("end_turn", {}), 2, id="no counts at all"),
+    ],
+)
+async def test_an_answer_without_token_counts_is_counted_as_unbilled(middle, last, unbilled):
+    """The counts of the other answers then read as the whole turn's and are too low."""
+    client = _client()
+    wire = _Wire(client)
+    async with _Tasks() as spawned:
+        turn = await _start(client, spawned)
+        first, second = [await _steer(client, wire, text) for text in ("one", "two")]
+        wire.answer(PROMPT_ID, inputTokens=10, outputTokens=2)
+        if middle is None:
+            wire.put(JsonRpcMessage(id=first, error={"code": -32603, "message": "overloaded"}))
+        else:
+            wire.answer(first, **middle)
+        wire.answer(second, last[0], **last[1])
+        end = (await turn.done())[-1]
+    assert end.kind == EVENT_COMPLETE
+    assert end.usage.unbilled_answers == unbilled
+
+
+@pytest.mark.asyncio
 async def test_a_steer_answered_end_turn_is_reported_once():
     """No cycle output came after the hand-off: the steer's own clean answer is
     the evidence, and the turn's clean end does not report it again."""

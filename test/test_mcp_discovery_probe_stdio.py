@@ -17,7 +17,9 @@ import json
 import logging
 import os
 import shlex
+import subprocess
 import sys
+import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1287,6 +1289,101 @@ class TestProbeGroupReap:
             await probe_server(server)
 
         mock_killpg.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("already_stopping", [False, True], ids=["running", "started-late"])
+    async def test_the_gateways_exit_ends_a_server_a_check_waits_on(
+        self, monkeypatch, tmp_path, already_stopping
+    ) -> None:
+        """The exit does not wait for a check's own teardown, so its stop ends the silent
+        server, and one that a queued check starts after the stop ran."""
+        from kiro_crew import mcp_discovery
+
+        monkeypatch.chdir(tmp_path)
+        stop = getattr(mcp_discovery, "_stop_running_checks_off_loop", None)
+        assert stop is not None, "nothing ends a check's server when the gateway exits"
+        started = tmp_path / "server.pid"
+        silent = tmp_path / "silent.py"
+        silent.write_text(
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(started)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(300)\n",
+            encoding="utf-8",
+        )
+        if already_stopping:
+            await stop()
+        server = McpServerInfo(name="silent", command=sys.executable, args=[str(silent)])
+        check = asyncio.create_task(probe_server(server))
+        if not already_stopping:
+            await async_wait_until(
+                lambda: started.exists() and "silent" in mcp_discovery._RUNNING_CHECKS.values(),
+                describe=lambda: "the server never started",
+            )
+            await stop()
+
+        # A check that waited out its own limit says so instead.
+        await async_wait_until(check.done, describe=lambda: "the check never ended")
+        result = check.result()
+
+        assert result.status == "error"
+        assert "stopped before it answered" in result.error
+        assert mcp_discovery._RUNNING_CHECKS == {}
+
+    @pytest.mark.asyncio
+    async def test_a_check_cancelled_while_it_ends_its_server_leaves_nothing(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """A pid left on the exit's list could later be another process's."""
+        from kiro_crew import mcp_discovery
+
+        monkeypatch.chdir(tmp_path)
+        running = getattr(mcp_discovery, "_RUNNING_CHECKS", None)
+        assert running is not None, "nothing ends a check's server when the gateway exits"
+        reading = threading.Event()  # set on the check's own loop, in its thread
+        seen: list[int] = []
+
+        async def _never_ends(stream) -> str:
+            seen.extend(running)
+            reading.set()
+            await asyncio.Event().wait()
+            return ""
+
+        monkeypatch.setattr(mcp_discovery, "_stderr_text", _never_ends)
+        refuses = tmp_path / "refuses.py"
+        refuses.write_text(
+            "import time\n"
+            """print('{"jsonrpc": "2.0", "id": 1, "error": {"message": "no"}}', flush=True)\n"""
+            "time.sleep(300)\n",
+            encoding="utf-8",
+        )
+        server = McpServerInfo(name="refuses", command=sys.executable, args=[str(refuses)])
+        check = asyncio.create_task(probe_server(server))
+        await async_wait_until(reading.is_set, describe=lambda: "the server never refused")
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+
+        assert len(seen) == 1
+        # The cancel reaches the caller first and the check's own thread right after.
+        await async_wait_until(lambda: not running, describe=lambda: f"still listed: {running}")
+        await async_wait_until(
+            lambda: not platform_compat.pid_exists(seen[0]),
+            describe=lambda: "the server still runs",
+        )
+
+    def test_both_ends_of_the_gateway_run_the_stop(self) -> None:
+        """Registered at import: the exit and the in-place restart, and a second signal."""
+        code = (
+            "import kiro_crew.mcp_discovery_probe, kiro_crew.pre_exec_stops as s\n"
+            "print(*('MCP server checks' in d for d in (s._stops, s._force_exit_stops)))\n"
+        )
+        run = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+        assert run.stdout.split() == ["True", "True"], run.stderr
 
     @pytest.mark.asyncio
     async def test_real_grandchild_is_reaped(self, monkeypatch, tmp_path) -> None:

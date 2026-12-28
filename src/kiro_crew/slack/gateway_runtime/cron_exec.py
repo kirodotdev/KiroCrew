@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         _claim_backstop,
         _ClaimHandoff,
         _defer_cron_before_dispatch,
+        _run_cancelled_reader,
         _vet_app_messaging,
         _vet_at_claim_then,
         delivery_fingerprint,
@@ -173,11 +174,13 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         # (it is already captured in job.command), but the governance
         # POLICY it was vetted against can tighten during the queue
         # wait, and the gate above ran before that wait.
+        import functools
+
         result = await run_in_cron_pool(
             _vet_at_claim_then,
             handoff,
             job,
-            run_command_sandboxed,
+            functools.partial(run_command_sandboxed, run_cancelled=_run_cancelled_reader()),
             job.command,
             cmd_timeout,
             job.id,
@@ -253,6 +256,10 @@ async def _cron_run_command(self: GatewayOrchestrator, job: CronJob) -> str | No
         else:
             job.last_status = "error"
             job.last_error = f"command failed (exit_code={result.get('exit_code')})"
+            if result.get("timed_out"):
+                # The words of a run past its own deadline, which the page shows as Timeout
+                # (cronTimedOutPattern). No command ended with a code here.
+                job.last_error = f"Timed out after {cmd_timeout}s"
             if not result.get("shell_refusal_cached"):
                 # A shell refusal from a probe failure this job already counted
                 # is not counted again: each job counts each failure once, so a
@@ -829,9 +836,15 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
                     handoff,
                     job,
                     (
-                        functools.partial(run_script_sandboxed, expected_sha256=expected)
+                        functools.partial(
+                            run_script_sandboxed,
+                            expected_sha256=expected,
+                            run_cancelled=_run_cancelled_reader(),
+                        )
                         if expected
-                        else run_script_sandboxed
+                        else functools.partial(
+                            run_script_sandboxed, run_cancelled=_run_cancelled_reader()
+                        )
                     ),
                     job.script,
                     job.id,

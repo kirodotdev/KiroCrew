@@ -3,10 +3,16 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useGuardedLeave, useMayLeaveForNavigation } from '../NavigationLeaveGuard'
 import { useAppDispatch, useAppStore } from '../../store'
 import { resumeFromHistory, switchSlot } from '../../store/chatSlice'
+import { relayPaneOpened, setPendingPaneSlot } from '../../store/instancesSlice'
+import { useQuery } from '@tanstack/react-query'
+import { api, type InstanceView } from '../../api/client'
+import { useSelectInstance } from '../../hooks/useSelectInstance'
 import type { Notification } from '../../types'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
 import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 import { useOpenNoteLink } from './openNoteLink'
+
+const NO_INSTANCES: InstanceView[] = []
 
 /** Every way out of the bell's inbox, each through the page's leave guard and
  *  each closing the sheet: the bell is reachable from a page holding an unsaved
@@ -25,11 +31,24 @@ export function useInboxLeaves(closePanel: () => void) {
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const installedApps = useLoadedInstalledApps()
+  // The list the bell's own crew read keeps; read here only for the crew an item names.
+  const { data: crews } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: false })
+  const { selectInstance } = useSelectInstance(crews?.instances ?? NO_INSTANCES)
   // A note's link opens as it does from the feed: a local chat link selects its session first.
   const openNoteLink = useOpenNoteLink()
   return useMemo(() => ({
     /** "Ask the agent" on an error goes to a chat by itself; the sheet must not stay over it. */
     onHandoff: closePanel,
+    /** Another crew's chat, in that crew's own window; its window alone for a wait that
+     *  names no chat, or for a relay Crew, whose page takes no chat from here. This page stays as it is behind it, so no draft is at risk. */
+    onOpenCrewChat: (crewId: string, slot: string) => {
+      closePanel()
+      const relay = store.getState().instances?.relayTabs?.find(t => t.id === crewId)
+      if (relay) { dispatch(relayPaneOpened(relay)); return }
+      const warm = store.getState().instances?.warm?.[crewId]
+      const reloads = selectInstance(crewId)
+      if (slot) dispatch(setPendingPaneSlot({ id: crewId, key: slot, staleToken: reloads && warm ? warm.token : undefined }))
+    },
     onOpenUrl: (url: string) => leave(() => { closePanel(); openNoteLink(url) }, url),
     onOpenChat: (slot: string, note?: Notification) => leave(async () => {
       closePanel()
@@ -62,5 +81,5 @@ export function useInboxLeaves(closePanel: () => void) {
       dispatch(switchSlot({ key: slot, announceOnMissing: true, gesture: true }))
       navigate('/chat')
     }, '/chat'),
-  }), [leave, navigate, mayLeave, openNoteLink, dispatch, store, closePanel, installedApps])
+  }), [leave, navigate, mayLeave, openNoteLink, dispatch, store, closePanel, installedApps, selectInstance])
 }

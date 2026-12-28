@@ -120,6 +120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lite_rewrites,
         _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _lite_start_models,
         _member_pass,
         _MemberPassRuntime,
         _raise_if_unfinished,
@@ -128,6 +129,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _retire_member_call,
         _rewrite_lite_spec,
         _start_fresh_conversation,
+        background_session_model,
         background_turn,
         begin_member_consolidation_pass,
         end_member_consolidation_pass,
@@ -322,6 +324,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.credential_errors import (  # noqa: F401
         is_credential_propagation_delay,
     )
+    from kiro_crew.credit_math import add_credits  # noqa: F401
     from kiro_crew.deny_notice import (  # noqa: F401
         DENY_CAUSE_APPROVAL_DEFERRED,
         host_reject_kwargs,

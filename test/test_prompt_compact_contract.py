@@ -40,11 +40,11 @@ CONFIG = ROOT / "src" / "kiro_crew" / "config"
 # agent-reader span gone, as every session a person reads gets them, marker lines
 # gone. The `{{MAX_SUBAGENTS}}`
 # and `{{WIDGET_BLOCK}}` slots are still counted as their raw tokens.
-# prompt.md measured 28,744 bytes so (31,123 before the duplicated and wordy text
+# prompt.md measured 28,880 bytes so (31,123 before the duplicated and wordy text
 # came out; the ceiling was 40,676). The margin is under 500 bytes on purpose: the
 # next rule that needs room gets it from a reviewed bump of this number.
 BABYSIT_SKILL_DIR = CONFIG.parent / "builtin_skills" / "kirocrew-dev" / "babysit"
-PROMPT_BYTE_CEILINGS = {"prompt.md": 28_750}
+PROMPT_BYTE_CEILINGS = {"prompt.md": 28_880}
 # The Browser section between its markers (4,583 bytes measured; 5,546 before the
 # per-op mechanics moved to the `browser` tool's own description). The same rule
 # holds: raise it in a reviewed change rather than cutting a rule to fit.
@@ -337,6 +337,8 @@ def test_a_destructive_aws_operation_needs_the_users_ask_and_the_access_route_th
     _require(
         lines[route],
         r"follow the `\[AWS ACCESS\]` note when this chat has one; otherwise run `aws` plainly",
+        r"this shell can see the owner's AWS files, refresh them with the owner's own credential command",
+        r"otherwise, or if that did not help, do not retry it: "
         r"ask Kiro Crew for access once with its `aws_access` tool",
     )
 
@@ -692,7 +694,7 @@ def test_the_browser_section_indexes_every_op_with_the_args_a_cut_description_lo
         r"`js \{expression, target_id\?\}`",
         r"`iframe_target \{url_substr\}` \(a cross-site frame's `target_id`, for `js`\)",
         r"`http_get \{url\}` \(no cookies\)",
-        r"`upload \{ref, path, via\?\}`.*asks on a card unless Trust, YOLO or a grant",
+        r"`upload \{ref, path, via\?\}` \(local files into a file field, a chooser or a drop zone\)",
     )
 
 

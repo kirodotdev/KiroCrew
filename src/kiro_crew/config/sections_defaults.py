@@ -79,10 +79,12 @@ class SectionReader:
         A coercer that clamps on its own names *unclamped*, the same reading without
         its clamp, so a stored value its clamp changes is logged too.
         """
-        value, default = self.get(key), self.default(key)
+        default = self.default(key)
+        stored = self._data.get(key, _ABSENT)
+        value = default if stored is _ABSENT else stored
         result = coerce(value, default, *bounds, **options)
         plain = unclamped or (coerce if bounds or options else None)
-        if plain is not None and key in self._data and result != plain(value, default):
+        if plain is not None and stored is not _ABSENT and result != plain(value, default):
             _report_clamp(self._dto, key, value, result)
         return result
 

@@ -32,6 +32,7 @@ def wsl_spelling_hint(raw: str) -> str:
 @pytest.fixture
 def wsl(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: True, raising=False)
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: False)
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
     monkeypatch.setattr(chat_folders_paths, "_WSL_CONF", tmp_path / "missing.conf")
 
@@ -70,6 +71,91 @@ def test_other_text_gets_no_hint(wsl: None, raw: str) -> None:
 def test_no_hint_outside_wsl(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: False, raising=False)
     assert wsl_spelling_hint("D:\\work\\proj") == ""
+
+
+@pytest.mark.parametrize("raw", ["D:\\work\\proj", "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj"])
+def test_no_hint_in_a_container_on_a_wsl_kernel(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """A container shares the WSL 2 kernel string but is no WSL distro."""
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: True)
+    monkeypatch.setattr(chat_folders_paths, "_wsl_interop", lambda: False)
+    assert wsl_spelling_hint(raw) == ""
+
+
+def test_a_distro_imported_from_a_container_image_keeps_its_hint(
+    wsl: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docker export`` then ``wsl --import`` leaves ``/.dockerenv`` in a real distro."""
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: True)
+    monkeypatch.setattr(chat_folders_paths, "_wsl_interop", lambda: True)
+    assert wsl_spelling_hint("D:\\work").endswith("Linux spelling: /mnt/d/work")
+
+
+@pytest.mark.parametrize("distro", [None, ""])
+def test_share_gets_no_hint_without_wsl_distro_name(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, distro: str | None
+) -> None:
+    if distro is None:
+        monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    else:
+        monkeypatch.setenv("WSL_DISTRO_NAME", distro)
+    assert wsl_spelling_hint("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj") == ""
+    assert wsl_spelling_hint("\\\\wsl$\\Debian\\home\\me\\proj") == ""
+    assert wsl_spelling_hint("D:\\work\\proj").endswith("Linux spelling: /mnt/d/work/proj")
+
+
+@pytest.mark.parametrize(
+    ("raw", "first"),
+    [
+        ("\\\\wsl.localhost\\Ubuntu\\home\\me\\proj", "must be an absolute path"),
+        ("D:\\work\\proj", "must be an absolute path"),
+        ("//wsl.localhost/Ubuntu/home/me/proj", "must be an existing directory"),
+    ],
+)
+def test_the_folder_refusal_names_the_spelling_and_still_refuses(
+    wsl: None, raw: str, first: str
+) -> None:
+    resolved, err = _validate_project_dir(raw)
+    assert resolved == ""
+    assert err is not None and first in err
+    assert "Linux spelling" in err
+
+
+def test_a_linux_refusal_reads_as_before(wsl: None, tmp_path) -> None:
+    assert _validate_project_dir("proj") == ("", "Project directory must be an absolute path")
+    missing = str(tmp_path / "missing")
+    assert _validate_project_dir(missing) == ("", "Project directory must be an existing directory")
+
+
+def _state(slot: _ChatSlot) -> DashboardState:
+    state = MagicMock(spec=DashboardState)
+    state._slots = {slot.key: slot}
+    state.push_slots_update = MagicMock()
+    state.sessions = MagicMock()
+    state.sessions.reset = AsyncMock()
+    state.sessions.get_provider = MagicMock(return_value=None)
+    state.sessions.session_keys = MagicMock(return_value=frozenset())
+    return state
+
+
+@pytest.mark.asyncio
+async def test_the_chat_project_pick_names_the_spelling(wsl: None) -> None:
+    slot = _ChatSlot("test")
+    app = web.Application()
+    app["state"] = _state(slot)
+    app.router.add_post("/api/chat/slots/{slot}/project", api_chat_slot_project)
+    with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project",
+                json={"project": "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj"},
+            )
+            assert resp.status == 400
+            error = (await resp.json())["error"]
+    assert error.startswith("Not a directory. ")
+    assert error.endswith(f"Linux spelling: {_PROJ}")
+    assert not slot.project
 
 
 @pytest.mark.parametrize(

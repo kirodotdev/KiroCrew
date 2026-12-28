@@ -37,6 +37,7 @@ from typing import Any, Final
 
 from kiro_crew.dashboard import crew_api_owner_remote as owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import local_authorization_streams as streams
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
@@ -210,7 +211,7 @@ def create(
     events = store._instance_events
     if events is not None and la._lists_chats(grant):
         # As for a code exchange: the grant's chat stream is open from now on.
-        events.prepare_if_open((grant_id,))
+        streams.later(events, lambda: events.prepare_if_open((grant_id,)))
     return la._grant_view(grant_id, grant), client_id, secret
 
 
@@ -234,6 +235,8 @@ def renew(
             return None
         if grant.get("kind") != la.KIND_OWNER_REMOTE:
             raise TermsRefused("only an owner_remote grant can be renewed")
+        if store.revoke_asked(grant_id):  # the new secret would be refused
+            raise la.RevokeNotStored(grant_id)
         grant["secret_sha256"] = la._digest(secret)
         grant["expires_at"] = grant["refresh_expires_at"] = now + days * _DAY_SECS
         grant[la.RENEWALS] = grant.get(la.RENEWALS, 0) + 1
@@ -284,7 +287,10 @@ def access_token(
             (
                 (gid, g)
                 for gid, g in grants.items()
-                if la._live(g) and g.get("kind") in KINDS and g.get("client_id") == client_id
+                if la._live(g)
+                and g.get("kind") in KINDS
+                and g.get("client_id") == client_id
+                and not store.revoke_asked(gid)
             ),
             None,
         )

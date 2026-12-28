@@ -68,7 +68,6 @@ from kiro_crew.acp.claude_seed_resave import (  # noqa: F401  (facade surface)
 from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     project_file_keeps_its_mode,
-    read_claude_settings_bytes,
 )
 from kiro_crew.acp.claude_spec_prompt import (
     claude_spec_prompt,
@@ -81,10 +80,16 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _carry_own_file_asks,
     _claude_root_pattern,
     _fit_inline_own_file_asks,
+    _log_write_asks_over_argv_budget,
     _note_own_asks_past_budget,
     _own_ask_sets,
     _own_claude_file_asks,
     _OwnAsks,
+    _refuse_settings_past_arg_limit,
+)
+from kiro_crew.acp.client_claude_project_restrictions import (  # noqa: F401  (facade surface)
+    _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS,
+    _project_settings_restrictions,
 )
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -102,16 +107,12 @@ from kiro_crew.acp.spec_tools_allowlists import (
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.types import CC_PERMISSION_MODE_AUTO
-from kiro_crew.agent_sdk.claude_project_settings_gate import (
-    CARRIED_PERMISSION_KINDS,
-    permission_restrictions,
-)
+from kiro_crew.agent_sdk.claude_project_settings_gate import CARRIED_PERMISSION_KINDS
 from kiro_crew.agent_sdk.held_project_refusal import (
     ClaudeHeldProjectServersUnroutable,
     ClaudeHeldProjectSettingsUnroutable,
 )
 from kiro_crew.security import credential_rule_targets
-from kiro_crew.user_json import loads_user_json
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -524,11 +525,17 @@ def _credential_asks_over_argv_budget(
     refuses to start only when it still needs an ask and the asks it needs would fit
     the budget alone: then something else in the settings, such as a project's own
     rules, is what pushes them out. Otherwise (no ask needed, or Windows' 12,000 bytes,
-    below the set itself) it starts without them, with the warning, as before.
+    below the set itself) it starts without them, with the warning, as before, unless
+    *surviving* holds every one, as an ask or a deny rule: then the folder's rules keep
+    each, and the only warning logged is for a write-protected ask that was cut.
     """
 
     def over() -> None:
         credential = set(getattr(client, "_claude_credential_asks", ()))
+        if credential <= set(surviving):
+            if set(getattr(client, "_claude_write_asks", ())) - set(surviving):
+                _log_write_asks_over_argv_budget()
+            return
         needed = credential - set(_cut_ask_sets(client, surviving)[2])
         alone = {"permissions": {"ask": sorted(needed)}}
         if not needed or not _fits_credential_ask_argv_budget(alone):
@@ -548,10 +555,12 @@ def _credential_asks_over_argv_budget(
                 "upgrade claude-agent-acp to 0.114.0 or later, which takes the settings "
                 "over stdin, or shorten the project's .claude settings files"
             )
-        raise AcpError(
+        raise AcpToolGateUnroutable(
             "this claude session's settings are too long for the command line with "
             "Crew's credential-path ask rules, which make its file tools ask before they "
-            f"touch a credential; the session was not started. To start it, {fix}"
+            f"touch a credential; the session was not started. To start it, {fix}",
+            transient=False,
+            user_worded=True,
         )
 
     return over
@@ -613,65 +622,12 @@ def _claude_adapter_honours_setting_sources(agent_version: str) -> bool:
     return _adapter_version_at_least(agent_version, CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
 
 
-#: Project settings keys that RESTRICT a session but cannot be carried inline:
-#: a ``PreToolUse`` hook can also return ``allow``, and ``sandbox`` carries
-#: ``autoAllowBashIfSandboxed``, so either would reopen a pre-approval channel.
-#: A project file that sets one keeps its tiers loaded and the array withheld.
-_CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS: tuple[str, ...] = ("hooks", "sandbox")
-
 #: The ``permissions`` lists that ride inline when a tier is left out: the one list
 #: the gate keeps (``claude_project_settings_gate.CARRIED_PERMISSION_KINDS``).
 _CLAUDE_CARRIED_PERMISSION_KEYS: tuple[str, ...] = CARRIED_PERMISSION_KINDS
 
 #: The shared settings-read ceiling, kept under this name for its importers.
 _CLAUDE_PROJECT_SETTINGS_MAX_BYTES = CLAUDE_SETTINGS_MAX_BYTES
-
-
-def _project_settings_restrictions(path: Path) -> list[tuple[str, str]] | None:
-    """The ``(kind, rule)`` pairs a project settings file restricts with.
-
-    ``kind`` is a key of :data:`_CLAUDE_CARRIED_PERMISSION_KEYS`: a
-    ``permissions.deny`` rule refuses a call, a ``permissions.ask`` rule forces
-    a prompt even where an allow would pre-approve it.
-
-    Read only so the exclusion can carry them inline; nothing else in the file is
-    used, and the file is never written. ``[]`` for an absent file, one with no
-    such rules, or one whose content claude itself could not take rules from
-    (not JSON, not an object, a ``permissions``, ``deny`` or ``ask`` of the
-    wrong type): carrying nothing from it drops nothing the CLI would have enforced.
-    ``None`` -- the caller then withholds the array -- when the bytes cannot be
-    examined at all (a link, a non-regular or oversized file, a read error, or
-    JSON nested too deeply for this parser), or when the file sets a key in
-    :data:`_CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS`, whose restriction leaving the
-    tier out would drop.
-
-    Read through :func:`~kiro_crew.acp.claude_settings_sources.read_claude_settings_bytes`:
-    the path is attacker-influenced, so links are refused and the read is bounded
-    and non-blocking. A file that changes after this read can only
-    have GAINED a rule Crew did not carry; it can never add an allow, because the
-    tier still does not load.
-    """
-    try:
-        raw = read_claude_settings_bytes(path, follow_links=False)
-    except FileNotFoundError:
-        return []
-    if raw is None:
-        return None
-    try:
-        # A hand-edited settings file may carry a leading UTF-8 byte-order mark,
-        # and its rules must still be carried.
-        data = loads_user_json(raw.decode("utf-8"))
-    except ValueError:
-        return []
-    except RecursionError:
-        # Valid JSON nested past Python's parser depth: claude's own parser may
-        # still take deny rules from it, so it cannot be read as having none.
-        return None
-    if isinstance(data, dict) and any(
-        data.get(key) for key in _CLAUDE_PROJECT_UNCARRIED_GUARD_KEYS
-    ):
-        return None
-    return permission_restrictions(data.get("permissions") if isinstance(data, dict) else None)
 
 
 def _linux_arg_limit() -> int:
@@ -1718,6 +1674,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_sent_settings_fit_argv = fit
     whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
     self._claude_sent_settings_over_stdin = stdin and not whole
+    _refuse_settings_past_arg_limit(
+        self, options, _claude_adapter_version(self), _within_settings_arg_limit
+    )
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)

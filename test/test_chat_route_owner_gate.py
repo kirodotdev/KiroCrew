@@ -2,16 +2,21 @@
 
 The per-slot checkpoint (``slot_ownership.slot_route_denial``) decides a dashboard
 session on every ``/api/chat/slots/{slot}/...`` route and on the routes in
-``PERSON_CHECKPOINT_ROUTES``: chat send, a completion, a Bot chat's reply threads and
-the bulk chat writes. The owner and an admitted Shared Crew teammate pass; any other
-dashboard session (a messaging-allowlist link) is refused 403 ``owner_only``; an
-internal caller keeps its own controls. HEAD is decided as its GET.
+``PERSON_CHECKPOINT_ROUTES``: chat send, a completion, a Bot chat's reply threads, the
+bulk chat writes, the session-edit reads, the Git tab's repository list and the chat
+pins. The owner and an admitted
+Shared Crew teammate pass; any other dashboard session (a messaging-allowlist link) is
+refused 403 ``owner_only``; an internal caller keeps its own controls. HEAD is decided
+as its GET.
 """
 
 from __future__ import annotations
 
+import json
+import os
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 from aiohttp import web
@@ -124,6 +129,225 @@ async def test_a_head_request_takes_the_checkpoint_like_its_get(
     ) as client:
         resp = await client.head(path, headers={"X-Test-Who": who})
         assert (resp.status == 403) is refused, resp.status
+
+
+# ── The session-edit reads and the chat pins ─────────────────────────────────
+#
+# Each names an owner chat in the query, the body or by a pin id, outside the
+# per-slot family. These rows drive the real routes over a real state.
+
+OWNER_CHAT_ROUTES = [
+    ("GET", "/api/project/session-files"),
+    ("GET", "/api/project/session-file-diff"),
+    ("GET", "/api/project/git/repos"),
+    ("GET", "/api/chat/pins"),
+    ("POST", "/api/chat/pins"),
+    ("DELETE", "/api/chat/pins/by-query"),
+    ("DELETE", "/api/chat/pins/{id}"),
+]
+
+# An absolute path on this platform, as a query value: a drive-less one is not
+# absolute on Windows, and the diff route answers 400 for a path that is not.
+_EDITED = quote(os.path.join(os.path.abspath(os.sep), "p", "a.py"), safe="")
+
+# (method, path, body, the status an admitted person gets from the handler)
+OWNER_CHAT_REQUESTS = [
+    ("GET", "/api/project/session-files?slot=main", None, 200),
+    ("HEAD", "/api/project/session-files?slot=main", None, 200),
+    # 404 ``not_edited``: the chat recorded no change to that file.
+    ("GET", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
+    ("HEAD", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
+    ("GET", "/api/project/git/repos?slot=main", None, 200),
+    ("HEAD", "/api/project/git/repos?slot=main", None, 200),
+    ("GET", "/api/chat/pins?slot=main", None, 200),
+    ("HEAD", "/api/chat/pins?slot=main", None, 200),
+    ("POST", "/api/chat/pins", {"slot_key": "main", "mid": "m9", "preview": "hi"}, 201),
+    ("DELETE", "/api/chat/pins/by-query?slot=main&mid=m-p1", None, 200),
+    ("DELETE", "/api/chat/pins/p1", None, 200),
+]
+
+
+def _owner_chat_client(tmp_path, monkeypatch, first=_identity) -> Any:
+    """The real routes behind the checkpoint; the owner's chat ``main`` holds one pin."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from dashboard_chat_pins_helpers import _make_state, _pin
+
+    from kiro_crew.dashboard import session_files
+    from kiro_crew.dashboard.handlers import files
+    from kiro_crew.dashboard.routes import sessions, taskrunner
+    from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
+
+    monkeypatch.setattr(session_files, "session_runs_remotely", lambda _key: False)
+    monkeypatch.setattr(files, "session_runs_remotely", lambda _key: False)
+    state = _make_state(tmp_path)
+    state.owner_id = OWNER
+    state.get_or_create_slot("main")
+    state._chat_pins = [_pin("p1", "main", "1.0")]
+    app = web.Application(middlewares=[first, slot_ownership_middleware])
+    app["state"] = state
+    sessions.register(app)
+    taskrunner.register(app)
+    return TestClient(TestServer(app)), state
+
+
+def test_the_owner_chat_rows_of_the_set_are_registered_routes() -> None:
+    """The set is keyed by the canonical route: a renamed route would drop out unseen."""
+    from kiro_crew.dashboard.routes import sessions, taskrunner
+    from kiro_crew.dashboard.slot_ownership import PERSON_CHECKPOINT_ROUTES
+
+    app = web.Application()
+    sessions.register(app)
+    taskrunner.register(app)
+    table = {(r.method, r.resource.canonical) for r in app.router.routes() if r.resource}
+    assert set(OWNER_CHAT_ROUTES) <= table & PERSON_CHECKPOINT_ROUTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "served"), OWNER_CHAT_REQUESTS)
+@pytest.mark.parametrize(
+    ("who", "refused"),
+    [
+        ("other", True),
+        ("owner", False),
+        ("ssm", False),
+        ("relay", False),
+        ("tailscale", False),
+        ("app", False),
+        ("", False),  # an internal caller, the claim absent
+    ],
+)
+async def test_the_session_edits_and_pins_of_a_chat_are_the_owners(
+    method: str,
+    path: str,
+    body: dict | None,
+    served: int,
+    who: str,
+    refused: bool,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    client, state = _owner_chat_client(tmp_path, monkeypatch)
+    async with client:
+        headers = {"X-Test-Who": who} if who else {}
+        resp = await client.request(method, path, json=body, headers=headers)
+        payload = await resp.json(content_type=None) if method != "HEAD" else {}
+    if refused:
+        assert resp.status == 403, payload
+        assert method == "HEAD" or payload["code"] == "owner_only"
+        assert [p["id"] for p in state._chat_pins] == ["p1"]  # nothing pinned or unpinned
+    elif who == "app":
+        # The handler's own answer for a chat the app does not own, as before.
+        assert resp.status == 404, payload
+        assert payload.get("code") in (None, "slot_not_found", "pin_not_found"), payload
+    else:
+        assert resp.status == served, payload
+        assert payload.get("code") in (None, "not_edited"), payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "status", "code"),
+    [
+        ("owner link", 200, None),
+        ("allow-listed", 403, "owner_only"),
+        # A link minted for an owner id that has since changed: sign in again.
+        ("former owner", 401, "stale_session_reauth"),
+    ],
+)
+@pytest.mark.parametrize(
+    "path", ["/api/chat/pins", "/api/project/session-files", "/api/project/git/repos"]
+)
+async def test_a_link_on_the_session_edits_and_pins(
+    path: str, label: str, status: int, code: str | None, tmp_path, monkeypatch
+) -> None:
+    """Through real token auth, as ``test_a_channel_link_on_chat_send_and_a_per_slot_route``."""
+    from kiro_crew.dashboard.token_auth import generate_token, token_auth_middleware
+    from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
+
+    token = {
+        "owner link": _owner_link,
+        "allow-listed": lambda: generate_token("731405", 3600),
+        "former owner": lambda: generate_token("U0FORMER", 3600, extra=owner_mint_extra()),
+    }[label]()
+    client, _state = _owner_chat_client(
+        tmp_path, monkeypatch, first=token_auth_middleware(local_only=True)
+    )
+    async with client:
+        resp = await client.get(path, params={"slot": "main", "token": token})
+        payload = await resp.json(content_type=None)
+    assert (resp.status, payload.get("code")) == (status, code), payload
+
+
+# A pin id is twelve hex characters when Crew makes it. ``chat_pins.json`` is read as
+# written, so a hand-edited file can hold any text. The owner gate refuses a teammate
+# on a path that is not in canonical form (``kiro_relay.limits.remote_route_limit``):
+# one that holds a ``%``, an empty segment (``//``) or a ``.`` or ``..`` segment. It
+# does so on every route of the set, so a teammate cannot remove a pin whose id holds
+# a ``%``, holds ``//``, starts with ``/`` or has a dot segment after a slash. The
+# owner can.
+# (stored id, the status its delete answers the owner, and a teammate)
+STORED_PIN_IDS = [
+    ("0123456789ab", 200, 200),
+    ("a b", 200, 200),
+    ("x/y", 200, 200),
+    ("tail/", 200, 200),
+    ("a%b", 200, 403),
+    ("x//y", 200, 403),
+    ("/lead", 200, 403),
+    ("a/..", 200, 403),
+    # A bare dot segment is folded out of the URL, so the request never names the pin.
+    (".", 404, 404),
+    ("..", 404, 404),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pin_id", "owner_status", "teammate_status"), STORED_PIN_IDS)
+@pytest.mark.parametrize("who", ["owner", "ssm", "relay", "tailscale"])
+async def test_removing_a_pin_by_an_id_a_hand_edited_file_holds(
+    pin_id: str, owner_status: int, teammate_status: int, who: str, tmp_path, monkeypatch
+) -> None:
+    from dashboard_chat_pins_helpers import _pin
+    from yarl import URL
+
+    from kiro_crew.config.paths import config_dir
+
+    client, state = _owner_chat_client(tmp_path, monkeypatch)
+    stored = [_pin(stored_id, "main", f"{n}.0") for n, (stored_id, *_) in enumerate(STORED_PIN_IDS)]
+    (config_dir() / "chat_pins.json").write_text(json.dumps(stored), encoding="utf-8")
+    state.load_chat_pins()
+    assert pin_id in [p["id"] for p in state._chat_pins]
+    status = owner_status if who == "owner" else teammate_status
+    async with client:
+        # The path the web client sends: ``encodeURIComponent`` of the id.
+        url = URL("/api/chat/pins/" + quote(pin_id, safe=""), encoded=True)
+        resp = await client.delete(url, headers={"X-Test-Who": who})
+        text = await resp.text()
+    assert resp.status == status, text
+    assert (pin_id not in [p["id"] for p in state._chat_pins]) is (status == 200)
+    if status == 403:
+        assert json.loads(text)["code"] == "owner_only"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("raw", "teammate_status"), [("a%25b", 403), ("%2E", 403), ("0f0f", 404)])
+@pytest.mark.parametrize("who", ["owner", "ssm", "relay", "tailscale"])
+async def test_removing_a_pin_that_does_not_exist(
+    raw: str, teammate_status: int, who: str, tmp_path, monkeypatch
+) -> None:
+    """No such pin: the owner gets the handler's 404, and a teammate the gate's 403 on
+    a path that holds a ``%`` or a dot segment."""
+    from yarl import URL
+
+    client, state = _owner_chat_client(tmp_path, monkeypatch)
+    async with client:
+        url = URL("/api/chat/pins/" + raw, encoded=True)
+        resp = await client.delete(url, headers={"X-Test-Who": who})
+        payload = await resp.json(content_type=None)
+    status = 404 if who == "owner" else teammate_status
+    assert resp.status == status, payload
+    assert payload["code"] == ("pin_not_found" if status == 404 else "owner_only")
+    assert [p["id"] for p in state._chat_pins] == ["p1"]
 
 
 # ── The per-slot checkpoint ───────────────────────────────────────────────────

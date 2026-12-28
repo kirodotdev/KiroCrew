@@ -7,6 +7,7 @@
  * status, and a line that runs out, not drawn under reduced motion.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useMemo } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
 import { i18nT } from '../../i18n/t'
@@ -14,6 +15,23 @@ import { OrbRing, SurfaceGhost, TakeHeard, hearingWidth } from './DesktopAgentGh
 import { FOLLOW_UP_MS } from './handsFree'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
+const pulses = vi.hoisted(() => vi.fn())
+/** The options of every move played with `useAnimate`. */
+const played = vi.hoisted(() => [] as { duration?: number; repeat?: number }[])
+vi.mock('framer-motion', async original => {
+  const real = await original<typeof import('framer-motion')>()
+  return {
+    ...real,
+    useAnimate: <T extends Element>() => {
+      const [scope, animate] = real.useAnimate<T>()
+      return useMemo(() => [scope, (...args: Parameters<typeof animate>) => { played.push(args[2] as { duration?: number; repeat?: number }); return animate(...args) }] as const, [scope, animate])
+    },
+    useAnimationControls: () => {
+      const controls = real.useAnimationControls()
+      return useMemo(() => ({ ...controls, start: (...args: Parameters<typeof controls.start>) => { pulses(); return controls.start(...args) } }), [controls])
+    },
+  }
+})
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 describe('SurfaceGhost', () => {
@@ -37,15 +55,132 @@ describe('SurfaceGhost', () => {
     expect(spot).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('bobs at work, and holds still under reduced motion', () => {
-    const view = render(<SurfaceGhost mood="working" still={false} bob />)
-    expect(screen.getByTestId('desktop-agent-ghost-bob')).toBeInTheDocument()
-    view.rerender(<SurfaceGhost mood="working" still bob />)
-    expect(screen.queryByTestId('desktop-agent-ghost-bob')).toBeNull()
+  it('moves with its state, and holds still under reduced motion', () => {
+    const life = () => screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife
+    const view = render(<SurfaceGhost mood="working" still={false} life="work" />)
+    expect(life()).toBe('work')
+    view.rerender(<SurfaceGhost mood="waiting" still={false} life="call" />)
+    expect(life()).toBe('call')
+    view.rerender(<SurfaceGhost mood="waiting" still life="call" />)
+    expect(life()).toBe('none')
+  })
+
+  it('pulses once for each count, and not again as the panel shows after it was hidden', () => {
+    pulses.mockClear()
+    const view = render(<SurfaceGhost mood="listening" still={false} pulse={0} />)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={1} />)
+    expect(pulses).toHaveBeenCalledTimes(1)
+    view.rerender(<SurfaceGhost mood="listening" still pulse={1} />)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={1} />)
+    expect(pulses).toHaveBeenCalledTimes(1)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={2} />)
+    expect(pulses).toHaveBeenCalledTimes(2)
+  })
+
+  it('at rest it stirs now and then, looks the other way every third time, and nothing moves in between', () => {
+    vi.useFakeTimers()
+    const moves: { on: string; options: KeyframeAnimationOptions; cancel: () => void }[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement, _frames, options) {
+      const move = { on: this.dataset.stirs ?? '', options: options as KeyframeAnimationOptions, cancel: vi.fn() }
+      moves.push(move)
+      return move as unknown as Animation
+    }
+    try {
+      const mood = () => screen.getByTestId('desktop-agent-ghost').dataset.mood
+      const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+      const loops = () => played.filter(p => p.repeat)
+      played.length = 0
+      const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      expect(moves).toEqual([])
+      pass(650)
+      expect(moves.map(m => m.on).sort()).toEqual(['blink', 'body', 'glint', 'glow'])
+      // Each ends by itself, and is drawn in steps.
+      for (const { options } of moves) {
+        expect(options.duration).toBe(1_500)
+        expect(options.easing).toMatch(/^steps\(/)
+        expect(options.iterations ?? 1).toBe(1)
+      }
+      pass(6_900)
+      expect(moves).toHaveLength(4)
+      pass(2_200)
+      expect(moves).toHaveLength(8)
+      expect(mood()).toBe('idle')
+      pass(7_400)
+      // The third: the pose that looks the other way has no eyes to close.
+      expect(moves).toHaveLength(11)
+      expect(mood()).toBe('listening')
+      pass(1_500)
+      expect(mood()).toBe('idle')
+      expect(moves).toHaveLength(11)
+      expect(loops()).toEqual([])
+      view.rerender(<SurfaceGhost mood="idle" still life="rest" light />)
+      expect(moves.at(-1)?.cancel).toHaveBeenCalled()
+      pass(60_000)
+      expect(moves).toHaveLength(11)
+      expect(mood()).toBe('idle')
+    } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it('under a mark of its own only the light stirs, and a run or a card keeps its own move', () => {
+    vi.useFakeTimers()
+    const on: string[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement) { on.push(this.dataset.stirs ?? ''); return { cancel: () => {} } as Animation }
+    try {
+      const view = render(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
+      act(() => { vi.advanceTimersByTime(700) })
+      expect(on.sort()).toEqual(['glint', 'glow'])
+      on.length = 0
+      view.rerender(<SurfaceGhost mood="working" still={false} life="work" ring="working" light />)
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(on).toEqual([])
+    } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it('a ghost that stops in the middle of a stir stands still at once', () => {
+    vi.useFakeTimers()
+    const moves: { on: string; cancel: () => void }[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement) {
+      const move = { on: this.dataset.stirs ?? '', cancel: vi.fn() }
+      moves.push(move)
+      return move as unknown as Animation
+    }
+    try {
+      const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      act(() => { vi.advanceTimersByTime(700) })
+      const lean = moves.find(move => move.on === 'body')
+      expect(lean?.cancel).not.toHaveBeenCalled()
+      view.rerender(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
+      expect(lean?.cancel).toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(moves.filter(move => move.on === 'body')).toEqual([lean])
+      expect(moves.filter(move => move.on === 'glow').length).toBeGreaterThan(1)
+    } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['needs', 'paused', 'done', 'stopped', 'notdone', 'warning', 'mic', 'speaking', 'draft'] as const)('the mark %s has a shape of its own, whole inside the icon, and is no word', mark => {
+    render(<SurfaceGhost mood="idle" still mark={mark} light />)
+    const badge = screen.getByTestId('desktop-agent-icon-mark')
+    expect(badge).toHaveAttribute('data-mark', mark)
+    expect(badge.textContent).toBe('')
+    expect(badge).toHaveClass('right-1', 'bottom-1')
+    expect(badge.querySelector('svg') === null).toBe(mark === 'draft')
+    expect(screen.getByTestId('desktop-agent-ghost-spot')).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('a new pose dissolves in over the one it replaces, which stays until it has faded out', async () => {
-    const view = render(<SurfaceGhost mood="working" still={false} bob />)
+    const view = render(<SurfaceGhost mood="working" still={false} life="work" />)
     const before = screen.getByTestId('desktop-agent-ghost')
     view.rerender(<SurfaceGhost mood="done" still={false} />)
     const poses = screen.getByTestId('desktop-agent-ghost-poses')
@@ -79,7 +214,7 @@ describe('SurfaceGhost', () => {
   it('the art is never drawn anew when the work starts or ends', () => {
     const view = render(<SurfaceGhost mood="working" still={false} />)
     const art = screen.getByTestId('desktop-agent-ghost')
-    view.rerender(<SurfaceGhost mood="working" still={false} bob />)
+    view.rerender(<SurfaceGhost mood="working" still={false} life="work" />)
     expect(screen.getByTestId('desktop-agent-ghost')).toBe(art)
     view.rerender(<SurfaceGhost mood="working" still={false} />)
     expect(screen.getByTestId('desktop-agent-ghost')).toBe(art)

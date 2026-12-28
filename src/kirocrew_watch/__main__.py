@@ -7,13 +7,14 @@ when its client closes stdin.
 
 from __future__ import annotations
 
-from kirocrew_watch.providers import ProviderProbe, github_retry_at, gitlab_hosts
+from kirocrew_watch.providers import ProviderProbe, gitlab_hosts
 from kirocrew_watch.server import create_server
 from kirocrew_watch.watch import Watch
 
 
 def main() -> None:
-    watch = Watch(ProviderProbe(), gitlab_hosts=gitlab_hosts, retry_at=github_retry_at)
+    probe = ProviderProbe()
+    watch = Watch(probe, gitlab_hosts=gitlab_hosts, retry_at=probe.retry_at, share_reads=True)
     create_server(watch).run("stdio")
 
 

@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_stats import _turn_clock
+    from kiro_crew.dashboard.chat_turn.turn_stats import _note_unrecorded_billing, _turn_clock
 
 
 def _session_stop_generation(turn) -> int:
@@ -439,7 +439,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        # A job's wake Kiro Crew started itself counts as one KAS started.
+        _kas_wake_turn = turn._job_wake is True or (
+            turn._agent_started and is_kas_wake_slot(state, slot)
+        )
         slot._turn_job_wake = bool(_kas_wake_turn)
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
@@ -711,8 +714,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
     turn._kas_observe = False
     # Set when this agent-started turn is one KAS began for a background job
-    # (``dashboard.background_tasks``); read by the approval gate.
-    turn._kas_wake = False
+    # (``dashboard.background_tasks``), and from the open for a job's wake Kiro Crew
+    # started itself (``interrupted_job_turns``); read by the approval gate.
+    turn._kas_wake = turn._job_wake is True
     # A typed turn's mark of the wakes already taken, in a Bot's chat only.
     turn._kas_wake_mark = None
     # Continues the slot's counter rather than starting at 0: seqs are ordered
@@ -1101,6 +1105,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # cards return for the fresh one (_run_chat's ``_native_session_lacks_the_prompt``).
     needs_conversation_discard = False
     turn.needs_conversation_discard = needs_conversation_discard
+    turn.strip_images_sid = ""
     _escalation = PoisonedConversationEscalation(slot)
     turn._escalation = _escalation
     _auth_required = False
@@ -1329,6 +1334,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     _native_tracker = turn._native_tracker
     slot = turn.slot
     state = turn.state
+    _note_unrecorded_billing(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.

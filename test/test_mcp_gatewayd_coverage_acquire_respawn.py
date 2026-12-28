@@ -31,6 +31,7 @@ from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.backend import Backend, BackendGone
 from kiro_crew.mcp_gateway.pool import BackendPool, BackendUnavailable
+from kiro_crew.mcp_server_policy import shared_server
 from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
@@ -64,6 +65,61 @@ class TestAcquireBackend:
         assert backend._stdout_task is not None
         await _drain_task(backend._stdout_task)
         await pool.shutdown_all(timeout=0.1)
+
+    @staticmethod
+    def _mapped(monkeypatch, key) -> tuple[str, Backend]:
+        """One approved mapping for *key*, and a spawn that answers with a backend."""
+        variable = "KIROCREW_MCP_TARGET_" + key.server_name.upper().replace("-", "_")
+        monkeypatch.setenv(variable, "demo-bin --stdio")
+        backend = _fake_backend(key)
+        monkeypatch.setattr(gw, "spawn_backend", AsyncMock(return_value=backend))
+        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: {})
+        return variable, backend
+
+    @pytest.mark.asyncio
+    async def test_a_mapping_replaced_after_the_check_does_not_rename_the_backend(
+        self, monkeypatch
+    ):
+        """``replace-targets`` lands while the spawn reads its folders: the old command
+        starts, so policy judges its callbacks as the old command."""
+        pool = BackendPool(max_backends=2)
+        key = _pool_key(server="swapped-mcp")
+        variable, backend = self._mapped(monkeypatch, key)
+
+        def _folders(*_a: Any) -> tuple[str, ...]:
+            monkeypatch.setenv(variable, "replacement-bin")
+            return ()
+
+        monkeypatch.setattr(gw._scope_hooks, "launch_folders", _folders)
+        await gw._acquire_backend(pool, key, lambda k: ("demo-bin", ["--stdio"], {}, "/tmp/cov"))
+
+        assert backend.governed_as is not None
+        judged = backend.governed_as.servers
+        assert judged == shared_server("swapped-mcp", "demo-bin", ["--stdio"], {}).servers
+        assert judged != shared_server("swapped-mcp", "replacement-bin", [], {}).servers
+        await _drain_task(backend._stdout_task)
+        await pool.shutdown_all()
+
+    @pytest.mark.asyncio
+    async def test_a_mapping_replaced_during_the_check_spawns_nothing(self, monkeypatch):
+        """Two mappings can start one prefetched command, so an equal command does not
+        say which of them was approved."""
+        pool = BackendPool(max_backends=2)
+        key = _pool_key(server="swapped-mcp")
+        variable, _backend = self._mapped(monkeypatch, key)
+        asked: list[Any] = []
+
+        def _resolve(_key: Any) -> tuple[str, list[str], dict[str, str], str]:
+            asked.append(_key)
+            if len(asked) == 2:
+                monkeypatch.setenv(variable, "replacement-bin")
+            return "demo-bin", ["--stdio"], {}, "/tmp/cov"
+
+        with pytest.raises(gw._TargetUnknown, match="target approval changed"):
+            await gw._acquire_backend(pool, key, _resolve)
+        assert len(asked) == 2
+        gw.spawn_backend.assert_not_awaited()
+        await pool.shutdown_all()
 
     @pytest.mark.asyncio
     async def test_declared_env_is_merged_over_the_inherited_value(self, monkeypatch):

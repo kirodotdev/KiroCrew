@@ -251,8 +251,9 @@ async def _restart_in_place(request: web.Request) -> web.Response:
     the CLI's stop and spawn, which starts the new gateway with the calling shell's
     environment and install.
     A CLI this refuses falls back to its stop-and-spawn, except for a worktree removal
-    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``): the CLI
-    reports those and stops nothing. Every decision is one SEL record.
+    or a cutover in progress (``removal_in_progress``, ``cutover_in_progress``) or a policy
+    file that cannot be read (``restart_policy_unusable``): the CLI reports those and
+    stops nothing. Every decision is one SEL record.
     """
     if not _is_host_cli_caller(request):
         # The secret proves the call came from inside, not who made it: an

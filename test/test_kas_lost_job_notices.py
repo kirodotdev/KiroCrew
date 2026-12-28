@@ -137,19 +137,21 @@ def test_a_rewake_no_job_notice_was_cleared_for_is_a_check_in():
     assert bt.STORE.wake_origin(SID) == {"reason": "check_in", "task_id": None}
 
 
-def test_a_frame_between_the_clear_and_the_turn_takes_the_wake_back():
+def test_a_frame_between_the_clear_and_the_turn_leaves_the_wake():
     jobs.observe_frame(SID, _notice_row())
     jobs.observe_frame(SID, _turn_end("cancelled"))
     jobs.observe_frame(SID, _cleared(NOTICE))
     jobs.observe_frame(SID, _info(kind="context_usage"))
     start = _info(kind="turn_start", messageId="m-turn-start")
     jobs.observe_frame(SID, start)
-    assert bt.STORE.is_job_wake(SID, start) is False
+    assert bt.STORE.is_job_wake(SID, start) is True
 
 
 def test_a_notice_cleared_before_its_turns_end_was_seen_wakes_nothing():
-    held.note_held(SID, NOTICE, JOB, TEXT)
-    assert held.note_cleared(SID, [NOTICE]) is None
+    held.note_held(SID, NOTICE, TEXT)
+    bt.STORE.note_wake_notification(SID, JOB, notice_id=NOTICE, held=True)
+    jobs.observe_frame(SID, _cleared(NOTICE))
+    assert bt.STORE.note_wake_start(SID) is False
     assert SID not in held._HELD
 
 
@@ -212,9 +214,11 @@ def test_an_owed_notice_ends_no_wait_and_no_read_takes_it():
 
 
 def test_an_owed_notice_with_no_text_is_let_go():
-    held.note_held(SID, NOTICE, JOB)
+    held.note_held(SID, NOTICE)
     held.note_turn_end(SID, held.STOP_FAILED)
-    assert held.note_cleared(SID, [NOTICE]) is None
+    bt.STORE.note_wake_notification(SID, JOB, notice_id=NOTICE, held=True)
+    jobs.observe_frame(SID, _cleared(NOTICE))
+    assert bt.STORE.note_wake_start(SID) is False
     assert SID not in held._HELD
 
 
@@ -255,7 +259,7 @@ def _texts() -> dict[str, list[str]]:
 
 def _owed_text(text: str) -> list[str]:
     """What the next prompt carries of a notice *text* a failed turn left unread."""
-    held.note_held(SID, NOTICE, JOB, text)
+    held.note_held(SID, NOTICE, text)
     held.note_turn_end(SID, held.STOP_FAILED)
     held.note_cleared(SID, [NOTICE])
     return held.carry_owed(SID)
@@ -311,7 +315,7 @@ def test_the_data_is_the_text_between_tags_and_each_attribute_value():
 
 def test_a_text_whose_markup_alone_passes_the_bound_is_dropped_its_notice_kept():
     """Without its text the notice still ends a wait, and a failed turn owes nothing."""
-    held.note_held(SID, NOTICE, JOB, "<t>" * held.TEXT_MAX)
+    held.note_held(SID, NOTICE, "<t>" * held.TEXT_MAX)
     assert _texts() == {SID: [""]}
     assert held._DROPPED["text"] == 1
     assert held.take_for_wait(SID, "w1") is True
@@ -322,7 +326,7 @@ def test_a_text_whose_markup_alone_passes_the_bound_is_dropped_its_notice_kept()
 
 
 def test_a_turn_end_keeps_whether_it_failed_not_its_stop_reason():
-    held.note_held(SID, NOTICE, JOB, TEXT)
+    held.note_held(SID, NOTICE, TEXT)
     held.note_turn_end(SID, "x" * 100_000)
     assert [n.failed for n in held._HELD[SID].values()] == [False]
 
@@ -330,11 +334,11 @@ def test_a_turn_end_keeps_whether_it_failed_not_its_stop_reason():
 def test_the_texts_over_every_session_are_bounded(monkeypatch):
     monkeypatch.setattr(held, "TEXTS_MAX", 25)
     for n in range(3):
-        held.note_held(f"s{n}", f"n{n}", f"j{n}", "t" * 10)
+        held.note_held(f"s{n}", f"n{n}", "t" * 10)
     assert _texts() == {"s0": [""], "s1": ["t" * 10], "s2": ["t" * 10]}
     assert held._DROPPED["text"] == 1
     held.note_read("s1", "n1")
-    held.note_held("s3", "n3", "j3", "t" * 15)
+    held.note_held("s3", "n3", "t" * 15)
     assert _texts() == {"s0": [""], "s2": ["t" * 10], "s3": ["t" * 15]}
     assert held._DROPPED["text"] == 1
 
@@ -342,30 +346,31 @@ def test_the_texts_over_every_session_are_bounded(monkeypatch):
 def test_the_text_bound_drops_the_text_held_longest_in_any_session(monkeypatch):
     """The session written last can hold the oldest text: it goes, not a newer one."""
     monkeypatch.setattr(held, "TEXTS_MAX", 25)
-    held.note_held("sA", "a1", "j1", "t" * 10)
-    held.note_held("sB", "b1", "j2", "t" * 10)
-    held.note_held("sA", "a2", "j3", "t" * 10)
+    held.note_held("sA", "a1", "t" * 10)
+    held.note_held("sB", "b1", "t" * 10)
+    held.note_held("sA", "a2", "t" * 10)
     assert _texts() == {"sB": ["t" * 10], "sA": ["", "t" * 10]}
 
 
 def test_a_notice_past_the_text_bound_still_ends_its_wait_and_gives_its_wake(monkeypatch):
     """Only the text goes: the ids and the wait state the notice keeps are bounded."""
     monkeypatch.setattr(held, "TEXTS_MAX", 25)
-    held.note_held(SID, NOTICE, JOB, "t" * 20)
-    held.note_held("sB", "b1", "j2", "t" * 10)
+    jobs.observe_frame(SID, _notice_row())
+    held.note_held("sB", "b1", "t" * 10)
     assert _texts() == {SID: [""], "sB": ["t" * 10]}
     assert held.take_for_wait(SID, "w1") is True
-    held.note_turn_end(SID, "cancelled")
-    assert held.note_cleared(SID, [NOTICE]) == JOB
+    jobs.observe_frame(SID, _turn_end("cancelled"))
+    jobs.observe_frame(SID, _cleared(NOTICE))
+    assert bt.STORE.note_wake_start(SID) is True
 
 
 def test_an_owed_notice_past_the_text_bound_goes(monkeypatch):
     """Its text is all an owed notice holds."""
     monkeypatch.setattr(held, "TEXTS_MAX", 25)
-    held.note_held(SID, NOTICE, JOB, "t" * 20)
+    held.note_held(SID, NOTICE, "t" * 20)
     held.note_turn_end(SID, held.STOP_FAILED)
     held.note_cleared(SID, [NOTICE])
-    held.note_held("sB", "b1", "j2", "t" * 10)
+    held.note_held("sB", "b1", "t" * 10)
     assert _texts() == {"sB": ["t" * 10]}
     assert held.carry_owed(SID) == []
     assert held._DROPPED["text"] == 1

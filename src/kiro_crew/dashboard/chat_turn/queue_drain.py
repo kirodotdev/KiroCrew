@@ -63,6 +63,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
+    batch_channel_replies,
     batch_live_sender,
     source_channels_of,
 )
@@ -293,8 +294,17 @@ def read_tab_notices(
     The tab is the open one showing the session (``_displaying_slot``), so a Task
     Runner result chat and a workflow result tab drain their notices too.
     """
+    from kiro_crew.messaging.link import channel_driver
+    from kiro_crew.owner_actions import notes
+
+    # An owner action's line kept for this session, or for the channel driving it.
+    keys = [key for key in (session_key, channel_driver(session_key)) if key]
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
+    if not isinstance(pending, list):
+        return notes.take_held(state, keys)
+    for key in keys:
+        notes.adopt(state, slot, key)
     if not pending:
         return None
     notices = pending[:]
@@ -1766,6 +1776,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_directive_source_channels"] = _source_channels
     if _live_sender := batch_live_sender(consumed):
         _run_kwargs["_live_sender_key"] = _live_sender
+    if _replies := batch_channel_replies(consumed):
+        _run_kwargs["_channel_replies"] = _replies
     # A late approval answers the turn it was passed on to alone, so never a batch.
     if len(consumed) == 1 and (_opener := consumed[0].get(APPROVAL_OPENER_KEY)):
         _run_kwargs["_approval_opener"] = _opener

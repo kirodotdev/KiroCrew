@@ -21,6 +21,7 @@ import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
 import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
 import { useTeamAttribution, useViewerIds } from '../../hooks/sharedCrew/useSharedCrew'
@@ -184,13 +185,16 @@ export function callPayload(isShell: boolean, shown: string, input: string): str
   }
 }
 
-export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
+export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch, noticeWaits = false }: {
   slotId: string | null
   slotApprovalChrome: boolean
   approvalMode?: string
   dispatch: AppDispatch
+  /** Nothing on screen can show the notice, so its eight seconds wait. */
+  noticeWaits?: boolean
 }) {
   const qc = useQueryClient()
+  const paneOnline = usePaneOnline()
   const pendingApprovalRaw = useAppSelector(s => selectSlotPendingApproval(s, slotId), shallowEqual)
   // Suppressed at the READ so every consumer (bar, ghost, pill, rounded-corner
   // class) follows one judgment instead of each render site re-deciding.
@@ -505,12 +509,14 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const canShowInChat = approvalRowHidden && approvalRowLoaded
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
-  // backend hiccup from leaving a permanent banner over the composer.
+  // backend hiccup from leaving a permanent banner over the composer. A receipt
+  // says back the person's own answer, so it waits for nobody.
+  const noticeHeld = noticeWaits && approvalNoticeKind !== 'granted' && approvalNoticeKind !== 'rejected'
   useEffect(() => {
-    if (!approvalNotice) return
+    if (!approvalNotice || noticeHeld) return
     const t = setTimeout(() => setApprovalNotice(null), 8000)
     return () => clearTimeout(t)
-  }, [approvalNotice])
+  }, [approvalNotice, noticeHeld])
   // A failed spawn decision from the composer banner reports through this
   // same error surface, so the tool and spawn paths share one notice.
   const showApprovalError = useCallback((message: string) => {
@@ -533,7 +539,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // (a soft-confirm card's Always allow writes Settings first), so no line here
   // says what it was, as for Always allow this tool.
   const handleApprovalAction = useCallback((decision: string, pattern?: string, ttlSeconds?: number, reason?: string, withReceipt = true) => {
-    if (!approvalId) return
+    // Every decision path (buttons, Reject and override menus, soft confirm)
+    // comes through here: an embedded pane offline refuses them all.
+    if (!approvalId || !paneOnline) return
     setApprovalSubmitting(true)
     setApprovalNotice(null)
     const responseId = mintResponseId()
@@ -611,7 +619,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       if (refused?.status === 409 && typeof refused.body === 'string') {
         let code = ''
         try { code = JSON.parse(refused.body || '{}')?.code ?? '' } catch { /* not JSON */ }
-        if (code === 'chats_loading') {
+        if (code === 'session_loading') {
           setApprovalNoticeKind('status')
           setApprovalNotice(pickRefusalNotice({ code }))
           return
@@ -697,7 +705,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
       api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc, paneOnline])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -757,6 +765,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
   showApprovalError: (message: string) => void
   showApprovalStatus: (message: string) => void
 }) {
+  const paneOnline = usePaneOnline()
   // Pending sub-agent SPAWN approvals for this slot (blocked on user approval).
   // Surfaced as a top-level banner with inline Approve/Reject so the user can
   // resolve pending spawns without leaving the composer. A single pending spawn
@@ -821,7 +830,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
     }
   }, [dispatch, slotId, showApprovalStatus])
   const resolveOneSpawn = useCallback((a: SubagentActivity, action: 'approve' | 'reject') => {
-    if (!a.approval_id || a.approving) return
+    if (!a.approval_id || a.approving || !paneOnline) return
     // Bound to the request the spawn card was raised for; one that names none
     // has nothing live to decide.
     const target = a.approval_target
@@ -855,7 +864,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
         ? i18nT('components.approvalCard.decision_not_recorded_error', { error: reason })
         : i18nT('components.approvalCard.decision_failed'))
     })
-  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn])
+  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn, paneOnline])
   // A prompt that carries a reason (``approvalReason``) is approved on its own row
   // or card, where its sentence is shown; a bulk reject still covers it.
   const resolveSpawnApprovals = useCallback((action: 'approve' | 'reject') => {

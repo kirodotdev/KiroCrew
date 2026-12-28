@@ -198,3 +198,58 @@ def test_the_provisioner_builds_with_the_node_the_preflight_read(host, monkeypat
         assert node_bin_dirs()[0] == str(host["login"])
     finally:
         node_bin_dirs.cache_clear()
+
+
+def _probe_in_process(host: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """``probe`` here, with the driver and bootstrap Python faked and no network."""
+    real = job_mod.run
+
+    def _run(argv: list, **kw: object):
+        if "ls-remote" in argv:
+            return job_mod.subprocess.CompletedProcess(argv, 0, "", "")
+        return real(argv, **kw)
+
+    monkeypatch.setattr(job_mod, "run", _run)
+    monkeypatch.setattr(job_mod, "choose_driver", lambda: {"driver": "installed", "reason": ""})
+    monkeypatch.setattr(job_mod, "bootstrap_python", lambda: "")
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    return job_mod.probe("https://github.com/kirodotdev/KiroCrew.git")
+
+
+def test_a_supported_login_git_wins_over_an_old_system_git(host, monkeypatch) -> None:
+    """DC2: the probe and every Git call take the first Git of the floor or later."""
+    _exe(host["base"] / "git", "#!/bin/sh\necho git version 2.17.1\n")
+    _exe(host["login"] / "git", "#!/bin/sh\necho git version 2.39.2\n")
+    facts = _probe_in_process(host, monkeypatch)
+    assert facts["git"] == "git version 2.39.2" and facts["tool_paths"]["git"] == "login"
+    assert ha.read_preflight(facts)["ok"]
+    assert job_mod.git_bin() == str(host["login"] / "git")
+    assert job_env.GIT_MIN[:2] == ha.MIN_GIT
+
+
+def test_an_old_git_alone_is_still_the_one_reported(host) -> None:
+    _exe(host["base"] / "git", "#!/bin/sh\necho git version 2.17.1\n")
+    assert job_env.best_git(str(host["root"])) == str(host["base"] / "git")
+
+
+def test_the_free_space_gate_measures_the_pods_folder(host, monkeypatch) -> None:
+    """DC5: the pods folder may be a volume of its own, so its filesystem is measured."""
+    from kiro_crew.cloud import host_pod_job_probe as job_probe
+
+    seen: list = []
+
+    def _usage(path: str):
+        seen.append(path)
+        return job_probe.shutil._ntuple_diskusage(10, 1, 9)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(job_probe.shutil, "disk_usage", _usage)
+    facts = _probe_in_process(host, monkeypatch)
+    assert seen == [str(host["root"])] and facts["free_bytes"] == 9
+
+
+def test_a_directly_found_install_is_reported_found(host, monkeypatch) -> None:
+    """DC6: an install the job finds at its own place is on neither ``PATH`` but found."""
+    _exe(host["home"] / ".kirocrew-app" / ".venv" / "bin" / "kirocrew", "#!/bin/sh\necho 1.0\n")
+    facts = _probe_in_process(host, monkeypatch)
+    assert facts["kirocrew"] == "1.0" and facts["tool_paths"]["kirocrew"] == "non_login"
+    assert facts["tool_paths"]["python"] == ""  # nothing found reads as not found

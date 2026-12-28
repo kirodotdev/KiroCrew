@@ -44,9 +44,12 @@ from kiro_crew.computer_use.types import (
     ERR_LAUNCH_FAILED,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_LAUNCH_NOT_INSTALLED_NEAR,
+    ERR_LAUNCH_RUNNING_OFF_SCREEN,
+    ERR_LAUNCH_RUNNING_OTHER_SPACE,
     LAUNCH_POLL_INTERVAL_SECS,
     LAUNCH_RESULT,
     LAUNCH_RESULT_NO_WINDOW,
+    LAUNCH_RESULT_OTHER_SPACE,
     LAUNCH_WINDOW_TIMEOUT_SECS,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
@@ -447,13 +450,12 @@ class ComputerUseBackend(abc.ABC):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control a click at the screen *point* reaches in *app*, read LIVE, or a refusal.
 
         Asked by ``point_click`` for a backend with :attr:`point_click_roles`, so it
         answers in the snapshot's terms: the control of one of those roles the OS's own
-        hit test finds on top at the point, its title clipped at *text_limit* and its
+        hit test finds on top at the point, its
         frame window-local against *origin*. A string is the whole refusal, as final
         model prose. Must never raise. The default refuses every point as having no
         control under it, so a backend that names roles without answering this fails
@@ -733,9 +735,21 @@ class RunningResult(DriverResult):
     fact: str = ""
 
 
+def _shown_title(app: AppRef) -> str:
+    """The window title of *app* as a reply shows it, with no credential in it."""
+    # Imported here: the MCP servers load this module before their tool list.
+    from kiro_crew.computer_use import credential_fields
+
+    return credential_fields.clean(app.window_title)
+
+
 def running_refusal(name: str, running: AppRef) -> RunningResult:
-    """The refusal for a launch of *name* while *running* is already on screen."""
-    fact = ERR_LAUNCH_ALREADY_RUNNING.format(app=name, title=running.window_title)
+    """The refusal for a launch of *name* while it has the window *running*."""
+    fact = (
+        ERR_LAUNCH_RUNNING_OFF_SCREEN
+        if running.off_screen
+        else ERR_LAUNCH_RUNNING_OTHER_SPACE if running.other_space else ERR_LAUNCH_ALREADY_RUNNING
+    ).format(app=name, title=_shown_title(running), state=running.off_screen)
     return RunningResult(
         ok=False,
         text=f"{fact} {READ_RUNNING.format(tool=TOOL_GET_STATE)}",
@@ -770,6 +784,7 @@ def run_launch(
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
+    launched_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -811,9 +826,14 @@ def run_launch(
     window, so a spawn would make the second copy the already-running check exists to
     prevent.
 
+    *launched_unread* asks the same once the wait for a window is over, so that a window that
+    may not be driven is not reported as none.
+
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
     """
+    from kiro_crew.computer_use import structured
+
     try:
         target, name = resolve(query)
     except AmbiguousLaunchTarget as exc:
@@ -879,6 +899,7 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    structured.gate()
     try:
         spawn(target)
     except OSError as exc:
@@ -890,6 +911,9 @@ def run_launch(
         lookup, timeout=window_timeout, interval=window_poll_interval
     )
     if appeared is None:
+        unusable = launched_unread(who) if launched_unread is not None else None
+        if unusable:
+            return DriverResult(ok=False, text=unusable)
         # A SUCCESS with a caveat, not a failure. The process did start; reporting
         # failure is what makes a model launch again, and the second attempt is what
         # produces two copies of the application.
@@ -925,7 +949,9 @@ def run_launch(
     return DriverResult(
         ok=True,
         app=appeared,
-        text=LAUNCH_RESULT.format(app=name, title=appeared.window_title, secs=waited),
+        text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
+            app=name, title=_shown_title(appeared), secs=waited
+        ),
     )
 
 
