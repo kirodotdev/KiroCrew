@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
 
 
@@ -93,8 +94,13 @@ def _decisions_strip_meta(slot: _ChatSlot) -> dict | None:
     return {"decisions_strip": strips} if strips else None
 
 
-def _route_history_source(state: DashboardState, session_key: str) -> "Callable[[], list[dict]]":
+def _route_history_source(
+    state: DashboardState, session_key: str, skip_newest: int = 0
+) -> "Callable[[], list[dict]]":
     """A callable serving this session's recent user/assistant rows, or nothing.
+
+    *skip_newest* leaves out the message being routed, which is on disk by now and
+    which the point is handed on its own (``turn_marker.turn_rows_on_disk``).
 
     A CALLABLE and not a list, for the reason ``skills.select`` passes one: the
     point invokes it only after the history budget is known to be above 0, so at
@@ -114,6 +120,7 @@ def _route_history_source(state: DashboardState, session_key: str) -> "Callable[
             session_key,
             max_messages=MAX_HISTORY_MESSAGES,
             roles=HISTORY_ROLES,
+            exclude_last_n=skip_newest,
         )
 
     return _rows
@@ -498,7 +505,9 @@ async def _route_model_for_turn(
             session_key=session_key,
             current_model=_baseline,
             advertised=_advertised,
-            history_source=_route_history_source(state, session_key),
+            history_source=_route_history_source(
+                state, session_key, turn_rows_on_disk(slot, unstarted=0)
+            ),
             retried=retried,
             rate_of=model_route.rate_lookup(client),
         )

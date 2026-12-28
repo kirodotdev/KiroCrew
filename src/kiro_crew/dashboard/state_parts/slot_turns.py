@@ -31,7 +31,8 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
 ``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_task_started_wall``, ``_trust``,
 ``_trust_reads``, ``_trust_scope``, ``_trusted_pattern_deadlines``, ``_trusted_patterns``, ``_turn_admission_reserved``,
-``_turn_generation``, ``_turn_in_flight_generation``, ``_turn_in_flight_prompt``, ``_turn_lineage``,
+``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
+``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
 ``_wake_starting_task``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
@@ -205,19 +206,21 @@ def _note_authorized_elsewhere(stamped: object, live_session: str) -> bool:
 def init_turns_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
     # Generation of the LOCAL turn ``chat_runner._run_chat`` durably admitted;
-    # zero when no local turn is outstanding. Persisted on the metadata line
-    # before provider dispatch and omitted after teardown, so a process that
+    # zero when no local turn is outstanding. Persisted beside the transcript
+    # (``history_turn_state``) before provider dispatch and removed after teardown, so a process that
     # dies mid-turn leaves it on disk and every restore path converts it into
     # the interruption row the transcript shape alone cannot prove -- partial
     # assistant text followed by completed tool rows and no error row looks
     # exactly like a finished answer once the process is gone.
     self._turn_in_flight_generation = 0
-    # The row that opened the in-flight turn, persisted beside the
-    # generation. The row itself rides the periodic flush, so a process
-    # death inside that window loses it; the copy here lets the restore
-    # put it back before the interruption is judged. None when no turn is
-    # in flight.
+    # A copy of the row that opened the in-flight turn, for readers in this
+    # process. The row itself is saved when the turn starts. None when no turn
+    # is in flight.
     self._turn_in_flight_prompt = None
+    # Which rows that turn is anchored to (``turn_marker._turn_anchor``), persisted
+    # with the generation: a restore reads a turn whose rows are not in the
+    # transcript, or have a finished turn after them, as over.
+    self._turn_in_flight_anchor = None
     # The generation and opening-row identity a restore read from a marker that
     # outlived its process (the dispatcher's own evidence that the restart cut
     # that turn), kept for readers that run after the restore clears the marker.

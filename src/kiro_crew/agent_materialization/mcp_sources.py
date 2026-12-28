@@ -56,6 +56,7 @@ from kiro_crew.mcp_provenance import (
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
+    asked_by_mount,
     command_is_ours,
     is_missing_mute,
     is_withheld_mute,
@@ -1704,7 +1705,8 @@ def sync_shared_server_refs(
     Withheld by governance, ``hooks.confirm_tools``, ``hooks.auto_deny_tools`` or a muted entry
     whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
     known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
-    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay. A
+    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay; with an
+    Ask list (``ASK_TOOLS_KEY``) each other known tool is granted, under a deny too. A
     placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
     Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
@@ -1741,6 +1743,7 @@ def sync_shared_server_refs(
     _shared_not_auto: list[str] = []
     _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
+    _asked = asked_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1898,8 +1901,7 @@ def sync_shared_server_refs(
             # through the gate, which applies the per-tool rule with the real
             # arguments. Without this the ceiling was un-enforceable for every
             # user-installed MCP server on the primary agent — the same bypass
-            # that was closed for app agents, at the second of the two places
-            # that write such a list. One predicate serves both.
+            # that was closed for app agents. One predicate serves both writers.
             may_auto_approve = auto_approve._may_auto_approve(ref) and not any(
                 _grant_ref_is_in_alias_family(ref, base) for base in _disabled_grant_families
             )
@@ -1940,18 +1942,20 @@ def sync_shared_server_refs(
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
                 # Withheld by the operator's deny alone: its other tools keep the
-                # grant they would have had. A mount-only server never had one.
+                # grant they would have had. A mount-only one had none, but for an Ask list.
                 if (
                     mcp_entry_installs_server(spec)
-                    and name not in mount_only
-                    and alias not in mount_only
+                    and (alias in _asked or (name not in mount_only and alias not in mount_only))
                     and not any(
                         _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
                     )
                 ):
                     _stand_in_refs.append(ref)
     # After every scope's strip, so a later placeholder cannot remove them again.
-    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
+    _split = [ref[1:] for ref in _shared_mount_only if ref[1:] in _asked]
+    _shared_stand_ins = add_sibling_grants(
+        config, _stand_in_refs, auto_approve._may_auto_approve, split=_split, asked=_asked
+    )
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1982,8 +1986,8 @@ def sync_shared_server_refs(
             outcome="ok",
             source="install_agent",
             resources=(
-                f"{', '.join(_shared_mount_only)} mounted without auto-approve "
-                f"(mount-only addition from a change card); calls go through the approval gate"
+                f"{', '.join(_shared_mount_only)} mounted without the whole-server grant "
+                f"(mount-only, or a tool set to Ask); a tool with no grant of its own asks"
             ),
         )
     if _shared_removed:

@@ -330,6 +330,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
             drain_task.exception()
         else:
             drain_task.result()
+    # After the drain, so a turn it delivers is still recorded; never raises or waits.
+    from kiro_crew.dashboard import patrol_shadow
+
+    patrol_shadow.stop()
     if not autonudge_shutdown_interrupted:
         autonudge_svc = self.autonudge_svc
         try:

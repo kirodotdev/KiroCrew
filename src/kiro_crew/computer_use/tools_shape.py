@@ -95,6 +95,9 @@ def _render_apps(
                 "pid": ref.pid,
                 "other_space": ref.other_space,
                 "off_screen": ref.off_screen,
+                "named": ref.named,
+                "more_away": ref.more_away,
+                "windows_cut": ref.windows_cut,
                 gate.APP_WINDOW_TITLE_KEY: ref.window_title,
             }
             for ref in apps
@@ -109,6 +112,9 @@ def _render_apps(
             bundle_id=str(entry.get("bundle_id") or ""),
             other_space=bool(entry.get("other_space")),
             off_screen=str(entry.get("off_screen") or ""),
+            named=str(entry.get("named") or ""),
+            more_away=int(entry.get("more_away") or 0),
+            windows_cut=bool(entry.get("windows_cut")),
             window_title=str(entry.get(gate.APP_WINDOW_TITLE_KEY) or ""),
         )
         for entry in shaped.get(gate.PAYLOAD_APPS) or ()

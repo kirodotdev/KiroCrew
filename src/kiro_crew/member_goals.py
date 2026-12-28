@@ -96,6 +96,8 @@ GOALS_DIR_NAME = "member-goals"
 _RECORD_MAX_BYTES = 64 * 1024
 #: True for a write no owner watches: it is refused rather than lose a reading.
 NO_PRUNE: contextvars.ContextVar[bool] = contextvars.ContextVar("goal_no_prune", default=False)
+#: Called under the record lock right before a changed record is saved; raising saves nothing.
+BEFORE_WRITE: contextvars.ContextVar[Any] = contextvars.ContextVar("before_write", default=None)
 
 
 def _now() -> float:
@@ -704,6 +706,8 @@ def _mutate(slug: str, member: str, fn: Any) -> Any:
         result = fn(rec)
         if _fit(slug, member, rec) and isinstance(result, dict) and "record" in result:
             result["record"] = copy.deepcopy(rec)
+        if (before_write := BEFORE_WRITE.get()) is not None:
+            before_write()
         _write(slug, member, rec)
         return result
 

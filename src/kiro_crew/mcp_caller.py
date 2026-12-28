@@ -549,22 +549,36 @@ def _identity_from_mapping(pid: int, mapping: Any) -> OwnIdentity:
 
 
 def _report_co_tenancy(pid: int, tenants: int) -> None:
-    """Report a co-tenant refusal once per pid per process."""
+    """Report a co-tenant refusal once per pid per process.
+
+    The token rung answers ``""`` both when this element carries no token and when
+    it carries one that does not resolve to a session (a missing or malformed mapping logs
+    nothing; a bad signature or a missing trust root logs its own warning). The two
+    point at different bugs, so the warning names which one this is.
+    """
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
     with _report_lock:
         first = pid not in _reported_co_tenancy
         _reported_co_tenancy.add(pid)
     if not first:
         logger.debug("pid %d still names %d sessions; identity still refused", pid, tenants)
         return
+    if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
+        why = "This element carries a per-session token, but it did not resolve to a session."
+    else:
+        why = (
+            "This element carries no per-session token, which is what distinguishes "
+            "sessions on a shared runtime."
+        )
     logger.warning(
         "refusing to resolve a session identity from the pid mapping for %d: that "
         "process hosts %d ACP sessions, so the mapping names a co-tenant rather "
-        "than this caller. This element carries no per-session token, which is "
-        "what distinguishes sessions on a shared runtime. Tools needing an "
-        "identity are refused here rather than attributed to another session. "
-        "Repeat occurrences log at debug.",
+        "than this caller. %s Tools needing an identity are refused here rather "
+        "than attributed to another session. Repeat occurrences log at debug.",
         pid,
         tenants,
+        why,
     )
 
 

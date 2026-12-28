@@ -278,6 +278,16 @@ async def _gateway(
 
     path_resolve_executor()
 
+    # Nothing waits for this look, which a dead network home can hold up for good; so a
+    # daemon thread, which does not hold up the exit either. Deliberate: started here, not
+    # after ready, as the MCP broker fixes its search path during the start. ``start()``
+    # waits only until the thread runs, never for the disk.
+    import threading  # here, not at module level: this facade's runtime imports are frozen
+
+    from kiro_crew import env
+
+    threading.Thread(target=env.look_for_node_trees, name="kc-node-trees", daemon=True).start()
+
     # On the PATH mise just set. It takes a child, so it overlaps the config load and the
     # ``slack.gateway`` import; ``run_gateway`` waits for it.
     node_check = asyncio.create_task(_ensure_supported_node())

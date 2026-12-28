@@ -15,6 +15,7 @@ import { useToolApproval } from '../../components/chat-input/approval'
 import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
 import { setGatewayConnected, __resetGatewayConnectedForTests } from '../../utils/errorReport'
 import type { McpServer } from '../../types'
+import { ApiError } from '../../api/apiError'
 
 const { grants, setGrant, approveSlot, held } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn(), held: { on: false } }))
 vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
@@ -235,6 +236,19 @@ describe('the tool rules', () => {
     await waitFor(() => expect(onToggleTool).toHaveBeenCalledWith('lookup', true))
   })
 
+  it('leaves a tool off when another setting would still let it run without asking', async () => {
+    const answer = (refs: string[]) => ({ grants: refs.map(ref => ({ ref })), server: 'notes', refusal: '', agentAllows: ['*'], askRefusal: 'allowed_elsewhere' })
+    grants.mockResolvedValue(answer(['@notes/lookup']))
+    setGrant.mockImplementation(async () => { grants.mockResolvedValue(answer([])); return answer([]) })
+    const onToggleTool = vi.fn()
+    wrap(<ToolList disabledTools={['lookup']} onToggleTool={onToggleTool} />)
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
+    choose('lookup', 'ask')
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeDisabled())
+    expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
+    expect(onToggleTool).not.toHaveBeenCalled()
+  })
+
   it('Ask takes away a grant that was given after the page read them', async () => {
     grantServer([])
     const onToggleTool = vi.fn()
@@ -334,6 +348,41 @@ describe('the tool rules', () => {
     wrap(<ToolList />)
     await waitFor(() => expect(ruleOf('lookup')).toHaveDisplayValue('pages.mcpServers.tool_unread'))
     expect(setGrant).not.toHaveBeenCalled()
+  })
+
+  it('says Always allow for a tool the default agent runs unasked, and Ask takes that away', async () => {
+    let agentAllows = ['*']
+    const answer = () => ({ grants: [], server: 'notes', refusal: '', agentAllows, askRefusal: '' })
+    grants.mockImplementation(async () => answer())
+    setGrant.mockImplementation(async () => { agentAllows = ['write_*']; return answer() })
+    wrap(<ToolList tools={['lookup', 'write_note']} />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    choose('lookup', 'ask')
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('ask'))
+    expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
+    expect(ruleOf('write_note')).toHaveValue('always')
+  })
+
+  it('takes the saved grant of a tool another setting allows too, and says why a refused Ask failed', async () => {
+    let saved = [{ ref: '@notes/lookup' }]
+    grants.mockImplementation(async () => ({ grants: saved, server: 'notes', refusal: '', agentAllows: ['*'], askRefusal: 'allowed_elsewhere' }))
+    setGrant.mockImplementationOnce(async () => { throw new ApiError(409, 'no', JSON.stringify({ code: 'allowed_elsewhere' })) })
+    setGrant.mockImplementation(async () => { saved = []; return grants() })
+    wrap(<ToolList />)
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
+    choose('lookup', 'ask')
+    await waitFor(() => expect(screen.getAllByText(/ask_refused_allowed_elsewhere/)).toHaveLength(2))
+    choose('lookup', 'ask')
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeDisabled())
+    expect(ruleOf('lookup')).toHaveValue('always')
+  })
+
+  it('offers no Ask, with the reason, where the default agent\'s grant is not the page\'s to take', async () => {
+    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'crew_owned', agentAllows: ['*'], askRefusal: 'allowed_elsewhere' })
+    wrap(<ToolList />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    expect(optionOf('lookup', 'ask')).toBeDisabled()
+    expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent(/^pages\.overview\.mcpTab\.ask_refused_allowed_elsewhere$/)
   })
 
   it('offers no Always allow, with the readable reason, when the server refuses', async () => {

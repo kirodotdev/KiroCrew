@@ -1258,8 +1258,8 @@ def _anchored_home_targets(
     return tuple(sorted(targets))
 
 
-def write_protected_home_targets() -> tuple[str, ...]:
-    """:func:`sandbox_credential_targets` for the static write-only rows.
+def write_protected_home_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """:func:`sandbox_credential_targets` for the static write-only rows, less *exclude_leaves*.
 
     The rows of :data:`_WRITE_PROTECTED_HOME_PATHS`, anchored under both home
     spellings and under each override root, for a harness rule that must reach
@@ -1268,7 +1268,7 @@ def write_protected_home_targets() -> tuple[str, ...]:
     apps' read-only dirs) are not included, so two sessions build the same set.
     Blocking (resolves the roots); call it off the loop.
     """
-    return _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS)
+    return _anchored_home_targets(exclude_leaves, _WRITE_PROTECTED_HOME_PATHS)
 
 
 # ---------------------------------------------------------------------------
