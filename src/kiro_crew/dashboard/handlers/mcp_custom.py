@@ -475,7 +475,7 @@ def _build_update_spec(
 def _load_kirocrew_config_strict() -> dict | None:
     """Load ``<data home>/mcp.json`` distinguishing MISSING from BROKEN.
 
-    Returns ``{}`` when the file doesn't exist (a fresh add is fine), the
+    Returns ``{}`` when the file doesn't exist or is empty (a fresh add is fine), the
     parsed object when it's valid, and ``None`` when the file exists but
     is malformed.  A file that exists but cannot be read (held by another
     program, no permission) raises its ``OSError``: it may be valid, so the
@@ -492,7 +492,7 @@ def _load_kirocrew_config_strict() -> dict | None:
     except UnicodeDecodeError:
         return None
     try:
-        data = loads_user_json(text)
+        data = loads_user_json(text, blank_ok=True)
     except json.JSONDecodeError:
         return None
     if not isinstance(data, dict):

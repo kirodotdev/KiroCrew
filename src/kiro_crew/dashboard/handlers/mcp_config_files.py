@@ -409,7 +409,7 @@ def _load_config_or_reason(path: Path) -> dict[str, Any] | str:
     caller can still name which refusal applies.
     """
     try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
+        data = loads_user_jsonc(path.read_text(encoding="utf-8"), blank_ok=True)
     except FileNotFoundError:
         return {"mcpServers": {}}
     except (UnicodeDecodeError, json.JSONDecodeError):

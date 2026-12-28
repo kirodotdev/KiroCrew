@@ -111,12 +111,20 @@ def strip_utf8_bom(text: str) -> str:
     return text.removeprefix(_BOM_CHAR)
 
 
-def loads_user_json(text: str) -> Any:
+def loads_user_json(text: str, *, blank_ok: bool = False) -> Any:
     """``json.loads`` that accepts one leading UTF-8 byte-order mark.
 
     Everything else is plain ``json.loads``: the same exceptions, the same result.
+
+    ``blank_ok=True`` reads an empty file (nothing after the mark, or only JSON
+    whitespace) as ``{}``. The readers and writers of an MCP config ask for it: an
+    empty one names no server and holds nothing a write could lose, and
+    ``acp.session_mcp`` takes it the same way for a chat.
     """
-    return json.loads(strip_utf8_bom(text))
+    text = strip_utf8_bom(text)
+    if blank_ok and not text.strip(" \t\n\r"):
+        return {}
+    return json.loads(text)
 
 
 def strip_json_comments(text: str) -> str:
@@ -192,7 +200,7 @@ def _drop_trailing_commas(text: str) -> str:
     return "".join(output)
 
 
-def loads_user_jsonc(text: str) -> Any:
+def loads_user_jsonc(text: str, *, blank_ok: bool = False) -> Any:
     """:func:`loads_user_json` that also accepts JSONC: comments and trailing commas.
 
     Kiro's own tools read ``mcp.json`` as JSONC, so a person may comment out a
@@ -205,7 +213,7 @@ def loads_user_jsonc(text: str) -> Any:
     :func:`has_json_comments`.
     """
     try:
-        return loads_user_json(text)
+        return loads_user_json(text, blank_ok=blank_ok)
     except json.JSONDecodeError as exc:
         try:
             return json.loads(_drop_trailing_commas(strip_json_comments(strip_utf8_bom(text))))
@@ -253,12 +261,14 @@ def loads_mcp_config(text: str, *, jsonc: bool = False) -> dict[str, Any]:
     :func:`loads_user_json`, so a wrong shape fails at the mutation and the
     file survives.
 
+    An empty file (``blank_ok``) is a document with no servers.
+
     ``jsonc=True`` also accepts comments and trailing commas
     (:func:`loads_user_jsonc`), as Kiro does for these files. Only a read-only
     caller asks for it: a writer that parsed a commented file would rewrite it
     as plain JSON and drop the comments.
     """
-    data = loads_user_jsonc(text) if jsonc else loads_user_json(text)
+    data = (loads_user_jsonc if jsonc else loads_user_json)(text, blank_ok=True)
     if not isinstance(data, dict):
         raise json.JSONDecodeError("top-level JSON is not an object", text, 0)
     if not isinstance(data.get("mcpServers", {}), dict):

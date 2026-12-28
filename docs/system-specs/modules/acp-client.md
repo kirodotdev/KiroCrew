@@ -2549,7 +2549,8 @@ The details below describe the Kiro and Claude paths implemented directly here:
     UTF-16/UTF-32 one is `user_json.wide_bom_reason`, which the default-backend
     readers and the dashboard's `GET /api/mcp/unreadable` share, and the
     not-UTF-8 one is `user_json.NOT_UTF8_REASON`, which that route shares; the
-    route also names a file that is not JSON or cannot be opened) that the
+    route also names a file that is not JSON or cannot be opened, and like the MCP
+    writers takes an empty one, `loads_user_json(blank_ok=True)`, as no servers) that the
     WARNING and the user-facing message repeat; the reason never quotes the
     file's content. Off the event loop a read may pause for a
     retry, so `session_mcp.native_settings_sources` brackets each pass with every
