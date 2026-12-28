@@ -73,7 +73,7 @@ from kiro_crew.decisions.points import build_history, clip_message, history_budg
 from kiro_crew.decisions.pool import off_loop
 
 # The prompt a turn SENDS adds its tokens to what a context meter reports, and
-# the fit rule counts them with the decisions package's one token estimate:
+# the fit rule counts them with the estimate the prompt-length skip uses too:
 # over-counting costs one turn on a larger window, under-counting costs a history.
 from kiro_crew.decisions.prompt_fit import CHARS_PER_TOKEN, prompt_tokens  # noqa: F401
 from kiro_crew.decisions.types import Answer, Choice, Question

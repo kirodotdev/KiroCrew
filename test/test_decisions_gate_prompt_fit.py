@@ -340,6 +340,16 @@ class TestCost:
         prompt_fit.finish(first)
         assert prompt_fit.begin(spec, provider, "m", lambda: "word " * 4000, 1.0).probe is True
 
+    def test_a_queued_probe_that_times_out_is_recorded(self):
+        probe = prompt_fit.Call(key=self.KEY, tokens=1000, alone=False, probe=True)
+        prompt_fit.note_timeout(probe, 1.0, 1000.0)
+        assert [t for t, _, _ in prompt_fit._timeouts[self.KEY]] == [1000]
+
+    def test_a_queued_call_that_is_not_a_probe_records_no_timeout(self):
+        queued = prompt_fit.Call(key=self.KEY, tokens=1000, alone=False)
+        prompt_fit.note_timeout(queued, 1.0, 1000.0)
+        assert self.KEY not in prompt_fit._timeouts
+
     def test_a_call_that_queued_behind_another_teaches_no_cost(self):
         for _ in range(prompt_fit.SAMPLES_NEEDED):
             self._answer(9000, alone=False)

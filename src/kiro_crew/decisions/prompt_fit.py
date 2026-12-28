@@ -78,7 +78,7 @@ SKIP = object()
 
 
 def prompt_tokens(rendered: str) -> int:
-    """Estimated tokens of *rendered*: the one 4-ASCII/1-other token rule.
+    """Estimated tokens of *rendered*, by the 4-ASCII/1-other token rule.
 
     :data:`CHARS_PER_TOKEN` fits LATIN text; CJK and symbol-dense text tokenize
     denser. So only ASCII is divided and every other character counts as one
