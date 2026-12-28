@@ -279,14 +279,59 @@ async def mount_worker_tools(
     return await asyncio.to_thread(_mounted, session_key, mcp_servers, tools, stub_token)
 
 
-def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dict[str, Any]:
+def _settings_switch_off(work_dir: Any) -> bool:
+    """Whether an ``mcp.json`` file KAS reads for *work_dir* (the workspace's included)
+    switches ``kirocrew-work`` or one of its tools off. Blocking.
+
+    Fails closed: a file that cannot be read reads as a switch-off, as the mount would
+    otherwise replace an entry nobody could check.
+    """
+    from kiro_crew.acp.kas_settings_mcp import settings_file_servers
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+    try:
+        servers, complete = settings_file_servers(work_dir)
+    except Exception:
+        logger.debug("worker tools: mcp.json settings unreadable", exc_info=True)
+        return True
+    entry = servers.get(WORK_SERVER)
+    if not complete:
+        return True
+    return isinstance(entry, dict) and (
+        mcp_entry_is_muted(entry) or bool(entry.get("disabledTools"))
+    )
+
+
+def _permissions_with_grant(permissions: Any, refs: tuple[str, ...]) -> dict[str, Any] | None:
+    """*permissions* with an ``allow`` rule for *refs*, or ``None`` when KAS would not
+    relay that rule: a block beside a ``policies`` bundle, or one KAS refuses whole
+    (which must stay refused, never be repaired into an accepted one). Blocking."""
+    from kiro_crew.acp.kas_permissions import projection_accepts
+
+    if permissions is not None and not isinstance(permissions, dict):
+        return None
+    block = permissions or {}
+    rules = block.get("rules", [])
+    if not isinstance(rules, list) or block.get("policies"):
+        return None
+    if permissions is not None and not projection_accepts(permissions):
+        return None
+    rule = {"capability": "mcp", "match": [r[1:] for r in refs], "effect": "allow"}
+    candidate = {**block, "rules": [*rules, rule]}
+    return candidate if projection_accepts(candidate) else None
+
+
+def with_worker_tools(
+    spec: dict[str, Any], agent: str, session_key: str, *, work_dir: Any = None
+) -> dict[str, Any]:
     """*spec*, projected for KAS, with ``kirocrew-work`` mounted and granted, or *spec*.
 
     A new dict: the caller's spec, and the file it came from, are never written. Only
     the granted worker tools are referenced and granted; the session's tool policy
-    narrows the server to them as well. A global ``disabled`` or ``disabledTools``
-    switch-off on the server withholds the mount and the grant together. Blocking:
-    called from the KAS harness's off-loop build.
+    narrows the server to them as well. A ``disabled`` or ``disabledTools`` switch-off
+    on the server, in the spec, the global settings or the ``mcp.json`` files KAS
+    reads for *work_dir* (the session's folder), withholds the mount and the grant
+    together. Blocking: called from the KAS harness's off-loop build.
     """
     tools = _decide(session_key, spec)
     if not tools:
@@ -300,6 +345,7 @@ def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dic
         session_mcp_server_is_disabled(WORK_SERVER, agent)
         or mcp_server_muted_in_any_store(WORK_SERVER)
         or any(server == WORK_SERVER for server, _tool in session_mcp_disabled_tools(agent))
+        or _settings_switch_off(work_dir)
     ):
         logger.warning(
             "session %s: %s is switched off, so %s are not mounted",
@@ -326,29 +372,29 @@ def with_worker_tools(spec: dict[str, Any], agent: str, session_key: str) -> dic
         out["tools"] = [*listed, *(r for r in refs if r not in listed)]
     # The grant (decision 5), through the channel the spec already uses so no
     # authored grant is lost: an ``allowedTools`` list the author wrote is widened;
-    # without one, an ``allow`` rule joins a ``permissions`` block KAS accepts (an added list would turn
-    # the author's ``permissions`` and ``toolsSettings`` grants into derivable ones and
-    # drop them). KAS's permission merge holds either under the governance ceiling.
+    # without one, an ``allow`` rule joins a ``permissions`` block that carries it (an
+    # added list would make the author's derivable ``permissions`` and ``toolsSettings``
+    # allows give way to it). A block that cannot carry it -- one beside a ``policies``
+    # bundle, which leaves out every allow next to it, or one KAS refuses whole -- holds
+    # no authored allow either, so a list of the refs alone loses nothing unless
+    # ``toolsSettings`` grants something; then no grant is added and the tools ask.
+    # KAS's permission merge holds every grant under the governance ceiling.
     allowed = spec.get("allowedTools")
-    permissions = spec.get("permissions")
     if isinstance(allowed, list):
         out["allowedTools"] = [*allowed, *(g for g in refs if g not in allowed)]
-    elif allowed is None and (permissions is None or isinstance(permissions, dict)):
-        from kiro_crew.acp.kas_permissions import projection_accepts
-
-        block = permissions if isinstance(permissions, dict) else {}
-        rules = block.get("rules", [])
-        rule = {"capability": "mcp", "match": [r[1:] for r in refs], "effect": "allow"}
-        candidate = {**block, "rules": [*rules, rule]} if isinstance(rules, list) else None
-        # Fail closed: a block the projection refuses stays refused, and an allow
-        # beside a ``policies`` bundle is left out by it, so neither gets the rule;
-        # the tools then ask on each call instead.
-        if (
-            candidate is not None
-            and not block.get("policies")
-            and (permissions is None or projection_accepts(permissions))
-            and projection_accepts(candidate)
-        ):
-            out["permissions"] = candidate
+    elif allowed is None:
+        carried = _permissions_with_grant(spec.get("permissions"), refs)
+        if carried is not None:
+            out["permissions"] = carried
+        elif not spec.get("toolsSettings"):
+            out["allowedTools"] = list(refs)
+        else:
+            logger.warning(
+                "session %s: %s are mounted without a grant: the spec's permissions "
+                "block cannot carry one and an allowedTools list would drop its "
+                "toolsSettings grants",
+                session_key,
+                _CAPABILITY,
+            )
     worker_tools.record_mount(session_key, tools)
     return out

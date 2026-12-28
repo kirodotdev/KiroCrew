@@ -373,9 +373,15 @@ class TestRuntimeMount:
 
 class TestKasProjection:
     @staticmethod
-    def _patch(monkeypatch, *, disabled=False, narrowed=frozenset()):
+    def _patch(monkeypatch, *, disabled=False, narrowed=frozenset(), settings=None, complete=True):
         from kiro_crew import agent as managed_mcp
-        from kiro_crew.acp import session_mcp
+        from kiro_crew.acp import kas_settings_mcp, session_mcp
+
+        monkeypatch.setattr(
+            kas_settings_mcp,
+            "settings_file_servers",
+            lambda work_dir=None: (dict(settings or {}), complete),
+        )
 
         monkeypatch.setattr(session_mcp, "session_mcp_server_is_disabled", lambda *a, **k: disabled)
         monkeypatch.setattr(session_mcp, "session_mcp_disabled_tools", lambda *a, **k: narrowed)
@@ -441,15 +447,49 @@ class TestKasProjection:
             {},
         ],
     )
-    def test_a_block_kas_would_not_relay_gets_no_grant(self, on, permissions):
-        """Fail closed: the tools are mounted and ask, the author's block is untouched."""
+    def test_a_block_kas_would_not_relay_is_left_alone(self, on, permissions):
+        """The block holds no allow that travels, so a list of the refs loses nothing."""
         self._patch(on)
         worker_tools.note_conductor_created(CHAT_KEY)
         spec = {"tools": ["*"], "mcpServers": {}, "permissions": permissions}
         out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
         assert out["permissions"] == permissions
+        assert out["allowedTools"] == ["@kirocrew-work/work_brief", "@kirocrew-work/work_report"]
+        assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
+
+    def test_no_list_is_added_over_tools_settings_grants(self, on):
+        """An added list would drop the toolsSettings allows: no grant, the tools ask."""
+        self._patch(on)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        permissions = {"policies": ["team-bundle"], "rules": []}
+        spec = {
+            "tools": ["*"],
+            "mcpServers": {},
+            "permissions": permissions,
+            "toolsSettings": {"fs_read": {"allowedPaths": ["~/notes"]}},
+        }
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY)
+        assert out["permissions"] == permissions
         assert "allowedTools" not in out
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
+
+    @pytest.mark.parametrize(
+        "settings, complete",
+        [
+            ({"kirocrew-work": {"command": "x", "disabled": True}}, True),
+            ({"kirocrew-work": {"command": "x", "disabledTools": ["work_report"]}}, True),
+            ({}, False),
+        ],
+    )
+    def test_a_settings_file_switch_off_withholds_it(self, on, settings, complete):
+        """A workspace mcp.json KAS reads, or one it could not check, mounts nothing."""
+        self._patch(on, settings=settings, complete=complete)
+        worker_tools.note_conductor_created(CHAT_KEY)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        spec = {"tools": ["*"], "allowedTools": [], "mcpServers": {}}
+        out = mount.with_worker_tools(spec, "specialist", CHAT_KEY, work_dir="/repo")
+        assert out is spec
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
 
     def test_the_grant_and_record_are_absent_when_the_mount_is_withheld(self, on):
         self._patch(on, disabled=True)

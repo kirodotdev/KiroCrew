@@ -800,7 +800,7 @@ class KasHarness(MembershipHarness):
             # A Bot's own chat on an agent of the user's: goals are set there.
             spec = with_member_goal_tools(spec, agent, session_key)
             # A conductor-created chat whose agent lacks the worker tools.
-            spec = with_worker_tools(spec, agent, session_key)
+            spec = with_worker_tools(spec, agent, session_key, work_dir=steering_dir)
             # And the default agent does not start kirocrew-mate on a session no tool
             # of it answers: only a Bot's own thread (``session_uses_mate_tools``).
             # Dropped from the spec here, before the projection, so neither the
