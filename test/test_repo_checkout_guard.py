@@ -204,6 +204,35 @@ async def test_dashboard_state_installs_the_subagent_gate(tmp_path, repo):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_manager",
+    [SimpleNamespace, lambda: SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())],
+    ids=["bare", "real"],
+)
+async def test_a_state_given_its_services_later_installs_the_subagent_gate(
+    tmp_path, repo, make_manager
+):
+    """A staged start builds the state with no sub-agent manager and attaches one later."""
+    state = _make_state(tmp_path)
+    assert state.subagents is None
+    manager = make_manager()
+    assert getattr(manager, "pre_run_gate", None) is None
+    state.attach_services(
+        sessions=state.sessions, crons=state.crons, lessons=state.lessons, subagents=manager
+    )
+    assert state.subagents is manager
+    assert asyncio.iscoroutinefunction(manager.pre_run_gate)
+    root = os.path.realpath(repo)
+    event = _reserve_seen(root)
+    info = SimpleNamespace(parent_session_key="", cwd=str(repo))
+    run = asyncio.create_task(manager.pre_run_gate(info))
+    await await_until(event.waiting)
+    assert not run.done()
+    guard.release(root)
+    await await_until(run)
+
+
+@pytest.mark.asyncio
 async def test_a_subagent_run_executes_only_after_the_gate(tmp_path):
     order: list[str] = []
     release = asyncio.Event()
