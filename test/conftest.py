@@ -328,7 +328,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_code_channel_owner_only_notices,
     _reset_create_rate_limit_buckets,
     _reset_degraded_config_observations,
-    _reset_ena_limits_probe,
     _reset_env_boot_record_and_ownership,
     _reset_kas_machine_fence_config,
     _reset_live_execution_records,
@@ -485,6 +484,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
     _reset_crew_workers_cache,
+    _reset_ena_limits_probe,
 )
 from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_logged_left_out_templates,

@@ -511,3 +511,25 @@ def _forget_page_summary_runs():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_ena_limits_probe():
+    """Start each test with a cold EC2 network-limit probe.
+
+    ``ena_limits._PROBE`` keeps the resolved interface, its backoff and the
+    counter history. A test that collects system metrics on a host where the
+    lookup failed (or on an ENA host) would otherwise hand that state to the
+    next test on the worker.
+    """
+
+    def cold():
+        module = sys.modules.get("kiro_crew.dashboard.ena_limits")
+        if module is not None:
+            module._PROBE = module.EnaLimitsProbe()
+
+    cold()
+    try:
+        yield
+    finally:
+        cold()

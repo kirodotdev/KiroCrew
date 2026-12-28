@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
+import errno
+import mmap
+import os
 import struct
 import sys
 
@@ -25,38 +29,49 @@ class _FakeDriver:
 
     def __init__(self, values: dict[str, int]) -> None:
         self.values = values
+        self.names = list(_NAMES)
         self.calls = 0
         #: Answer this request with a count of 0, as a kernel does when the
         #: driver's statistic count changed since ETHTOOL_GSSET_INFO.
         self.mismatch_on: int | None = None
+        #: Fail this request with EFAULT, as a kernel does when its answer
+        #: outgrew the payload and ran into the guard page.
+        self.fault_on: int | None = None
 
     def __call__(self, _fd: int, request: int, ifreq: bytes) -> bytes:
         assert request == ena_limits._SIOCETHTOOL
-        _name, addr = struct.unpack("16sQ", ifreq)
-        buf = self._buffers[addr]
-        cmd = struct.unpack_from("I", buf)[0]
+        _name, addr = struct.unpack("16sP", ifreq)
+        cmd = struct.unpack("I", ctypes.string_at(addr, 4))[0]
         self.calls += 1
+        if cmd == self.fault_on:
+            self.fault_on = None
+            raise OSError(errno.EFAULT, os.strerror(errno.EFAULT))
         if cmd == self.mismatch_on:
             self.mismatch_on = None
-            struct.pack_into("I", buf, 8 if cmd == ena_limits._ETHTOOL_GSTRINGS else 4, 0)
+            self._write("I", addr + (8 if cmd == ena_limits._ETHTOOL_GSTRINGS else 4), 0)
             return ifreq
         if cmd == ena_limits._ETHTOOL_GSSET_INFO:
-            struct.pack_into("I", buf, 16, len(_NAMES))
+            self._write("I", addr + 16, len(self.names))
         elif cmd == ena_limits._ETHTOOL_GSTRINGS:
-            for i, name in enumerate(_NAMES):
-                struct.pack_into("32s", buf, 12 + i * 32, name.encode())
+            for i, name in enumerate(self.names):
+                self._write("32s", addr + 12 + i * 32, name.encode())
         elif cmd == ena_limits._ETHTOOL_GSTATS:
-            for i, name in enumerate(_NAMES):
-                struct.pack_into("Q", buf, 8 + i * 8, self.values.get(name, 0))
+            for i, name in enumerate(self.names):
+                self._write("Q", addr + 8 + i * 8, self.values.get(name, 0))
         else:  # pragma: no cover - a new request would be a bug in the module
             raise AssertionError(cmd)
         return ifreq
 
-    _buffers: dict[int, object] = {}
+    @staticmethod
+    def _write(fmt: str, addr: int, value: int | bytes) -> None:
+        data = struct.pack(fmt, value)
+        ctypes.memmove(addr, data, len(data))
 
 
 @pytest.fixture
 def driver(monkeypatch: pytest.MonkeyPatch) -> _FakeDriver:
+    import fcntl  # POSIX only; every test using this fixture skips Windows.
+
     fake = _FakeDriver(
         {
             "bw_in_allowance_exceeded": 5,
@@ -64,16 +79,7 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _FakeDriver:
             "conntrack_allowance_available": 9000,
         }
     )
-    real = ena_limits._ethtool
-
-    def ethtool(sock, iface, buf):  # type: ignore[no-untyped-def]
-        _FakeDriver._buffers[buf.buffer_info()[0]] = buf
-        import fcntl
-
-        monkeypatch.setattr(fcntl, "ioctl", fake)
-        real(sock, iface, buf)
-
-    monkeypatch.setattr(ena_limits, "_ethtool", ethtool)
+    monkeypatch.setattr(fcntl, "ioctl", fake)
     monkeypatch.setattr(ena_limits, "default_route_iface", lambda: "eth0")
     monkeypatch.setattr(ena_limits, "iface_driver", lambda _i: "ena")
     monkeypatch.setattr(sys, "platform", "linux")
@@ -87,6 +93,24 @@ def test_reads_counters_through_the_ioctl(driver: _FakeDriver) -> None:
     assert stats["pps_allowance_exceeded"] == 100
     assert stats["conntrack_allowance_available"] == 9000
     assert driver.calls == 3
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /dev/zero into a guarded mapping")
+@pytest.mark.parametrize("size", [100, mmap.PAGESIZE, mmap.PAGESIZE + 8])
+def test_a_kernel_write_past_the_payload_stops_at_the_guard(size: int) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.read.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t]
+    libc.read.restype = ctypes.c_ssize_t
+    fd = os.open("/dev/zero", os.O_RDONLY)
+    try:
+        with ena_limits._guarded_payload(b"\xff" * size) as addr:
+            assert ctypes.string_at(addr, size) == b"\xff" * size
+            assert libc.read(fd, addr, size + 64) == size
+            assert ctypes.string_at(addr, size) == bytes(size)
+            assert libc.read(fd, addr + size, 64) == -1
+            assert ctypes.get_errno() == errno.EFAULT
+    finally:
+        os.close(fd)
 
 
 class _Clock:
@@ -180,6 +204,82 @@ def test_a_driver_reload_keeps_what_was_already_counted(driver: _FakeDriver) -> 
     assert out["pps_since_start"] == 45
     assert out["pps_delta"] == 45
     assert out["since_epoch"] == 1_798_400_000.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_a_reload_seen_on_one_counter_restarts_them_all(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    driver.values["bw_out_allowance_exceeded"] = 7
+    probe.sample()  # pps 100, bw_out 7: the baseline
+    clock.t += 2
+    driver.values["pps_allowance_exceeded"] = 0
+    # bw_out restarted too, and has already counted 7 packets again.
+    out = probe.sample()
+    assert out is not None
+    assert out["bw_out_since_start"] == 7 and out["bw_out_delta"] == 7
+    assert out["pps_since_start"] == 0 and out["pps_delta"] == 0
+
+
+def _zero_reading(driver: _FakeDriver) -> dict[str, int]:
+    """What the driver answers while its device query fails: every metric zero."""
+    saved = dict(driver.values)
+    driver.values.clear()
+    driver.values["conntrack_allowance_available"] = 0
+    return saved
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_an_all_zero_reading_between_good_ones_is_discarded(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    probe.sample()  # pps 100: the baseline
+    clock.t += 2
+    good = _zero_reading(driver)
+    assert probe.sample() is None
+    clock.t += 2
+    driver.values.update(good)
+    out = probe.sample()
+    assert out is not None
+    assert out["pps_delta"] == 0 and out["pps_since_start"] == 0
+    assert out["bw_in_since_start"] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_an_all_zero_first_reading_is_not_the_baseline(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    good = _zero_reading(driver)
+    assert probe.sample() is None
+    clock.t += 2
+    driver.values.update(good)
+    first = probe.sample()
+    assert first is not None and first["pps_since_start"] == 0
+    clock.t += 2
+    driver.values["pps_allowance_exceeded"] = 104
+    out = probe.sample()
+    assert out is not None and out["pps_since_start"] == 4
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_a_counter_newer_than_the_window_reference_reports_its_increase(
+    driver: _FakeDriver,
+) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    driver.names.remove("pps_allowance_exceeded")
+    first = probe.sample()
+    assert first is not None and "pps_delta" not in first
+    clock.t += 2
+    driver.names.append("pps_allowance_exceeded")  # reads 100: its baseline
+    appeared = probe.sample()
+    assert appeared is not None and appeared["pps_delta"] == 0
+    clock.t += 2
+    driver.values["pps_allowance_exceeded"] = 107
+    out = probe.sample()
+    assert out is not None
+    assert out["window_s"] == 4.0  # the reference predates the counter
+    assert out["pps_delta"] == 7 and out["pps_since_start"] == 7
 
 
 def test_non_ena_interface_turns_the_probe_off_and_retries_later(
@@ -322,6 +422,24 @@ def test_a_changed_statistic_count_discards_only_that_reading(
     assert out["pps_since_start"] == 42
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+@pytest.mark.parametrize(
+    "request_cmd",
+    [ena_limits._ETHTOOL_GSTRINGS, ena_limits._ETHTOOL_GSTATS],
+    ids=["names", "values"],
+)
+def test_an_answer_that_hits_the_guard_discards_only_that_reading(
+    driver: _FakeDriver, request_cmd: int
+) -> None:
+    driver.fault_on = request_cmd
+    with pytest.raises(ena_limits.StatsChangedError):
+        ena_limits.read_ena_stats("eth0")
+    probe = _probe(_Clock())
+    driver.fault_on = request_cmd
+    assert probe.sample() is None
+    assert probe.sample() is not None  # same instant: no backoff
+
+
 def test_never_probes_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
 
@@ -339,9 +457,12 @@ def _v4(iface: str, dest: str, flags: str, metric: int, mask: str) -> str:
     return f"{iface}\t{dest}\t0100000A\t{flags}\t0\t0\t{metric}\t{mask}\t0\t0\t0\n"
 
 
-def _v6(iface: str, dest: str, plen: str, metric: int, flags: str) -> str:
+def _v6(iface: str, dest: str, plen: str, metric: int, flags: str, src_len: str = "00") -> str:
     zero = "0" * 32
-    return f"{dest} {plen} {zero} 00 {zero} {metric:08x} 00000001 00000000 {flags} {iface:>8}\n"
+    return (
+        f"{dest} {plen} {zero} {src_len} {zero} {metric:08x} 00000001 00000000 "
+        f"{flags} {iface:>8}\n"
+    )
 
 
 def test_default_route_iface_reads_proc_route(tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -381,6 +502,16 @@ def test_an_ipv6_only_host_uses_the_ipv6_default(tmp_path) -> None:  # type: ign
         + _v6("ens5", zero, "00", 1024, "00450003")
     )
     assert ena_limits.default_route_iface(str(route), str(route6)) == "ens5"
+
+
+def test_a_source_specific_ipv6_route_is_not_the_default(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    route6 = tmp_path / "ipv6_route"
+    zero = "0" * 32
+    route6.write_text(
+        _v6("ens6", zero, "00", 100, "00450003", src_len="40")
+        + _v6("ens5", zero, "00", 1024, "00450003")
+    )
+    assert ena_limits.default_route_iface(str(tmp_path / "missing"), str(route6)) == "ens5"
 
 
 def test_an_undecodable_interface_name_does_not_raise(tmp_path) -> None:  # type: ignore[no-untyped-def]

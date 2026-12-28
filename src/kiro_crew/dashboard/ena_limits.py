@@ -16,6 +16,9 @@ for the same statistics through the ``SIOCETHTOOL`` ioctl:
 ``ETHTOOL_GSTATS`` needs no privilege, so the gateway reads it as the owner.
 Every sample makes all three requests, so a driver whose statistic count
 changes (``ethtool -L`` changing the queue count) is read afresh each time.
+Many kernels write the driver's current count of entries whatever count the
+request named, so each payload ends at an inaccessible guard page: a count that
+grew in between fails the request instead of overwriting the gateway's memory.
 Only the interface carrying the default route (IPv4, else IPv6) is read, and
 only when its driver is ``ena``. The interface is looked up again every
 :data:`EnaLimitsProbe.RECHECK_S` seconds, and a failed lookup or read is
@@ -25,8 +28,10 @@ route-table read every few minutes. Off Linux the probe never runs.
 
 from __future__ import annotations
 
-import array
+import ctypes
+import errno
 import logging
+import mmap
 import os
 import socket
 import struct
@@ -34,7 +39,8 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +51,6 @@ _ETHTOOL_GSSET_INFO = 0x00000037
 _ETH_SS_STATS = 1
 _ETH_GSTRING_LEN = 32
 _IFNAMSIZ = 16
-#: Spare entries after the expected statistics. A kernel without the
-#: count-mismatch check writes as many entries as the driver now has, so a
-#: count that grew between requests lands here instead of past the buffer.
-_STATS_HEADROOM = 256
 
 #: ENA statistic name -> the key ``/api/system`` reports it under.
 #: The ``*_exceeded`` ones are monotonically increasing packet counts.
@@ -134,12 +136,16 @@ def _ipv6_default(route6_path: str) -> str | None:
     """Interface of the lowest-metric IPv6 ``::/0`` route, or ``None``.
 
     Columns (no header): dest dest_len src src_len next_hop metric refcnt use
-    flags iface, all hex. The kernel keeps reject routes on ``lo`` with the
-    same ``::/0`` shape; those are skipped by flag and by name.
+    flags iface, all hex. The source prefix length must be zero too: a
+    source-specific route carries only traffic from that prefix. The kernel
+    keeps reject routes on ``lo`` with the same ``::/0`` shape; those are
+    skipped by flag and by name.
     """
     best: tuple[int, str] | None = None
     for parts in _read_route_table(route6_path):
         if len(parts) < 10 or parts[0] != b"0" * 32 or parts[1] != b"00":
+            continue
+        if parts[3] != b"00":
             continue
         if not _usable(parts[8]) or parts[9] == b"lo":
             continue
@@ -168,13 +174,47 @@ def iface_driver(iface: str, sys_class_net: str = "/sys/class/net") -> str | Non
         return None
 
 
-def _ethtool(sock: socket.socket, iface: str, buf: array.array) -> None:
-    """Run one ``SIOCETHTOOL`` request whose payload is ``buf`` (mutated in place)."""
+@contextmanager
+def _guarded_payload(payload: bytes) -> Iterator[int]:
+    """Address of a writable copy of ``payload`` that ends at a no-access page.
+
+    A kernel write past the payload stops at that page and the request fails
+    with ``EFAULT``. The address is valid only inside the ``with`` block.
+    """
+    page = mmap.PAGESIZE
+    data_len = -(-len(payload) // page) * page
+    # CDLL(None) is POSIX only, so it is called here and not at import.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    libc.mprotect.restype = ctypes.c_int
+    region = mmap.mmap(-1, data_len + page)
+    export = ctypes.c_char.from_buffer(region)
+    try:
+        guard = ctypes.addressof(export) + data_len
+        if libc.mprotect(guard, page, 0) != 0:  # 0 is PROT_NONE
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        start = guard - len(payload)
+        ctypes.memmove(start, payload, len(payload))
+        yield start
+    finally:
+        del export  # the mapping cannot be closed while this view exists
+        region.close()
+
+
+def _ethtool(sock: socket.socket, iface: str, addr: int) -> None:
+    """Run one ``SIOCETHTOOL`` request on the payload at ``addr`` (mutated in place)."""
     import fcntl  # POSIX only; imported here so the module loads on Windows.
 
-    addr, _ = buf.buffer_info()
-    ifreq = struct.pack(f"{_IFNAMSIZ}sQ", iface.encode("ascii")[: _IFNAMSIZ - 1], addr)
+    ifreq = struct.pack(f"{_IFNAMSIZ}sP", iface.encode("ascii")[: _IFNAMSIZ - 1], addr)
     fcntl.ioctl(sock.fileno(), _SIOCETHTOOL, ifreq)
+
+
+def _request(sock: socket.socket, iface: str, payload: bytes) -> bytes:
+    """Run one request and return the payload as the kernel left it."""
+    with _guarded_payload(payload) as addr:
+        _ethtool(sock, iface, addr)
+        return ctypes.string_at(addr, len(payload))
 
 
 def read_ena_stats(iface: str) -> dict[str, int]:
@@ -182,40 +222,41 @@ def read_ena_stats(iface: str) -> dict[str, int]:
 
     Raises ``OSError`` when the interface cannot be read, and
     :class:`StatsChangedError` when the driver's statistic count changed
-    between the requests (the kernel then answers a count of zero, or on an
-    older kernel the new count); that reading is unusable but the next is not.
+    between the requests; that reading is unusable but the next is not. The
+    kernel then answers a different count, or fails with ``EFAULT`` when the
+    larger answer reaches the guard page behind the exactly sized payload.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         # struct ethtool_sset_info { u32 cmd; u32 reserved; u64 sset_mask; u32 data[1]; }
-        info = array.array("B", struct.pack("IIQI", _ETHTOOL_GSSET_INFO, 0, 1 << _ETH_SS_STATS, 0))
-        _ethtool(sock, iface, info)
-        count = struct.unpack_from("IIQI", info)[3]
+        info = _request(
+            sock, iface, struct.pack("IIQI", _ETHTOOL_GSSET_INFO, 0, 1 << _ETH_SS_STATS, 0)
+        )
+        count = struct.unpack("IIQI", info)[3]
         if count <= 0:
             raise OSError("driver exports no statistics")
-        # struct ethtool_gstrings { u32 cmd; u32 string_set; u32 len; u8 data[]; }
-        strings = array.array(
-            "B",
-            struct.pack("III", _ETHTOOL_GSTRINGS, _ETH_SS_STATS, count)
-            + bytes((count + _STATS_HEADROOM) * _ETH_GSTRING_LEN),
-        )
-        _ethtool(sock, iface, strings)
-        if struct.unpack_from("III", strings)[2] != count:
-            raise StatsChangedError("statistic names changed while reading")
-        raw = strings.tobytes()[12:]
-        names = [
-            raw[i * _ETH_GSTRING_LEN : (i + 1) * _ETH_GSTRING_LEN]
-            .split(b"\0", 1)[0]
-            .decode("ascii", "replace")
-            for i in range(count)
-        ]
-        # struct ethtool_stats { u32 cmd; u32 n_stats; u64 data[]; }
-        stats = array.array(
-            "B", struct.pack("II", _ETHTOOL_GSTATS, count) + bytes((count + _STATS_HEADROOM) * 8)
-        )
-        _ethtool(sock, iface, stats)
-        if struct.unpack_from("II", stats)[1] != count:
-            raise StatsChangedError("statistic count changed while reading")
-        values = struct.unpack_from(f"{count}Q", stats, 8)
+        try:
+            # struct ethtool_gstrings { u32 cmd; u32 string_set; u32 len; u8 data[]; }
+            header = struct.pack("III", _ETHTOOL_GSTRINGS, _ETH_SS_STATS, count)
+            strings = _request(sock, iface, header + bytes(count * _ETH_GSTRING_LEN))
+            if struct.unpack_from("III", strings)[2] != count:
+                raise StatsChangedError("statistic names changed while reading")
+            # struct ethtool_stats { u32 cmd; u32 n_stats; u64 data[]; }
+            header = struct.pack("II", _ETHTOOL_GSTATS, count)
+            stats = _request(sock, iface, header + bytes(count * 8))
+            if struct.unpack_from("II", stats)[1] != count:
+                raise StatsChangedError("statistic count changed while reading")
+        except OSError as exc:
+            if exc.errno == errno.EFAULT:
+                raise StatsChangedError("statistic count grew while reading") from exc
+            raise
+    raw = strings[12:]
+    names = [
+        raw[i * _ETH_GSTRING_LEN : (i + 1) * _ETH_GSTRING_LEN]
+        .split(b"\0", 1)[0]
+        .decode("ascii", "replace")
+        for i in range(count)
+    ]
+    values = struct.unpack_from(f"{count}Q", stats, 8)
     return dict(zip(names, values))
 
 
@@ -225,10 +266,10 @@ class EnaLimitsProbe:
     Per limit, a sample reports the packets throttled over the last
     :data:`WINDOW_S` seconds (``*_delta``) and since the probe's first reading
     on this interface (``*_since_start``). Both come from a running total that
-    adds each increase between consecutive readings; a drop means the driver
-    was reloaded and its counters restarted from zero, so the new value is
-    added rather than subtracted. The driver's raw totals run from boot, so
-    neither figure is a raw value.
+    adds each increase between consecutive readings. A drop in any counter
+    means the driver was reloaded, which restarts all of them from zero, so
+    every new value is then added whole. The driver's raw totals run from boot,
+    so neither figure is a raw value.
 
     ``*_delta`` is measured against a timestamped history, not against the
     previous call. ``/api/system`` has several pollers (this page, the topbar,
@@ -303,14 +344,15 @@ class EnaLimitsProbe:
         return ref
 
     def _accumulate(self, current: dict[str, int]) -> None:
+        # A reload restarts every counter at once, but one that has already
+        # climbed back to its old value does not show it by itself.
+        reloaded = any(current[k] < prev for k, prev in self._last_raw.items() if k in current)
         for key, value in current.items():
-            prev = self._last_raw.get(key)
-            if prev is None:  # first reading of this counter: the baseline
+            if key not in self._last_raw:  # first reading of this counter: the baseline
                 self._totals.setdefault(key, 0)
-            elif value >= prev:
-                self._totals[key] = self._totals.get(key, 0) + value - prev
-            else:  # driver reloaded: the counter restarted from zero
-                self._totals[key] = self._totals.get(key, 0) + value
+            else:
+                base = 0 if reloaded else self._last_raw[key]
+                self._totals[key] = self._totals.get(key, 0) + value - base
         self._last_raw = dict(current)
 
     def sample(self) -> dict[str, object] | None:
@@ -345,6 +387,11 @@ class EnaLimitsProbe:
             if not current:
                 self._fail(now, f"{iface}: no allowance counters")
                 return None
+            if stats.get(_GAUGE) == 0 and not any(current.values()):
+                # A failed device query still answers, with every metric zero
+                # (the gauge too); counting it would read the next good reading
+                # as a reload and add the driver's whole since-boot count.
+                return None
             self._backoff = 0.0
             if not self._last_raw:
                 self._since_epoch = self._wall()
@@ -358,7 +405,7 @@ class EnaLimitsProbe:
             }
             for key, total in self._totals.items():
                 if key in current:
-                    out[f"{key}_delta"] = total - ref.get(key, total)
+                    out[f"{key}_delta"] = total - ref.get(key, 0)
                     out[f"{key}_since_start"] = total
             if _GAUGE in stats:
                 out["conntrack_available"] = int(stats[_GAUGE])
