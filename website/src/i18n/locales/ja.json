@@ -5152,6 +5152,7 @@
       "search": "検索",
       "search_everywhere": "すべてを検索",
       "show_or_focus_the_kiro_crew_window": "{{productName}} ウィンドウを表示・フォーカス",
+      "split_view_read_failed": "分割表示の設定を読み取れなかったため、分割表示のショートカットはこの一覧に表示されていません。",
       "use_ctrl_not_option_for_chat_1_9": "チャット 1–9 には ⌃ Ctrl を使用してください (⌥ Option ではなく)",
       "use_ctrl_not_option_for_chat_1_to_9": "チャット 1 から 9 には Ctrl を使用してください (Option ではなく)",
       "browser_reserved_hint": "ブラウザーのタブでは、これらのショートカットはページに届く前にブラウザーが処理します。代替の組み合わせはどこでも使え、デスクトップアプリでは両方が使えます。",

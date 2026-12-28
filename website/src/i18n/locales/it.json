@@ -5354,6 +5354,7 @@
       "search": "Cerca",
       "search_everywhere": "Cerca in tutto",
       "show_or_focus_the_kiro_crew_window": "Mostra o metti in primo piano la finestra di {{productName}}",
+      "split_view_read_failed": "La scorciatoia della vista divisa non compare qui perché non è stato possibile leggere l’impostazione Vista divisa.",
       "use_ctrl_not_option_for_chat_1_9": "Usa ⌃ Ctrl (non ⌥ Option) per le chat 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Usa Ctrl (non Option) per le chat da 1 a 9",
       "browser_reserved_hint": "In una scheda del browser, il browser intercetta queste scorciatoie prima che la pagina le riceva — le alternative funzionano ovunque; l'app desktop supporta entrambe.",

@@ -5253,6 +5253,7 @@
       "search": "खोजें",
       "search_everywhere": "हर जगह खोजें",
       "show_or_focus_the_kiro_crew_window": "{{productName}} विंडो दिखाएँ या फ़ोकस करें",
+      "split_view_read_failed": "स्प्लिट व्यू का शॉर्टकट इस सूची में नहीं है, क्योंकि स्प्लिट व्यू सेटिंग पढ़ी नहीं जा सकी।",
       "use_ctrl_not_option_for_chat_1_9": "चैट 1–9 के लिए ⌃ Ctrl (⌥ Option नहीं) का उपयोग करें",
       "use_ctrl_not_option_for_chat_1_to_9": "चैट 1 से 9 के लिए Ctrl (Option नहीं) का उपयोग करें",
       "browser_reserved_hint": "ब्राउज़र टैब में ये शॉर्टकट पेज तक पहुँचने से पहले ब्राउज़र ले लेता है — विकल्प हर जगह काम करते हैं; डेस्कटॉप ऐप दोनों को समर्थन देता है।",
