@@ -664,11 +664,8 @@ def stdout_renders_escapes() -> bool:
 
     A pipe or a file would keep them as literal bytes, and a Windows console shows
     them as characters unless VT processing is on, which this turns on when it
-    can. ``TERM=dumb`` declares a terminal that draws nothing, so it answers False.
-    Callers print plain text when this is False.
+    can. Callers print plain text when this is False.
     """
-    if os.environ.get("TERM") == "dumb":
-        return False
     try:
         if not sys.stdout.isatty():
             return False

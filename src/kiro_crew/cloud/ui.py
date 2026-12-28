@@ -19,7 +19,13 @@ from typing import Optional, TextIO
 
 from kiro_crew.platform_compat import stdout_renders_escapes
 
-_ENABLE_COLOR = not os.environ.get("NO_COLOR") and stdout_renders_escapes()
+
+def _dumb_terminal() -> bool:
+    """True when ``TERM`` declares a terminal that draws nothing (``TERM=dumb``)."""
+    return os.environ.get("TERM") == "dumb"
+
+
+_ENABLE_COLOR = not os.environ.get("NO_COLOR") and not _dumb_terminal() and stdout_renders_escapes()
 # A spinner up this long adds the elapsed time to its line, so a long wait never looks hung.
 _ELAPSED_AFTER_SECS = 30
 # Off a TTY or with colour off, how often Spinner.status prints its changing line.
@@ -190,8 +196,11 @@ def _supports_cursor_menu() -> bool:
     """True when stdin/stdout can support a raw-mode cursor-key menu.
 
     POSIX-only: the cursor picker uses termios/tty, which don't exist on
-    Windows — there (install.ps1 client) the numbered fallback is used.
+    Windows — there (install.ps1 client) the numbered fallback is used. A
+    ``TERM=dumb`` terminal gets it too: the picker redraws with cursor controls.
     """
+    if _dumb_terminal():
+        return False
     return os.name == "posix" and sys.stdin.isatty() and sys.stdout.isatty()
 
 
