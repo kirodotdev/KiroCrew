@@ -1425,7 +1425,7 @@ async def run_browser_op(
     granted_host = (
         "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
     )
-    ctx.upload_grant_host = granted_host if op == "upload" else ""
+    ctx.approved_host = granted_host if op in ("upload", "js") else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
     slot = (getattr(state, "_slots", None) or {}).get(key)
     ctx.read_allowed = functools.partial(
@@ -1436,11 +1436,9 @@ async def run_browser_op(
     )
     # Read before the gate spends the answer: an Allow sends the files its card listed.
     listed = browser_card_ask.approved_upload(state, approval) if approval else None
-    trusted_host = (
-        browser_card_ask.approved_trust_host(state, session_key, op, args, approval)
-        if approval
-        else ""
-    )
+    answered = (state, session_key, op, args, approval)
+    trusted_host = browser_card_ask.approved_trust_host(*answered)
+    allowed_host = trusted_host or browser_card_ask.allowed_page_host(*answered)
     carded = (
         None
         if granted_host
@@ -1448,12 +1446,12 @@ async def run_browser_op(
             state, session_key, op, args, approval, ctx.read_allowed, request
         )
     )
-    if carded is None and trusted_host:
-        # The person trusted the site the card named: the op re-reads the bound tab
-        # against it first, and an upload again after staging, so a tab that moved
-        # while the card waited or the files were staged gets nothing.
-        granted_host = trusted_host
-        ctx.upload_grant_host = trusted_host if op == "upload" else ""
+    if carded is None and allowed_host:
+        # The person said yes to this step on the site the tab was on: the op re-reads the
+        # bound tab against it first, an upload again after staging and a script again in
+        # the page, so a tab that moved while the card waited or later gets nothing.
+        granted_host = allowed_host
+        ctx.approved_host = allowed_host if op in ("upload", "js") else ""
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
@@ -1822,8 +1820,7 @@ async def _bound_op(
             # The ref or point the agent sent belongs to the page it left.
             result = moved
         elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
-            # Approved by a host grant, but the tab is on another host now.
-            _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+            # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
             # An app's op is not one of the chat's steps: ``browser.run`` counts the Bot's.
@@ -1922,7 +1919,10 @@ async def _bound_op(
     denied = await _denied_after_op(request, caller_key)
     if denied is not None:
         return denied
-    _audit(request, "allowed")
+    if result.get("code") == browser_host_trust.SCOPE_CHANGED_CODE:
+        _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+    else:
+        _audit(request, "allowed")
     return result
 
 

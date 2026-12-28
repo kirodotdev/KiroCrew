@@ -162,6 +162,76 @@ async def test_a_tab_that_moved_while_the_js_trust_card_waited_runs_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "args"), [("js", _JS), ("cdp", {"method": "Runtime.evaluate", "params": {}})]
+)
+@pytest.mark.parametrize("moved", [True, False])
+async def test_a_plain_allow_runs_only_on_the_site_the_tab_was_on(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any], moved: bool
+) -> None:
+    sup = _on_site(monkeypatch)
+    ran: list[str] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(op)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    rows: list[str] = []
+    monkeypatch.setattr(mod, "_audit", lambda _req, outcome, *_code: rows.append(outcome))
+    state = _person()
+    first, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
+    # Another page of the same site is still the site the person said yes on.
+    url = "https://evil.example/" if moved else f"https://{_HOST}/other"
+    sup.tab = {"targetId": "T1", "url": url, "title": "t"}
+    state.answer(first["ask_id"], card.ALLOW)
+    done, _ = await mod.run_browser_op(_SESSION, op, args, state=state, approval=first["ask_id"])
+    if moved:
+        assert done["code"] == bht.SCOPE_CHANGED_CODE and ran == []
+        assert _HOST in done["error"] and "did not run" in done["error"]
+    else:
+        assert done.get("ok") is True and ran == [op]
+    assert rows == ["pending", "denied" if moved else "allowed"]
+    # An Allow is for one step: it never becomes a site grant.
+    assert state._slots["chat-1"]._trusted_patterns == set()
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_call_from_another_site_gets_its_own_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_site(monkeypatch)
+    state, call = _person(), {"method": "Page.reload"}
+    first, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    again, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    _on_page("https://other.example/")
+    moved, _ = await mod.run_browser_op(_SESSION, "cdp", call, state=state)
+    assert first["ask_id"] == again["ask_id"] != moved["ask_id"]
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "bound"),
+    [
+        ("js", {"expression": "1"}, True),
+        ("js", {"expression": "1", "target_id": "T2"}, False),
+        ("cdp", {"method": "Page.reload"}, True),
+        # ``cdp`` and ``upload`` read no ``target_id``, so it changes nothing for them.
+        ("cdp", {"method": "Page.reload", "target_id": "T2"}, True),
+        ("upload", {"paths": ["a.txt"], "target_id": "T2"}, True),
+        ("cdp", {"method": "Page.reload", "params": {"targetId": "T2"}}, False),
+        ("cdp", {"method": "Target.getTargets"}, False),
+        ("cdp", {"method": "Browser.getVersion"}, False),
+        ("http_get", {"url": "https://example.com/"}, False),
+    ],
+)
+def test_the_card_keeps_the_site_only_for_a_step_on_the_page(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any], bound: bool
+) -> None:
+    _on_site(monkeypatch)
+    assert card._card_page_host(_SESSION, op, args) == (_HOST if bound else "")
+
+
+@pytest.mark.asyncio
 async def test_two_js_cards_on_one_site_each_run_only_on_their_own_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
