@@ -813,7 +813,11 @@ def _lookup(
                         # Role AND name: a toolbar that swapped Save for Delete leaves both
                         # as ``Button`` at this position, so a role-only check would accept
                         # Delete and press it.
-                        if render.fingerprint(now) != render.fingerprint(rec):
+                        # In a long list, two rows of one name can take turns at a
+                        # position as it is scrolled, so the place is compared too.
+                        if render.fingerprint(now) != render.fingerprint(rec) or (
+                            walk.long_list and walk.places[rec.walk_position] != rec.walk_place
+                        ):
                             drift = lookup_drift.refused(rec.index, _secured(element, now))
                         else:
                             secure = (
@@ -949,6 +953,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                 )
                                 is True,
                                 walk_position=at,
+                                walk_place=walk.places[at],
                                 containers=containers,
                             )
                         )

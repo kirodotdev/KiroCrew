@@ -730,6 +730,12 @@ class WalkResult:
     #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
     #: position is always below its child's, and a parent's children keep their order.
     parents: "list[int | None]" = field(default_factory=list)
+    #: Each element's place in the app's own tree: which child it is at every level below
+    #: the root. In a list past the child cap the walk reads other rows once it is
+    #: scrolled, so there a position in ``elements`` does not say which row it was.
+    places: "list[tuple[int, ...]]" = field(default_factory=list)
+    #: The walk met a list past the child cap.
+    long_list: bool = False
     #: Why the walk was cut, a ``walk_stop`` code, and for a time cut how many
     #: elements had children it never read.
     stop: str = ""
@@ -852,9 +858,13 @@ def walk_bounded(
                     result.time_truncated = True
                     result.pending = len(frontier) - read + len(next_frontier)
                     break
+                moved: dict[int, int] = {}
                 children, capped, failed = _cached_children(
-                    parent, cache, max_children_per_node, scratch, scan_until=deadline
+                    parent, cache, max_children_per_node, scratch, scan_until=deadline, moved=moved
                 )
+                result.long_list = result.long_list or capped
+                above = () if parent_at is None else result.places[parent_at]
+                left_out = 0
                 if capped or failed:
                     # A provider failure means this parent's subtree was never
                     # scanned, so the secure-field scan cannot have covered it.
@@ -864,6 +874,7 @@ def walk_bounded(
                 for position, child in enumerate(children):
                     if keeps is not None and not keeps(child):
                         release(child)
+                        left_out += 1
                         continue
                     if len(result.elements) >= max_nodes:
                         result.truncated = True
@@ -879,6 +890,7 @@ def walk_bounded(
                         break
                     result.elements.append(child)
                     result.parents.append(parent_at)
+                    result.places.append((*above, moved.get(position, position) - left_out))
                     next_frontier.append(child)
                     next_frontier_at.append(len(result.elements) - 1)
                     spent = spends_depth is None or spends_depth(child)
@@ -917,13 +929,20 @@ def walk_bounded(
 
 
 def _cached_children(
-    parent: Any, cache: Any, limit: int, scratch: list[Any], *, scan_until: "float | None" = None
+    parent: Any,
+    cache: Any,
+    limit: int,
+    scratch: list[Any],
+    *,
+    scan_until: "float | None" = None,
+    moved: "dict[int, int] | None" = None,
 ) -> "tuple[list[Any], bool, bool]":
     """Children of *parent* via one cached refresh. ``(children, capped, failed)``.
 
     At most *limit* of them: the first ones, except that with *scan_until* given, a child
     past the limit that is in *parent*'s view takes the place of one that is not
-    (:func:`_with_children_in_view`), until ``time.monotonic()`` reaches it.
+    (:func:`_with_children_in_view`), until ``time.monotonic()`` reaches it. *moved* gets
+    such a child's position in the answer, and which child of *parent* it is.
 
     ``capped`` is detected as ``count >= limit`` rather than by re-reading the
     array for a true count: re-reading would reintroduce the cost the cap exists
@@ -1001,7 +1020,9 @@ def _cached_children(
             else:
                 missed = True
         if scan_until is not None and total > limit:
-            out = _with_children_in_view(out, arr, total, parent, limit, scan_until)
+            out, places = _with_children_in_view(out, arr, total, parent, limit, scan_until)
+            if moved is not None:
+                moved.update(places)
         return out, capped, missed
     finally:
         release(arr)
@@ -1015,8 +1036,10 @@ _VIEW_SCAN_SECS = 2.0
 
 def _with_children_in_view(
     first: list[Any], arr: Any, total: int, parent: Any, limit: int, until: float
-) -> list[Any]:
+) -> "tuple[list[Any], dict[int, int]]":
     """*first*, with the children past it that *parent* shows now in place of hidden ones.
+
+    The second value maps the position of each child put in to its place under *parent*.
 
     A list box lists every row it holds, so the first *limit* rows of a long one never
     include those it was scrolled to, and nothing could read or click them. The ones past
@@ -1028,6 +1051,8 @@ def _with_children_in_view(
     cut already.
     """
     view = cached_prop(parent, UIA_BoundingRectanglePropertyId)
+    if not _overlaps(view, view):
+        return first, {}
     hidden = [
         child
         for child in reversed(first)
@@ -1035,6 +1060,7 @@ def _with_children_in_view(
     ]
     until = min(until, time.monotonic() + _VIEW_SCAN_SECS)
     shown: list[Any] = []
+    places: list[int] = []
     for i in range(limit, total):
         if len(shown) >= len(hidden) or time.monotonic() >= until:
             break
@@ -1044,13 +1070,14 @@ def _with_children_in_view(
             continue
         if _overlaps(cached_prop(child, UIA_BoundingRectanglePropertyId), view):
             shown.append(child)
+            places.append(i)
         else:
             release(child)
     given_up = hidden[: len(shown)]
     ids = {id(child) for child in given_up}
     kept = [child for child in first if id(child) not in ids]
     release_all(given_up)
-    return kept + shown
+    return kept + shown, dict(enumerate(places, len(kept)))
 
 
 def _overlaps(rect: object, view: object) -> bool:

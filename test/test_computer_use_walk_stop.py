@@ -347,6 +347,7 @@ class TestTheWindowsSnapshotCarriesTheReason:
         walk = ffi.WalkResult(
             elements=["save"],
             parents=[None],
+            places=[(0,)],
             truncated=True,
             time_truncated=True,
             stop=walk_stop.TIME,
@@ -490,7 +491,11 @@ class TestADrawnWindowNamesTheWayIn:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         parts = ("bar", "menu", "item", "min", "max", "close")
-        walk = ffi.WalkResult(elements=list(parts), parents=[None, 0, 1, 0, 0, 0])
+        walk = ffi.WalkResult(
+            elements=list(parts),
+            parents=[None, 0, 1, 0, 0, 0],
+            places=[(0,), (0, 0), (0, 0, 0), (0, 1), (0, 2), (0, 3)],
+        )
         types = dict(bar=50037, menu=50010, item=50011, min=50000, max=50000, close=50000)
         props = {
             name: {ffi.UIA_ControlTypePropertyId: types[name], ffi.UIA_NamePropertyId: name}
