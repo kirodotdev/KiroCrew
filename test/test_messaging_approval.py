@@ -578,8 +578,8 @@ class TestGenerationIsolation:
         assert pending.has_pending(self.GEN0) is False
         assert pending.resolve(self.GEN0, True) is False
 
-        pending.resolve(self.GEN1, False)
-        assert (await task)[0] is False
+        assert pending.resolve(self.GEN1, False) is True
+        assert await task == (False, "")
 
 
 async def _until(predicate, timeout: float = 1.0) -> None:
