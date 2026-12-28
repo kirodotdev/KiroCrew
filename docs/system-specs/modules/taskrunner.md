@@ -939,8 +939,9 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 
 An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`, `POST
 /api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of its own agents:
-`_foreign_agent_refusal` runs the proof `ctx.turns` holds a turn to
-(`agent_turn_sdk._not_own_denial`, off the event loop): the file the session resolver picks for the
+`_foreign_agent_refusal` (`dashboard/handlers/taskrunner_app_agent.py`) runs the proof `ctx.turns`
+holds a turn to (`agent_turn_sdk._not_own_denial`, off the event loop): the file the session
+resolver picks for the
 name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge wrote. The filed
 stem itself (`<app>--<agent>`, the only name of a spec that declares none) passes too, when the
 app's own manifest lists it and the resolver picks that file (`_own_filed_stem`). Any other
