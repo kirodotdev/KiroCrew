@@ -660,7 +660,11 @@ rather than re-downloading.
 - **Notices.** `customThemesLoadError` reports a catalog that will not load (a
   gateway auth denial excluded; a proxy challenge included), and
   `installedThemeLoadFailed` reports a selected pack that is listed but whose
-  detail failed. The Display panel renders both, with a Retry for the catalog.
+  detail failed. The Display panel renders both, with a Retry for the catalog. A
+  pack the gateway refused answers 500 `invalid_installed_theme` with a `reason`, the
+  finding a reinstall would show, and the panel shows it under the notice
+  (`installedThemeLoadReason`). `reason` is null when the finding names the themes
+  folder on disk; the gateway log always has it.
 - **Listed but unstyled.** While `installedThemeLoadFailed` holds, the default
   built-in theme's attribute is painted and the user's selection is kept, so the
   picker still shows it and the notice explains the state.

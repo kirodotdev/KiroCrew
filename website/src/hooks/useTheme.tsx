@@ -20,6 +20,7 @@ import { pendingRefresh } from '../api/refreshOnce'
 import { retryDelayPolicy, retryPolicy } from '../api/queryClient'
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { parseErrorField } from '../utils/errorReport'
 import {
   normalizeThemeSchedule,
   readStoredThemeSchedule,
@@ -667,6 +668,9 @@ export interface ThemeContextValue {
    * switching back to a loaded pack is false again.
    */
   installedThemeLoadFailed: boolean
+  /** Why the gateway refused that pack, or null when it gave no reason. Text about
+   *  the pack's own files, in English, as an install refusal gives it. */
+  installedThemeLoadReason: string | null
   /** The installed-theme catalog's current non-auth load failure, or null.
    *  Set while the boot fetch is still retrying as well as once it has settled,
    *  so the failure is reportable rather than an invisible retry loop; an auth
@@ -787,6 +791,8 @@ const CATALOG_QUERY_KEY = ['custom-themes-catalog'] as const
 interface CatalogSnapshot {
   themes: ThemeEntry[]
   dataMap: Map<string, CustomThemeData>
+  /** Per slug, the `reason` a refused detail answered with. */
+  refusals: Map<string, string>
 }
 
 /** True when installing `next` over `held` changes nothing: the same slugs, each with
@@ -940,8 +946,12 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   // picker readies them (`prewarmThemeSheets`); the apply effect adds or turns
   // on a pack's sheets when it is selected.
   const activeSlug = hooks.activeSlug()
-  for (const r of results) {
-    if (r.status !== 'rejected') {
+  const refusals = new Map<string, string>()
+  for (const [i, r] of results.entries()) {
+    if (r.status === 'rejected') {
+      const reason = r.reason instanceof ApiError ? parseErrorField(r.reason.body, 'reason') : undefined
+      if (reason) refusals.set(pending[i].slug, reason)
+    } else {
       // A throw while building one pack's CSS leaves only that pack unstyled
       // (and out of the map, so it is reported), never the whole catalog.
       try {
@@ -967,7 +977,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     if (startSlug === hooks.activeSlug()) clearCachedThemeData()
     removeCustomThemeCSS(startSlug)
   }
-  return { themes, dataMap }
+  return { themes, dataMap, refusals }
 }
 
 const EMPTY_THEMES: ThemeEntry[] = []
@@ -1379,6 +1389,9 @@ function useThemeState(): ThemeContextValue {
     && activeSlugForFailure !== null
     && customThemes.some((t) => t.value === colorTheme)
     && !customThemeDataMap.has(activeSlugForFailure)
+  const installedThemeLoadReason = installedThemeLoadFailed
+    ? catalogQuery.data?.refusals.get(activeSlugForFailure) ?? null
+    : null
 
   // A relay Crew in front paints its own mode over this one, unsaved (themeModeOverride.ts).
   const modeOverride = useThemeModeOverride()
@@ -1708,6 +1721,7 @@ function useThemeState(): ThemeContextValue {
             ? old.themes
             : [...old.themes, { value, label: `${theme.emoji} ${theme.name}`, custom: true, installed: false }],
           dataMap: new Map(old.dataMap).set(theme.slug, theme),
+          refusals: old.refusals,
         }
       })
       writeDataMap(new Map(dataMapRef.current).set(theme.slug, theme), false)
@@ -1788,6 +1802,7 @@ function useThemeState(): ThemeContextValue {
     themeSwitching,
     overridesDropReport,
     installedThemeLoadFailed,
+    installedThemeLoadReason,
     customThemesLoadError,
     customThemesLoaded,
     customThemesUpdatedAt,

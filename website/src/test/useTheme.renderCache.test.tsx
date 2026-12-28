@@ -505,7 +505,7 @@ describe('useTheme: active-theme render cache (themed first paint)', () => {
 
   it('keeps an installed selection when its detail fails and clears the flag after recovery', async () => {
     localStorage.setItem('mc-color-theme', `custom-${SLUG}`)
-    // The rejection is never surfaced; the flag alone drives the fixed notice.
+    // A failure with no reason in its body leaves the fixed notice alone.
     themeDetailFn.mockRejectedValue(new ApiError(502, 'detail transport failed'))
 
     const { result } = renderHook(() => useTheme(), { wrapper })
@@ -525,6 +525,25 @@ describe('useTheme: active-theme render cache (themed first paint)', () => {
 
     await waitFor(() => expect(result.current.installedThemeLoadFailed).toBe(false))
     await waitFor(() => expect(result.current.customThemeDataMap.get(SLUG)).toEqual(detail))
+  })
+
+  it('gives the reason the gateway refused the selected pack with, and drops it on recovery', async () => {
+    localStorage.setItem('mc-color-theme', `custom-${SLUG}`)
+    const reason = 'overrides.css: 1 unclosed block'
+    themeDetailFn.mockRejectedValue(
+      new ApiError(500, 'invalid installed theme', JSON.stringify({ code: 'invalid_installed_theme', reason })),
+    )
+
+    const { result } = renderHook(() => useTheme(), { wrapper })
+
+    await waitFor(() => expect(result.current.installedThemeLoadReason).toBe(reason))
+
+    themeDetailFn.mockImplementation((slug: string) =>
+      Promise.resolve(slug === SLUG ? detail : otherDetail),
+    )
+    window.dispatchEvent(new Event('mc-custom-themes-changed'))
+
+    await waitFor(() => expect(result.current.installedThemeLoadReason).toBeNull())
   })
 
   it('keeps the render cache when the listed pack is merely unloadable', async () => {

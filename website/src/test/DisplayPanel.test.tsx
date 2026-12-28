@@ -57,6 +57,7 @@ const { mockUseTheme, DEFAULT_THEME } = vi.hoisted(() => {
     deleteCustomTheme: vi.fn(),
     loadCustomThemes: vi.fn(),
     installedThemeLoadFailed: false,
+    installedThemeLoadReason: null as string | null,
     customThemeDataMap: new Map(),
   }
   return { mockUseTheme: vi.fn(() => DEFAULT_THEME), DEFAULT_THEME }
@@ -1081,6 +1082,19 @@ describe('DisplayPanel – theme load-error notice', () => {
     renderPanel()
     expect(screen.getByText(INSTALLED_COPY)).toBeInTheDocument()
     expect(screen.queryByText(EDITOR_COPY)).not.toBeInTheDocument()
+  })
+
+  it('shows why the gateway refused the pack under the notice', () => {
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme: 'custom-manrope',
+      allThemes: THEMES,
+      installedThemeLoadFailed: true,
+      installedThemeLoadReason: 'overrides.css: 1 unclosed block',
+    }))
+    renderPanel()
+    expect(screen.getByText(INSTALLED_COPY)).toBeInTheDocument()
+    expect(screen.getByText('overrides.css: 1 unclosed block')).toBeInTheDocument()
   })
 
   it('shows the edit-or-swap copy for an unstyled editor-created theme', () => {
