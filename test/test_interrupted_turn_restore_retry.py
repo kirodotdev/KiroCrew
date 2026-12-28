@@ -130,6 +130,33 @@ async def test_a_retry_with_a_notice_in_front_carries_it_too(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_message_answered_between_two_retries_is_not_taken_for_the_cut_one(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.dashboard.chat import _run_chat
+
+    kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME)
+    state, slot = _resumed_chat(tmp_path, monkeypatch, kas)
+    row = slot.append("inject", _MANUAL_RESUME_MSG, meta={"injectKind": "recovery"})
+
+    async def _wait(*_a, **_k):
+        # A message sent while the retry waits runs before it; then the retry is refused too.
+        if not any(item.get("content") == "Reply with exactly MSG-3" for item in slot._queue):
+            slot.queue_insert(0, "Reply with exactly MSG-3", directive_user_origin=True)
+
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", new=AsyncMock(side_effect=_wait)):
+        await _run_chat(
+            state, slot, row["content"], _current_message=row, _synthetic_recovery_turn=True
+        )
+        await _TransientSuite._drain_bg(state)
+
+    last = [prompt for prompt in kas.history if "[INTERRUPTED TURN" in prompt][-1]
+    assert _CUT in last and "MSG-3" not in last.split("[END INTERRUPTED TURN]")[0]
+    retries = [m for m in slot.messages if (m.get("meta") or {}).get("cutTurn")]
+    assert len(retries) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path, monkeypatch):
     from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 
@@ -146,7 +173,7 @@ async def test_a_finished_turn_is_not_restored_after_a_failed_continue(tmp_path,
 @pytest.mark.parametrize("answered", [False, True])
 def test_a_resume_goes_on_with_the_newest_request_that_got_no_answer(answered):
     """A later request that failed is the one to finish; one that was answered is not."""
-    from kiro_crew.dashboard.cut_turn import cut_turn_preamble
+    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, cut_turn_preamble
 
     slot = MagicMock(_owed_cut_turn=("", ""))
     rows = [{"role": "user", "content": _CUT, "ts": "1"}]
@@ -161,6 +188,19 @@ def test_a_resume_goes_on_with_the_newest_request_that_got_no_answer(answered):
     for resumed in (False, True):
         block = cut_turn_preamble(slot, rows, resume_row=None, resumed=resumed)
         assert (_CUT in block, "MSG-3" in block) == (answered, not answered)
+
+    # The first request's own retry waited behind the later one: it goes on with the first.
+    retry = {
+        "role": "inject",
+        "content": _MANUAL_RESUME_MSG,
+        "meta": {"injectKind": "recovery", RETRY_META_KEY: "1"},
+    }
+    rows += [retry, {"role": "error", "content": "throttled"}, dict(retry)]
+    again = cut_turn_preamble(slot, rows, resume_row=rows[-1], resumed=False)
+    assert _CUT in again and "MSG-3" not in again
+    # And so does a new Resume after that retry failed, unless the later one failed too.
+    block = cut_turn_preamble(slot, rows, resume_row=None, resumed=False)
+    assert (_CUT in block, "MSG-3" in block) == (answered, not answered)
 
     # The window dropped every request: the text stays.
     assert block == cut_turn_preamble(slot, rows[-1:], resume_row=None, resumed=True)

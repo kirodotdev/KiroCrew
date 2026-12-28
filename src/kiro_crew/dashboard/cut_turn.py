@@ -16,6 +16,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: On a retry's queue entry, and so on its row: the opener of the turn the refused prompt
+#: carried (:func:`retry_meta`).
+RETRY_META_KEY = "cutTurn"
+
+
+def retry_meta(slot: _ChatSlot, *, carried: bool) -> dict[str, str]:
+    """What the retry of a prompt that *carried* the owed block takes along."""
+    return {RETRY_META_KEY: slot._owed_cut_turn[0]} if carried and slot._owed_cut_turn[0] else {}
+
 
 def rows_above(rows: list[dict[str, Any]], row: dict[str, Any] | None) -> list[dict[str, Any]]:
     """*rows* above *row*, the Resume's own, found by identity; all of them without one."""
@@ -25,8 +34,13 @@ def rows_above(rows: list[dict[str, Any]], row: dict[str, Any] | None) -> list[d
     return rows
 
 
-def _unanswered_turn(rows: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """The newest turn in *rows* that ended with no answer: its opener, and its end."""
+def _owed_turn(rows: list[dict[str, Any]], retry_of: object) -> tuple[int, int] | None:
+    """The turn a continuation owes, as its opener and its end in *rows*.
+
+    The turn *retry_of* names when a retry asks: other turns can have run in front of it.
+    Else the newest one that got no answer. What a later recovery row wrote is that
+    recovery's own, so it says nothing about the turn right above it.
+    """
     # circular import: the dashboard state and the context builder import the turn code.
     from kiro_crew.context_assembly.replay import opens_turn
     from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
@@ -34,17 +48,23 @@ def _unanswered_turn(rows: list[dict[str, Any]]) -> tuple[int, int] | None:
     end, last = len(rows), ""
     for i in range(len(rows) - 1, -1, -1):
         row = rows[i]
+        role = row.get("role")
         if opens_turn(row, TURN_OPENING_INJECT_KINDS):
-            if last != "assistant":
+            if _row_key(row) == retry_of if retry_of else last != "assistant":
                 return i, end
             end, last = i, ""
-        elif not last and row.get("role") in ("assistant", "error") and row.get("content"):
-            last = str(row["role"])
+        elif role == "inject":
+            last = ""
+        elif not last and role in ("assistant", "error") and row.get("content"):
+            last = str(role)
     return None
 
 
 def _row_key(row: dict[str, Any]) -> str:
-    return f"{row.get('ts')} {row.get('content')}"
+    # circular import: as above.
+    from kiro_crew.dashboard.state import row_mid
+
+    return row_mid(row) or str(row.get("ts") or "")
 
 
 def cut_turn_preamble(
@@ -67,10 +87,11 @@ def cut_turn_preamble(
     above = rows_above(rows, resume_row)
     owed_by, owed = slot._owed_cut_turn
     if owed:
-        newest = _unanswered_turn(above)
+        meta = (resume_row or {}).get("meta")
+        turn = _owed_turn(above, meta.get(RETRY_META_KEY) if isinstance(meta, dict) else None)
         # Not in the window any more: keep the text.
-        resumed = newest is not None and (resumed or _row_key(above[newest[0]]) != owed_by)
-        above = above[: newest[1]] if newest else above
+        resumed = turn is not None and (resumed or _row_key(above[turn[0]]) != owed_by)
+        above = above[: turn[1]] if turn else above
     if resumed:
         # circular import: the dashboard state and the context builder import the turn code.
         from kiro_crew.context import build_interrupted_turn_preamble
