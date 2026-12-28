@@ -274,7 +274,9 @@ async def answer(
     rights."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
-        return "MCP event subscriptions are off on this Kiro Crew."
+        from kiro_crew.scheduling.default_store import events_not_running
+
+        return await asyncio.to_thread(events_not_running)
     op = body.get("op")
     try:
         if op == "list" and body.get("kind") == "event":
