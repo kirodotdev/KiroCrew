@@ -811,10 +811,16 @@ class ResourceWakeDispatcher:
             # The drain dropped the wake before it could become a turn.
             outcome = session_deliver.NOT_DELIVERED
         if outcome == session_deliver.DISCARDED:
-            # A person stopped it mid-steer: given back and not owed, as a Force
-            # Stop that clears a queued wake leaves nothing owed.
+            # Gone during the steer call: a person's Force Stop or cancelled card,
+            # or the drain dropping the requeued wake (a stale-wake or containment
+            # sweep). Nothing here tells them apart, so it is given back and not
+            # owed, and while the subscription is current the next wake says the
+            # resource may have changed.
             await self._refund(key, meta.id, day)
-            self._missed.discard(key)
+            if self._subscription_is_current(key, meta.id):
+                self._missed.add(key)
+            else:
+                self._missed.discard(key)
             return
         if outcome in (session_deliver.QUEUE_FULL, session_deliver.NOT_DELIVERED):
             await self._refund(key, meta.id, day)

@@ -55,6 +55,7 @@ from kiro_crew.mcp_gateway.resource_subscriptions import (
     ResourceEvent,
     ResourceSubscriptionService,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 SESSION = "dashboard:steer-tab"
 SLOT = "steer-tab"
@@ -449,12 +450,47 @@ class TestSteerThatCannotLand:
         dispatcher = _dispatcher(service, state)
         dispatcher.handle(ResourceEvent(EVENT_UPDATED, SESSION, SERVER, URI))
         await _settle(dispatcher)
-        assert dispatcher._pending == {} and dispatcher._missed == set(), "not owed again"
+        assert dispatcher._pending == {}, "not owed again"
+        # A person's discard and a drain drop look the same here, so the next wake
+        # says the resource may have changed.
+        assert dispatcher._missed == {(SESSION, SERVER, URI)}
         await dispatcher.close()
         assert slot._acp_client.steer.await_count == 1
         assert slot._queue == [] and turns == []
         meta = service.subscription(SESSION, SERVER, URI)
         assert meta is not None and meta.wakes == 0, "the discarded steer was refunded"
+
+    @pytest.mark.asyncio
+    async def test_a_steer_the_drain_drops_during_the_rpc_keeps_may_have_changed(
+        self, tmp_path: Path, state: Any, turns: list[str]
+    ) -> None:
+        service = await _service(tmp_path, steer=True)
+        state.subagents = None
+        slot = _running_slot(state, SLOT)
+
+        def _requeued_then_dropped(*_a: Any, **_kw: Any) -> bool:
+            # The turn ends during the RPC and requeues the steer; the drain's
+            # stale-wake sweep then drops the entry while the subscription stays.
+            _requeue_unconsumed_steers(state, slot)
+            assert rw.queued_wake(slot, SUB_ID)
+            with patch(
+                "kiro_crew.dashboard.resource_wake_held.subscription_held", return_value=None
+            ):
+                _drop_stale_resource_wakes(state, slot)
+            assert slot._queue == []
+            return True
+
+        slot._acp_client = _steer_client(AsyncMock(side_effect=_requeued_then_dropped))
+        dispatcher = _dispatcher(service, state)
+        dispatcher.handle(ResourceEvent(EVENT_UPDATED, SESSION, SERVER, URI))
+        await _settle(dispatcher)
+        await async_wait_until(lambda: not dispatcher._tasks and not dispatcher.window_tasks())
+        assert slot._acp_client.steer.await_count == 1
+        assert dispatcher._pending == {}, "not owed again"
+        assert dispatcher._missed == {(SESSION, SERVER, URI)}, "the next wake says may have changed"
+        await dispatcher.close()
+        meta = service.subscription(SESSION, SERVER, URI)
+        assert meta is not None and meta.wakes == 0, "the dropped steer was refunded"
 
     @pytest.mark.asyncio
     async def test_the_dispatcher_refunds_an_unavailable_steer_and_starts_a_turn_later(
