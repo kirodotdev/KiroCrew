@@ -1,4 +1,5 @@
 {
+  "normal_dirs": ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin"],
   "programs": {
     "cd": "cd", "pushd": "cd", "ls": "ls", "cat": "cat", "grep": "grep", "rg": "grep", "find": "find",
     "head": "head", "tail": "tail", "wc": "wc", "sed": "sed", "awk": "awk", "sort": "sort", "uniq": "uniq",

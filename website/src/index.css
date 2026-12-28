@@ -247,3 +247,10 @@ html[data-browser-live-takeover] [data-pinned-prompt-band] {
    column lines up with the group heading and the other rows' labels. */
 [data-settings-box] table :is(th, td):first-child { padding-left: 0; }
 [data-settings-box] table :is(th, td):last-child { padding-right: 0; }
+
+/* An approve button whose command cannot be undone (approval-reading/ConfirmLabel). */
+.approval-confirm:has([data-loss]) {
+  background-color: var(--danger);
+  border-color: var(--danger);
+  color: var(--danger-fg);
+}

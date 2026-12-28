@@ -4,8 +4,7 @@ import { useReading } from './useReading'
 
 /** Turns the approve button destructive when the reading says the command cannot
  *  be undone. The button owns the style; this marker is what it selects on. */
-export const CONFIRM_DANGER_CLASS =
-  'has-[[data-loss]]:!bg-danger has-[[data-loss]]:!border-danger has-[[data-loss]]:!text-white'
+export const CONFIRM_DANGER_CLASS = 'approval-confirm'
 
 function Named({ id, scoped, children }: { id: string; scoped?: boolean; children: ReactNode }) {
   const text = confirmText(useReading(id))

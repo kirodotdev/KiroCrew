@@ -170,6 +170,8 @@ def test_a_script_that_was_not_read_says_why() -> None:
     assert reading["unchecked"]
 
 
-@pytest.mark.parametrize("command", ["", "# only a comment", "x " * 20_000])
+@pytest.mark.parametrize(
+    "command", ["", "# only a comment", "x " * 20_000], ids=["empty", "comment", "oversize"]
+)
 def test_what_cannot_be_broken_into_steps_is_shown_raw(command: str) -> None:
     assert analyzer.analyze(command) == {"v": 1, "ok": False, "raw": command}

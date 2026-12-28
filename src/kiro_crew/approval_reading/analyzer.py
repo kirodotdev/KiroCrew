@@ -32,17 +32,6 @@ MAX_STEPS = 300
 #: Inline code longer than this many lines starts folded.
 FOLD_LINES = 8
 
-_NORMAL_DIRS = frozenset(
-    {
-        "/bin",
-        "/sbin",
-        "/usr/bin",
-        "/usr/sbin",
-        "/usr/local/bin",
-        "/usr/local/sbin",
-        "/opt/homebrew/bin",
-    }
-)
 _BUILTINS = frozenset(
     {"cd", "pushd", "echo", "printf", "test", "[", "[[", "true", ":", "export", "set", "exit",
      "return", "read", "wait", "pwd", "source", ".", "eval", "alias"}
@@ -412,7 +401,7 @@ class _Shell:
         if name in reading.aliases:
             return ("u.alias", name)
         if "/" in name:
-            return None if posixpath.dirname(name) in _NORMAL_DIRS else ("u.local_program", name)
+            return None if posixpath.dirname(name) in rules()["normal_dirs"] else ("u.local_program", name)
         if name in _BUILTINS:
             return None
         if reading.path_changed:
@@ -421,7 +410,7 @@ class _Shell:
             found = reading.locate(name)
             if found is None:
                 return ("u.not_found", name)
-            if posixpath.dirname(found) not in _NORMAL_DIRS:
+            if posixpath.dirname(found) not in rules()["normal_dirs"]:
                 return ("u.local_program", name)
         return None
 
