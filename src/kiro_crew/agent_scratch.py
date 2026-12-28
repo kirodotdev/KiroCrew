@@ -784,7 +784,8 @@ def adopt_owner(path: Path, pid: int) -> OwnerOutcome:
 #: validate-and-touch (:func:`shared_scratch_window`), so neither can interleave
 #: the other's two steps: the sweep never removes a tree a spawn has just marked
 #: active, and a spawn never marks a tree the sweep is already removing. Held
-#: only across lstat/utime and the rmtree; never across marker I/O.
+#: across lstat/utime, the rescue's publish and worktree removal, and the rmtree;
+#: never across marker I/O or the git that saves the work.
 _SWEEP_LOCK = threading.Lock()
 
 

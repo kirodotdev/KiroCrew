@@ -21,6 +21,8 @@ from kiro_crew import agent_scratch as sc
 from kiro_crew import agent_scratch_rescue as rescue
 from kiro_crew.testing.wait import wait_until
 
+_REAL_CONFINED = rescue._confined
+
 pytestmark = [
     pytest.mark.skipif(_GIT is None, reason="needs a git binary"),
     # Git here runs only inside Kiro Crew's sandbox, which has no Windows backend: there
@@ -1614,6 +1616,21 @@ def test_a_checkout_named_like_a_tool_spool_is_still_saved(home: Path, upstream:
 
     assert _sweep() == 1
     assert len(_entries(home)) == 1
+
+
+@pytest.mark.parametrize(
+    ("tier", "masks", "confined"),
+    [("standard", False, True), (None, True, True), (None, False, False)],
+)
+def test_git_is_confined_inside_a_sandbox_or_with_a_backend(
+    monkeypatch, tier, masks, confined
+) -> None:
+    from kiro_crew import sandbox
+
+    monkeypatch.setattr(rescue, "_confined", _REAL_CONFINED)
+    monkeypatch.setattr(sandbox, "enclosing_sandbox_tier", lambda: tier)
+    monkeypatch.setattr(sandbox, "credential_mask_applies", lambda t: masks and t == "strict")
+    assert rescue._confined() is confined
 
 
 def test_a_link_in_the_rescue_folder_is_not_walked_for_the_cap(home: Path, tmp_path: Path) -> None:

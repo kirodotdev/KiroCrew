@@ -50,7 +50,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -333,11 +332,9 @@ def _kill(proc: subprocess.Popen[bytes]) -> None:
     ):
         proc.kill()
     else:
-        try:
-            # git starts pack-objects below it; SIGKILL also ends a stopped process.
-            platform_compat.kill_process_tree(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-        except OSError:
-            proc.kill()
+        # git starts pack-objects below it: SIGKILL to the group, which also ends a
+        # stopped process; never raises.
+        platform_compat.kill_popen_tree(proc)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
