@@ -818,7 +818,8 @@ class _TurnExit:
         # The turn rang its own dead-turn note, or a person stopped it: its time
         # limit rings none (``_notify_turn_limit``).
         self.bell_settled = False
-        # What the engine billed the turn (``turn_billed._note_turn_billed``); None for nothing.
+        # What the engine billed the turn it ended itself (``turn_end_event.note_engine_end``);
+        # None for nothing.
         self.billed: TurnUsage | None = None
         # Set when the turn is a capped request's own: the row its rows start after.
         self.capped_from: str | None = None
@@ -826,7 +827,7 @@ class _TurnExit:
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
         self.ended: str | None = None
-        # The engine itself ended the prompt (``turn_end_event.note_turn_closed``).
+        # The engine itself ended the prompt (``turn_end_event.note_engine_end``).
         self.engine_ended = False
         # An exception escaped the turn; a missing result must not imply cancellation.
         self.failed = False
@@ -896,8 +897,7 @@ def _note_owner_wake_end(
             result,
             actor=turn_exit.actor,
             turn_id=turn_exit.turn_id,
-            # A prompt the engine did not end can still be billed more than was read.
-            billed=turn_exit.billed if turn_exit.engine_ended else None,
+            billed=turn_exit.billed,
             ran_on=turn_exit.ran_on,
         )
     except Exception:  # noqa: BLE001 - a wake's event never fails the turn's hand-off
