@@ -552,6 +552,12 @@ function netLimitLabel(key: NetLimitKey): string {
   }
 }
 
+/** One limit's throttled-packet count: over the last interval (`delta`) or
+ *  since the first reading (`since_start`). */
+function netLimitCount(limits: NetLimits, key: NetLimitKey, span: 'delta' | 'since_start'): number | undefined {
+  return limits[`${key}_${span}`]
+}
+
 /** The first reading's time: the time alone on the viewer's current local day,
  *  with the date otherwise, so a total that began yesterday never reads like
  *  one that began this morning. */
@@ -566,10 +572,10 @@ function netLimitsSince(epochMs: number): string {
 function NetLimitsStats({ limits }: { limits: NetLimits }) {
   const secs = fmtNumber(Math.round(limits.window_s))
   const since = netLimitsSince(limits.since_epoch * 1000)
-  const present = NET_LIMIT_KEYS.filter((k) => isMetricNumber(limits[`${k}_since_start`]))
+  const present = NET_LIMIT_KEYS.filter((k) => isMetricNumber(netLimitCount(limits, k, 'since_start')))
   if (present.length === 0) return null
-  const now = present.filter((k) => (limits[`${k}_delta`] ?? 0) > 0)
-  const earlier = present.filter((k) => (limits[`${k}_since_start`] ?? 0) > 0)
+  const now = present.filter((k) => (netLimitCount(limits, k, 'delta') ?? 0) > 0)
+  const earlier = present.filter((k) => (netLimitCount(limits, k, 'since_start') ?? 0) > 0)
   const status = now.length > 0
     ? { cls: 'text-danger', text: i18nT('pages.performanceTab.net_limits_hit_now', { secs, limits: now.map(netLimitLabel).join(', ') }) }
     : earlier.length > 0
@@ -600,8 +606,8 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
         </thead>
         <tbody>
           {present.map((k) => {
-            const nowV = limits[`${k}_delta`] ?? 0
-            const totalV = limits[`${k}_since_start`] ?? 0
+            const nowV = netLimitCount(limits, k, 'delta') ?? 0
+            const totalV = netLimitCount(limits, k, 'since_start') ?? 0
             return (
               <tr key={k} data-testid={`net-limit-${k}`}>
                 <th scope="row" className={rowLabel}>{netLimitLabel(k)}</th>
