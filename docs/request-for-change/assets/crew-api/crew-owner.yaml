@@ -738,6 +738,101 @@ paths:
         owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner''s credential is required;
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
         receive 403 owner_only.'
+  /v1/crew/owner/bots/{slug}/restart:
+    post:
+      operationId: post_v1_crew_owner_bots_slug_restart
+      summary: Give a Bot's own chat another engine process (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name, the name field of the same row. Needed only when several Bots share the
+          slug (slugs are lossy).
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The turn, if one ran, was stopped and the chat's old engine was ended or left
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotRestart'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/crew_api_owner_bot_restart.py (restart_route)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-24, accepted by maintainers rayrayxu and Bolin Chen on 2026-12-28. The
+        dashboard''s Stop, then its Reload session, on the Bot''s own chat. The conversation is the same one: the
+        next engine loads the chat''s stored engine session, so the Bot remembers what was said; memory, the
+        transcript and the Bot''s config are not changed. An open approval is rejected and an open question
+        withdrawn, as Stop does. An engine that does not answer the cancel in time is ended hard, and the chat''s
+        queue is kept. A file the engine was writing when it was ended can be left half written; the restart does
+        not undo or finish it. While the restart runs, a message sent to the chat queues and runs once after it. A
+        message, schedule or wake that reaches the idle chat between the Stop and the Reload can start its own
+        turn; that turn is not stopped, and the answer is 409 turn_started with stopped true when the restart
+        stopped a turn (false when none was running). The client then calls restart again; that call stops the new
+        turn. After the restart stops a turn, a wake waits and runs after the restart. After the owner''s own
+        Stop, before or during the restart, a wake waits until the chat''s next turn has ended. Background work
+        does not hold a restart back. Everything the Bot runs inside its engine stops. A background job is not
+        started again; it is listed as ended with an unknown outcome. A command that the engine no longer
+        controls, such as one put in the background with `&`, can go on. An engine workflow goes on at the chat''s
+        next turn, or can go on without a break when other chats share the engine. Kiro Crew sub-agents of the
+        chat, running or waiting to start, are stopped; what each one wrote is kept, and the Bot gets its report.
+        The Bot''s worker chats, Kiro Crew workflows and schedules go on. The sub-agents are stopped before the
+        engine is replaced, so they can be stopped even when the answer is an error with replaced false. In every
+        answer, stopped says whether this restart stopped a turn: with no turn running when it was called, it is
+        false. Every 409 that replaced nothing carries stopped and replaced false: compacting (the chat compacts
+        its context; try again after it), stop_refused (the Stop was refused; its code is in stop_code),
+        turn_not_stopped (the stopped turn did not end in the time a Stop waits; stopped false), engine_busy (the
+        engine is busy with work that is not a turn; try again later), restart_failed with the Reload''s own
+        status, 500 when the new engine could not start (read health and try again later; if it keeps failing the
+        owner looks at the chat on the dashboard). The old engine is ended right away. An engine that other chats
+        share keeps running for them; the Bot gets another one. The new engine starts right away too when it can:
+        the answer then waits up to 30 seconds for it, and a slower start goes on after the 200. Or else it starts
+        with the chat''s next turn, as it always does when the Bot has its own memory: the answer is then 200 at
+        once, and health says engine not_started until that turn. A second restart while one runs is 409
+        restart_in_progress. A Bot with no open chat is 409 no_chat. A chat that cannot be read yet, such as one
+        the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again
+        later. A Bot its owner paused stays paused, its queue held. The host owner''s credential is required;
+        authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
+        receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/goals:
     get:
       operationId: get_v1_crew_owner_bots_slug_goals
@@ -4995,6 +5090,32 @@ components:
         waiting:
           type: integer
           description: How many refs wait for this Bot, this one included; 0 when status is started.
+    OwnerBotRestart:
+      type: object
+      required:
+      - object
+      - bot
+      - stopped
+      - replaced
+      - queued
+      properties:
+        object:
+          type: string
+          enum:
+          - bot.restart
+        bot:
+          type: string
+          description: The Bot's name.
+        stopped:
+          type: boolean
+          description: Whether a running turn was stopped. A stopped turn is not sent again.
+        replaced:
+          type: boolean
+          description: Whether the chat's old engine was ended, or left when other chats share it. The next one starts at
+            once or with the chat's next turn. Always true on 200.
+        queued:
+          type: integer
+          description: Messages waiting in the chat's queue; they run in order once the restart ends.
     OwnerBotHealth:
       type: object
       required:

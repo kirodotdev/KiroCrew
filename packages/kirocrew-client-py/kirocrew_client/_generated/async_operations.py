@@ -2618,6 +2618,46 @@ async def get_owner_bot_health(
     return result
 
 
+async def create_owner_bot_restart(
+    t: AsyncTransport,
+    slug: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotRestart:
+    """Give a Bot's own chat another engine process (Owner view)
+
+    Amendment, 2026-12-24, accepted by maintainers rayrayxu and Bolin Chen on 2026-12-28. The dashboard's Stop, then its Reload session, on the Bot's own chat. The conversation is the same one: the next engine loads the chat's stored engine session, so the Bot remembers what was said; memory, the transcript and the Bot's config are not changed. An open approval is rejected and an open question withdrawn, as Stop does. An engine that does not answer the cancel in time is ended hard, and the chat's queue is kept. A file the engine was writing when it was ended can be left half written; the restart does not undo or finish it. While the restart runs, a message sent to the chat queues and runs once after it. A message, schedule or wake that reaches the idle chat between the Stop and the Reload can start its own turn; that turn is not stopped, and the answer is 409 turn_started with stopped true when the restart stopped a turn (false when none was running). The client then calls restart again; that call stops the new turn. After the restart stops a turn, a wake waits and runs after the restart. After the owner's own Stop, before or during the restart, a wake waits until the chat's next turn has ended. Background work does not hold a restart back. Everything the Bot runs inside its engine stops. A background job is not started again; it is listed as ended with an unknown outcome. A command that the engine no longer controls, such as one put in the background with `&`, can go on. An engine workflow goes on at the chat's next turn, or can go on without a break when other chats share the engine. Kiro Crew sub-agents of the chat, running or waiting to start, are stopped; what each one wrote is kept, and the Bot gets its report. The Bot's worker chats, Kiro Crew workflows and schedules go on. The sub-agents are stopped before the engine is replaced, so they can be stopped even when the answer is an error with replaced false. In every answer, stopped says whether this restart stopped a turn: with no turn running when it was called, it is false. Every 409 that replaced nothing carries stopped and replaced false: compacting (the chat compacts its context; try again after it), stop_refused (the Stop was refused; its code is in stop_code), turn_not_stopped (the stopped turn did not end in the time a Stop waits; stopped false), engine_busy (the engine is busy with work that is not a turn; try again later), restart_failed with the Reload's own status, 500 when the new engine could not start (read health and try again later; if it keeps failing the owner looks at the chat on the dashboard). The old engine is ended right away. An engine that other chats share keeps running for them; the Bot gets another one. The new engine starts right away too when it can: the answer then waits up to 30 seconds for it, and a slower start goes on after the 200. Or else it starts with the chat's next turn, as it always does when the Bot has its own memory: the answer is then 200 at once, and health says engine not_started until that turn. A second restart while one runs is 409 restart_in_progress. A Bot with no open chat is 409 no_chat. A chat that cannot be read yet, such as one the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again later. A Bot its owner paused stays paused, its queue held. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotRestart = await t.call(
+        "POST",
+        "/v1/crew/owner/bots/{slug}/restart",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotRestart},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def create_owner_bot_wake(
     t: AsyncTransport,
     slug: str,

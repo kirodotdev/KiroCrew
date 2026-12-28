@@ -9865,6 +9865,31 @@ pub struct OwnerBotRemoved {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "`OwnerBotRestart`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotRestart {
+    #[doc = "The Bot's name."]
+    pub bot: ::std::string::String,
+    #[doc = "Known values: bot.restart. Open set: a later server may send others."]
+    pub object: ::std::string::String,
+    #[doc = "Messages waiting in the chat's queue; they run in order once the restart ends."]
+    pub queued: i64,
+    #[doc = "Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200."]
+    pub replaced: bool,
+    #[doc = "Whether a running turn was stopped. A stopped turn is not sent again."]
+    pub stopped: bool,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
 #[doc = "`OwnerBotWake`"]
 #[derive(
     :: serde :: Deserialize,

@@ -25,6 +25,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
+``_person_stops``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
@@ -118,6 +119,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # (``dashboard/stop_report_hold.py``).
     self._reports_held = False
     self._held_reports = []
+    # How many Stops of a person this Bot thread has had, the ones that found it held
+    # too: a restart's own Stop is told from a later one by it (``crew_api_owner_bot_restart``).
+    self._person_stops = 0
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.

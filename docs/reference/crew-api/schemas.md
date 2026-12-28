@@ -1822,6 +1822,16 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 |---|---|---|---|
 | `ok` | boolean | yes |  |
 
+## OwnerBotRestart
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
+
 ## OwnerBotWake
 
 | Field | Type | Required | Description |
