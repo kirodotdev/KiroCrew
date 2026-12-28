@@ -573,10 +573,15 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         self,
         self._append_member_panel_server(
             self._append_member_dispatch_server(
-                out, projection.restricted_servers, projection.disabled_servers, mounts=mounted
+                out,
+                projection.restricted_servers,
+                projection.disabled_servers,
+                mounts=mounted,
+                spec=projection.agent_spec,
             ),
             projection.restricted_servers,
             projection.disabled_servers,
+            spec=projection.agent_spec,
         ),
         projection.agent_spec,
         projection.restricted_servers,
@@ -815,9 +820,12 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     members = append_member_goal_server(
         self,
         self._append_member_panel_server(
-            self._append_member_dispatch_server([], narrowed, disabled, mounts=mounted),
+            self._append_member_dispatch_server(
+                [], narrowed, disabled, mounts=mounted, spec=projection.agent_spec
+            ),
             narrowed,
             disabled,
+            spec=projection.agent_spec,
         ),
         projection.agent_spec,
         narrowed,
@@ -997,6 +1005,7 @@ def _append_member_dispatch_server(
     restricted: Collection[str] = (),
     disabled: Collection[str] = (),
     mounts: bool | None = None,
+    spec: Any = None,
 ) -> list[dict[str, Any]]:
     """Mount the dashboard session-control server into a member DM session.
 
@@ -1089,7 +1098,9 @@ def _append_member_dispatch_server(
     if not mounts:
         return servers
     session_key = self._session_key or ""
-    if self._member_mount_withheld(MEMBER_DISPATCH_SERVER, "session control", restricted, disabled):
+    if self._member_mount_withheld(
+        MEMBER_DISPATCH_SERVER, "session control", restricted, disabled, spec=spec
+    ):
         return servers
     entry = member_dispatch_session_server(session_key, self._stub_session_token)
     if entry is None:
@@ -1109,6 +1120,7 @@ def _member_mount_withheld(
     capability: str,
     restricted: Collection[str],
     disabled: Collection[str],
+    spec: Any = None,
 ) -> bool:
     """Whether a member session-array append must be withheld for *server_name*.
 
@@ -1145,6 +1157,17 @@ def _member_mount_withheld(
             capability,
         )
         return True
+    if spec is not None:
+        from kiro_crew.acp.default_crew_servers import withheld_whole
+
+        if withheld_whole(spec, [server_name]):
+            logger.warning(
+                "member session %s: the agent spec excludes %s, so %s is not mounted",
+                self._session_key,
+                server_name,
+                capability,
+            )
+            return True
     if server_name in getattr(self, "_session_mcp_unhonoured", frozenset()):
         logger.warning(
             "member session %s: one of %s's tools is switched off and this session "
@@ -1185,6 +1208,7 @@ def _append_member_panel_server(
     servers: list[dict[str, Any]],
     restricted: Collection[str] = (),
     disabled: Collection[str] = (),
+    spec: Any = None,
 ) -> list[dict[str, Any]]:
     """Mount the crew-panel server into a member DM session.
 
@@ -1221,7 +1245,9 @@ def _append_member_panel_server(
             self._session_key,
         )
         return servers
-    if self._member_mount_withheld(MEMBER_PANEL_SERVER, "the crew panel", restricted, disabled):
+    if self._member_mount_withheld(
+        MEMBER_PANEL_SERVER, "the crew panel", restricted, disabled, spec=spec
+    ):
         return servers
     entry = member_panel_session_server(self._session_key or "", self._stub_session_token)
     if entry is None:

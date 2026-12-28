@@ -66,12 +66,12 @@ from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_stri
 from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _CARD_NOTE,
     _ONLY_WHEN_ASKED,
-    _redeem_pickup,
     GHOST_TRAIT_VOCABULARY,
     SERVER,
     SERVER_NAME,
     SERVER_VERSION,
     _list_tools,
+    _redeem_pickup,
     _tool_definitions,
 )
 from kiro_crew.mcp_page_fit import fit_page_reply
