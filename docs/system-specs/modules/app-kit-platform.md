@@ -20374,7 +20374,9 @@ installed grant cannot run a turn now: not active, or its App off or reinstalled
 preview off, or the owner's approval, read and settled, keeps none of its scopes
 (`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
 or record that cannot be read, an update in flight in any process (its marker or its
-open tree swap) and a re-registration that can still roll back stop none. A rollback stops
+open tree swap) and a re-registration that can still roll back stop none. Ticked Bots that
+cannot be read (`bot_grants.read_app_granted_bots` raises) stop a turn a few seconds later,
+unless they can be read again by then and hold its Bot. A rollback stops
 none, and a narrowing that keeps a scope stops only a `POST /v1/responses` turn that lost what it
 needs (`crew_api_response_background.stop_withdrawn`: `responses:write`, `bots:chat` or
 its Bot, and for a local grant also the work folder it runs in), which ends `incomplete` with `grant_unverified`; a local

@@ -540,10 +540,16 @@ async def _stream(
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
         except Refusal as refusal:
-            batch = events.error(refusal.message)
             sent = _reply_sent()
             record = answering.reply("failed", error=refusal.message)
-            closed_on_error = True
+            if hold is not None and hold.raised(refusal, record):
+                # Stopped as unverified: the stream closes on that end, as the record does.
+                batch = events.end(record)
+                record = sent.end(record)[-1]["response"]
+                closed_on_error = False
+            else:
+                batch = events.error(refusal.message)
+                closed_on_error = True
         else:
             if hold is not None:
                 hold.mark(answering.kept, final)
