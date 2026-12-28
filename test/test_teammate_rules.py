@@ -259,6 +259,18 @@ def test_the_account_memory_routes_have_a_row_their_handler_holds(method: str, p
     assert rule.action in owner_only_actions()
 
 
+def test_a_launchs_memory_source_has_a_row_its_handler_holds() -> None:
+    """The refusal itself: ``test_cloud_launch_memory_flow.py``, for a teammate's session."""
+    rule = owner_rule_for("POST", "/api/cloud/launch")
+    assert rule is not None and rule.action == "account_memory.launch_source"
+    assert rule.reason is Reason.SECURITY
+    assert rule.held_in == "kiro_crew.dashboard.handlers_cloud"
+    assert rule.action in owner_only_actions()
+    # The row is the body field's: a job's own routes and the list stay a teammate's.
+    assert owner_rule_for("GET", "/api/cloud/launch") is None
+    assert owner_rule_for("DELETE", "/api/cloud/launch/job-1") is None
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

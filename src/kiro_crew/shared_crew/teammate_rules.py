@@ -392,6 +392,16 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
         held_in="kiro_crew.dashboard.handlers.launch_sources",
     ),
+    # A new Crew's one load of account memory, named in the launch request's body
+    # (``memory_source_instance_id``). A launch without one stays open to a teammate,
+    # so the path cannot decide it and the handler refuses.
+    OwnerRule(
+        "account_memory.launch_source",
+        Reason.SECURITY,
+        ("/api/cloud/launch",),
+        methods=_POST,
+        held_in="kiro_crew.dashboard.handlers_cloud",
+    ),
     OwnerRule(
         "kiro_account.write",
         Reason.SECURITY,
