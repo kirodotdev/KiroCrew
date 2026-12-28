@@ -55,6 +55,14 @@ def schemas() -> list[dict[str, Any]]:
                         "maxLength": 2000,
                         "description": "What to do when woken: carried by every wake.",
                     },
+                    "to": {
+                        "type": "string",
+                        "enum": ["self", "bot"],
+                        "description": (
+                            "Default self: this chat. bot: this Bot, whichever chat its "
+                            "thread is in; only from the Bot's own thread."
+                        ),
+                    },
                 },
                 "required": ["server", "event", "text"],
             },

@@ -546,6 +546,8 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_queued?: boolean
   /** The waiting turn's work id, which Start now names; "" when none waits. */
   admission_work_id?: string
+  /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
+  admission_queue_ids?: string[]
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -1035,6 +1037,39 @@ export interface Notification {
   held_priority?: string | null
   /** A note the crew's own Do Not Disturb spares, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
   asks_now?: boolean
+  /** The Bot whose later notes this note's answer shapes, stamped by the gateway
+   *  at delivery while `dashboard.note_feedback` is on. The five fields below
+   *  are gateway-set only; persisted rows are untrusted, so read them through
+   *  `noteLearnBot`, `noteFeedback`, `noteLearnedRule` and `noteLearnedRuleId`. */
+  learn_bot?: string
+  /** The machine owner's or an admitted teammate's answer on this note. */
+  feedback?: NoteAnswer
+  /** The learned rule that shaped this note at delivery. */
+  learned_rule?: NoteLearnedRule
+  /** The instance of the learned rule that shaped this note at delivery. */
+  learned_rule_id?: string
+  /** Landed quietly under a `digest` rule; the notification bridge skips it. */
+  held?: boolean
+}
+
+/** An answer on a note that can teach (`POST /api/notifications/feedback`). */
+export type NoteAnswer = 'sooner' | 'later' | 'not_needed'
+
+/** A learned rule: `now` rings a passive note, `digest` lands it quietly,
+ *  `silent` silences it. */
+export type NoteLearnedRule = 'now' | 'digest' | 'silent'
+
+/** One row from GET /api/notifications/bot-rules: two matching answers on the
+ *  notes `from` names made this rule for one Bot and one channel (`source`).
+ *  `name` is the Bot's name from the roster, empty when the Bot is gone. */
+export interface NotificationBotRule {
+  id: string
+  bot: string
+  name: string
+  source: string
+  rule: NoteLearnedRule
+  since: string
+  from: string[]
 }
 
 /** One row from GET /api/notifications/channels. */

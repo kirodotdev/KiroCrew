@@ -43,7 +43,7 @@ Rotation-on-use races when a refresh POST is duplicated (network retry / double-
 
 ### Refresh rate-limit bucket bounding (fail-closed cap)
 
-`POST /api/auth/refresh` is rate-limited per source IP. The per-IP bucket map is bounded two ways: a periodic sweep reclaims stale or empty buckets without evicting a live bucket, and a hard cap fails closed so a previously unseen source IP is denied rather than admitted by evicting a live bucket (`test_tr_u_15g_rate_buckets_hard_capped`). Under a sustained flood or heavy IP churn, a legitimate previously unseen source can be denied refresh; an unconditional sweep runs when insertion is refused to reclaim dead buckets without dropping a live one. Any change to the cap, eviction or sweep behavior, or this availability trade changes this security contract and must update this section in the same commit.
+`POST /api/auth/refresh` charges a call that hands out a credential (a grace replay or a mint) to its refresh chain, after the signature, peer-binding, reuse and credential-family checks have passed, so a refused call never spends a chain's allowance and reuse detection still revokes a chain whose bucket is full. A refused call (no refresh cookie, an invalid token, a peer-binding or family refusal) is charged to its source IP instead, and a request with no source IP is refused with 429 before any check. Because a valid call is no longer charged before the work it queues on the shared executor (a peer-bound call's tailnet identity check, a duplicate's wait for its pending rotation), at most `_REFRESH_WORKER_SLOTS_MAX` (8) such jobs run at once. Over that, an identity check is refused with 429, and a duplicate whose rotation is still pending gets the 503 retry answer, both before anything is queued. A consumed token with no pending rotation needs no wait and still revokes its chain. Behind a proxy every client shares one source IP, so a flood of refused calls there limits only other refused calls, never a valid chain's refresh (`test_auth_refresh_limiter_key.py`). Chain and per-IP buckets share one map. The map is bounded two ways: a periodic sweep reclaims stale or empty buckets without evicting a live bucket, and a hard cap fails closed so a previously unseen key is denied rather than admitted by evicting a live bucket (`test_tr_u_15g_rate_buckets_hard_capped`). Under a sustained flood or heavy key churn, a legitimate previously unseen chain or source can be denied refresh; an unconditional sweep runs when insertion is refused to reclaim dead buckets without dropping a live one. Any change to the cap, eviction or sweep behavior, or this availability trade changes this security contract and must update this section in the same commit.
 
 ### Dashboard client: who owns browser-side recovery
 
@@ -136,8 +136,9 @@ graph LR
    `dashboard/relay_headers.py`) sits just inside it and is the one place a
    client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
    (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
-   Crew API's shape, on `POST /v1/crew/chats` and
-   `POST /v1/crew/chats/{chat_id}/messages` alone. A `Host` that `parse_app_host` or
+   Crew API's shape, on `POST /v1/crew/chats`,
+   `POST /v1/crew/chats/{chat_id}/messages`, and
+   the same chat's `/cancel`, `/close` and `/reopen` alone. A `Host` that `parse_app_host` or
    `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
    aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
@@ -863,7 +864,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
      the App may still make this very call (`crew_api_github_commands`), and the error text
      of a workflow run cancelled because its app lost access while it started
-     (`crew_api_workflows`). A workflow start whose grant record cannot be read
+     (`crew_api_workflows`). A workflow start is judged a last time right before its run
+     starts, after the context capture, the Shared Crew admission and the key's write: an app
+     that lost access by then starts nothing, gives the admitted slot back, is answered as its
+     next start would be and keeps nothing under its key. A workflow start whose grant record cannot be read
      starts nothing: it is `503 instance_unavailable`, or the credential's own
      `401 invalid_token` when the judgement that follows cannot read it either.
      Once the run is registered, a grant record that cannot be read or a start that
@@ -1159,6 +1163,9 @@ their handlers ask for the machine owner.
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
 handler on a clone of the request that keeps the caller's identity and `request.remote`,
 so a caller the Kiro relay named is still a remote one there.
+
+`POST /v1/crew/chats/{chat_id}/cancel` (`crew_api_chat_cancel`) has the same two checks
+under `crew_api.chats.turn.cancel`.
 
 The four `/v1/crew/inbound-webhooks` operations (`crew_api_inbound_webhooks`) have the same two
 checks under `crew_api.inbound_webhooks.list`, `.create`, `.delete` and `.rotate`, with no scope in
@@ -2056,6 +2063,8 @@ The name comes from the URL, thus a caller can send a new name with every reques
 
 At the bound, a new name first ends the streaks whose last refusal is one window old, and each of them writes its pending summary. If no streak ends, the new name is counted under the fixed name `TABLE_FULL_KEY`, `(refusal table full)`. That summary records that the table was full, and it does not carry the names that it counted. The bound admits the fixed name, thus the table holds at most 6 more keys, which is 2 reasons times 3 `forwarded` values. Each fixed name is a member of `_Bucket`, and a name from the URL is always a string. Thus a caller that sends a label as the name gets the key of that name. Only the summary of a fixed name has `metadata.bucket`, which is `table_full` or `overlength`.
 
+**A scope refusal repeated is counted the same way** (`app_token_denials.scope_refusal_counted`, called by `_enforce_app_scope`). An app that polls a route its owner has not approved is refused on every poll, and each refusal wrote two rows, `app_scope_check` and `dashboard.token_auth`. The streak key is the app name of the verified token, the reason `app token out of scope`, `forwarded`, and the method and path. The first refusal of a streak writes both rows as before. Each later refusal writes neither and marks its request counted, so a request audit around the check adds no row either. The method is in the key, so a refused `DELETE` never joins a refused `GET`'s count. Each 300 s window that counted one writes one `app_scope_check` `denied` row with `source` `token_auth`, `resources` the path, `error` the reason, `forwarded`, and `metadata.repeated`, `method`, `first_at` and `last_at`. The window, the timer and the exit writes are the exchange's. On a cold SEL nothing is counted, and each refusal writes both rows on the calling thread, as before this counting. Four rules differ. A minted token ends no scope streak, because an app can mint a new token after each 403 (`release` ends only exchange streaks). A new key that finds the table full is not counted, and neither is a path longer than `MAX_COUNTED_PATH`, 1,024 characters, a method longer than `MAX_COUNTED_METHOD`, 32 characters, or an app name longer than `APP_NAME_MAX_LENGTH`: each of their refusals writes both rows. Scope keys and exchange names share the table's bound, so scope keys can fill it, and a new exchange name is then counted under `TABLE_FULL_KEY`, as it is when exchange names fill it. No scope key is ever counted under a fixed name. The allow or deny answer is decided before the count and never depends on it. Every scope refusal, first or counted, has the header `Retry-After: 60` and the body it had before. An internal caller's refusal (`request["internal_auth"]`: an app backend, or an app's managed session whose handler checks the scope, as `PUT`/`DELETE /api/mcp/servers/{name}` does) is never counted: it writes both rows, and the request audit keeps its row filed under `<caller>:<app>`, so no repeat of it is folded into the app's own client streak. A scope refusal is counted only once an application has run `app_token_denials.install`, which wires the exit writes. Every application that mounts the token check installs it: the dashboard (`routes.system`), the headless server (`api_entrypoint`) and the LTS sign-in app (`lts_signin_gateway.build_app`, whose runner cleanup is a normal sign-in's shutdown). The staged start's first stage never answers an app's token (`FirstStage._mine`). In a process with no install, each scope refusal writes both rows.
+
 The in-tree client, `kirocrew_client.client._exchange_app_token`, holds its next exchange after a refusal. The hold is the `Retry-After` in seconds, at least 1 s that doubles to 30 s, and never more than 300 s. The client reads only delta-seconds, thus an HTTP date or another value adds no wait. A refusal that arrives late never makes a hold shorter. An exchange that the client sent and the Gateway refused raises `AUTH_EXPIRED` for every status, as before. Only an exchange that the hold stops before the client sends it raises `RATE_LIMITED`. A grant does not change a hold, thus a late grant cannot clear the hold of a later refusal. Each exchange and each refusal first removes the idle holds, thus the key of a replaced secret goes when its hold is idle. Clients on several event-loop threads share the holds, and one lock, `_exchange_holds_lock`, guards each read and update.
 
 An **app token** (payload carries a non-empty `app` claim, minted by the `X-App-Secret` exchange at `POST /api/apps/<name>/token`) must not have the same reach as a dashboard-user token. `_enforce_app_scope(request, app_name, path)` applies least privilege, **deny-by-default**:
@@ -2622,8 +2631,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork`, `…/stop`, `…/interrupt`, `…/slack-link`, `…/mirror-link` and
-  `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt`, `…/side/stop`, `…/slack-link`, `…/mirror-link`
+  and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2643,6 +2652,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   another session while the handler awaits is refused 403 `owner_only`. Stop and
   interrupt check the session of the turn they cancel (`_cancel_target`) the same
   way, so a turn that started before its slot was rebound is the owner's to stop.
+  The side stop is held at the checkpoint only: its handler makes no
+  point-of-use check, for the session or for a cron's creator.
   To stop a session it manages, an agent uses `session_stop`, which has its own
   fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,

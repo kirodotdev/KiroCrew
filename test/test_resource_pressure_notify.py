@@ -516,12 +516,9 @@ class TestTheMacosLevelDecidesTheNotes:
         assert [n["posture"] for n in notes] == [POSTURE_TIGHT, POSTURE_AMPLE]
         assert not any("GB" in n["body"] for n in notes)
 
-    def test_a_critical_pill_rings_at_once_with_no_figure(
-        self, notifier, notes, monkeypatch
-    ) -> None:
-        pill = {"level": "critical", "available_gb": None}
-        monkeypatch.setattr("kiro_crew.resource_status_advice.memory_pill", lambda _s: pill)
-        notifier.observe(self._mac(12.0, MEMORY_PRESSURE_CRITICAL), 0.0)
+    def test_no_swap_room_rings_critical_at_once_with_no_figure(self, notifier, notes) -> None:
+        pressed = replace(self._mac(12.0, MEMORY_PRESSURE_CRITICAL), swap_headroom_bytes=0)
+        notifier.observe(pressed, 0.0)
         assert [n["title"] for n in notes] == ["Host memory critically low"]
         assert notes[0]["priority"] == "critical" and "GB" not in notes[0]["body"]
 

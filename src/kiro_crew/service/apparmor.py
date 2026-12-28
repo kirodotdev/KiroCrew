@@ -77,6 +77,7 @@ a regression. All entry points return a result and warn; they do not raise.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -1238,7 +1239,7 @@ def service_profile_attachment(
     (a moved install, or an update under a profile attached to one tree's exact
     path) reads as ``None`` until ``kirocrew service install`` re-renders the
     profile. Shared by ``kirocrew doctor`` and the update engine's re-attach
-    question, so the two can never disagree.
+    question.
 
     *profile_path*/*profile_name* default to the service profile, resolved in
     the body so a test's ``monkeypatch.setattr(apparmor, "PROFILE_PATH", ...)``
@@ -1403,7 +1404,26 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
             "agent sandbox cannot be built. Run `kirocrew sandbox install-profile`.",
         )
     if not target:
-        return (True, f"launcher profile is installed and attached to {attached}")
+        # A terminal names no app, so the attached file is all there is to check.
+        try:
+            stale = os.path.realpath(attached, strict=True) != attached
+        except (OSError, ValueError) as exc:
+            # Gone, or a link to itself. A path that cannot be looked at speaks for nothing:
+            # one in a folder without rights, or a damaged one (ValueError: a NUL byte).
+            gone = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+            stale = isinstance(exc, OSError) and exc.errno in gone
+        if stale:
+            return (
+                False,
+                f"the installed launcher profile attaches to {attached}, but the app is no "
+                f"longer there, so the profile does not apply. Run `{bundled_cli()} sandbox "
+                "install-profile --path` with the app's file to re-point it.",
+            )
+        return (
+            True,
+            f"launcher profile is installed and attached to {attached}. It covers no other "
+            "file: check one with --path.",
+        )
     resolved, problem = validate_exec_path(target)
     current = str(resolved) if resolved is not None else target
     if attached != current:

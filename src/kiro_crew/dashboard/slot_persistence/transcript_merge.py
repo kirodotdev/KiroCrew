@@ -24,6 +24,7 @@ import re
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
+from kiro_crew import history_turn_state
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
@@ -1373,7 +1374,7 @@ def appendable_tail(
     ``slot._append_basis`` records what the last committed save left on disk: the file's
     identity, ``disk_older``, the metadata line and the window's digests. When the file is
     still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
-    unchanged, and every window row that save wrote is still here unchanged
+    unchanged (``same_line``), and every window row that save wrote is still here unchanged
     -- a trim at the window cap only moves rows without file changes into the prefix -- the
     file already holds this save's full payload minus the new rows. Only those are built and
     serialized, and the file is not read. Rows no save writes are left out: a trim counts
@@ -1391,7 +1392,7 @@ def appendable_tail(
     same = [d for _m, d in now[: max(kept, 0)]]
     if (
         where != str(path)
-        or meta != meta_str
+        or not history_turn_state.same_line(meta, meta_str)
         or not 0 <= trimmed <= first_file_change
         or kept < 0
         or same != held[trimmed:]

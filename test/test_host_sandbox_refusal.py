@@ -17,14 +17,19 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_runner_coverage_helpers import _drive, _runner_state, _slot
 from chat_test_helpers import _make_app, _make_state
+from slack_handler_helpers import FakeSessionManager, _visible_texts
 from teammate_caller import enable_teammates, publish_relay_teammate, publish_teammate
 
+from conftest import MockSlackClient
 from kiro_crew import redaction_seams
 from kiro_crew.dashboard import host_sandbox_refusal as hsr
 from kiro_crew.dashboard import redaction_audience
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.sandbox import SandboxUnavailableError
 from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
+from kiro_crew.slack.handler import handle_message
+from kiro_crew.slack.transport_dispatch import _transport_error_text
+from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 _SLOT = "host-sandbox-slot"
@@ -124,6 +129,21 @@ def test_a_transient_refusal_whose_userns_cap_reads_zero_is_not_retryable() -> N
     meta = hsr.row_meta(capped)
     assert meta["code"] == hsr.HOST_SANDBOX_UNAVAILABLE
     assert "retryable" not in meta
+
+
+@pytest.mark.asyncio
+async def test_telegram_and_slack_do_not_ask_for_a_retry_that_cannot_help() -> None:
+    sessions, slack = FakeSessionManager(), MockSlackClient()
+    sessions.get_or_create = AsyncMock(side_effect=_refusal())
+
+    await handle_message(slack, sessions, "C1", "hello", None, "msg1", "U1")
+
+    assert hsr.CHANNEL_TEXT in _visible_texts(slack), slack.actions
+    assert _transport_error_text(_refusal()) == hsr.CHANNEL_TEXT
+    assert _user_safe_failure_reason(_refusal()) == hsr.CHANNEL_TEXT
+    assert not _has_detail(hsr.CHANNEL_TEXT)
+    # A momentary refusal keeps the wording that asks for a retry.
+    assert _user_safe_failure_reason(_refusal("transient")) is None
 
 
 def test_the_background_start_stop_row_is_typed_and_loses_its_detail_for_a_non_owner() -> None:

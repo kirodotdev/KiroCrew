@@ -12,6 +12,7 @@ import pytest
 
 from kiro_crew.channel_host import wake_rights
 from kiro_crew.dashboard import resource_event_sink as sink
+from kiro_crew.dashboard.handlers.automation import _running_slots as _REAL_RUNNING_SLOTS
 from kiro_crew.events.api import TYPE_MATCH
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.scheduling.chat_wakes import Conversation
@@ -104,21 +105,28 @@ async def test_the_chat_inbox_sends_only_to_a_conversation_and_waits_for_the_wak
         inbox.send(address=CHAT.inbox, event={})
 
 
-@pytest.mark.asyncio
-async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _turn(*, key: str = "x", follows: bool = True) -> tuple[Any, Any, bool]:
+    """A running turn of the tab *key*: its slot, its task and the setter's right."""
     from types import SimpleNamespace
 
+    task = SimpleNamespace(done=lambda: False)
+    return SimpleNamespace(key=key, task=task), task, follows
+
+
+def _state() -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _key: object()))
+
+
+@pytest.fixture
+def _saved(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
+    """The chat is saved; each open-call lookup is recorded and says yes for one text."""
     from kiro_crew.agent_sdk import open_calls
     from kiro_crew.dashboard.handlers import automation
 
     asked: list[tuple[str, dict]] = []
-    put: list[dict] = []
-
-    class Source:
-        async def put(self, *a: Any, **k: Any) -> None:
-            put.append(k)
+    tabs: list[Any] = [object()]
 
     def take(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
         assert exact is True
@@ -128,67 +136,256 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
     async def conversation(*_a: Any) -> Conversation:
         return CHAT
 
-    slot = SimpleNamespace(running=True)
-    state = SimpleNamespace(
-        _resource_events=Source(),
-        sessions=SimpleNamespace(get_provider=lambda _key: object()),
-    )
-    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
     monkeypatch.setattr(automation, "_conversation", conversation)
     monkeypatch.setattr(open_calls, "take_open_call", take)
-    monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 1)  # one look unless a test waits
+    monkeypatch.setattr(automation, "_running_slots", lambda *_a: tabs)  # one running tab
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOK_SECS", 0)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    follows = []
     for instruction in ("another instruction", "the one the turn asked for"):
-        await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", instruction)
-    assert asked == [
+        sign, refused = await sink.bind_for_call(
+            _state(), _turn(), "dashboard:x", "files", "file:///a", instruction
+        )
+        assert sign is not None and refused == ""
+        said = sink._said("files", "rs1", "file:///a", instruction)
+        to, grant = await sign("rs1")
+        assert to == CHAT.inbox  # the address goes with the right, in the same write
+        follows.append(wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said))
+    assert _saved == [
         ("resource_subscribe", {"server": "files", "uri": "file:///a", "instruction": i})
         for i in ("another instruction", "the one the turn asked for")
-    ]
-    said = [
-        sink._said("files", "rs1", "file:///a", i)
-        for i in ("another instruction", "the one the turn asked for")
-    ]
-    follows = [
-        wake_rights.grant_follows(k["grant"], CHAT.inbox, "rs1", s) for k, s in zip(put, said)
     ]
     assert follows == [False, True]
 
 
 @pytest.mark.asyncio
 async def test_an_explicit_steer_choice_is_part_of_the_call_the_grant_asks_for(
-    monkeypatch: pytest.MonkeyPatch,
+    _saved: list[tuple[str, dict]],
 ) -> None:
-    from types import SimpleNamespace
+    instruction = "the one the turn asked for"
+    sign, _ = await sink.bind_for_call(
+        _state(), _turn(), "dashboard:x", "files", "file:///a", instruction, False
+    )
+    assert sign is not None
+    # The open call is exactly what the model sent, ``steer: false`` included.
+    assert _saved == [
+        (
+            "resource_subscribe",
+            {"server": "files", "uri": "file:///a", "instruction": instruction, "steer": False},
+        )
+    ]
+    said = sink._said("files", "rs1", "file:///a", instruction)
+    _to, grant = await sign("rs1")
+    assert wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said) is True
 
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_before_the_commit_lends_no_right(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    """The setter's right is the one it had at the call, and only while that turn runs:
+    the signer is asked under the holder's lock, and a stopped turn gets an empty grant."""
+    slot, task, follows = _turn()
+    sign, _ = await sink.bind_for_call(
+        _state(),
+        (slot, task, follows),
+        "dashboard:x",
+        "files",
+        "file:///a",
+        "the one the turn asked for",
+    )
+    assert sign is not None
+    task.done = lambda: True  # stopped while the subscribe waited for the server
+    assert await sign("rs1") == (CHAT.inbox, "")
+    task.done = lambda: False
+    slot.task = object()  # the tab runs a later turn now
+    assert await sign("rs1") == (CHAT.inbox, "")
+
+
+@pytest.mark.asyncio
+async def test_a_setter_that_did_not_follow_the_chat_signs_no_right(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    sign, _ = await sink.bind_for_call(
+        _state(),
+        _turn(follows=False),
+        "dashboard:x",
+        "files",
+        "file:///a",
+        "the one the turn asked for",
+    )
+    assert sign is not None and await sign("rs1") == (CHAT.inbox, "")
+
+
+@pytest.mark.asyncio
+async def test_a_frame_that_comes_after_the_request_still_gives_the_right(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The harness's frame of the call may be read a moment after the call is here: the
+    bounded look-again of ``automation._is_its_call``, while the same turn runs."""
     from kiro_crew.agent_sdk import open_calls
     from kiro_crew.dashboard.handlers import automation
 
-    async def conversation(*_a: Any) -> Conversation:
-        return CHAT
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 5)
+    looks: list[int] = []
 
-    class Source:
-        async def put(self, *a: Any, **k: Any) -> None:
-            pass
+    def late(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+        looks.append(1)
+        return len(looks) == 3  # here on the third look
 
-    # The open call is exactly what the model sent, ``steer: false`` included.
-    sent = {"server": "files", "uri": "file:///a", "instruction": "go", "steer": False}
-    monkeypatch.setattr(
-        open_calls,
-        "take_open_call",
-        lambda _p, _tool, args, *, exact=False: args == sent,
+    monkeypatch.setattr(open_calls, "take_open_call", late)
+    instruction = "the one the turn asked for"
+    sign, _ = await sink.bind_for_call(
+        _state(), _turn(), "dashboard:x", "files", "file:///a", instruction
     )
-    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: SimpleNamespace(running=True))
-    monkeypatch.setattr(automation, "_conversation", conversation)
+    assert sign is not None
+    _to, grant = await sign("rs1")
+    said = sink._said("files", "rs1", "file:///a", instruction)
+    assert wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said) is True
+    assert len(looks) == 3
+
+
+@pytest.mark.asyncio
+async def test_no_frame_is_taken_once_another_tab_of_the_session_runs(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second tab that starts a turn during the look may own the frame: none is taken."""
+    from kiro_crew.agent_sdk import open_calls
+    from kiro_crew.dashboard.handlers import automation
+
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 5)
+    running: list[Any] = [object()]
+    monkeypatch.setattr(automation, "_running_slots", lambda *_a: running)
+    looks: list[int] = []
+
+    def second_tab_starts(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+        looks.append(1)
+        running.append(object())
+        return False
+
+    monkeypatch.setattr(open_calls, "take_open_call", second_tab_starts)
+    sign, _ = await sink.bind_for_call(_state(), _turn(), "dashboard:x", "files", "file:///a", "go")
+    assert sign is not None and await sign("rs1") == (CHAT.inbox, "")
+    assert looks == [1]
+
+
+@pytest.mark.asyncio
+async def test_no_frame_is_taken_once_the_calling_turn_has_ended(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A frame a later look would find belongs to a later turn: none is taken."""
+    from kiro_crew.agent_sdk import open_calls
+    from kiro_crew.dashboard.handlers import automation
+
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 5)
+    slot, task, follows = _turn()
+    looks: list[int] = []
+
+    def ends_after_one_look(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+        looks.append(1)
+        task.done = lambda: True  # the turn ends before the frame is read
+        return False
+
+    monkeypatch.setattr(open_calls, "take_open_call", ends_after_one_look)
+    sign, _ = await sink.bind_for_call(
+        _state(), (slot, task, follows), "dashboard:x", "files", "file:///a", "go"
+    )
+    assert sign is not None and await sign("rs1") == (CHAT.inbox, "")
+    assert looks == [1]
+
+
+@pytest.mark.asyncio
+async def test_only_the_sessions_own_chat_may_subscribe(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    """Pair subscribe from another tab: refused before anything is written, and told
+    which chat to use."""
+    sign, refused = await sink.bind_for_call(
+        _state(), _turn(key="workflow-run-1"), "dashboard:x", "files", "file:///a", "go"
+    )
+    assert sign is None
+    assert "'x'" in refused and "subscribe from that chat" in refused
+    assert _saved == []
+
+
+@pytest.mark.asyncio
+async def test_a_call_from_outside_a_turn_stores_the_own_chat_s_address_and_no_right(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No turn runs: the own chat, when open on this session, gives the address (saved
+    first if need be); no right. With no such chat, refused in plain words."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import chat_utils
+
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda s: s.session_key)
+    own = SimpleNamespace(key="x", is_closing=False, session_key="dashboard:x", task=None)
+    state = _state()
+    state.get_slot = lambda key: own if key == "x" else None
+    bind, refused = await sink.bind_for_call(state, None, "dashboard:x", "files", "file:///a", "go")
+    assert bind is not None and refused == ""
+    assert await bind("rs1") == (CHAT.inbox, "")
+    assert _saved == []  # no right is asked for
+    for closed in (None, SimpleNamespace(key="x", is_closing=True, session_key="dashboard:x")):
+        state.get_slot = lambda key, c=closed: c
+        bind, refused = await sink.bind_for_call(
+            state, None, "dashboard:x", "files", "file:///a", "go"
+        )
+        assert bind is None and "is not open" in refused and "'x'" in refused
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_saved_is_refused(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard.handlers import automation
+
+    async def unsaved(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(automation, "_conversation", unsaved)
+    bind, refused = await sink.bind_for_call(
+        _state(), _turn(), "dashboard:x", "files", "file:///a", "go"
+    )
+    assert bind is None and "could not be saved" in refused
+
+
+def _slot(key: str, session_key: str = "dashboard:x") -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        key=key, turn_running=True, running=True, task=object(), session_key=session_key
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_call_while_two_tabs_of_the_session_run_is_refused(
+    _saved: list[tuple[str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller could be the result tab: refused, as another tab is, not let through."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import chat_utils
+    from kiro_crew.dashboard.handlers import automation
+
+    monkeypatch.setattr(automation, "_running_slots", _REAL_RUNNING_SLOTS)
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda s: s.session_key)
     monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
-    state = SimpleNamespace(
-        _resource_events=Source(), sessions=SimpleNamespace(get_provider=lambda _k: object())
+    both = SimpleNamespace(_slots={"x": _slot("x"), "workflow-1": _slot("workflow-1")})
+    turn = sink.calling_turn(both, "dashboard:x")
+    assert turn is not None and turn[0] is None
+    sign, refused = await sink.bind_for_call(
+        _state(), turn, "dashboard:x", "files", "file:///a", "go"
     )
-    granted: list[bool] = []
-    real_sign = wake_rights.sign_grant
-
-    def sign(*a: Any, follows: bool, **k: Any) -> Any:
-        granted.append(follows)
-        return real_sign(*a, follows=follows, **k)
-
-    monkeypatch.setattr(wake_rights, "sign_grant", sign)
-    await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", "go", False)
-    assert granted == [True]
+    assert sign is None and "subscribe from that chat" in refused
+    alone = SimpleNamespace(_slots={"x": _slot("x"), "y": _slot("y", "dashboard:y")})
+    found = sink.calling_turn(alone, "dashboard:x")
+    assert found is not None and found[0].key == "x" and found[2] is True
+    assert sink.calling_turn(SimpleNamespace(_slots={}), "dashboard:x") is None

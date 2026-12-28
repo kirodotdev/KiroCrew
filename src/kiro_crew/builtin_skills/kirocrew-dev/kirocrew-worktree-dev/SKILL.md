@@ -177,8 +177,6 @@ kirocrew pod down <worktree-name>
 `--seed` names shipped fixtures (`pod scenarios` lists them); an unknown name is
 refused, while a path is the sanitized config-only form. Other boot flags:
 
-- `--approval reads|yolo|interactive` persists the pod's mode; omission inherits
-  `agent.approval_mode`. No approval flag grants permission to publish or touch live.
 - `--crons` enables its scheduler; the default is `--no-crons`.
 - `--no-embeddings` avoids GGUF download and vectors in this pod only; search uses
   keyword fallback, useful for ingestion tests. The real home's model is untouched.
@@ -200,10 +198,8 @@ checkout}` handle directly, with no token. `pod_provision_start` /
 `pod_provision_status` do the work of `pod provision`, and `pod_api` sends one
 authenticated GET or HEAD to a pod without handing you its token. On a gateway
 at App Kit level 106, with a Dev Fleet whose `pod_api` takes a write method, it
-can also drive the pod's chats: send a message (`POST /api/chat`), retitle a
-chat, set the approval mode (`POST /api/chat/mode`) or turn on whole-pod YOLO
-(`POST /api/chat/yolo-scope`). Every other write, a config patch or a file
-included, is the owner's own `kirocrew pod api ... --allow-write`. They need the
+can also drive the pod's chats: send a message (`POST /api/chat`) or retitle a
+chat. Config patches and file writes are the owner's own `kirocrew pod api ... --allow-write`. They need the
 Dev Fleet app enabled.
 `pod ls`, `status`, `logs`, `provision`, `prune`, `exec` and `api` cover inspection,
 provisioning, removal of gone worktrees, in-pod commands and HTTP probes.

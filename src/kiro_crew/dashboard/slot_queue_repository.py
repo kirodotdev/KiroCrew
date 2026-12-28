@@ -47,8 +47,7 @@ MAX_DURABLE_QUEUE_ENTRIES = 32
 #: ONE metadata line, which export, pins and ``/note`` read only up to
 #: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
 #: keeps the queue alone under that ceiling with 16 KiB left for the line's other
-#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
-#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: fields and a pin. Entries are admitted front-first until the budget
 #: is spent; a prompt is never truncated, because a shortened prompt replayed as the
 #: user's own words is worse than one reported as not carried.
 MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
@@ -122,6 +121,12 @@ LIVE_SENDER_KEY = "_live_sender"
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
 APPROVAL_OPENER_KEY = "_approval_opener"
+#: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
+#: turn a drain starts may reply there in text without asking
+#: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
+#: and never durable, as the sender above: a restart or an edit drops it, and the reply
+#: asks again.
+CHANNEL_REPLIES_KEY = "_channel_replies"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -168,6 +173,26 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
             return
+
+
+def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None:
+    """Record *replies* on the queued entry *queue_id* (:data:`CHANNEL_REPLIES_KEY`)."""
+    if not replies:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[CHANNEL_REPLIES_KEY] = frozenset(replies)
+            return
+
+
+def batch_channel_replies(consumed: list[dict[str, Any]]) -> frozenset:
+    """The :data:`CHANNEL_REPLIES_KEY` mark *consumed* shares, or none when its entries
+    do not all carry the same one (a merge run never joins two; this holds for any
+    other batch too)."""
+    from kiro_crew.channel_host.reply_grant import marks
+
+    found = {marks(item.get(CHANNEL_REPLIES_KEY)) for item in consumed}
+    return found.pop() if len(found) == 1 else frozenset()
 
 
 def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
@@ -1336,6 +1361,7 @@ class SlotQueueRepository:
             item.pop(REPORT_AGENT_KEY, None)
             item.pop(LIVE_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
+            item.pop(CHANNEL_REPLIES_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

@@ -10,8 +10,8 @@ import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
-import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
-import { McpToolGrantsNote, toolGrantRef, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
+import { McpToolOffInFile } from './McpDisabledWhere'
+import { McpToolGrantsNote, revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
 
 /** What one tool does when a chat calls it. */
 type ToolRule = 'always' | 'ask' | 'off'
@@ -27,14 +27,18 @@ const FIRST_TOOLS = 8
  * The choice writes to two places, because they are two different things on disk.
  * Off is part of the server's setup, so it is staged with the page's other
  * switches and lands with Apply. Always allow is the same `@server/tool` grant an
- * approval card records, so it lands at once, as it does from a card. Whether a
+ * approval card records, so it lands at once, as it does from a card. A server added
+ * on this page runs its tools without asking, so they read Always allow too, and Ask
+ * takes that away for the one tool. Whether a
  * grant may be given at all is the gateway's answer (`refusal`), said once above
  * the list.
  */
-export default function McpToolsPanel({ server, tools, disabledTools, pendingTools, locked, notice, onToggleTool }: {
+export default function McpToolsPanel({ server, tools, disabledTools, offInFile, pendingTools, locked, notice, onToggleTool }: {
   server: string
   tools: string[]
   disabledTools: string[]
+  /** Those of them that the Kiro CLI config file switches off. */
+  offInFile: string[]
   /** Staged tool switches for this server, by tool, until Apply. */
   pendingTools: Record<string, boolean> | undefined
   /** The server is off or blocked: its tools reach no chat, so nothing here changes. */
@@ -62,6 +66,7 @@ export default function McpToolsPanel({ server, tools, disabledTools, pendingToo
             server={server}
             tool={t}
             enabled={pendingTools?.[t] ?? !disabledTools.includes(t)}
+            offInFile={offInFile.includes(t)}
             staged={pendingTools?.[t] !== undefined}
             locked={locked}
             onToggle={enabled => onToggleTool(t, enabled)}
@@ -77,10 +82,11 @@ export default function McpToolsPanel({ server, tools, disabledTools, pendingToo
   )
 }
 
-function ToolLine({ server, tool, enabled, staged, locked, onToggle }: {
+function ToolLine({ server, tool, enabled, offInFile, staged, locked, onToggle }: {
   server: string
   tool: string
   enabled: boolean
+  offInFile: boolean
   staged: boolean
   locked: boolean
   onToggle: (enabled: boolean) => void
@@ -90,20 +96,19 @@ function ToolLine({ server, tool, enabled, staged, locked, onToggle }: {
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
   const ref = toolGrantRef(server, tool)
-  const granted = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
-  const held = useOwnerOnlyAction('security_policy.write')
+  const { granted, canAsk } = toolGrantState(data, server, tool)
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
   const refusal = refusalText(data?.refusal)
   // A grant that exists can be taken back even where a new one is refused; a list
   // another file owns cannot be changed from here either way.
-  const canGrant = !!ref && !!data && (granted || (!refusal && !held))
-  const canRevoke = !granted || (data?.refusal !== 'set_elsewhere' && !held)
+  const canGrant = !!data && (granted || (!!ref && !refusal))
   const grant = useMutation({
-    mutationFn: ({ next }: { next: boolean; thenOn?: boolean }) => api.mcpToolGrantSet(ref, next),
+    mutationFn: ({ next }: { next: boolean; thenOn?: boolean }) => next ? api.mcpToolGrantSet(ref, true) : revokeToolGrant(server, tool),
     // `thenOn` is staged here and not where the choice is made: details closed before the
     // answer take this line with them, and only what is said here still runs.
-    onSuccess: (snap: McpToolGrants, { thenOn }) => {
-      qc.setQueryData(toolGrantsKey(server), snap)
-      if (thenOn) onToggle(true)
+    onSuccess: (snap: McpToolGrants | undefined, { thenOn }) => {
+      if (snap) qc.setQueryData(toolGrantsKey(server), snap)
+      if (thenOn && !toolGrantState(snap, server, tool).granted) onToggle(true)
     },
     // Every copy re-reads after each write; the last read sees them all.
     onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
@@ -115,7 +120,7 @@ function ToolLine({ server, tool, enabled, staged, locked, onToggle }: {
     if (next === 'off') { onToggle(false); return }
     // Ask must not turn a tool on while it can still run without asking, so there the
     // grant goes first.
-    if (next === 'ask' && granted) { grant.mutate({ next: false, thenOn: !enabled }); return }
+    if (next === 'ask') { grant.mutate({ next: false, thenOn: !enabled }); return }
     if (!enabled) onToggle(true)
     if (next === 'always' && !granted) grant.mutate({ next: true })
   }
@@ -134,18 +139,19 @@ function ToolLine({ server, tool, enabled, staged, locked, onToggle }: {
             variant="compact"
           >
             {rule === 'unread' && <option value="unread" disabled>{isLoading ? i18nT('pages.mcpServers.status_checking') : i18nT('pages.mcpServers.tool_unread')}</option>}
-            <option value="always" disabled={!canGrant}>{i18nT('pages.mcpServers.tool_always')}</option>
-            <option value="ask" disabled={!canRevoke || !data}>{i18nT('pages.mcpServers.tool_ask')}</option>
+            <option value="always" disabled={!canGrant || offInFile}>{i18nT('pages.mcpServers.tool_always')}</option>
+            <option value="ask" disabled={(granted && !canAsk) || !data || offInFile}>{i18nT('pages.mcpServers.tool_ask')}</option>
             <option value="off">{i18nT('pages.mcpServers.tool_off')}</option>
           </NativeSelect>
         </div>
       </div>
+      {offInFile && <McpToolOffInFile />}
       {!enabled && granted && (
         <p className="m-0 mt-0.5 text-[12px] text-muted">{i18nT('pages.mcpServers.tool_off_keeps_always')}</p>
       )}
       {grant.isError && (
         // No hand-off while edits are staged: navigating away would discard them.
-        <ErrorNotice variant="inline" message={i18nT('pages.overview.mcpTab.always_allow_failed')} report={reportForError(grant.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+        <ErrorNotice variant="inline" message={toolGrantErrorText(grant.error, i18nT('pages.overview.mcpTab.always_allow_failed'))} report={reportForError(grant.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
       )}
     </div>
   )

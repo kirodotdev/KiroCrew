@@ -71,6 +71,14 @@ describe('McpTab: an error stays readable', () => {
     expect(notice.getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
   })
 
+  it('dates the last check, also when that one failed', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      server({ status: 'error', error: 'timeout', probedAt: NOW_S - 7200, lastFailedAt: NOW_S - 120 }),
+    ])
+    renderMcpTab()
+    expect((await details()).getByText('Checked').parentElement).toHaveTextContent('2m ago')
+  })
+
   it.each(['check-failed', 'sealed'] as const)('the %s temp refusal', async cause => {
     mockApi.mcpServers.mockResolvedValue([
       server({ tempRefusals: [{ key: 'TMPDIR', path: '/data/run/t', cause }] }),

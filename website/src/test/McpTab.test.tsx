@@ -227,7 +227,7 @@ describe('McpTab: a server a Connections card manages', () => {
     expect(listedServers()).toEqual(['alpha'])
   })
 
-  // Its card has no tool rules and no Edit setup.
+  // Its card has no Edit setup.
   it('opens here from its name in that line, with its tool rules', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...notion, tools: ['search'], kirocrewManaged: true, probedAt: 1_700_000_000 }])
     renderMcpTab({ entry: '/capabilities?tab=mcp-servers' })
@@ -1529,21 +1529,55 @@ describe('McpTab switches (#13076)', () => {
       expect(mockApi.mcpProbe).not.toHaveBeenCalled()
     })
 
-    it('shares one round with the others switched on in the same Apply', async () => {
+    it('is checked by itself also when another one is switched on in the same Apply', async () => {
       mockApi.mcpServers.mockResolvedValueOnce([off('alpha'), off('beta')]).mockResolvedValue([unread('alpha'), unread('beta')])
       mockApi.mcpApply.mockResolvedValue({ applied: 2 })
-      mockApi.mcpProbe.mockImplementation(async () => {
-        mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
-        return [server('alpha'), server('beta')]
-      })
+      // alpha never answers: beta's row does not wait for it.
+      mockApi.mcpProbeOne.mockImplementation((name: string) => name === 'beta' ? Promise.resolve({ ...server('beta'), probedAt: 1_790_000_000 }) : new Promise(() => {}))
       renderMcpTab()
       await findRow('alpha')
       fireEvent.click(chatSwitch('alpha'))
       fireEvent.click(chatSwitch('beta'))
       fireEvent.click(applyButton())
       await waitFor(() => expect(statusIn(rowOf('beta'))).toHaveTextContent('Connected'))
-      expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1)
-      expect(mockApi.mcpProbeOne).not.toHaveBeenCalled()
+      expect(mockApi.mcpProbeOne.mock.calls.map(([name]) => name).sort()).toEqual(['alpha', 'beta'])
+      expect(mockApi.mcpProbe).not.toHaveBeenCalled()
+    })
+
+    it('waits its turn when many are switched on at once: four are checked at a time', async () => {
+      const names = ['alpha', 'beta', 'gamma', 'delta', 'epsilon']
+      const answer: Record<string, (s: McpServer) => void> = {}
+      mockApi.mcpServers.mockResolvedValueOnce(names.map(off)).mockResolvedValue(names.map(unread))
+      mockApi.mcpApply.mockResolvedValue({ applied: names.length })
+      mockApi.mcpProbeOne.mockImplementation((name: string) => new Promise(resolve => { answer[name] = resolve }))
+      renderMcpTab()
+      await findRow('alpha')
+      for (const n of names) fireEvent.click(chatSwitch(n))
+      fireEvent.click(applyButton())
+      await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalledTimes(4))
+      const waiting = names.find(n => !(n in answer))!
+      expect(statusIn(rowOf(waiting))).toHaveTextContent('Checking…')
+
+      const first = Object.keys(answer)[0]
+      act(() => answer[first]({ ...server(first), probedAt: 1_790_000_000 }))
+      await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalledTimes(5))
+      expect(mockApi.mcpProbeOne).toHaveBeenLastCalledWith(waiting)
+      expect(statusIn(rowOf(first))).toHaveTextContent('Connected')
+      expect(mockApi.mcpProbe).not.toHaveBeenCalled()
+    })
+
+    it('keeps the record of repeated failures, which only Reconnect clears', async () => {
+      const failing = (name: string): McpServer => ({ ...unread(name), probeFailing: true })
+      mockApi.mcpServers.mockResolvedValueOnce([off('alpha'), off('beta')]).mockResolvedValue([unread('alpha'), failing('beta')])
+      mockApi.mcpApply.mockResolvedValue({ applied: 2 })
+      mockApi.mcpProbeOne.mockImplementation(async (name: string) => ({ ...server(name), probedAt: 1_790_000_000 }))
+      renderMcpTab()
+      await findRow('alpha')
+      fireEvent.click(chatSwitch('alpha'))
+      fireEvent.click(chatSwitch('beta'))
+      fireEvent.click(applyButton())
+      await waitFor(() => expect(statusIn(rowOf('alpha'))).toHaveTextContent('Connected'))
+      expect(mockApi.mcpResetProbeFailures).not.toHaveBeenCalled()
     })
 
     it('is left alone when the list already has a reading of it', async () => {

@@ -63,6 +63,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
+    batch_channel_replies,
     batch_live_sender,
     source_channels_of,
 )
@@ -291,8 +292,10 @@ def read_tab_notices(
     them off the front and writes their delivery debts, so a turn that never landed,
     or never settled, leaves them for the next one. ``None`` when nothing is queued.
     The tab is the open one showing the session (``_displaying_slot``), so a Task
-    Runner result chat and a workflow result tab drain their notices too.
+    Runner result chat and a workflow result tab drain their notices too. A note about an
+    approval card says nothing of the call: the reader is the channel's sender.
     """
+    from kiro_crew.dashboard.approval_news import for_turn
     from kiro_crew.messaging.link import channel_driver
     from kiro_crew.owner_actions import notes
 
@@ -301,7 +304,8 @@ def read_tab_notices(
     slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
     if not isinstance(pending, list):
-        return notes.take_held(state, keys)
+        held = notes.take_held(state, keys)
+        return held and (for_turn(held[0], chats_own=False), held[1])
     for key in keys:
         notes.adopt(state, slot, key)
     if not pending:
@@ -314,7 +318,7 @@ def read_tab_notices(
             del pending[: len(notices)]
             settle_drained_subagent_notices(state, slot, notices)
 
-    return notices, _settle
+    return for_turn(notices, chats_own=False), _settle
 
 
 #: Where a requeue stamps the actor of the turn it is retrying. Re-exported from
@@ -502,19 +506,28 @@ def _mark_turn_end(slot: _ChatSlot) -> None:
     The newest row that stays takes the same mark (``meta.turn_end``, read by the page's live cards
     in ``endsRunTurn``). No row of the turn's own can say it: one of any kind, an error
     too, may be written while a turn goes on, and a reply's footer is also written on a
-    turn whose own recovery then takes it up again.
+    turn whose own recovery then takes it up again. A turn that landed has the mark
+    already (``turn_marker.land_turn_end``). A turn whose in-flight marker is kept did
+    not end: the process is going away, and the next start says it was cut.
     """
     slot.push_wire_frame(TURN_END_WIRE_CLS, "")
-    row = _turn_end_row(slot)
-    meta = row.get("meta") if row is not None else None
-    meta = meta if isinstance(meta, dict) else {}
-    if row is None:
+    if slot._turn_in_flight_generation > 0 or _stamp_turn_end(slot) is None:
         return
+    if slot._queue:
+        _tell_turn_end(slot)
+
+
+def _stamp_turn_end(slot: _ChatSlot) -> "dict | None":
+    """Put the mark on the newest row that stays, and return that row."""
+    row = _turn_end_row(slot)
+    if row is None:
+        return None
+    meta = row.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
     if not meta.get("turn_end"):
         row["meta"] = {**meta, "turn_end": True}
         slot._dirty = True
-    if slot._queue:
-        _tell_turn_end(slot)
+    return row
 
 
 def _tell_turn_end(slot: _ChatSlot) -> None:
@@ -524,15 +537,18 @@ def _tell_turn_end(slot: _ChatSlot) -> None:
     hands the slot on with no ``chat_done``. A repeated patch changes nothing.
     """
     row = _turn_end_row(slot)
-    if row is None or not (row.get("meta") or {}).get("turn_end"):
-        return
+    if row is not None and (row.get("meta") or {}).get("turn_end"):
+        _patch_turn_end(slot, row, True)
+
+
+def _patch_turn_end(slot: _ChatSlot, row: dict, ended: bool) -> None:
     mid = row["meta"].get("mid") or ""
     patch = {"slot": slot.key, "ts": str(row.get("ts") or ""), "mid": mid}
     state = getattr(getattr(slot, "_on_message", None), "__self__", None)
     if state is None or not (patch["ts"] or patch["mid"]):
         return
     try:
-        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": True}})
+        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": ended}})
     except Exception:
         # The stored row holds it; an open page reads it with its next refresh.
         logger.debug("a turn's end was not sent for slot %s", slot.key, exc_info=True)
@@ -703,7 +719,9 @@ async def _start_next_queued_turn(
     # is what the next start reads in place of the ending turn's: the restart would
     # show the recovery's row, not the cut reply. The queue stays as it is, so the
     # history save keeps it for the next start, as the parked drain already does.
-    if _gateway_shutdown_requested(state):
+    # A closing chat is the same: its session is about to go, so a turn started here
+    # is cut off, and the close's own save keeps the queue for when it is opened again.
+    if _gateway_shutdown_requested(state) or slot.is_closing:
         return False
 
     # After a person's Stop no sub-agent report starts a turn: each waits aside for
@@ -894,8 +912,9 @@ async def _start_next_queued_turn(
         return False
 
     # Asked again after the parked-work probes above: a Pause all published
-    # during them holds this drain too, with the queue left as it is.
-    if slot._queue and crew_pause.holds_slot(slot):
+    # during them holds this drain too, with the queue left as it is. So does a close
+    # that began during them.
+    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
         return False
 
     try:
@@ -1780,6 +1799,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_directive_source_channels"] = _source_channels
     if _live_sender := batch_live_sender(consumed):
         _run_kwargs["_live_sender_key"] = _live_sender
+    if _replies := batch_channel_replies(consumed):
+        _run_kwargs["_channel_replies"] = _replies
     # A late approval answers the turn it was passed on to alone, so never a batch.
     if len(consumed) == 1 and (_opener := consumed[0].get(APPROVAL_OPENER_KEY)):
         _run_kwargs["_approval_opener"] = _opener

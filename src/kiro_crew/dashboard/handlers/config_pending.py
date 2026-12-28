@@ -87,9 +87,9 @@ _SYNC_TIMEOUT_SECS = 2.0
 _NEXT_SYNC_ATTR = "_config_pending_next_sync"
 _SYNC_TASK_ATTR = "_config_pending_sync_task"
 _PUBLISHED_ATTR = "_config_pending_published"
-#: Set while a ``resolved`` mark is only in memory: its log rewrite failed, so the
-#: next sync writes again rather than leave a restart to read the old record.
-_RESOLVED_UNSAVED_ATTR = "_config_pending_resolved_unsaved"
+#: Set while a new note's record or a ``resolved`` mark is only in memory: its log rewrite
+#: failed, so the next sync writes again rather than leave a restart to read the old record.
+_UNSAVED_ATTR = "_config_pending_unsaved"
 _LAST_SCAN_ATTR = "_config_pending_last_scan"
 
 
@@ -411,7 +411,7 @@ async def _publish(state: Any, pending: list[dict]) -> None:
     if added:
         # The delivery already queued its row; persist the record so a restart
         # does not notify the same version again.
-        await state._rewrite_notifications_async()
+        await _save(state)
     resolved = False
     for note, record in notes:
         if current.get(record.get("leaf")) == record.get("signature"):
@@ -426,12 +426,18 @@ async def _publish(state: Any, pending: list[dict]) -> None:
         ts = note.get("ts")
         if isinstance(ts, str):
             await state.ack_notification(ts)
-    if resolved or getattr(state, _RESOLVED_UNSAVED_ATTR, False):
-        saved = await state._rewrite_notifications_async()
-        setattr(state, _RESOLVED_UNSAVED_ATTR, saved is False)
+    if resolved or getattr(state, _UNSAVED_ATTR, False):
+        await _save(state)
     if getattr(state, _PUBLISHED_ATTR, None) != current:
         setattr(state, _PUBLISHED_ATTR, current)
         state.broadcast_ws_owners(WS_EVENT, {"count": len(current)})
+
+
+async def _save(state: Any) -> None:
+    # Unsaved until the rewrite says otherwise, so one that raises is written again too.
+    setattr(state, _UNSAVED_ATTR, True)
+    saved = await state._rewrite_notifications_async()
+    setattr(state, _UNSAVED_ATTR, saved is False)
 
 
 def _settled(state: Any, pending: list[dict]) -> list[dict]:

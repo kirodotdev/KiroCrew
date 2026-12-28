@@ -1674,11 +1674,17 @@ async def test_each_gateway_refusal_is_returned_with_its_reason(
 
 @pytest.mark.asyncio
 async def test_steer_is_refused_while_the_event_service_holds_the_wakes(
-    tmp_path: Path, switch: dict[str, bool], recognized: None
+    tmp_path: Path,
+    switch: dict[str, bool],
+    recognized: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = await _offline_service(tmp_path)
     state = _gateway_state()
-    state._resource_events = object()
+    from kiro_crew.dashboard import resource_event_sink, resource_wakes
+
+    monkeypatch.setattr(resource_wakes, "event_service_on", lambda: True)
+    monkeypatch.setattr(resource_event_sink, "calling_turn", lambda *_a: None)
     body = {**_subscribe_body(), "steer": True}
     got = await _call(
         routes.api_resource_subscribe, "POST", "/api/resource-subscriptions", body=body, state=state

@@ -39,8 +39,10 @@ from kiro_crew.mcp_discovery_probe_state import (
 )
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
 from kiro_crew.mcp_discovery_sse import (
+    MAX_STREAM_CHARS,
     SSE_FALLBACK_STATUSES,
     SseChannel,
+    answer_chunks,
     note_transport,
     open_sse_channel,
 )
@@ -54,6 +56,21 @@ logger = logging.getLogger("kiro_crew.mcp_discovery")
 _HEADERS_NOT_A_MAP_ERROR = (
     'headers must be an object of header names to values, like {"Authorization": "Bearer ..."}'
 )
+
+
+async def _hold_answer(resp: aiohttp.ClientResponse) -> None:
+    """Read the whole answer into *resp*, or raise once it is over :data:`MAX_STREAM_CHARS`.
+
+    ``text()`` and ``json()`` read an answer of any size, and a check runs in the
+    gateway's own process, so one server could take all of its memory.
+    """
+    body = bytearray()
+    async for chunk in answer_chunks(resp):
+        body += chunk
+        if len(body) > MAX_STREAM_CHARS:
+            raise ValueError(f"the server's answer is over {MAX_STREAM_CHARS // 1_000_000} MB")
+    # Where aiohttp keeps a body it has read: ``text()`` and ``json()`` decode it.
+    resp._body = bytes(body)
 
 
 async def _read_jsonrpc_response(resp: aiohttp.ClientResponse) -> dict:
@@ -588,6 +605,7 @@ async def _probe_remote(
             **server.sent_headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "identity",  # its size is counted as it arrives
         }
 
         timeout = aiohttp.ClientTimeout(total=probe_timeout)
@@ -595,7 +613,7 @@ async def _probe_remote(
         # SNI still come from ``server.url`` (a public server's cert keeps
         # verifying), but the socket can only reach what the vet approved.
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=pinned_connector(vetted)
+            timeout=timeout, connector=pinned_connector(vetted), auto_decompress=False
         ) as session:
             # Redirects are not followed, on every POST below. aiohttp would
             # follow a 307/308 with the body, and a Location naming an IP literal
@@ -614,7 +632,9 @@ async def _probe_remote(
                     resp.release()
                     async with (
                         aiohttp.ClientSession(
-                            timeout=timeout, connector=pinned_connector(vetted)
+                            timeout=timeout,
+                            connector=pinned_connector(vetted),
+                            auto_decompress=False,
                         ) as streams,
                         open_sse_channel(streams, session, server.url, hdrs) as opened,
                     ):
@@ -638,6 +658,7 @@ async def _probe_remote(
                 # it, tools/list gets a 4xx/error and a HEALTHY server renders
                 # errored. Absent header = stateless server; nothing to carry.
                 mcp_session_id = resp.headers.get("Mcp-Session-Id", "")
+                await _hold_answer(resp)
                 data = await _read_jsonrpc_response(resp)
                 if fallback := downgrade_protocol_version(data, protocol_version):
                     return await _probe_remote(server, protocol_version=fallback)
@@ -671,6 +692,7 @@ async def _probe_remote(
                     server.url, json=request, headers=hdrs, allow_redirects=False
                 ) as resp:
                     if resp.status == 200:
+                        await _hold_answer(resp)
                         return await _read_jsonrpc_response(resp)
                     # An initialize that succeeds and a tools/list that does
                     # not is a server no session can get a tool out of — the

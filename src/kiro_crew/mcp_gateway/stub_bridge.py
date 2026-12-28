@@ -30,6 +30,7 @@ from typing import Any, Optional
 
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -200,6 +201,9 @@ class StubSession:
         #: tool's ``annotations``
         #: (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`).
         self.drop_tool_annotations: bool = drop_tool_annotations
+        #: What this session's engine takes of one tool answer, told to a shared server
+        #: with each call (:mod:`kiro_crew.mcp_reply_limit`). Empty for no limit.
+        self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
         #: Ids of the ``tools/list`` requests forwarded and not yet answered;
         #: filled only while :attr:`granted_tools` is set or
         #: :attr:`drop_tool_annotations` is on.
@@ -581,6 +585,14 @@ async def run_bridge(
             # past the decoder's ceiling included) is still forwarded verbatim.
             msg = parse_json_object_line(line)
             if msg is not None:
+                limited = (
+                    with_reply_limit(msg, session.reply_limit) if session.reply_limit else None
+                )
+                if limited is not None:
+                    # Unescaped, so the frame stays the size it came in; half a surrogate
+                    # pair, which UTF-8 cannot hold, is escaped again.
+                    text = json.dumps(limited, ensure_ascii=False, separators=(",", ":"))
+                    line = text.encode("utf-8", "backslashreplace") + b"\n"
                 try:
                     session.note_outbound(line, msg)
                     if "method" in msg and "id" in msg:

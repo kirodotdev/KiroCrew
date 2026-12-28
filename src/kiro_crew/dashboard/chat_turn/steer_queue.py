@@ -1160,10 +1160,14 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
-    if _consumed:
-        # The text so far answers the message before the steer. _on_text_chunk cuts
-        # it off at the next text, when the steer's own row is normally written. Text
-        # held after a quiet end is old too: it is replayed right after this.
+    if event.job_notice and turn._terminal_directive_applied:
+        turn._held_after_job_notice = []
+    if _consumed or (event.text and not event.runtime_global):
+        # The text so far answers what came before the steer, whoever sent it: a person,
+        # a hook's note, a job's notice. _on_text_chunk cuts it off at the next text,
+        # when a person's steer normally has its own row. Text held after a quiet end is
+        # old too: it is replayed right after this. An echo that names no steer (no
+        # text) or no session cuts nothing.
         turn._steer_break_owed = len(turn._echo_held) + len(turn._held_after_terminal)
     turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)

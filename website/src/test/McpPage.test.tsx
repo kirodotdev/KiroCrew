@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation } from 'react-router-dom'
 import { api } from '../api/client'
 import McpPage from '../pages/McpPage'
 import type { McpServer } from '../types'
@@ -26,7 +26,7 @@ const Where = () => { const l = useLocation(); return <output data-testid="where
 
 function show(route = '/mcp') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[route]}><McpPage /><Where /></MemoryRouter></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[route]}><McpPage /><Where /><Link to="/mcp?mcp-server=notes">To notes</Link></MemoryRouter></QueryClientProvider>)
 }
 const where = () => screen.getByTestId('where').textContent
 const pickAdd = async (item: string) => {
@@ -82,6 +82,29 @@ describe('the MCP Servers page', () => {
     await waitFor(() => expect(screen.queryByTestId('mcp-restart-bar')).toBeNull())
     expect(mocked.restartSessions).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Sessions restarted — config applied.')).toBeVisible()
+  })
+
+  it('checks every server of one paste by itself, not only the one it opens', async () => {
+    show()
+    await screen.findByTestId('mcp-server-row')
+    await pickAdd('Add your own')
+    const dialog = within(await screen.findByRole('dialog'))
+    await userEvent.click(dialog.getByLabelText('Paste a web address, a command or JSON'))
+    await userEvent.paste('{"mcpServers":{"weather":{"command":"npx"},"tides":{"command":"npx"}}}')
+    const unread = { status: 'not_probed', probedAt: undefined } as Partial<McpServer>
+    // tides never answers: weather does not wait for it.
+    mocked.mcpProbeOne.mockImplementation((name: string) => name === 'tides' ? new Promise(() => {}) : Promise.resolve(server(name)))
+    mocked.mcpServers.mockResolvedValue([server('notes'), server('weather', unread), server('tides', unread)])
+    await userEvent.click(dialog.getByRole('button', { name: /^Add/ }))
+
+    await waitFor(() => expect(mocked.mcpProbeOne.mock.calls.map(([name]) => name)).toEqual(['weather', 'tides']))
+    expect(mocked.mcpProbe).not.toHaveBeenCalled()
+    expect((await screen.findByTestId('mcp-server-detail')).closest('aside')).toHaveAccessibleName('Details of weather')
+
+    // A link to another server is about that server only, also while tides is still checked.
+    await userEvent.click(screen.getByRole('link', { name: 'To notes' }))
+    await waitFor(() => expect(screen.getByTestId('mcp-server-detail').closest('aside')).toHaveAccessibleName('Details of notes'))
+    expect(mocked.mcpProbeOne).toHaveBeenCalledTimes(2)
   })
 
   it('reads the list again after a restart, so a program installed since is no longer missing', async () => {
@@ -185,5 +208,15 @@ describe('the MCP Servers page', () => {
     show()
     await userEvent.click(await screen.findByRole('button', { name: 'Details of notes' }))
     expect(within(screen.getByTestId('mcp-server-detail')).getByText("Add it on each Bot's page.")).toBeVisible()
+  })
+
+  it('says that the Kiro Crew switch is for every chat, whichever agent harness runs it', async () => {
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Details of notes' }))
+    const place = within(screen.getByTestId('mcp-server-detail')).getByText('On in')
+    expect(within(place).getByRole('button')).toHaveAttribute(
+      'title',
+      'The Kiro Crew switch is for every chat here, on any agent harness, such as Claude Code or Codex.',
+    )
   })
 })

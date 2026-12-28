@@ -17,7 +17,7 @@ How you talk to the Gateway depends on where your code runs:
   `packages/kirocrew-client-py/`. Its App Kit client is async (`aiohttp`), it also
   carries a preview Crew API client, and it has no dependency on
   the Kiro Crew main package. It is released to PyPI as a pre-release
-  (`pip install kirocrew-client==1.0.0a1`). See the [Python Client](#python-client) section.
+  (`pip install kirocrew-client==1.0.0a2`). See the [Python Client](#python-client) section.
 - **Node.js / Electron apps** — call the Gateway REST/WS endpoints directly via
   `fetch()` / a WebSocket. Selected endpoint paths are in
   [Gateway REST API Endpoints](#gateway-rest-api-endpoints).
@@ -29,7 +29,7 @@ The `@kirocrew/app-sdk` hooks are real and callable — see the next section; th
 resolve from the host import map. The `kirocrew-client` Python package lives in
 this repository under `packages/kirocrew-client-py/`, is outside the installed
 distribution, and is released to PyPI as a pre-release: `pip install
-kirocrew-client==1.0.0a1`. You can also call the endpoints directly with `fetch` or
+kirocrew-client==1.0.0a2`. You can also call the endpoints directly with `fetch` or
 `aiohttp`. Its method list is in [Python Client](#python-client).
 
 ## App SDK Hooks (dashboard UI)
@@ -3181,7 +3181,9 @@ absent or unreadable), `"invalid_argument"` (a read with a body, or a write body
 is not text, among them), `"write_not_allowed"` (any method but exactly one of the six
 above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
-a stored credential or the config's env maps, which only the owner reaches, through
+a stored credential or the config's env maps, or lists or searches the files of the pod's
+computer, or reads the audit rows, the memory history, a chat's export, the knowledge
+export or a prompt as it was sent, which only the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
 `"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `mint_token` also
 `"no_request"`, `"app_token"` or `"not_owner"`. A call that was made but did not
@@ -5311,7 +5313,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `kill_and_reap(proc, *, timeout=None, tree=False, grace=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. `tree=True` (level 75) takes only a `Process` that `spawn_limited` returned, or from level 87 one `spawn_python` returned, and raises `TypeError` for anything else, a pid included, before it signals anything. On POSIX, while the child runs, it lists the child's descendants first, each tied to its start, and only from the child that start started (a pid that has since gone to another process is never walked into a kill), then kills each one only while its pid still names that process, then the child and its group, so a descendant that left the group (`setsid()`) is ended too and stops holding the pipes. A POSIX child already reaped is only reaped again, so call it while the child runs, on your timeout or cancel. On Windows it ends the child's whole tree through exact process handles, even after the child exited. A `tree` that is not a `bool` raises `TypeError`. The pin tool does not count the keyword, so check `sdk.SDK_LEVEL >= 75` before you pass it; an older Gateway raises `TypeError`. `grace` (level 101, seconds, with `tree=True` only) sends SIGTERM first, for a child that can clean up on it: on POSIX, for a child started with `start_new_session=True` and still running, the child's process group gets SIGTERM, the stop waits up to `grace` for the group to empty and the child's pipes to close, then sends SIGKILL to what is left of the group and to each descendant outside it, and reaps the child. It waits on the group, not the child, so a child that ends on SIGTERM does not leave a group member that ignored it running. A child not in a group of its own, one already reaped, and every child on Windows are stopped as without `grace`. The stop is shielded from a cancel, so a cancel waits for it. A `grace` that is not an `int` or `float`, or one without `tree=True`, raises `TypeError`, and a negative or non-finite one raises `ValueError`, before anything is signalled. The pin tool does not count `grace` either, so check `sdk.SDK_LEVEL >= 101` before you pass it. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
-| `file_lock(fd, *, exclusive=True, required=False, wait=True, timeout=None)` | An advisory lock for a `with` block. It raises rather than run the block unlocked, so call it from a worker thread when it may wait. |
+| `file_lock(fd, *, exclusive=True, required=False, wait=True, timeout=None, win_offset=0)` | A lock for a `with` block. It raises rather than run the block unlocked, so call it from a worker thread when it may wait. On POSIX it is `flock`: advisory, on the whole file. On Windows it is mandatory on one byte, `win_offset` (byte 0 by default): while it is held, no other handle, in your process or another, can read or write that byte. So lock a dedicated lock file (`open_lock_file`), or, to lock a data file itself, pass a `win_offset` far past any byte the file will ever hold and any range a reader will ask for, since Windows checks a read against the range it asks for, past the end of the file included (the Gateway's own log appends use `1 << 30`); otherwise a read that reaches the locked byte, such as any read from the start of the file, fails with `PermissionError` while you hold it. Every holder of one file must pass the same `win_offset`. The Windows lock moves `fd`'s file position to that byte when it is taken and released, so seek before you read or write through `fd`, inside the block or after it. POSIX ignores `win_offset`. The pin tool counts `win_offset` at level 126; an older Gateway raises `TypeError`. |
 | `open_lock_file(path, *, create=True)` | Level 22. A `with` block that yields a lock file's descriptor for `file_lock`, opened read-write and never truncated, and closes it after. A missing file is created owner-only; with `create=False` an absent one raises `FileNotFoundError`. The folder must exist. |
 | `open_create_or_existing(path, flags, mode=0o600, *, dir_fd=None)` | Level 22. Opens `path`, creating it when absent, so two processes that race to create it both get the same file. `flags` carries everything but the create bits. Returns the raw descriptor; close it yourself. |
 | `stat_owned_by_current_user(st)` | Level 22. `True` when the `os.stat_result` you hold (an `fstat` of an open descriptor) is owned by your process's user. Always `True` on Windows, which reports no owner there. |
@@ -5460,6 +5462,7 @@ POST /api/member-records/{slug}
 
 **Ownership for app callers** (a dashboard caller is unrestricted). The rule follows the request's app claim: an app token, and also an agent running in one of your app's sessions, whose internal calls carry your app's identity.
 - `POST /api/approvals/{id}/{action}` needs `permissions.sessionApproval`, exactly like `POST /api/chat/slots/{slot}/approve`: without it both answer 403 `session_approval_not_granted` to an app-token caller, even for your own slots. An agent running in your app's sessions that calls over the internal secret is NOT exempt on these routes: a bare internal-secret caller is refused 403 like a non-owner on both `POST /api/approvals/{id}/{action}` and `POST /api/chat/slots/{slot}/approve`. The one internal path still admitted is a cron script's attested `cron:` key on `set_approval_mode`'s `POST /api/chat/mode`; see `docs/system-specs/modules/app-kit-platform.md`. With the grant, the id resolves a request on a slot you own or on a local user session, and with `permissions.memberThreads` declared beside it also on a Bot's pinned DM thread (`member-<slug>`), the one member-mode session the grant can reach ([manifest-reference](manifest-reference.md#permissionsmemberthreads--a-bots-own-thread)). Request ids can recur across sessions, so an id pending on more than one session you may control is refused; name the session with the slot route instead (`resolve_approval(id, action, slot_id)`). A background approval (cron, autonudge, subagent, task runner) is never resolvable by an app.
+- `POST /api/channels/{id}/agents/{aid}/approve`, the route that answers a channel agent's pending tool request, refuses an app-token caller without `permissions.sessionApproval` with the same 403 `session_approval_not_granted`.
 - `POST /api/autonudge`, `PATCH /api/autonudge/{id}`, `DELETE /api/autonudge/{id}` and `POST /api/autonudge/{id}/fire` need `permissions.chatSlots` and your app enabled, and reach only a loop on a slot you own: without the grant they answer 403 `dashboard_owner_required` with a `cause` (`chat_slots_not_declared`, `disabled`, `unavailable`), and a slot or loop you do not own answers the uniform 404 `slot_not_found`. They follow the same rules as `ctx.chat_slots.arm_nudge`: `gate` and `judge` answer 400 `unknown_field`, `max_runtime_secs` is 1 up to the owner's ceiling (the ceiling when left out on start), and disabling your app stops its loops. A stopped loop keeps its record, so `DELETE` it before you arm the same slot again (a second `POST` answers 409). Each decision is audited under `app:<your app>`. The read routes are unchanged.
 - `GET /api/approvals` lists only what the app could resolve. The list carries background approvals only, so for an app it is always empty. Read a slot's pending requests from its history instead.
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.
@@ -5708,7 +5711,7 @@ part of the Gateway API surface documented above. It is released to PyPI as
 `kirocrew-client`, as a pre-release:
 
 ```bash
-python -m pip install kirocrew-client==1.0.0a1
+python -m pip install kirocrew-client==1.0.0a2
 ```
 
 To use changes that are not released, install it from a source checkout:
@@ -5928,8 +5931,7 @@ manifests through the main package's install path, manage the Gateway with the `
 `kirocrew_client.host_local` holds the
 [Backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) helpers an app's own process can
 run by itself, so an app that does not import `kiro_crew` keeps the same behaviour. It is standard library only: importing it loads none of the HTTP
-clients' dependencies, and nothing in it calls the Gateway. It is not in
-`1.0.0a1`; the first `kirocrew-client` release after it carries it.
+clients' dependencies, and nothing in it calls the Gateway.
 
 | Area | Names |
 |---|---|
