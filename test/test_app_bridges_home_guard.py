@@ -104,6 +104,24 @@ def test_a_foreign_owned_shared_spec_is_left_byte_identical_by_app_mcp_registrat
     assert "Not removing" not in caplog.text
 
 
+def test_registration_says_that_a_foreign_home_kept_the_apps_tools_out(
+    tmp_path, app_env, monkeypatch
+):
+    """The enable command and page show ``errors``; an empty list alone read as success."""
+    from kiro_crew.apps.bridges import register_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(_spec_pinned_to(tmp_path / "someone-elses-home"), encoding="utf-8")
+    _installed_manifest(tmp_path, app_env)
+
+    result = register_app("test-app")
+
+    assert result.mcp_servers == []
+    told = [e for e in result.errors if "another Kiro Crew data home" in e]
+    assert len(told) == 1 and "'test-app'" in told[0]
+    assert not any("missing or unreadable" in e for e in result.errors)
+
+
 def test_boot_keeps_a_denied_apps_foreign_owned_shared_dir_untouched(
     tmp_path, app_env, monkeypatch, caplog
 ):
