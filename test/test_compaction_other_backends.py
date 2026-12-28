@@ -15,9 +15,9 @@ Three findings, one class each:
   ``stopReason: end_turn`` with no status frame, and the next ordinary turn read
   14577 with the model answering from a summary.
 * goose serves a manual ``/compact`` inside the turn too.  Driven live on goose
-  1.62.0, ``used`` climbed 1167 -> 1390 over four turns, ``/compact`` answered
+  1.63.0, ``used`` climbed 1172 -> 1400 over four turns, ``/compact`` answered
   ``Compaction complete`` and ``end_turn`` with no status frame, and the next
-  ordinary turn read 1265.
+  ordinary turn read 1275.
 * pi looks the same in SOURCE -- pi-acp 0.0.33 dispatches ``/compact`` before any
   model turn and returns the turn itself -- but it could not be driven here, so it
   does not join on the weaker evidence class.  It stays unclassified, which still
@@ -664,7 +664,7 @@ class TestABackendNothingCompactsIsRecycled:
         """
         seen: list[dict] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append({"key": key, "success": success, "outcome": outcome})
 
         async with _managed(cfg, _provider_factory(backend=ACP_BACKEND_DEEPSEEK)) as mgr:
@@ -684,7 +684,7 @@ class TestABackendNothingCompactsIsRecycled:
         start telling users their history was thrown away."""
         seen: list[str] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append(outcome)
 
         async with _managed(cfg, _provider_factory(backend=ACP_BACKEND_OPENCODE)) as mgr:
@@ -715,7 +715,7 @@ class TestABackendNothingCompactsIsRecycled:
 
         seen: list[str] = []
 
-        async def record(key, pct, *, success, outcome="compacted"):
+        async def record(key, pct, *, success, outcome="compacted", method="native"):
             seen.append(outcome)
 
         async with _managed(cfg, raising_factory) as mgr:

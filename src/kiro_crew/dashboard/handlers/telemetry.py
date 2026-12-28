@@ -1852,6 +1852,8 @@ async def _with_conversation_titles(request: web.Request, cost: dict[str, Any]) 
             safe, _ = redact_exfiltration_urls(title)
             safe, _ = redact_credentials(safe)
             row = {**row, "title": safe}
+            if get_slot(str(row["slot"])) is None:
+                row["closed"] = True  # no open chat has it, so the page does not link it
         rows.append(row)
     return {**cost, "conversations": rows}
 
@@ -1887,7 +1889,7 @@ async def api_beacon_status(request: web.Request) -> web.Response:
     ``config.local.json`` entry, which deep-merges OVER ``config.json`` at load —
     the toggle writes the base file, so an overlay entry would otherwise let the
     switch snap back with no explanation (the CLI reports this same case; see
-    ``cli_commands._telemetry``). ``governance_override`` reports the third and
+    ``cli_commands_telemetry._telemetry``). ``governance_override`` reports the third and
     strongest case: an enterprise ceiling pinning ``capabilities.telemetry`` off,
     where the PATCH route itself returns 403 — so the panel must disable the
     control AND say who pinned it, since this is the one the user cannot lift.

@@ -9,6 +9,8 @@ const {
 const { createReachabilityWatch } = require("./relay-crew-reachability");
 const { normalizeBounds, viewHoldsFocus, computeVisible } = require("./browser-view");
 const { REFUSED_STATUSES } = require("./relay-crew-renewal");
+const { requestCrewInbox } = require("./relay-crew-inbox");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 
 /**
  * A window that shows a remote Crew's dashboard through the Kiro relay.
@@ -537,7 +539,8 @@ function openRelayCrewWindow({ endpointId, crewUrl, relayDomain, title, getToken
   }, deps);
   const fitView = () => { for (const v of crew.views()) place(v); };
   fitView();
-  win.on("resize", fitView);
+  // A single resize can report the old bounds on X11 (resize-settle.js).
+  onResizeSettled(win, fitView);
 
   // Renewal stops for a window nobody is looking at.
   for (const [event, hidden] of [["minimize", true], ["hide", true], ["restore", false], ["show", false]]) {
@@ -650,6 +653,10 @@ const PANE_HEADER_FRONT_MS = 1000;
 // the local bar's controls come and go. `false` is the safe side: the local
 // bar is whole.
 const PANE_HEADER_TAKE_BACKS = 3;
+
+// Where the page reads the dashboard's Do Not Disturb. A page that does not know
+// it keeps to its own Crew's.
+const HOST_DND_GLOBAL = "__kiroCrewHostDnd";
 
 // shortcut: one pane per Crew, and none while the Crew is open in a window:
 // both would use the Crew's one partition.
@@ -931,6 +938,24 @@ function openRelayCrewPane({ endpointId, crewUrl, relayDomain, getToken, parent,
       if (mode === "dark" || mode === "light") crew.notify(themeListeners, mode === "dark");
     }, () => {});
   });
+  // The page plays its sounds on this computer, so it is told this computer's Do Not
+  // Disturb (`hooks/hostDnd.ts` reads it). Two checked values, written as data.
+  let hostDnd = null;
+  const tellHostDnd = (contents) => {
+    if (!hostDnd || isClosed()) return;
+    Promise.resolve(contents.executeJavaScript(`window.${HOST_DND_GLOBAL} = ${JSON.stringify(hostDnd)}; 0`)).catch(() => {});
+  };
+  // The page's pop-outs too, each told as its document is ready.
+  const dndTold = new Set([wc]);
+  wc.on("dom-ready", () => tellHostDnd(wc));
+  parts.onPopoutChange(() => {
+    for (const { webContents } of parts.popouts.keys()) {
+      if (dndTold.has(webContents)) continue;
+      dndTold.add(webContents);
+      webContents.on("dom-ready", () => tellHostDnd(webContents));
+      webContents.once("destroyed", () => dndTold.delete(webContents));
+    }
+  });
   setBounds(bounds);
 
   const handle = {
@@ -963,6 +988,17 @@ function openRelayCrewPane({ endpointId, crewUrl, relayDomain, getToken, parent,
         askHeader();
       }
     },
+    // One request of the dashboard's bell, in this Crew's session (relay-crew-inbox.js).
+    // With it, whether this window is the one in use: the dashboard's document has no focus
+    // while the person works in a pane, so it cannot tell.
+    requestInbox: async (request) => {
+      if (isClosed()) return { status: 503, body: { code: "proxy_peer_not_connected" } };
+      const reply = await requestCrewInbox({ session: parts.session, origin: parts.origin, header: RELAY_HEADER, getToken: () => readToken(getToken) }, request);
+      return { ...reply, windowFocused: !parent.isDestroyed() && parent.isFocused() };
+    },
+    // The dashboard's Do Not Disturb, for the page's own sounds. `null` before the
+    // dashboard has said; told again to each document, which starts with none.
+    setHostDnd: (dnd) => { hostDnd = dnd; for (const contents of dndTold) tellHostDnd(contents); },
     onChord: (cb) => { chordListeners.push(cb); },
     onThemeDark: (cb) => { themeListeners.push(cb); },
     // `true` once the page was read to draw its own header, `false` when a later

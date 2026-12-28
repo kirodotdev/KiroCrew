@@ -62,33 +62,16 @@ class ConfigUnreadable(Exception):
 
 
 def agent_owns_sign_in(agent: Any) -> bool:
-    """Whether Crew owns the sign-in, over a loaded ``agent`` section.
+    """Whether Crew owns the Kiro sign-in, over a loaded ``agent`` section: always.
 
-    Positive on both halves: ``agent.acp_backend == "kas"`` AND Crew owning the
-    credential -- the vault holds an identity (every KAS spawn then draws on it), or
-    the bundle route (``agent_sdk.kas_bundle.kas_spawn_takes_bundle``). The
-    bundle flag alone says nothing when another harness is selected, and the
-    backend alone is the kiro-cli relay route, where kiro-cli owns the sign-in.
+    Every KAS spawn runs Crew's own engine on Crew's own sign-in
+    (``acp/kas_route.py``), and no harness runs kiro-cli (the Kiro CLI harness is
+    removed), so the Kiro sign-in is Crew's whichever harness *agent* defaults to:
+    a host whose default is another harness still signs in to Kiro for the KAS
+    sessions and Bots it runs. No IO.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-
-    if getattr(agent, "acp_backend", "") == ACP_BACKEND_KAS:
-        if getattr(agent, "kas_bundle", False):
-            return True
-        # The vault owns the credential whenever it holds an identity: the relay
-        # then spawns Crew-owned too (``kas_host_auth``). Read first, so a sign-in
-        # never flips the owner back to kiro-cli by moving the route to the relay.
-        try:
-            from kiro_crew.auth.bridge import vault_holds_identity
-
-            if vault_holds_identity():
-                return True
-        except Exception:  # noqa: BLE001 - an unreadable vault leaves the route to decide
-            pass
-        from kiro_crew.agent_sdk import kas_bundle
-
-        return kas_bundle.kas_spawn_takes_bundle(agent)
-    return False
+    del agent
+    return True
 
 
 def load_sign_in_owner_config() -> Any:
@@ -196,15 +179,25 @@ def resolve_signed_in(store: TokenStore) -> KasToken | None:
     """
     try:
         token = store.resolve()
-        if token is None or not token.is_usable():
-            return None
-        # Strict, the reading the LTS gate uses: a marker that exists but is
-        # empty or malformed still records a refusal, so `kas login` goes on to a
-        # fresh sign-in instead of "already signed in" over a gate that stays closed.
-        if store.refused_in_process(token):
-            return None
-        if store.refresh_rejected_strict(token.identity) is not None:
+        if token is None or not is_signed_in(store, token):
             return None
     except Exception:  # noqa: BLE001 - a status read never raises
         return None
     return token
+
+
+def is_signed_in(store: TokenStore, token: KasToken) -> bool:
+    """Whether the stored *token* still counts as signed in (see :func:`resolve_signed_in`).
+
+    RAISES when its refresh-rejected marker exists but cannot be read, so a caller
+    that would act on a False (the login service dropping a dead slot) can keep the
+    slot instead of guessing.
+    """
+    if not token.is_usable():
+        return False
+    # Strict, the reading the LTS gate uses: a marker that exists but is
+    # empty or malformed still records a refusal, so `kas login` goes on to a
+    # fresh sign-in instead of "already signed in" over a gate that stays closed.
+    if store.refused_in_process(token):
+        return False
+    return store.refresh_rejected_strict(token.identity) is None

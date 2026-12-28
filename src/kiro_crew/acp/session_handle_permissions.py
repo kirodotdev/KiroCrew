@@ -19,8 +19,7 @@ Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``kas_spec_denies``, ``mirror_used``, ``spec_denied_tools``,
-``spec_zero_tools``, ``undelivered_host_refusals``, ``kas_bundle_engine_version``,
-``kas_relay_engine_version``.
+``spec_zero_tools``, ``undelivered_host_refusals``, ``kas_bundle_engine_version``.
 
 The session agent's limits and grants a KAS request carries are read off the handle
 by the stamping functions (``stamp_session_agent_rules`` and the helpers it shares
@@ -55,11 +54,12 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable, _loggable_request_id
 from kiro_crew.acp.client_permissions import (
-    _bridged_servers,
     _is_child_permission_frame,
     answered_once,
+    bridged_among,
     once_for_always,
 )
+from kiro_crew.acp.codex_child_reads import rebuild_as_unknown_command
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
@@ -924,22 +924,19 @@ def _is_native_child_call(handle: AcpSessionHandle, event: AcpEvent, params: obj
     return scoped_tool_cache_key(handle._session_id, tool_call_id) in child_ids
 
 
-def _claude_mcp_identity_servers(
-    handle: AcpSessionHandle,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The placed and bridged server names of a claude session's own envelope.
+def _placed_and_bridged(handle: AcpSessionHandle) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """This session's MCP servers by name, and those of them that are Crew-owned Connections.
 
-    Read live from the session's harness state (``ClaudeSharedSession``, a
-    ``ClaudeAcpClient``), with the per-chat client's own readers, so an MCP
-    re-send is seen. Empty for any other backend or a session with no state.
+    Its host answers (``HarnessAdapter.placed_mcp_servers``). Empty on a host with no
+    per-session state, which costs it one flag read.
     """
-    if handle._runtime.acp_backend not in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
+    runtime = handle._runtime
+    if not host_checks_sessions(runtime):
         return (), ()
-    states = getattr(handle._runtime, "_session_harness_states", None) or {}
-    state = states.get(handle._session_id)
-    if state is None:
-        return (), ()
-    return tuple(state._harness_mcp_server_names()), _bridged_servers(state)
+    placed = runtime._harness.placed_mcp_servers(
+        runtime._session_harness_states.get(handle._session_id)
+    )
+    return placed, bridged_among(handle._session_key or "", placed)
 
 
 def _denies_only(value: Any) -> SpecDeniedGrant | None:
@@ -1042,8 +1039,13 @@ def _child_is_the_shipped_helper(handle: AcpSessionHandle, params: object) -> bo
     )
 
 
-def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: object) -> None:
+def _stamp_own_agent_grants(
+    handle: AcpSessionHandle, event: AcpEvent, params: object
+) -> list[Any] | None:
     """Stamp the session agent's grants on the request of a person's own agent.
+
+    Returns the entries of that agent and of the agents between it and the
+    session's, or ``None`` when nothing was stamped.
 
     Only when the registration mounted the shipped helper for the agent the session
     runs (:func:`_shipped_helper_mounted`) and the engine names, on this one
@@ -1066,7 +1068,7 @@ def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: o
     from kiro_crew.acp.kas_wire import requesting_subagent
 
     if not _shipped_helper_mounted(handle):
-        return
+        return None
     note_start_request(handle, params)
     named = named_own_agent(
         requesting_subagent(params),
@@ -1074,9 +1076,29 @@ def _stamp_own_agent_grants(handle: AcpSessionHandle, event: AcpEvent, params: o
         str(getattr(handle, "kas_projected_agent", "") or ""),
         started_by(handle, params),
     )
-    if named is not None:
-        _stamp_parent_grants(handle, event)
-        narrow(event, *named)
+    if named is None:
+        return None
+    _stamp_parent_grants(handle, event)
+    narrow(event, *named)
+    child, _agent_entry, starters = named
+    return [child, *starters]
+
+
+def _crew_shell_ask_only(handle: AcpSessionHandle, entries: list[Any]) -> bool:
+    """Whether a native child's request given its parent's grants may read an
+    ``explicit`` shell consent as Crew's own ask (``with_kas_verdict``'s
+    *own_request*): Crew added the unscoped shell ``ask`` to the session agent's
+    entry and to each of *entries* (the child, and the agents between it and the
+    session's) rather than any of them writing it
+    (``kas_gate_only_asks.crew_adds_shell_ask``). KAS judges the child under all of
+    their rules, so one authored ask among them keeps the prompt."""
+    from kiro_crew.acp.kas_agents_registered import _registered_entry
+    from kiro_crew.acp.kas_gate_only_asks import crew_adds_shell_ask
+
+    registered = getattr(handle, "kas_registered_agents", None)
+    agent = str(getattr(handle, "kas_projected_agent", "") or "")
+    session_entry = _registered_entry(registered, agent)
+    return all(crew_adds_shell_ask(registered, e) for e in (session_entry, *entries))
 
 
 def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpEvent | None:
@@ -1089,9 +1111,8 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     """
     _perm_params = msg.params if isinstance(msg.params, dict) else {}
     _remote = getattr(self._runtime, "_remote_workspace", None)
-    _placed, _bridged = _claude_mcp_identity_servers(self)
-    event, recorded = build_permission_event(
-        msg,
+    _placed, _bridged = _placed_and_bridged(self)
+    _build_kwargs: dict[str, Any] = dict(
         tool_input_cache=self._tool_call_inputs,
         tool_input_redacted_cache=self._tool_call_input_redacted,
         shell_cache=self._tool_call_is_shell,
@@ -1113,12 +1134,22 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         # guest workdir its relative path arguments resolve in.
         remote_workspace_server=(WORKSPACE_SERVER_NAME if _remote is not None else ""),
         remote_workspace_root=_remote_workdir(_remote),
-        # The servers this session's claude envelope placed, and those reached
-        # through a Crew-owned Connection bridge, as the per-chat client hands
-        # them: a placed server's tool reads with its trusted (server, tool) name.
+        # The servers this session's array placed, and those reached through a
+        # Crew-owned Connection bridge, as the per-chat client hands them: a claude
+        # call reads with its trusted (server, tool) name, and a dsh Connection
+        # call with the one its approval is recorded under.
         harness_mcp_servers=_placed,
         bridged_mcp_servers=_bridged,
     )
+    event, recorded = build_permission_event(msg, **_build_kwargs)
+    _sid = str(_perm_params.get("sessionId") or "")
+    if event is not None and event.codex_read_command and _sid and _sid != self._session_id:
+        # A codex child's parsed read: built again exactly as the same child's
+        # unknown command with this text and cwd (``acp.codex_child_reads``), so the
+        # stores and stamps below apply to the event the rules will judge.
+        _rebuilt = rebuild_as_unknown_command(msg, event, _build_kwargs)
+        if _rebuilt is not None:
+            event, recorded = _rebuilt
     if event is None:
         return None
     if recorded is not None and event.request_id != "":
@@ -1150,7 +1181,6 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         # The engine's own shell tool only: an MCP server's command runs elsewhere.
         event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
             getattr(self, "kas_bundle_engine_version", "")
-            or getattr(self, "kas_relay_engine_version", "")
         )
     if frame_sid and frame_sid != self._session_id:
         event.sub_session_id = frame_sid
@@ -1184,19 +1214,25 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
             # engine names it, is given them less the grants on servers it does not
             # share. A request naming no tool call counts as a child's for want of
             # proof and keeps no grant.
+            crew_ask_entries: list[Any] | None = None
             if event.tool_call_id and _child_is_the_shipped_helper(self, _perm_params):
                 _stamp_parent_grants(self, event)
+                crew_ask_entries = []
             elif event.tool_call_id:
-                _stamp_own_agent_grants(self, event, _perm_params)
+                crew_ask_entries = _stamp_own_agent_grants(self, event, _perm_params)
+            own_request = crew_ask_entries is not None and _crew_shell_ask_only(
+                self, crew_ask_entries
+            )
         else:
             # What this session's own agent granted and the KAS policy kept at
             # ask, so the gate can answer the request itself after its checks.
             # A request under a foreign sessionId never reaches this branch.
             _stamp_parent_grants(self, event)
+            own_request = True
         # KAS's own verdict on this one request, which a scoped shell ask's grant
         # waits on (``kas_spec_denies.with_kas_verdict``).
         event.spec_denied_grant = with_kas_verdict(
-            event.spec_denied_grant, _perm_params, own_request=not event.native_child_call
+            event.spec_denied_grant, _perm_params, own_request=own_request
         )
     if self._runtime.acp_backend in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
         # A harness that never reads ``toolsSettings`` (claude): the shell and write
@@ -1210,6 +1246,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     # The folder this session was created or loaded in: a Windows read of a share at
     # or under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
     event.session_cwd = str(getattr(self, "_bound_cwd", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
     return event
 
 

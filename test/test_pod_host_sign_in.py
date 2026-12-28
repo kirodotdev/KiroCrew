@@ -447,7 +447,7 @@ class TestPreviewOff:
             with pytest.raises(HostAuthCallbackError, match="not signed in to Kiro Crew"):
                 await answer_get_access_token(bundle=True)
         fetch.assert_not_called()
-        assert kas_route._crew_signed_in() is False
+        assert kas_route.crew_sign_in_starts_spawn() is False
 
 
 class TestBundleOnly:
@@ -479,14 +479,13 @@ class TestBundleOnly:
             assert (await answer_get_access_token(bundle=True))["accessToken"] == "pod-own"
         fetch.assert_not_called()
 
-    def test_the_bundle_route_sees_a_sign_in_and_the_relay_does_not(self, data_home, pod_env):
+    def test_the_engine_route_sees_the_hosts_sign_in(self, data_home, pod_env):
         from kiro_crew.auth.bridge import vault_holds_identity
 
         assert kas_route._crew_holds_usable_sign_in() is True
-        # The relay's owner probe is unchanged: it still spawns with kiro-cli's sign-in.
+        assert kas_route.crew_sign_in_starts_spawn() is True
+        # The pod's own vault is still empty: the host lends the sign-in.
         assert vault_holds_identity() is False
-        with pytest.raises(Exception):
-            kas_route._crew_vault_holds_usable_sign_in()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lends", [True, False])
@@ -896,3 +895,40 @@ class TestTheWiring:
         with pytest.raises(_Reached) as reached:
             rt.boot(cfg, "wt")
         assert reached.value.args == ("/host/home",)
+
+
+def test_a_sign_in_whose_refresh_was_refused_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    store = TokenStore(tmp_path)
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+    # Lapsed with a refresh token: the host renews it when a pod asks.
+    assert phs.host_can_lend() is True
+    store.mark_refresh_rejected("social", "host-refresh-token")
+    assert phs.host_can_lend() is False
+
+
+def test_a_lapsed_sign_in_missing_what_its_refresh_needs_is_not_lendable(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.auth.bridge.data_home", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.auth.login.endpoints.stored_sign_in_registered", lambda: False)
+    builder = dict(provider="BuilderId", identity="builder_id", refresh_token="r")
+    store = TokenStore(tmp_path)
+    # A fresh access token serves without a refresh, whatever the refresh would need.
+    store.save(_token(**builder))
+    assert phs.host_can_lend() is True
+    # Due for a refresh, with no client credentials to make it: nothing to lend.
+    store.save(_token(expires_at=datetime.now(timezone.utc) - timedelta(minutes=5), **builder))
+    assert phs.host_can_lend() is False
+    # With its client registration, but one that has lapsed: no refresh either.
+    lapsed = int((datetime.now(timezone.utc) - timedelta(days=1)).timestamp())
+    for secret_expiry, lendable in ((lapsed, False), (lapsed + 3 * 86400, True)):
+        store.save(
+            _token(
+                expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+                client_id="c",
+                client_secret="s",
+                client_secret_expires_at=secret_expiry,
+                **builder,
+            )
+        )
+        assert phs.host_can_lend() is lendable

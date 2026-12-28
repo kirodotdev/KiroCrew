@@ -6,9 +6,9 @@ safety, source inference, the singleton and ``_read_last_hash``. Its topic modul
 ``test_sel_edge_cases.py`` (edge cases and the async and critical write paths),
 ``test_sel_chain_hardening.py`` (HMAC key and corrupt-tail hardening),
 ``test_sel_rotation.py`` (size rotation and what races it), ``test_sel_segment_files.py``
-(segment files and the read path) and ``test_sel_redaction.py`` (metadata redaction and
-control-character escaping). The fixtures and helpers they share live in
-``sel_helpers.py``.
+(segment files and the read path), ``test_sel_redaction.py`` (metadata redaction and
+control-character escaping) and ``test_sel_mixed_key_metadata.py`` (metadata keys that are
+not text). The fixtures and helpers they share live in ``sel_helpers.py``.
 """
 
 from __future__ import annotations
@@ -300,7 +300,7 @@ class TestRecent:
 
 
 class TestPrune:
-    def test_removes_old_entries(self, log, sel_dir):
+    def test_an_old_entry_closes_the_log_and_is_never_cut_from_it(self, log):
         # Write an entry with an old timestamp
         log.log(SecurityEvent(
             event_id="old",
@@ -320,12 +320,10 @@ class TestPrune:
             source="dashboard",
             operation="new_op",
         ))
-        removed = log.prune(keep_days=365)
-        assert removed == 1
-        sel_file = sel_dir / "security_events.jsonl"
-        remaining = sel_file.read_text(encoding="utf-8").strip().splitlines()
-        assert len(remaining) == 1
-        assert "new_op" in remaining[0]
+        assert log.prune(keep_days=365) == 0
+        operations = [row["operation"] for row in log.recent()]
+        assert operations == ["sel.rotate", "new_op", "old_op"]
+        assert log.verify_integrity() == (3, 3)
 
     def test_prune_empty_log(self, log):
         assert log.prune() == 0

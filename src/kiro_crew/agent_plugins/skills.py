@@ -182,7 +182,12 @@ def _load_skill(folder: str, skill_file: str, root_real: str) -> Skill:
     if name != folder:
         raise _SkillError(f"name {name!r} does not match its folder")
     description = meta.get("description")
-    if not isinstance(description, str) or not description.strip():
+    if description is not None and not isinstance(description, str):
+        # YAML reads an unquoted number, yes/no word or date, and a list or
+        # mapping, as a value that is not text: the description is there, so it
+        # is not "missing".
+        raise _SkillError("description must be a string")
+    if description is None or not description.strip():
         raise _SkillError("description is missing")
     if len(description) > MAX_DESCRIPTION_CHARS:
         raise _SkillError("description is longer than 1024 characters")

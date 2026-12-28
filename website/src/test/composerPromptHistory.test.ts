@@ -3,9 +3,11 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   livePromptHistoryCursor,
+  promptHistoryAtOldest,
   promptHistoryFromMessages,
   promptHistoryKeyEngages,
   promptHistoryWithAttempts,
+  replayPromptHistory,
   samePromptHistory,
   stepPromptHistory,
   type PromptHistoryCursor,
@@ -13,6 +15,7 @@ import {
   withPromptTail,
 } from '../components/composerPromptHistory'
 import type { ChatMessage } from '../types'
+import type { PasteBlock } from '../utils/pasteTokens'
 
 /** Walk `keys` from a fresh composer holding `draft`, returning each text shown. */
 function walk(items: PromptHistoryItem[], draft: string, keys: ('older' | 'newer')[]) {
@@ -43,6 +46,10 @@ function sameId(id: string, ...texts: string[]): PromptHistoryItem[] {
   return texts.map(text => ({ text, id }))
 }
 
+const legacyPasteToken = '[ Paste #1 · 4 lines ]'
+const newerPaste: PasteBlock = { id: '', seq: 1, lines: 4, content: 'newer\npaste\nblock\ncontent' }
+const olderPaste: PasteBlock = { id: '', seq: 1, lines: 4, content: 'older\npaste\nblock\ncontent' }
+
 describe('promptHistoryKeyEngages', () => {
   it('lets ↑ recall only from an empty composer while not browsing', () => {
     expect(promptHistoryKeyEngages('older', '', 0, false)).toBe(true)
@@ -55,6 +62,81 @@ describe('promptHistoryKeyEngages', () => {
   it('keeps walking older from the first line of a recalled prompt', () => {
     expect(promptHistoryKeyEngages('older', 'line 1\nline 2', 3, true)).toBe(true)
     expect(promptHistoryKeyEngages('older', 'line 1\nline 2', 9, true)).toBe(false)
+  })
+})
+
+describe('replayPromptHistory', () => {
+  const sent = hist('first', 'second', 'third')
+
+  it('lands where the same keys pressed one by one land', () => {
+    const keys: ('older' | 'newer')[] = ['older', 'older', 'newer', 'older', 'older', 'older']
+    expect(replayPromptHistory(sent, null, keys, 'draft', 'draft'.length)!.text).toBe(walk(sent, 'draft', keys).text)
+  })
+
+  it('continues past ↓ while not browsing', () => {
+    const keys: ('older' | 'newer')[] = ['older', 'newer', 'newer', 'older']
+    const expected = walk(sent, '', keys)
+    expect(expected.text).toBe('third')
+    expect(replayPromptHistory(sent, null, keys, '', 0)!.text).toBe(expected.text)
+  })
+
+  it('walks back to the draft past the newest entry', () => {
+    const step = replayPromptHistory(sent, null, ['older', 'newer'], 'draft', 'draft'.length)!
+    expect(step).toEqual({ cursor: null, text: 'draft', pastes: undefined, writes: true })
+  })
+
+  it('keeps the paste blocks from the last write when replay ends on the starting text', () => {
+    const items: PromptHistoryItem[] = [
+      { text: legacyPasteToken, id: 'old', pastes: [olderPaste] },
+      { text: 'between', id: 'middle' },
+      { text: legacyPasteToken, id: 'new', pastes: [newerPaste] },
+    ]
+    const newest = stepPromptHistory(items, null, 'older', '', [])!
+    const step = replayPromptHistory(items, newest.cursor, ['older', 'older'], legacyPasteToken, legacyPasteToken.length, [newerPaste])!
+
+    expect(step.cursor?.id).toBe('old')
+    expect(step.text).toBe(legacyPasteToken)
+    expect(step.pastes).toEqual([olderPaste])
+    expect(step.writes).toBe(true)
+  })
+
+  it('marks no write when replay stays on an equal oldest entry', () => {
+    const items: PromptHistoryItem[] = [{ text: legacyPasteToken, id: 'old', pastes: [olderPaste] }]
+    const oldest = stepPromptHistory(items, null, 'older', '', [])!
+    const step = replayPromptHistory(items, oldest.cursor, ['older'], legacyPasteToken, 0, [olderPaste])!
+
+    expect(step.cursor?.id).toBe('old')
+    expect(step.pastes).toEqual([olderPaste])
+    expect(step.writes).toBe(false)
+  })
+
+  it('stops where ↑ would move the caret inside a recalled multi-line prompt', () => {
+    const multi = hist('first', 'line 1\nline 2')
+    expect(replayPromptHistory(multi, null, ['older', 'older'], '', 0)!.text).toBe('line 1\nline 2')
+  })
+
+  it("keeps the caret's line after ↑ on the oldest multi-line prompt", () => {
+    const items = hist('line 1\nline 2', 'newer')
+    const { cursor: oldest, text } = walk(items, '', ['older', 'older'])
+    expect(text).toBe('line 1\nline 2')
+    // ↑ on the oldest entry leaves the text and the caret (line 1), so ↓ moves the caret.
+    expect(replayPromptHistory(items, oldest, ['older', 'newer'], text, 0)!.text).toBe('line 1\nline 2')
+  })
+
+  it('steps nothing on an empty list', () => {
+    expect(replayPromptHistory([], null, ['older'], '', 0)).toBeNull()
+  })
+})
+
+describe('promptHistoryAtOldest', () => {
+  it('is true only for an ↑ that finds no older entry', () => {
+    const sent = hist('first', 'second')
+    expect(promptHistoryAtOldest([], null)).toBe(true)
+    expect(promptHistoryAtOldest(sent, null)).toBe(false)
+    const { cursor: newest } = walk(sent, '', ['older'])
+    expect(promptHistoryAtOldest(sent, newest)).toBe(false)
+    const { cursor: oldest } = walk(sent, '', ['older', 'older'])
+    expect(promptHistoryAtOldest(sent, oldest)).toBe(true)
   })
 })
 

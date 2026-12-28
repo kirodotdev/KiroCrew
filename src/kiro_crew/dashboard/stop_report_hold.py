@@ -9,7 +9,8 @@ stays armed and does not fire (:func:`holds`). The next turn that is not a re-ru
 a Continue, puts the reports back at the head of the queue (:func:`release`), and that
 turn's end delivers them. A discarded conversation drops them and the synthesis they
 armed (:func:`drop`); the hold stays for that next turn, since a child of the dropped
-conversation may still report. A tab bound to another session since the Stop drops
+conversation may still report. The open approval cards of that conversation close with it.
+A tab bound to another session since the Stop drops
 what it held at its next drain, report or turn (:func:`end_if_rebound`).
 """
 
@@ -19,6 +20,8 @@ import json
 import logging
 from typing import Any
 
+from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
+from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat_runner import (
     _REPLAYS_COMPLETION_KEY,
     settle_drained_subagent_notices,
@@ -105,6 +108,12 @@ def hold(state: Any, slot: Any) -> list[dict[str, Any]] | None:
     before = list(slot._queue)
     slot._reports_held = True
     set_aside(state, slot)
+    if not slot.running:
+        # Else the turn's end does it: the desktop run of this chat is over with the Stop.
+        from kiro_crew.computer_use.desktop_agent import hold as desktop_hold
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        desktop_hold.get_hold().turn_ended(effective_session_key(slot))
     return before
 
 
@@ -163,10 +172,11 @@ def release(state: Any, slot: Any) -> None:
     """End *slot*'s hold: its reports go back to the head of the queue, in order.
 
     A tab bound to another session since the Stop (``hold`` refuses a bound one)
-    runs there now, so what it held for the dashboard session is dropped instead.
+    runs there now, so what it held for the dashboard session is dropped instead. Every
+    new turn of a bound tab comes through here, so its open approval cards stay.
     """
     if slot.linked_session_key:
-        drop(state, slot)
+        _drop_reports(state, slot, None)
     _end(slot)
 
 
@@ -186,18 +196,48 @@ def drop(state: Any, slot: Any, queue_ids: set[str] | None = None) -> None:
     """A discarded conversation: drop what was held for it (only *queue_ids*, when
     given), settling its delivery as a drained queue's (``settle_drained_subagent_notices``),
     and, once nothing is held, the synthesis it kept armed, as
-    ``_drop_single_turn_synthesis`` consumes one."""
+    ``_drop_single_turn_synthesis`` consumes one. With the whole conversation go its open
+    approval cards and the late answers to them."""
+    if queue_ids is None:
+        deferred_approvals.retire_cut_cards(slot, ())
+    _drop_reports(state, slot, queue_ids)
+
+
+def discard(state: Any, slot: Any) -> None:
+    """All of *slot*'s sub-agents were stopped: settle and drop, now, each report
+    that waits, queued or held, the notice of one that could not be delivered, the synthesis
+    they armed and the open cards. The next turn finds none of them."""
+    deferred_approvals.retire_cut_cards(slot, ())
+    reports = [*slot._held_reports, *_reports(slot)]
+    slot._held_reports = []
+    gone = {id(item) for item in reports}
+    slot._queue[:] = [item for item in slot._queue if id(item) not in gone]
+    # That list also holds what the gateway tells the chat of other things.
+    waiting = slot._pending_subagent_failures
+    notices = [text for text in waiting if text.startswith(SUBAGENT_COMPLETION_PREFIX)]
+    waiting[:] = [text for text in waiting if text not in notices]
+    if told := [*(str(item.get("content") or "") for item in reports), *notices]:
+        settle_drained_subagent_notices(state, slot, told)
+    _drop_synthesis(slot)
+
+
+def _drop_synthesis(slot: Any) -> None:
+    slot._pending_synthesis = False
+    slot._synthesis_armers.clear()
+    slot._synthesis_rechecks = 0
+    slot._synthesis_completion_turns = 0
+    slot._synthesis_final_turn_ran = False
+
+
+def _drop_reports(state: Any, slot: Any, queue_ids: set[str] | None) -> None:
+    """The part of :func:`drop` that is about the held reports and their synthesis."""
     taken = take(slot, queue_ids)
     if taken:
         settle_drained_subagent_notices(
             state, slot, [str(item.get("content") or "") for item in taken]
         )
     if _flagged(slot) and not slot._held_reports:
-        slot._pending_synthesis = False
-        slot._synthesis_armers.clear()
-        slot._synthesis_rechecks = 0
-        slot._synthesis_completion_turns = 0
-        slot._synthesis_final_turn_ran = False
+        _drop_synthesis(slot)
 
 
 def _end(slot: Any) -> None:

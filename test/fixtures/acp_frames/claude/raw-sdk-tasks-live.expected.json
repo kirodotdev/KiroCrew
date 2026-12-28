@@ -122,6 +122,43 @@
     "session_update": "tool_call_update"
   },
   {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow-once",
+            "label": "Yes"
+          },
+          {
+            "id": "reject",
+            "label": "No"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "sleep 8; echo bg-finished",
+          "description": "Sleep 8 seconds then print message",
+          "run_in_background": true
+        },
+        "shell_classified": true,
+        "title": "sleep 8; echo bg-finished",
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo bg-finished\",\n  \"description\": \"Sleep 8 seconds then print message\",\n  \"run_in_background\": true\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow-once",
+      "once": "allow-once",
+      "reject": "reject"
+    }
+  },
+  {
     "action": "skip",
     "frame": "_claude/sdkMessage",
     "params": {
@@ -136,7 +173,7 @@
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
         "uuid": "probe-msg-1",
-        "written_at": "2026-12-11T23:07:45.777Z"
+        "written_at": "2026-12-18T18:35:58.059Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -186,7 +223,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15474,
+      12,
       1000000
     ],
     "usage_cost": null
@@ -195,7 +232,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      30751,
+      20,
       4,
       0,
       0
@@ -208,7 +245,7 @@
     "params": {
       "message": {
         "patch": {
-          "end_time": 1797030473784,
+          "end_time": 1797618966068,
           "status": "completed"
         },
         "run_id": "probe-run-1",
@@ -217,7 +254,7 @@
         "task_id": "probe-task-1",
         "type": "system",
         "uuid": "probe-msg-2",
-        "written_at": "2026-12-11T23:07:53.786Z"
+        "written_at": "2026-12-18T18:36:06.069Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -238,7 +275,7 @@
         "tool_use_id": "toolu_stub_002_0",
         "type": "system",
         "uuid": "probe-msg-3",
-        "written_at": "2026-12-11T23:07:53.787Z"
+        "written_at": "2026-12-18T18:36:06.070Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -319,7 +356,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15893,
+      12,
       1000000
     ],
     "usage_cost": null
@@ -377,6 +414,7 @@
         "raw_tool_params": {
           "script": "export const meta = {\n  name: 'tiny-greet',\n  description: 'Two tool-less agents each reply with one word',\n  phases: [{ title: 'Greet', detail: 'agents a and b reply with one word' }],\n}\n\nphase('Greet')\nconst prompt = 'Reply with exactly one word. Do not use any tools.'\nconst results = await parallel([\n  () => agent(prompt, { label: 'a', phase: 'Greet', effort: 'low' }),\n  () => agent(prompt, { label: 'b', phase: 'Greet', effort: 'low' }),\n])\nreturn { a: results[0], b: results[1] }\n"
         },
+        "request_id": 1,
         "shell_classified": true,
         "title": "Workflow",
         "tool_call_id": "toolu_stub_007_0",
@@ -407,7 +445,7 @@
         "type": "system",
         "uuid": "probe-msg-4",
         "workflow_name": "tiny-greet",
-        "written_at": "2026-12-11T23:08:07.744Z"
+        "written_at": "2026-12-18T18:36:18.841Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -426,30 +464,14 @@
         "kind": "tool_result",
         "tool_call_id": "toolu_stub_007_0",
         "tool_final": true,
-        "tool_output": "Workflow launched in background. Task ID: probe-task-2\nSummary: Two tool-less agents each reply with one word\nTranscript dir: <path>\nScript file: <path>\n(Edit this file with Write/Edit and re-invoke Workflow with {scriptPath: \"<path>\"} to iterate without resending the script.)\nRun ID: wf_018feb8b-e0d\nTo resume after editing the script, with the same args if this run had any: Workflow({scriptPath: \"<path>\", resumeFromRunId: \"wf_018feb8b-e0d\"}) — agent() calls return cached results up to the first one that failed, no longer matches (edited, added, removed, or in a different call order) or never started. Cached results may themselves be empty: inspect journal.jsonl before assuming there is something to recover.\n\nYou will be notified when it completes. Use /workflows to watch live progress.",
+        "tool_output": "Workflow launched in background. Task ID: probe-task-2\nSummary: Two tool-less agents each reply with one word\nTranscript dir: <path>\nScript file: <path>\n(Edit this file with Write/Edit and re-invoke Workflow with {scriptPath: \"<path>\"} to iterate without resending the script.)\nRun ID: wf_1310a6ac-6fc\nTo resume after editing the script, with the same args if this run had any: Workflow({scriptPath: \"<path>\", resumeFromRunId: \"wf_1310a6ac-6fc\"}) — agent() calls return cached results up to the first one that failed, no longer matches (edited, added, removed, or in a different call order) or never started. Cached results may themselves be empty: inspect journal.jsonl before assuming there is something to recover.\n\nYou will be notified when it completes. Use /workflows to watch live progress.",
         "tool_output_bytes": 799,
-        "tool_output_digest": "102f72545a0cf0039e577735111bdad5f5390ef38bd98d512dbb2710fc390bba",
+        "tool_output_digest": "62d924e0bcfebfbf2bf15bbbcf1f73599c8906220461420faa7015271530673e",
         "tool_status": "completed"
       }
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg_stub_008",
-        "text": "LAUNCHED"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "LAUNCHED",
-      "thinking": false
-    }
   },
   {
     "action": "skip",
@@ -466,7 +488,7 @@
         "tool_use_id": "toolu_stub_007_0",
         "type": "system",
         "usage": {
-          "duration_ms": 39,
+          "duration_ms": 40,
           "tool_uses": 0,
           "total_tokens": 0
         },
@@ -478,35 +500,35 @@
             "type": "workflow_phase"
           },
           {
-            "agentId": "a2e59904061a45c52",
+            "agentId": "a6284d1d70e36917e",
             "attempt": 1,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1797030487777,
+            "lastProgressAt": 1797618978868,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "startedAt": 1797030487776,
+            "queuedAt": 1797618978863,
+            "startedAt": 1797618978867,
             "state": "start",
             "type": "workflow_agent"
           },
           {
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1797030487771,
+            "lastProgressAt": 1797618978863,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
+            "queuedAt": 1797618978863,
             "state": "start",
             "type": "workflow_agent"
           }
         ],
-        "written_at": "2026-12-11T23:08:07.782Z"
+        "written_at": "2026-12-18T18:36:18.880Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -519,7 +541,7 @@
         "label": "Greet: a",
         "model": "probe-model",
         "result": "",
-        "sessionId": "probe-task-2:a2e59904061a45c52",
+        "sessionId": "probe-task-2:a6284d1d70e36917e",
         "sessionName": "Reply with exactly one word. Do not use any tools.",
         "status": {
           "message": "",
@@ -544,11 +566,27 @@
   },
   {
     "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg_stub_008",
+        "text": "LAUNCHED"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "LAUNCHED",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
     "events": [],
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      16561,
+      12,
       1000000
     ],
     "usage_cost": null
@@ -557,107 +595,12 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      32494,
+      20,
       4,
       0,
       0
     ],
     "stop_reason": "end_turn"
-  },
-  {
-    "action": "skip",
-    "frame": "_claude/sdkMessage",
-    "params": {
-      "message": {
-        "description": "Greet: b",
-        "last_tool_name": "b",
-        "run_id": "probe-run-2",
-        "session_id": "claude-session-raw-sdk-live",
-        "subtype": "task_progress",
-        "summary": "Two tool-less agents each reply with one word",
-        "task_id": "probe-task-2",
-        "tool_use_id": "toolu_stub_007_0",
-        "type": "system",
-        "usage": {
-          "duration_ms": 4077,
-          "tool_uses": 0,
-          "total_tokens": 0
-        },
-        "uuid": "probe-msg-6",
-        "workflow_progress": [
-          {
-            "index": 1,
-            "title": "Greet",
-            "type": "workflow_phase"
-          },
-          {
-            "agentId": "a2e59904061a45c52",
-            "attempt": 1,
-            "index": 1,
-            "label": "a",
-            "lastProgressAt": 1797030487777,
-            "model": "probe-model",
-            "phaseIndex": 1,
-            "phaseTitle": "Greet",
-            "promptFramed": true,
-            "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "startedAt": 1797030487776,
-            "state": "start",
-            "type": "workflow_agent"
-          },
-          {
-            "agentId": "a8d29e4ac281d8921",
-            "attempt": 1,
-            "index": 2,
-            "label": "b",
-            "lastProgressAt": 1797030491803,
-            "model": "probe-model",
-            "phaseIndex": 1,
-            "phaseTitle": "Greet",
-            "promptFramed": true,
-            "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "startedAt": 1797030487777,
-            "state": "start",
-            "type": "workflow_agent"
-          }
-        ],
-        "written_at": "2026-12-11T23:08:11.820Z"
-      },
-      "sessionId": "claude-session-raw-sdk-live"
-    },
-    "raw_sdk_subtype": "task_progress",
-    "workflow_cards": [
-      {
-        "agentName": "workflow",
-        "background": true,
-        "initialQuery": "Reply with exactly one word. Do not use any tools.",
-        "label": "Greet: a",
-        "model": "probe-model",
-        "result": "",
-        "sessionId": "probe-task-2:a2e59904061a45c52",
-        "sessionName": "Reply with exactly one word. Do not use any tools.",
-        "status": {
-          "message": "",
-          "type": "working"
-        }
-      },
-      {
-        "agentName": "workflow",
-        "background": true,
-        "initialQuery": "Reply with exactly one word. Do not use any tools.",
-        "label": "Greet: b",
-        "model": "probe-model",
-        "result": "",
-        "sessionId": "probe-task-2:a8d29e4ac281d8921",
-        "sessionName": "Reply with exactly one word. Do not use any tools.",
-        "status": {
-          "message": "",
-          "type": "working"
-        }
-      }
-    ]
   },
   {
     "action": "skip",
@@ -674,11 +617,11 @@
         "tool_use_id": "toolu_stub_007_0",
         "type": "system",
         "usage": {
-          "duration_ms": 4401,
+          "duration_ms": 4418,
           "tool_uses": 0,
-          "total_tokens": 8252
+          "total_tokens": 11
         },
-        "uuid": "probe-msg-7",
+        "uuid": "probe-msg-6",
         "workflow_progress": [
           {
             "index": 1,
@@ -686,43 +629,43 @@
             "type": "workflow_phase"
           },
           {
-            "agentId": "a2e59904061a45c52",
+            "agentId": "a6284d1d70e36917e",
             "attempt": 1,
-            "durationMs": 4366,
+            "durationMs": 4389,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1797030492143,
+            "lastProgressAt": 1797618983257,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
+            "queuedAt": 1797618978863,
             "resultPreview": "Hello",
-            "startedAt": 1797030487776,
+            "startedAt": 1797618978867,
             "state": "done",
-            "tokens": 8252,
+            "tokens": 11,
             "toolCalls": 0,
             "type": "workflow_agent"
           },
           {
-            "agentId": "a8d29e4ac281d8921",
+            "agentId": "a09894284e41272f2",
             "attempt": 1,
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1797030491803,
+            "lastProgressAt": 1797618983205,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "startedAt": 1797030487777,
+            "queuedAt": 1797618978863,
+            "startedAt": 1797618978868,
             "state": "start",
             "type": "workflow_agent"
           }
         ],
-        "written_at": "2026-12-11T23:08:12.144Z"
+        "written_at": "2026-12-18T18:36:23.258Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -735,7 +678,7 @@
         "label": "Greet: a",
         "model": "probe-model",
         "result": "Hello",
-        "sessionId": "probe-task-2:a2e59904061a45c52",
+        "sessionId": "probe-task-2:a6284d1d70e36917e",
         "sessionName": "Reply with exactly one word. Do not use any tools.",
         "status": {
           "message": "",
@@ -749,7 +692,7 @@
         "label": "Greet: b",
         "model": "probe-model",
         "result": "",
-        "sessionId": "probe-task-2:a8d29e4ac281d8921",
+        "sessionId": "probe-task-2:a09894284e41272f2",
         "sessionName": "Reply with exactly one word. Do not use any tools.",
         "status": {
           "message": "",
@@ -773,11 +716,11 @@
         "tool_use_id": "toolu_stub_007_0",
         "type": "system",
         "usage": {
-          "duration_ms": 8390,
+          "duration_ms": 12731,
           "tool_uses": 0,
-          "total_tokens": 16504
+          "total_tokens": 22
         },
-        "uuid": "probe-msg-8",
+        "uuid": "probe-msg-7",
         "workflow_progress": [
           {
             "index": 1,
@@ -785,47 +728,47 @@
             "type": "workflow_phase"
           },
           {
-            "agentId": "a2e59904061a45c52",
+            "agentId": "a6284d1d70e36917e",
             "attempt": 1,
-            "durationMs": 4366,
+            "durationMs": 4389,
             "index": 1,
             "label": "a",
-            "lastProgressAt": 1797030492143,
+            "lastProgressAt": 1797618983257,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
+            "queuedAt": 1797618978863,
             "resultPreview": "Hello",
-            "startedAt": 1797030487776,
+            "startedAt": 1797618978867,
             "state": "done",
-            "tokens": 8252,
+            "tokens": 11,
             "toolCalls": 0,
             "type": "workflow_agent"
           },
           {
-            "agentId": "a8d29e4ac281d8921",
+            "agentId": "a09894284e41272f2",
             "attempt": 1,
-            "durationMs": 4329,
+            "durationMs": 8365,
             "index": 2,
             "label": "b",
-            "lastProgressAt": 1797030496132,
+            "lastProgressAt": 1797618991570,
             "model": "probe-model",
             "phaseIndex": 1,
             "phaseTitle": "Greet",
             "promptFramed": true,
             "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
+            "queuedAt": 1797618978863,
             "resultPreview": "Hello",
-            "startedAt": 1797030487777,
+            "startedAt": 1797618978868,
             "state": "done",
-            "tokens": 8252,
+            "tokens": 11,
             "toolCalls": 0,
             "type": "workflow_agent"
           }
         ],
-        "written_at": "2026-12-11T23:08:16.135Z"
+        "written_at": "2026-12-18T18:36:31.572Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -838,7 +781,7 @@
         "label": "Greet: a",
         "model": "probe-model",
         "result": "Hello",
-        "sessionId": "probe-task-2:a2e59904061a45c52",
+        "sessionId": "probe-task-2:a6284d1d70e36917e",
         "sessionName": "Reply with exactly one word. Do not use any tools.",
         "status": {
           "message": "",
@@ -852,7 +795,7 @@
         "label": "Greet: b",
         "model": "probe-model",
         "result": "Hello",
-        "sessionId": "probe-task-2:a8d29e4ac281d8921",
+        "sessionId": "probe-task-2:a09894284e41272f2",
         "sessionName": "Reply with exactly one word. Do not use any tools.",
         "status": {
           "message": "",
@@ -867,7 +810,7 @@
     "params": {
       "message": {
         "patch": {
-          "end_time": 1797030496134,
+          "end_time": 1797618991572,
           "status": "completed"
         },
         "run_id": "probe-run-2",
@@ -875,8 +818,8 @@
         "subtype": "task_updated",
         "task_id": "probe-task-2",
         "type": "system",
-        "uuid": "probe-msg-9",
-        "written_at": "2026-12-11T23:08:16.135Z"
+        "uuid": "probe-msg-8",
+        "written_at": "2026-12-18T18:36:31.572Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
@@ -897,94 +840,16 @@
         "tool_use_id": "toolu_stub_007_0",
         "type": "system",
         "usage": {
-          "duration_ms": 8370,
+          "duration_ms": 12715,
           "tool_uses": 0,
-          "total_tokens": 16504
+          "total_tokens": 22
         },
-        "uuid": "probe-msg-10",
-        "workflow_progress": [
-          {
-            "index": 1,
-            "title": "Greet",
-            "type": "workflow_phase"
-          },
-          {
-            "agentId": "a2e59904061a45c52",
-            "attempt": 1,
-            "durationMs": 4366,
-            "index": 1,
-            "label": "a",
-            "lastProgressAt": 1797030492143,
-            "model": "probe-model",
-            "phaseIndex": 1,
-            "phaseTitle": "Greet",
-            "promptFramed": true,
-            "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "resultPreview": "Hello",
-            "startedAt": 1797030487776,
-            "state": "done",
-            "tokens": 8252,
-            "toolCalls": 0,
-            "type": "workflow_agent"
-          },
-          {
-            "agentId": "a8d29e4ac281d8921",
-            "attempt": 1,
-            "durationMs": 4329,
-            "index": 2,
-            "label": "b",
-            "lastProgressAt": 1797030496132,
-            "model": "probe-model",
-            "phaseIndex": 1,
-            "phaseTitle": "Greet",
-            "promptFramed": true,
-            "promptPreview": "Reply with exactly one word. Do not use any tools.",
-            "queuedAt": 1797030487771,
-            "resultPreview": "Hello",
-            "startedAt": 1797030487777,
-            "state": "done",
-            "tokens": 8252,
-            "toolCalls": 0,
-            "type": "workflow_agent"
-          }
-        ],
-        "workflow_progress_omitted": 0,
-        "written_at": "2026-12-11T23:08:16.135Z"
+        "uuid": "probe-msg-9",
+        "written_at": "2026-12-18T18:36:31.572Z"
       },
       "sessionId": "claude-session-raw-sdk-live"
     },
-    "raw_sdk_subtype": "task_notification",
-    "workflow_cards": [
-      {
-        "agentName": "workflow",
-        "background": true,
-        "initialQuery": "Reply with exactly one word. Do not use any tools.",
-        "label": "Greet: a",
-        "model": "probe-model",
-        "result": "Hello",
-        "sessionId": "probe-task-2:a2e59904061a45c52",
-        "sessionName": "Reply with exactly one word. Do not use any tools.",
-        "status": {
-          "message": "",
-          "type": "completed"
-        }
-      },
-      {
-        "agentName": "workflow",
-        "background": true,
-        "initialQuery": "Reply with exactly one word. Do not use any tools.",
-        "label": "Greet: b",
-        "model": "probe-model",
-        "result": "Hello",
-        "sessionId": "probe-task-2:a8d29e4ac281d8921",
-        "sessionName": "Reply with exactly one word. Do not use any tools.",
-        "status": {
-          "message": "",
-          "type": "completed"
-        }
-      }
-    ]
+    "raw_sdk_subtype": "task_notification"
   },
   {
     "action": "update",
@@ -1008,7 +873,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      17230,
+      12,
       1000000
     ],
     "usage_cost": null

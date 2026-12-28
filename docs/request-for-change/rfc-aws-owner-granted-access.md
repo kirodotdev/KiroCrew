@@ -14,6 +14,16 @@ superseded-by: []
 
 # RFC: Agent AWS access from an owner's grant
 
+> **Note, 2026-12-21.** Who may confirm an account and role is set by a later decision,
+> which replaces this RFC wherever it says that only a person confirms, or that no
+> approval mode answers the first ask: the Trust or YOLO of the session that asks
+> confirms it with no card, for that session alone, and each hand-out it serves is
+> logged with that mode
+> ([decision](../decisions/2026-12-21-trust-or-yolo-confirms-an-aws-account-and-role-for-its-own-session.md)).
+> A person's yes still covers every chat until Kiro Crew restarts. How the code works
+> is in [security](../system-specs/modules/security.md), "AWS hand-out after a person's
+> confirm".
+
 **Status:** partial. Maintainer bolichen97 accepted this document as a whole
 on 2026-11-27, in
 [the sign-off on #43318](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618),
@@ -425,10 +435,11 @@ from the design above and in §8 and §9.
 - **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
   in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
   skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
-  too. The note is the same for every chat and is not "run `aws` plainly after
-  asking" (step 1 above): a chat that can read the owner's files needs no
-  hand-out, so the note says to run `aws` first and to call the tool when that
-  finds nothing.
+  too. The note is not "run `aws` plainly after asking" (step 1 above): a chat
+  that can read the owner's files needs no hand-out, so the note says to run
+  `aws` first and to call the tool when that finds nothing. A chat whose agent
+  has the tool gets those first steps alone, and the tool's refusal quotes the
+  tier and hidden-files lines.
 - **The sentences about an outside tool are gone** (§3.2): the last sentence of
   the AWS refusal advice, the clause of the secret-file advice, and the skill's
   two sections. `credential_tool_hint` is still sent on the same condition (an

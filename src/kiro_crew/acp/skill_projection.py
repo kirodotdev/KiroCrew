@@ -21,6 +21,7 @@ from kiro_crew.agent_discovery import (  # noqa: F401
     _read_agent_spec,
     can_inherit_skills,
     inherited_skill_globs,
+    is_whole_catalog_template,
     list_agents,
     skill_search_refusal,
 )

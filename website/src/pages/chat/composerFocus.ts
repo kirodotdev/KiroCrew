@@ -51,7 +51,9 @@ import { chromeClosest, chromeQueryAll } from './appChrome'
  */
 export function queryComposer(): HTMLElement | null {
   const pane = focusedPane()
-  const scoped = pane?.querySelector<HTMLElement>('[data-composer-input]')
+  // Through `appChrome`: rendered markdown keeps data attributes, so a message
+  // can carry `data-composer-input` ahead of the real composer.
+  const scoped = pane ? chromeQueryAll(pane, '[data-composer-input]')[0] : undefined
   if (scoped) return scoped
   /**
    * Document-wide fallback, EXCLUDING the side chat's own composer.
@@ -75,8 +77,7 @@ export function queryComposer(): HTMLElement | null {
    * `[data-side-chat-input]` is the marker ChatPage already uses to find that
    * composer (`handleAsk`'s mount probe), not one invented here.
    */
-  const all = document.querySelectorAll<HTMLElement>('[data-composer-input]')
-  for (const ta of all) {
+  for (const ta of chromeQueryAll(document, '[data-composer-input]')) {
     if (!ta.closest('[data-side-chat-input]')) return ta
   }
   return null
@@ -305,7 +306,7 @@ export function revealComposerIn(root: HTMLElement | null): void {
   })
 }
 
-function revealComposerElement(ta: HTMLElement): void {
+export function revealComposerElement(ta: HTMLElement): void {
   if (isTouchDevice()) {
     if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
   } else {

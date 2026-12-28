@@ -66,6 +66,7 @@ from aiohttp import web
 import kiro_crew
 from kiro_crew import feature_videos_cache as cache_mod
 from kiro_crew import feature_videos_manifest as manifest_mod
+from kiro_crew import served_dist
 from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
 from kiro_crew.apps.version import parse_version
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry, replace_with_retry
@@ -289,7 +290,7 @@ def _asset_root() -> Path:
     ``<static>/dist/app-assets/feature-videos/x.mp4``. Resolved through a
     function, not a constant, so a test can point it at a temp directory.
     """
-    return Path(__file__).resolve().parent / "static" / "dist" / "app-assets"
+    return served_dist.dist_dir() / "app-assets"
 
 
 def _asset_exists(url_path: str) -> bool:

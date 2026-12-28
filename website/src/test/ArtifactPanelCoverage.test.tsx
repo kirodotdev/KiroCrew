@@ -35,7 +35,12 @@ import ArtifactPanel, { type ArtifactPanelHandle } from '../components/ArtifactP
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { Artifact, ArtifactComment } from '../types'
+
+// happy-dom has no layout, so the submit chord's hit test of its list is
+// stubbed: on screen, unless a test draws something over the list.
+vi.mock('../hooks/paneVisibility', async importOriginal => ({ ...(await importOriginal<typeof import('../hooks/paneVisibility')>()), elementOnScreen: vi.fn(() => true) }))
 
 const SLUG = 'ops-widget'
 const NAME = 'Ops Widget'
@@ -85,6 +90,25 @@ vi.mock('../components/FileArtifactComments', async () => {
     layerArgs.push(args)
     const [sidebarOpen, setSidebarOpen] = useState(args.sidebarDefaultOpen ?? true)
     const which = args.sidebarClassName ? 'stacked' : 'full'
+    const guard = async (proceed: () => void) => {
+      guardCalls += 1
+      if (stubHasDraft) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        draftSlotClears.push(which)
+      }
+      proceed()
+    }
+    // The close also asks about the host's own unsent text (`other`) in the
+    // same prompt, as the real hook does.
+    const closeGuard = async (proceed: () => void, other?: { unsaved: () => boolean; discard: () => void }) => {
+      guardCalls += 1
+      if (stubHasDraft || other?.unsaved()) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        if (stubHasDraft) draftSlotClears.push(which)
+        other?.discard()
+      }
+      proceed()
+    }
     return {
       overlay: null,
       popovers: <div data-testid={`popovers-${which}`} />,
@@ -93,15 +117,12 @@ vi.mock('../components/FileArtifactComments', async () => {
       isComposerOpen: () => stubComposerOpen,
       // The layer's own guard, as the real hook shapes it: ask through the
       // host's prompt only while a draft is open; a confirmed discard clears
-      // that layer's slot.
-      guardCommentDraft: async (proceed: () => void) => {
-        guardCalls += 1
-        if (stubHasDraft) {
-          if (!(await args.confirmDiscardDraft?.())) return
-          draftSlotClears.push(which)
-        }
-        proceed()
-      },
+      // that layer's slot. The close variant does the same over every stored
+      // draft, which the stub reports through the same flag.
+      guardCommentDraft: guard,
+      guardCommentClose: closeGuard,
+      hasUnsavedDraft: () => stubHasDraft,
+      discardDrafts: () => { draftSlotClears.push(`${which}:all`) },
       iframeSelection: stubIframeSelection,
       toggleSidebar: () => setSidebarOpen((v: boolean) => !v),
       sidebarOpen,
@@ -214,10 +235,11 @@ interface PanelOverrides {
   embedded?: boolean
   connected?: boolean
   connecting?: boolean
+  active?: boolean
   ref?: Ref<ArtifactPanelHandle>
 }
 
-function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, ref }: PanelOverrides = {}) {
+function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitComments, embedded, connected, connecting, active, ref }: PanelOverrides = {}) {
   const onClose = vi.fn()
   const utils = renderWithProviders(
     <Routes>
@@ -234,6 +256,7 @@ function renderPanel({ kind = 'markdown', content = SEED_CONTENT, onSubmitCommen
             embedded={embedded}
             connected={connected}
             connecting={connecting}
+            active={active}
           />
         }
       />
@@ -287,12 +310,16 @@ describe('ArtifactPanel', () => {
       // Non-fullscreen drops the body's card chrome so a markdown artifact
       // matches a markdown FILE in the same panel.
       expect(body.getAttribute('data-flush')).toBe('true')
-      expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)
+      // The name switches in the urgent render; the body reads a deferred value
+      // (useDeferredValue in ArtifactPanel), so the live text lands one render later.
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
     })
 
     it('keeps the body read-only — the change handler is a no-op', async () => {
       renderPanel()
       await screen.findByText(NAME)
+      // The body shows the live text one deferred render after the name (see above).
+      await waitFor(() => expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT))
       fireEvent.click(screen.getByRole('button', { name: 'attempt body edit' }))
       // No writer is wired up, so the content is unchanged and nothing throws.
       expect(screen.getByTestId('body-native-content').textContent).toBe(LIVE_CONTENT)
@@ -487,6 +514,17 @@ describe('ArtifactPanel', () => {
       act(() => { ref.current!.requestClose({ beforePrompt: unasked }) })
       expect(onClose).toHaveBeenCalledTimes(1)
       expect(unasked).not.toHaveBeenCalled()
+    })
+
+    it('tells a batch-closing host about a comment draft, and discards it when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      renderPanel({ ref })
+      await screen.findByText(NAME)
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+      stubHasDraft = true
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(draftSlotClears).toEqual(['stacked:all'])
     })
 
     it('passes the toolbar no row actions — the composer alone (Add comment, Close) is the row', async () => {
@@ -918,6 +956,42 @@ describe('ArtifactPanel', () => {
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
     })
 
+    it('a tab close asks before it drops a typed overall instruction, and a discard clears it', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      const { onClose } = renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.requestClose() })
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('Overall instruction')).toHaveValue('keep it short')
+
+      act(() => { ref.current!.requestClose() })
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+    })
+
+    it('a batch close discards a typed overall instruction when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+    })
+
     it('hands no sent-id set to the comment layers without a submit channel', async () => {
       // No Submit bar means nothing for a row marker to answer to.
       stubComments = [mkComment()]
@@ -939,6 +1013,59 @@ describe('ArtifactPanel', () => {
       expect(latest().every(a => a.submitSentIds instanceof Set && a.submitSentIds.size === 0)).toBe(true)
       fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
       await waitFor(() => expect(latest().every(a => a.submitSentIds?.has(mkComment().id))).toBe(true))
+    })
+
+    const submitChord = (target: Element = document.body) => fireEvent.keyDown(target, { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) })
+
+    it('sends the batch on the submit chord, from outside the panel', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      submitChord()
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+      expect(onSubmitComments.mock.calls[0][0]).toContain('tighten this heading')
+    })
+
+    it('a background artifact tab does not answer the submit chord', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments, active: false })
+      await screen.findByText(NAME)
+      submitChord()
+      expect(onSubmitComments).not.toHaveBeenCalled()
+    })
+
+    it('in full screen the submit chord sends the batch once, from the full-screen bar', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      const dialog = await enterFullscreen()
+      expect(screen.getAllByRole('button', { name: 'Submit' })).toHaveLength(2)
+      submitChord(dialog)
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+    })
+
+    it('an empty full-screen comment box sends once without the covered bar instruction', async () => {
+      const onSubmitComments = vi.fn()
+      stubComments = [mkComment()]
+      renderPanel({ onSubmitComments })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'inline-only instruction' } })
+      const inlineSubmit = screen.getByRole('button', { name: 'Submit' })
+      const dialog = await enterFullscreen()
+      // Before the send: a send in flight takes the key off every bar.
+      expect(inlineSubmit).not.toHaveAttribute('aria-keyshortcuts')
+      const box = document.createElement('textarea')
+      box.setAttribute('data-comment-box', '')
+      dialog.appendChild(box)
+      box.focus()
+      await act(async () => { submitChord(box) })
+      expect(onSubmitComments).toHaveBeenCalledTimes(1)
+      expect(onSubmitComments.mock.calls[0][0]).toContain('tighten this heading')
+      expect(onSubmitComments.mock.calls[0][0]).not.toContain('inline-only instruction')
     })
 
     it('hides the submit bar when every comment is agent-authored', async () => {

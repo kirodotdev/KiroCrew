@@ -49,6 +49,7 @@ pub struct Slack {
     http: reqwest::Client,
     base: String,
     token: String,
+    rate_retries: u32,
 }
 
 /// `timeout_s` bounds the connect and each read, as slack_sdk's and urllib's
@@ -92,6 +93,15 @@ impl Slack {
             http: http_client(45, if keep_alive { 2 } else { 0 }),
             base: format!("{}/", base.trim_end_matches('/')),
             token: token.into(),
+            rate_retries: RATE_RETRIES,
+        }
+    }
+
+    /// The same client, whose calls give an HTTP 429 back at once.
+    pub fn no_rate_wait(&self) -> Self {
+        Slack {
+            rate_retries: 0,
+            ..self.clone()
         }
     }
 
@@ -165,7 +175,7 @@ impl Slack {
                 Err(e) => return Err(ApiError(transport_name(&e))),
             };
             if resp.status().as_u16() == 429 {
-                if rate < RATE_RETRIES {
+                if rate < self.rate_retries {
                     rate += 1;
                     let wait = resp
                         .headers()
@@ -237,4 +247,30 @@ macro_rules! obj {
         $( m.insert($k.to_string(), serde_json::json!($v)); )*
         m
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn no_rate_wait_gives_a_429_back_without_a_second_ask() {
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", srv.local_addr().unwrap());
+        // One answer only: a second ask would find the listener gone.
+        let served = tokio::spawn(async move {
+            let (mut c, _) = srv.accept().await.unwrap();
+            let _ = c.read(&mut [0u8; 4096]).await.unwrap();
+            c.write_all(
+                b"HTTP/1.1 429 X\r\nRetry-After: 3600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        });
+        let slack = Slack::new(&base, "xoxb-fake", false).no_rate_wait();
+        let err = slack.call("files.info", Map::new()).await.unwrap_err();
+        assert_eq!(err.0, "ratelimited");
+        served.await.unwrap();
+    }
 }

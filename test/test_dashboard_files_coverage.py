@@ -1745,7 +1745,9 @@ class TestDashboardConfigPut:
                 assert resp.status == 400, bad
                 assert (await resp.json())["code"] == "invalid_default_approval_mode", bad
             got = await (await client.get("/api/dashboard/config")).json()
-            assert got["default_approval_mode"] == "normal"
+            assert got["default_approval_mode"] == "off"
+            resp = await client.put("/api/dashboard/config", json={"default_approval_mode": "off"})
+            assert resp.status == 200  # All chats off is a stored value
 
     @pytest.mark.asyncio
     async def test_restore_window_minutes_is_clamped(self, config_client_app):

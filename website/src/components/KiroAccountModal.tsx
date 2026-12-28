@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, AlertTriangle, ArrowRight, Coins, ExternalLink, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
+import { AlertCircle, AlertTriangle, ArrowRight, Coins, Eye, EyeOff, Gift, Info, Loader2, RefreshCw, UserRound } from 'lucide-react'
 
 import { api } from '../api/client'
+import type { KiroAddOnPack, KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
 import { isAccountOnly, parseKiroUsagePayload, type KiroAccountOnly } from '../api/kiroUsage'
+import { unlistedPacks } from '../api/kiroUsageLimit'
 import { accountProviderLabel, providerLabelFromWire } from './kasProviderLabel'
 import { forecastCreditRunOut } from '../api/creditForecast'
 import { providerUsageQuery } from '../api/providerUsageQuery'
@@ -23,7 +25,8 @@ import { useTeammatePrincipal, useViewerIsNotOwner } from '../hooks/sharedCrew/u
 import AccountUserIdCopy from './AccountUserIdCopy'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
-import { UsageWindowBars } from './KiroUsageWindows'
+import KiroAccountPageLink from './KiroAccountPageLink'
+import { fmtAmount, UsageWindows } from './KiroUsageWindows'
 import Modal from './Modal'
 import { Btn } from './ui'
 
@@ -33,18 +36,20 @@ export type { KiroBonusCreditGrant, KiroCreditUsage }
 
 /**
  * What the modal can be handed: a reading, `null` while the gateway's usage
- * cache warms, `'none'` when the gateway holds no reading (no plan from the API
- * and none from the scrape; the pill shows this state only on a Kiro harness,
- * where the Refresh below can fill it), `'failed'` when
+ * cache warms (or a `signin-required` reading's config read is in flight),
+ * `'none'` when the gateway holds no reading (no plan from the API and none
+ * from the scrape; the pill shows this state only on a Kiro harness or
+ * beside a Bot on KAS, where the Refresh below can fill it), `'failed'` when
  * the fetch itself failed with nothing cached, `'signin-required'`
  * when no live Kiro credential could be read, `'signin-rejected'` when the
  * usage API refused the one that was, `'api-key'` when the sessions run on a
  * `KIRO_API_KEY` and so spend credits no login here owns, `'no-limit'`
  * when the usage service reports no credit limit for the account (so there is no
  * balance to show), or `'config-unreadable'` when the gateway holds no reading
- * AND the config read that decides whether this is a Kiro harness at all
- * failed -- so nothing can be shown as a fact, and the read
- * is retried from here. `null` is the ONLY value that means "still loading" —
+ * or asks for a sign-in AND the config read that decides whether this is a Kiro
+ * harness at all failed -- so nothing can be shown as a fact, not even which
+ * sign-in to restore, and the read is retried from here. `null` is the ONLY
+ * value that means "still loading" —
  * the others have nothing more to wait for, so spinning on them would repeat
  * the defect this distinction exists to remove.
  */
@@ -132,20 +137,9 @@ interface KiroAccountModalProps {
   usage: KiroAccountUsage
 }
 
-const KIRO_ACCOUNT_URL = 'https://app.kiro.dev/settings/account'
-
 /** The shared route from account details to Kiro's account and subscription page. */
 export function ManageKiroAccountLink() {
-  return (
-    <a
-      href={KIRO_ACCOUNT_URL}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 text-[12px] text-accent hover:underline"
-    >
-      {i18nT('app.manage_account')} <ExternalLink className="lucide-inline" />
-    </a>
-  )
+  return <KiroAccountPageLink>{i18nT('app.manage_account')}</KiroAccountPageLink>
 }
 
 /** The e-mail hide toggle, read through `usePersistedBool(key, true)` here and on the Kiro sign-in card, which live-syncs both. */
@@ -238,7 +232,7 @@ function DetailRow({ label, value }: { label: string; value: React.ReactNode }) 
   return (
     <div className="flex justify-between items-baseline gap-4 py-2 border-b border-border last:border-b-0">
       <span className="text-[12px] text-muted">{label}</span>
-      <span className="text-[13px] font-medium text-text text-right">{value}</span>
+      <span className="min-w-0 break-words text-[13px] font-medium text-text text-right">{value}</span>
     </div>
   )
 }
@@ -247,7 +241,37 @@ function formatCredits(value: number): string {
   return fmtNumber(value, { maximumFractionDigits: 2 })
 }
 
-function BonusCredits({ grants }: { grants: KiroBonusCreditGrant[] }) {
+/** *grant*'s money used and granted, formatted, when the service sends both; never converted from credits. */
+function grantMoney(grant: KiroAmounts, currency?: string): { used: string; total: string } | undefined {
+  return currency && grant.usedAmount !== undefined && grant.limitAmount !== undefined
+    ? { used: fmtAmount(grant.usedAmount, currency), total: fmtAmount(grant.limitAmount, currency) }
+    : undefined
+}
+
+/** The small line under a bonus grant or an add-on pack: what is used of it, and the days it has left or a *note*. */
+function GrantLine({ grant, currency, showUsed = true, note }: {
+  grant: KiroAmounts & { used: number; total: number; daysLeft?: number }
+  currency?: string
+  showUsed?: boolean
+  note?: string
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 text-[11px] text-muted">
+      <span>
+        {showUsed && i18nT('components.kiroAccountModal.used_credits', grantMoney(grant, currency) ?? {
+          used: formatCredits(grant.used),
+          total: formatCredits(grant.total),
+        })}
+      </span>
+      {grant.daysLeft != null && (
+        <span>{i18nT('components.kiroAccountModal.days_until_expiration', { count: fmtNumber(grant.daysLeft) })}</span>
+      )}
+      {note && <span>{note}</span>}
+    </div>
+  )
+}
+
+function BonusCredits({ grants, currency }: { grants: KiroBonusCreditGrant[]; currency?: string }) {
   if (grants.length === 0) return null
 
   return (
@@ -261,31 +285,19 @@ function BonusCredits({ grants }: { grants: KiroBonusCreditGrant[] }) {
           const remaining = Math.max(grant.total - grant.used, 0)
           return (
             <div key={`${grant.name}-${index}`} className="py-2.5">
-              <div className="flex items-baseline justify-between gap-4">
-                <span className="min-w-0 truncate text-[12px] font-medium text-text" title={grant.name}>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <span className="min-w-0 break-words text-[12px] font-medium text-text">
                   {grant.name}
                 </span>
-                <span className="shrink-0 text-[12px] font-semibold text-text">
-                  {i18nT('components.kiroAccountModal.remaining_credit_balance', {
-                    count: formatCredits(remaining),
-                  })}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between gap-4 text-[11px] text-muted">
-                <span>
-                  {i18nT('components.kiroAccountModal.used_credits', {
-                    used: formatCredits(grant.used),
-                    total: formatCredits(grant.total),
-                  })}
-                </span>
-                {grant.daysLeft != null && (
-                  <span>
-                    {i18nT('components.kiroAccountModal.days_until_expiration', {
-                      count: fmtNumber(grant.daysLeft),
+                {!grantMoney(grant, currency) && (
+                  <span className="text-[12px] font-semibold text-text">
+                    {i18nT('components.kiroAccountModal.remaining_credit_balance', {
+                      count: formatCredits(remaining),
                     })}
                   </span>
                 )}
               </div>
+              <div className="mt-1"><GrantLine grant={grant} currency={currency} /></div>
             </div>
           )
         })}
@@ -584,9 +596,9 @@ const KIROCREW_CONFIG_QUERY = ['kirocrewConfig'] as const
  * The harness, from the read the credits pill already holds: opening the popup
  * reuses its answer rather than refetching it under the pill. `onKas` is true
  * only for a LOADED config where something runs on KAS (`kasInUse`), Bots
- * included; `mainOnKas` only when the main harness is that KAS, so its agents
- * run as Crew's own Kiro sign-in (the card in Settings > Kiro account) and that
- * sign-in, never a kiro-cli login, is the account this popup names. `offered`:
+ * included, so the usage read is Crew's own Kiro sign-in (the card in Settings >
+ * Kiro account), never a kiro-cli login; `mainOnKas` only when the main harness
+ * is that KAS, so its agents run as that sign-in too. `offered`:
  * the build offers that sign-in, which other features use whichever harness
  * runs. `signInQuery` reads that sign-in under the key the card's flow polls
  * (`KasLoginGate`); `crewSignInStored` is true when it says one is stored,
@@ -626,7 +638,7 @@ export function CreditUsage({
 }) {
   const queryClient = useQueryClient()
   const refresh = useUsageRefresh()
-  const { mainOnKas, signInQuery } = useKasHarness()
+  const { onKas, mainOnKas, signInQuery } = useKasHarness()
   // The config read failed and nothing else retries it: the shared client
   // never lets a query go stale on its own, so without this the pill would
   // say "could not read the backend setting" until a reload. Opening the
@@ -666,16 +678,21 @@ export function CreditUsage({
         onHandoff={handoff ? onClose : undefined}
       />
     )
-  // Only a cache that has not warmed yet is still loading. A failed fetch and an
-  // account with no plan both have nothing pending, so they get the static
-  // notice rather than a skeleton that never resolves.
+  // Only a cache that has not warmed yet (or a config read still in flight
+  // behind a sign-in reading, which the hook hands over as `null`) is still
+  // loading. A failed fetch and an account with no plan both have nothing
+  // pending, so they get the static notice rather than a skeleton that never
+  // resolves.
   if (usage === null) return <UsageSkeleton />
-  if (needsSignIn(usage) && mainOnKas) {
-    // On KAS the remedy is Crew's own Kiro sign-in, not `kiro-cli login`; the
-    // link row below leads to its card. Which notice comes from that sign-in's
-    // own read: in flight is still loading, and a failed read is a failure. A
-    // stored sign-in the usage read could not use is a failure too. With none
-    // stored nothing failed, so that is the passive notice.
+  if (needsSignIn(usage) && (usage === 'signin-required' ? onKas : mainOnKas)) {
+    // With anything on KAS, Bots included, the read and its remedy are Crew's
+    // own Kiro sign-in, not `kiro-cli login`; the link row below leads to its
+    // card. Only the kiro-cli read refuses a credential (`signin-rejected`), so
+    // beside a Bot that reading keeps kiro-cli's remedy below.
+    // Which notice comes from that sign-in's own read: in flight is still
+    // loading, and a failed read is a failure. A stored sign-in the usage read
+    // could not use is a failure too. With none stored nothing failed, so that
+    // is the passive notice.
     if (signInQuery.data === undefined) {
       // Not the owner: the sign-in read is refused, and the sign-in is not theirs to fix.
       if (isPermissionRefusal(signInQuery.error)) {
@@ -698,15 +715,25 @@ export function CreditUsage({
         : <UsageSkeleton />
     }
     if (signInQuery.data.authenticated) {
-      return (
-        <ErrorNotice
-          message={i18nT('components.kiroAccountModal.credit_usage_sign_in_lapsed')}
-          noHandoffReason="on KAS every agent runs as this stored Kiro sign-in, which is what the usage read could not use, so the chat the hand-off would open fails on the same credential"
-        />
-      )
+      // Beside a Bot on KAS the main agent runs on another credential, so the
+      // chat the hand-off opens can still run.
+      return mainOnKas
+        ? (
+          <ErrorNotice
+            message={i18nT('components.kiroAccountModal.credit_usage_sign_in_lapsed')}
+            noHandoffReason="on KAS every agent runs as this stored Kiro sign-in, which is what the usage read could not use, so the chat the hand-off would open fails on the same credential"
+          />
+        )
+        : (
+          <ErrorNotice
+            message={i18nT('components.kiroAccountModal.credit_usage_sign_in_lapsed')}
+            askAgent={handoff}
+            onHandoff={handoff ? onClose : undefined}
+          />
+        )
     }
-    // With none stored, agents run on kiro-cli's login. A credential the usage
-    // API refused is a failed read, so it takes the error notice below.
+    // None stored. A credential the usage API refused is still a failed read,
+    // so it takes the error notice below.
     if (usage === 'signin-required') {
       return (
         <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated/40 p-3.5 text-[13px] text-muted">
@@ -842,13 +869,35 @@ export function CreditUsage({
   const pct = usage.limit > 0 ? (usage.used / usage.limit) * 100 : 0
   const remaining = Math.max(usage.limit - usage.used, 0)
   const progressNow = Math.min(Math.max(usage.used, 0), Math.max(usage.limit, 0))
-  // A reading of usage windows alone (no credit plan) draws only its bars.
-  const creditsShown = !usage.windows || usage.limit > 0
+  // A reading of usage windows alone (no credit plan) draws only its bars, and a
+  // shared pool's user with no personal limit has no balance to draw a bar for.
+  const creditsShown = !usage.noLimit && (!usage.windows || usage.limit > 0)
+  const addOn = usage.addOnCredits
+  const addOnMoney = addOn && grantMoney(addOn, usage.currency)
+  // A pack that is the whole sum, in the unit the sum is shown in, adds only its days left.
+  const repeatsSum = (pack: KiroAddOnPack) =>
+    pack.total === addOn?.total && (grantMoney(pack, usage.currency) === undefined) === (addOnMoney === undefined)
+  const packs = (addOn?.packs ?? []).filter(pack => pack.daysLeft != null || !repeatsSum(pack))
+  const otherPacks = addOn && unlistedPacks(addOn)
 
   return (
     <div className="flex flex-col gap-3">
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
-      {usage.windows && <UsageWindowBars windows={usage.windows} pack={usage.pack} />}
+      {usage.windows && <UsageWindows usage={usage} windows={usage.windows} />}
+      {usage.windows && !creditsShown && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
+      {usage.noLimit && (<>
+        <div data-testid="kiro-credits-shared-pool">
+          <div className="mb-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
+            <span className="text-sm text-muted">{i18nT('components.kiroAccountModal.credits_used_label')}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4 text-[12px] text-muted">
+            <span>{i18nT('components.kiroAccountModal.shared_pool_note')}</span>
+            {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
+          </div>
+        </div>
+        {usage.bonusCredits.length > 0 && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
+      </>)}
       {creditsShown && (<>
         <div>
           <div className="mb-2 flex items-baseline gap-2">
@@ -898,8 +947,57 @@ export function CreditUsage({
             />
           )}
         </div>
-        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
+        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
       </>)}
+      {addOn && (
+        <div className="rounded-lg border border-border px-3" data-testid="kiro-credits-add-on">
+          <DetailRow
+            label={i18nT('components.kiroAccountModal.additional_credits')}
+            value={addOnMoney
+              ? i18nT('components.kiroAccountModal.used_credits', addOnMoney)
+              : i18nT('components.kiroAccountModal.additional_credits_value', {
+                  left: fmtNumber(addOn.left),
+                  total: fmtNumber(addOn.total),
+                })}
+          />
+          {packs.length > 0 && (
+            <div className="flex flex-col gap-1.5 py-2.5" data-testid="kiro-credits-add-on-packs">
+              {packs.map((pack, i) => <GrantLine key={i} grant={pack} currency={usage.currency} showUsed={!repeatsSum(pack)} />)}
+              {otherPacks && <GrantLine grant={otherPacks} currency={usage.currency} note={i18nT('components.kiroAccountModal.other_add_on_credits')} />}
+            </div>
+          )}
+        </div>
+      )}
+      {usage.creditPool && (
+        <div className="rounded-lg border border-border px-3 pb-2" data-testid="kiro-credits-organization-pool">
+          <DetailRow
+            label={i18nT('components.kiroAccountModal.organization_pool')}
+            value={usage.creditPool.total != null
+              ? i18nT('components.kiroAccountModal.organization_pool_value', {
+                used: fmtNumber(usage.creditPool.used),
+                total: fmtNumber(usage.creditPool.total),
+              })
+              : i18nT('components.kiroAccountModal.organization_pool_used', {
+                used: fmtNumber(usage.creditPool.used),
+              })}
+          />
+          {usage.creditPool.total != null && (
+            <div
+              role="progressbar"
+              aria-label={i18nT('components.kiroAccountModal.organization_pool')}
+              aria-valuemin={0}
+              aria-valuemax={usage.creditPool.total}
+              aria-valuenow={Math.min(usage.creditPool.used, usage.creditPool.total)}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-border"
+            >
+              <div
+                className="h-full rounded-full bg-accent"
+                style={{ width: `${Math.min((usage.creditPool.used / usage.creditPool.total) * 100, 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
       {/* A compact Refresh beside every reading, with when this session last
           refreshed it. A dimmed (stale) reading says so plainly: the gateway is
           showing an earlier value because its latest refresh returned none.
@@ -934,12 +1032,12 @@ export function CreditUsage({
  * Settings and the icon is an arrow: pressing it moves, it signs nothing out.
  *
  * Shown on a LOADED config where something runs on KAS (`kasInUse`) or the
- * build offers Kiro sign-in. That card signs out Crew's own Kiro sign-in, which
- * is the account this popup names only when the main harness is KAS; on kiro-cli
- * the popup names the kiro-cli login, which the card cannot touch, so a link
- * there would promise a sign-out that does not happen. So where only Bots run on
- * KAS the label names the Bots' sign-in instead, and where nothing does it names
- * only the Kiro account page. On KAS with Crew's sign-in empty the same holds for sign-out,
+ * build offers Kiro sign-in. That card signs out Crew's own Kiro sign-in, the
+ * account this popup names wherever anything runs on KAS, Bots included. Where
+ * nothing does it names the kiro-cli login, which the card cannot touch, so the
+ * label names only the Kiro account page. Where only Bots run on KAS the main
+ * agents run on another credential the card does not switch, so the label names
+ * the Bots' sign-in. On a KAS main with Crew's sign-in empty there is nothing to sign out,
  * so the label then offers only the switch, which that card's sign-in does
  * perform. With no usable sign-in at all (`signin-required`) the label offers
  * the sign-in itself. A failed config read says so here rather than dropping
@@ -948,9 +1046,9 @@ export function CreditUsage({
 function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: KiroAccountUsage }) {
   const openKiroSignIn = useOpenKiroSignIn()
   // Crew's sign-in stored: the card can sign that account out or switch it. Not
-  // stored (or not yet known): the popup names kiro-cli's login, which the card
-  // cannot sign out, but signing in there DOES switch the account agents run as
-  // -- so the label promises only the switch.
+  // stored (or not yet known): no sign-out can be promised, but signing in there
+  // DOES switch the account agents run as -- so the label promises only the
+  // switch.
   const { cfgQuery, onKas, mainOnKas, offered, signInQuery, crewSignInStored } = useKasHarness()
   // A Shared Crew teammate: signing the Crew in or out is the Crew's owner's.
   const { notOwner } = useViewerIsNotOwner()

@@ -78,7 +78,7 @@ async def _host_delivery(
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 
         async def run(self) -> None:
@@ -186,6 +186,10 @@ async def test_a_slack_message_is_held_under_a_grant_only_while_kiro_workflows_i
     if grant == "trust":
         slot._trust = True
     elif grant == "yolo":
+        from kiro_crew.safety_override import SafetyOverride
+
+        # The live YOLO here is the dashboard's gateway grant.
+        monkeypatch.setattr(SafetyOverride, "is_active", lambda _self: True)
         state.is_yolo_active = MagicMock(return_value=True)
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
 

@@ -350,19 +350,19 @@ class TestTaskBatchWire:
 
 @pytest.fixture
 def backends(monkeypatch):
-    """Kiro, Claude, OpenCode and Pi selectable and installed; no model list advertised."""
+    """KAS, Claude, OpenCode and Pi selectable and installed; no model list advertised."""
     from kiro_crew import acp_backends
     from kiro_crew.agent_sdk import backend_install
     from kiro_crew.agent_sdk.backend_install import INSTALLED, BackendInstallState
 
-    values = ["", "claude", "opencode", "pi"]
+    values = ["kas", "claude", "opencode", "pi"]
     monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: sorted(values))
     monkeypatch.setattr(
         backend_install,
         "probe_backend",
         lambda b: BackendInstallState(
             b,
-            b or "kiro",
+            b,
             INSTALLED,
             missing_components=(),
             install_command="",
@@ -437,7 +437,7 @@ class TestSpawnEndpoint:
 
     @pytest.mark.asyncio
     async def test_a_backend_that_does_not_resolve_from_a_list_refuses_a_qualified_id(self):
-        resp, mgr = await self._spawn(backend="kiro", model="provider/model")
+        resp, mgr = await self._spawn(backend="kas", model="provider/model")
         assert resp.status == 400
         payload = json.loads(resp.body)
         assert payload["code"] == "model_unavailable"
@@ -453,7 +453,7 @@ class TestSpawnEndpoint:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["deepseek-3.2", "gpt-6-astra[high]", "never-advertised"])
-    @pytest.mark.parametrize("backend", ["kiro", "opencode"])
+    @pytest.mark.parametrize("backend", ["kas", "opencode"])
     async def test_legacy_names_get_no_new_gate_on_any_backend(self, name, backend):
         _advertise("opencode", ["ollama/qwen3:8b"])
         resp, mgr = await self._spawn(backend=backend, model=name)

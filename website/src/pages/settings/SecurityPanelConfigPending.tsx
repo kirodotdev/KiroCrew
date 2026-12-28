@@ -22,6 +22,7 @@
  * nor for a viewer who is not the owner (the read is refused, and the bell note
  * the gateway raised stays until the edit is resolved).
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
@@ -162,6 +163,12 @@ const SECURITY_RULES: ReadonlyArray<{
   {
     file: 'denied',
     key: 'user_added',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // Each rule's scope stop: a lower stop lets more chat modes skip the rule.
+  {
+    file: 'denied',
+    key: 'scope',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
   // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
@@ -444,7 +451,11 @@ export function ConfigPendingCards() {
           )}
         />
       )}
-      {pending.map(item => <ConfigPendingCard key={item.leaf} item={item} />)}
+      {pending.length > 0 && (
+        <OwnerOnly action="config_pending.resolve" askAgent>
+          {pending.map(item => <ConfigPendingCard key={item.leaf} item={item} />)}
+        </OwnerOnly>
+      )}
     </>
   )
 }

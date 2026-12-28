@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { Bot } from '@aws/kiro-crew';
 
 import { connectionProblem } from './connection.js';
+import { initialOf } from './initial.js';
 import { useBots } from './reads.js';
 
 export interface BotPickerLabels {
@@ -66,18 +67,18 @@ export function BotPicker({ value, onChange, labels }: BotPickerProps) {
   else if (!bots.error && bots.data) refused.current = false;
   if (refused.current || (bots.error && !bots.data)) {
     return (
-      <div className="kcui-root kcui-picker" role="alert">
+      <div className="kcui-root kcui-picker kcui-picker--note kcui-picker--failed" role="alert">
         <p className="kcui-problem">{text.failed}</p>
         <button type="button" className="kcui-button" onClick={bots.refresh}>{text.retry}</button>
       </div>
     );
   }
   if (!bots.data) {
-    return <div className="kcui-root kcui-picker" role="status"><p className="kcui-muted">{text.loading}</p></div>;
+    return <div className="kcui-root kcui-picker kcui-picker--note kcui-picker--loading" role="status"><p className="kcui-muted">{text.loading}</p></div>;
   }
   const list = bots.data;
   if (list.length === 0) {
-    return <div className="kcui-root kcui-picker" role="status"><p className="kcui-muted">{text.empty}</p></div>;
+    return <div className="kcui-root kcui-picker kcui-picker--note kcui-picker--empty" role="status"><p className="kcui-muted">{text.empty}</p></div>;
   }
 
   const current = list.find((b) => b.id === active) ?? list.find((b) => b.id === value) ?? list[0]!;
@@ -121,6 +122,7 @@ export function BotPicker({ value, onChange, labels }: BotPickerProps) {
             className={`kcui-picker__option${bot.id === current.id ? ' kcui-picker__option--active' : ''}`}
             onClick={() => { setActive(bot.id); onChange(bot.id); }}
           >
+            <span className="kcui-avatar" aria-hidden="true">{initialOf(bot.name)}</span>
             <span className="kcui-picker__name">{bot.name}</span>
             <span className={`kcui-badge kcui-badge--${bot.status}`}>{text.status[bot.status]}</span>
           </li>

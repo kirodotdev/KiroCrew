@@ -25,9 +25,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from facade_borrow_helpers import borrowed_owners, imported_owners
 from source_corpus import repo_files_named, repo_root
 
 import kiro_crew.dashboard.chat_handlers as ch
@@ -412,8 +414,8 @@ async def test_resume_without_a_conversation_log_is_refused_by_the_route_and_the
 def test_the_resume_records_keep_their_fields() -> None:
     """``session_control`` builds and reads these by field name and by position."""
     assert ch.ResumeRefusal._fields == ("error", "code", "status")
-    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total")
-    assert ch.ResumeOutcome() == (None, None, False, 0)
+    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total", "generation")
+    assert ch.ResumeOutcome() == (None, None, False, 0, None)
 
 
 @pytest.mark.asyncio
@@ -566,8 +568,7 @@ slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
-resume | _normalise_structured_content | function
-resume | _redact_history_rows | function
+slot_detail | _slot_detail | async function
 resume | _materialise_slot_from_history | function
 resume | _hydrate_slot_from_history | function
 resume | api_chat_slot_resume | async function
@@ -577,6 +578,8 @@ resume_live | _resume_session_identity | function
 resume_live | _live_slot_for_resume | async function
 resume_live | _live_slot_resume_payload | async function
 resume_window | _reconcile_slot_window | async function
+resume_window | _normalise_structured_content | function
+resume_window | _redact_history_rows | function
 slot_repair | api_chat_slot_reset_conversation | async function
 slot_lifecycle | _slot_still_ours | function
 slot_lifecycle | _NudgeRetireFailed | class
@@ -628,8 +631,6 @@ session_relaunch | api_chat_slot_workspace | async function
 session_relaunch | api_chat_slot_project | async function
 slot_approval | _internal_session_approval_refusal | async function
 slot_approval | deny_session_approval_caller | async function
-slot_approval | bare_approval_decide_allowed | function
-slot_approval | _approval_target_required | function
 slot_approval | _end_trust_scopes | async function
 slot_approval | _still_owning | function
 slot_approval | _end_trust_scope | async function
@@ -637,9 +638,11 @@ slot_approval | api_chat_mode | async function
 slot_approval | apply_approval_mode | async function
 slot_approval | _get_pattern_from_pending | function
 slot_approval | _deny_approval_mode | function
-slot_approval | _grant_deadline | function
-slot_approval | _deny_trust_pattern | function
-slot_approval | api_chat_slot_approve | async function
+slot_approve | bare_approval_decide_allowed | function
+slot_approve | _approval_target_required | function
+slot_approve | _grant_deadline | function
+slot_approve | _deny_trust_pattern | function
+slot_approve | api_chat_slot_approve | async function
 slot_effort | _configured_backend_for_slot | async function
 slot_effort | api_chat_slot_selection_capabilities | async function
 slot_effort | api_chat_slot_reasoning_effort | async function
@@ -671,7 +674,7 @@ slot_settings | _turn_timeout_body_value | function
 slot_settings | _turn_timeout_payload | async function
 slot_settings | api_chat_slot_turn_timeout | async function
 slot_settings | api_chat_slot_color | async function
-chat_send | _sweep_stale_permissions | function
+slot_approval | _sweep_stale_permissions | function
 send_binding | _send_binds_agent | function
 chat_send | _send_harness_command | async function
 send_decision | steer_is_auto | function
@@ -992,19 +995,6 @@ def _type_checking_nodes(tree: ast.Module) -> set[int]:
     }
 
 
-def _owner_importers(source: str, package: str) -> list[int]:
-    """Lines where a module imports an owner, in any spelling and under
-    ``TYPE_CHECKING`` too."""
-    tree = ast.parse(source)
-    return sorted(
-        {
-            node.lineno
-            for node, target in _import_targets(tree, package)
-            if _within(target, _OWNER_PACKAGE)
-        }
-    )
-
-
 def _owner_runtime_edges(source: str, package: str) -> list[int]:
     """Lines where an owner imports the facade or an owner outside ``TYPE_CHECKING``."""
     tree = ast.parse(source)
@@ -1048,8 +1038,9 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface, so no
-    production module reaches past it."""
-    importers = []
+    production module reaches past it. The one second namespace runs copies of owner
+    functions before the facade is loaded, and imports the owners it borrows and no other."""
+    importers = {}
     for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
         resolved = path.resolve()
         if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
@@ -1057,10 +1048,12 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
         text = path.read_text(encoding="utf-8")
         if "chat_api" not in text:
             continue
-        importers.extend(
-            f"{path.relative_to(_SRC)}:{line}" for line in _owner_importers(text, _package_of(path))
-        )
-    assert importers == []
+        targets = _import_targets(ast.parse(text), _package_of(path))
+        if owners := imported_owners(targets, _OWNER_PACKAGE):
+            importers[path.relative_to(_SRC).as_posix()] = owners
+    borrower = "kiro_crew/dashboard/first_stage_chat.py"
+    borrowed = borrowed_owners((_SRC / borrower).read_text(encoding="utf-8"), _OWNER_PACKAGE)
+    assert borrowed and importers == {borrower: borrowed}
 
 
 def test_an_owner_imports_the_facade_and_its_siblings_only_for_type_checking() -> None:
@@ -1281,6 +1274,7 @@ def _patched_names_in(text: str) -> set[str]:
     return found
 
 
+@source_corpus.untraced()
 def _facade_patched_names() -> set[str]:
     root = repo_root()
     here = Path(__file__).resolve()
@@ -1409,6 +1403,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_handlers_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
     """An owner that imported, defaulted or evaluated a rebound name when it loaded
     would keep that object, and a patch of the facade would silently stop applying
@@ -1441,15 +1436,15 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, frozenset[str]] = {
     r"(?m)^from kiro_crew\.acp\.client import AcpModelUnavailable$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.acp import AcpProvider$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.base import LLMProvider$": frozenset({"chat_handlers"}),
-    r"safety_override\(\)\.activate": frozenset({"slot_approval"}),
+    r"safety_override\(\)\.activate": frozenset({"slot_approval", "slot_approve"}),
     r"\._queue\.clear\(\)": frozenset({"turn_stop"}),
     r'_turn_kwargs\["_turn_actor"\]': frozenset({"chat_send"}),
     r"warn_if_not_durable\(slot\.durable_source\(\), qid, slot\.key\)": frozenset({"chat_send"}),
     r"(?m)^def _unblock_pending_waits\(": frozenset({"chat_handlers"}),
     r"(?m)^async def _reset_slot_session\(": frozenset({"chat_handlers"}),
     r"(?m)^def _orphan_in_current_turn\(": frozenset({"chat_handlers"}),
-    r"_mark_permission_resolved\(": frozenset({"slot_approval", "turn_stop"}),
-    r'"approval_resolved"': frozenset({"slot_approval"}),
+    r"_mark_permission_resolved\(": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
+    r'"approval_resolved"': frozenset({"slot_approval", "slot_approve"}),
     r"issued_by_the_retraction=True": frozenset({"handover_drain"}),
 }
 
@@ -1467,13 +1462,13 @@ def test_a_construct_a_guard_reads_stays_where_the_guard_reads_it(pattern: str) 
 
 #: Calls guards check by reading the files that make them, mapped to those files:
 #: the turn dispatch the turn-ceiling scan counts in ``chat_api/chat_send.py``, and
-#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py`` and
-#: ``chat_api/slot_approval.py``. A caller anywhere else would slip past the guard
-#: that counts it.
+#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py``,
+#: ``chat_api/slot_approval.py`` and ``chat_api/slot_approve.py``. A caller anywhere
+#: else would slip past the guard that counts it.
 _GUARDED_CALL_SITES: dict[str, frozenset[str]] = {
     "_run_chat": frozenset({"chat_send"}),
     "spawn_guarded_turn": frozenset({"chat_send"}),
-    "_mark_permission_resolved": frozenset({"slot_approval", "turn_stop"}),
+    "_mark_permission_resolved": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
 }
 
 #: Harness-identity reads the agent-SDK ratchets ban in ``dashboard/chat_handlers.py``

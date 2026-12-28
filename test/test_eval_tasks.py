@@ -747,6 +747,8 @@ def test_a_crew_run_is_judged_before_its_gateway_stops(tmp_path, monkeypatch):
             "sandbox": "strict",
             "sandbox_allow_unsandboxed_exec": False,
             "kiro_hooks_autoimport": False,  # no ~/.kiro/hooks/*.sh script is imported
+            # The fresh data home has no Crew sign-in: the arm's key is the engine's.
+            "kas_api_key_sign_in": True,
         }
     }
     env = json.loads((tmp_path / "env.json").read_text())
@@ -1975,3 +1977,14 @@ def test_kept_outputs_replace_a_link_planted_at_outputs(tmp_path):
     os.mkfifo(dirs.out / "outputs" / "report.md")
     tasks._keep_outputs(s2, dirs)
     assert (dirs.out / "outputs" / "report.md").read_text() == "Q1: 1\n"
+
+
+@pytest.mark.parametrize("key_sign_in", [True, False], ids=["eval-key", "no-key"])
+def test_a_crew_arms_config_lets_the_engine_sign_in_with_its_eval_key(tmp_path, key_sign_in):
+    """The run's data home holds no Crew sign-in, and KAS ignores ``KIRO_API_KEY``
+    unless ``agent.kas_api_key_sign_in`` is on, so the arm's key is its only sign-in."""
+    dirs = tasks.RunDirs(tmp_path / "r")
+    dirs.crew.mkdir(parents=True, exist_ok=True)
+    tasks.write_crew_config(dirs, api_key_sign_in=key_sign_in)
+    agent = json.loads((dirs.crew / "config.json").read_text(encoding="utf-8"))["agent"]
+    assert agent.get("kas_api_key_sign_in", False) is key_sign_in

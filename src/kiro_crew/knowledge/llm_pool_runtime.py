@@ -1,6 +1,6 @@
-"""The knowledge pool's own tool-less KAS runtime, for a ``kas`` pick chats do not run.
+"""The knowledge pool's own tool-less KAS runtime, for a KAS selection chats do not run.
 
-A ``knowledge.extraction_backend`` of ``"kas"`` runs on the gateway's background
+A pool selection that resolves to KAS runs on the gateway's background
 runtime when that runtime runs KAS (:class:`~kiro_crew.knowledge.llm_pool_session.SessionWorker`).
 Anywhere else the pool starts one KAS process of its own (:class:`PoolKasRuntime`),
 and each chunk is one ``run_bg_oneliner`` there (:class:`RuntimeWorker`), so every
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -73,6 +74,33 @@ def _spawn_tier() -> str:
     )
 
 
+def _launch_signs_in_otherwise(runtime: Any) -> bool:
+    """Whether a launch now would sign the engine in otherwise than *runtime*'s did. Blocking.
+
+    The spawn's own rule, asked again outside KAS machine mode: Crew's engine signs in
+    with ``KIRO_API_KEY`` when ``api_key_sign_in_applies``, else with the stored sign-in,
+    and its launch recorded which as ``_kas_host_auth``. A process handed the key also
+    signs in otherwise when a launch now hands another key, read as the launch reads
+    it, than the one its harness recorded (``spawn_api_key_identity``).
+    """
+    from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
+    from kiro_crew.auth.bridge import api_key_sign_in_applies
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, inject_kiro_cli_api_key
+
+    if getattr(runtime, "_kas_machine_auth", None) is not None:
+        return False
+    if getattr(runtime, "_kas_engine_bundle", None) is not True:
+        return False
+    if runtime._kas_host_auth is api_key_sign_in_applies(dict(os.environ), warn=False):
+        return True
+    # Empty unless its launch recorded the key it handed; empty proves nothing.
+    handed = getattr(getattr(runtime, "_harness_resolved", None), "spawn_api_key_identity", "")
+    if not handed:
+        return False
+    key = inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or ""
+    return handed != api_key_identity(key)
+
+
 class PoolKasRuntime:
     """One tool-less KAS process the extraction pool owns, shared by its workers.
 
@@ -81,9 +109,12 @@ class PoolKasRuntime:
     is fresh and destroyed after its call. Before one is created, a process that
     exited, whose ``agent.sandbox`` tier was tightened since it spawned
     (``sandbox_tier_tightened``), whose spawn stamp names another Kiro account
-    than the live one (``identity_stamp_mismatch``), or that its runtime reports due
-    for a recycle (``_is_stale``: age, handles or tree RSS) is retired: killed once no
-    session runs or is being opened on it, and a new one is spawned.
+    than the live one (``identity_stamp_mismatch``), that a launch now would sign in
+    otherwise (a sign-in priority switch, the stored sign-in removed or added beside
+    the key, or, on a process handed the key, another key than its harness recorded),
+    or that its runtime reports due for a recycle
+    (``_is_stale``: age, handles or tree RSS) is retired: killed once no session runs
+    or is being opened on it, and a new one is spawned.
     """
 
     def __init__(self) -> None:
@@ -157,6 +188,13 @@ class PoolKasRuntime:
         stamp = getattr(runtime, "spawn_identity", "")
         if identity_stamp_mismatch(stamp, await self._live_identity()):
             return "it was started under another Kiro account"
+        try:
+            moved = await asyncio.to_thread(_launch_signs_in_otherwise, runtime)
+        except Exception:
+            logger.debug("PoolKasRuntime: sign-in plan unreadable", exc_info=True)
+            moved = False
+        if moved:
+            return "a launch now would sign it in otherwise"
         # The background runtime's age, handle and RSS bound: a pool kept busy by a
         # long sync, or never scaled to zero, has no idle window to end it.
         try:
@@ -197,12 +235,10 @@ class PoolKasRuntime:
     async def _spawn(self, start_priority: StartPriority) -> Any:
         """Start the process, through the gates every KAS spawn passes."""
         from kiro_crew.agent_sdk.drivers.acp import new_runtime
-        from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
         from kiro_crew.kiro_prerequisite import pre_spawn_identity, stamp_spawn_identity
         from kiro_crew.lts_boot import refuse_unstartable_kas
         from kiro_crew.session_background import BACKGROUND_RSS_FALLBACK_MB
 
-        await await_kas_floor_verdict()
         try:
             refuse_unstartable_kas()
         except Exception as exc:
@@ -215,8 +251,7 @@ class PoolKasRuntime:
             # The background runtime's tree ceiling; the runtime's own default is
             # under a fresh KAS tree.
             max_rss_mb=float(BACKGROUND_RSS_FALLBACK_MB),
-            # The pick takes the place of agent.acp_backend in KAS's route rules, as
-            # a Bot's pin does (``kas_route.automatic_switch_allowed``).
+            # The pick takes the place of agent.acp_backend, as a Bot's pin does.
             harness_pin=ACP_BACKEND_KAS,
         )
         reader = getattr(self.manager, "spawn_identity_reader", None)
@@ -301,7 +336,8 @@ def kas_worker(pool: Any, sessions: Any, backend: str) -> _pool.Worker:
     """The worker for a backend the pool cannot spawn a client for (KAS).
 
     The background runtime when it runs *backend*; otherwise the pool's own
-    process, which ``_get_acp_backend`` answers KAS for only on an explicit pick.
+    process, which ``_get_acp_backend`` answers KAS for in the gateway whatever
+    selected it (``extraction_backend.own_runtime_runs``).
     """
     if _pool._session_path_serves(backend, sessions):
         return SessionWorker(

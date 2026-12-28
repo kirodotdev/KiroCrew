@@ -221,6 +221,10 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
                 if terminal_key not in notified_monitor_terminals:
                     notified_monitor_terminals.add(terminal_key)
                     _schedule_terminal_notification(loop, terminal_key)
+        if loop is not None and (event == "removed" or (loop.active and not loop.approval_stalled)):
+            from kiro_crew.dashboard.inbox_settle import settle_loop
+
+            settle_loop(self.dashboard_state, loop.slot_key)
         if self.dashboard_state and loop is not None:
             loop_payload: dict[str, Any] = {
                 "id": loop.id,
@@ -466,6 +470,27 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # No cursors either, and an empty map is the truthful third value: with
             # no dashboard state nothing was read, so nothing advanced.
             return [], 0, {}
+        # Bound after the check: a nested function does not keep ``state``'s
+        # narrowing, so the closure reads this name instead.
+        watched_state = state
+
+        def _read_watched(target: str, since: int) -> dict:
+            # Under ``always_scan``: a tick armed at a chat turn's end runs in that
+            # turn's context, inside its CHAT seam, where the reader's credential
+            # pass stands down while the redaction setting is off. These rows go to
+            # the decision model, which is not the owner, so their keys are replaced
+            # whatever the setting says. Here and not in ``read_messages``: the
+            # agent's own read shares that reader and follows the setting.
+            from kiro_crew.security.redaction_switch import always_scan
+
+            with always_scan():
+                return _sc.read_messages(
+                    watched_state,
+                    caller_session_key=loop.slot_key,
+                    target=target,
+                    limit=_judge.MAX_ROWS_PER_TARGET,
+                    since=since or None,
+                )
 
         async def _read_session(target: str, since: int) -> tuple[list[dict], int, int | None]:
             # Off the loop: this authorizes, may write a SEL row, and reads slot
@@ -481,14 +506,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # collector reads again from ``next_since`` while it is short of
             # ``total``, which is why ``total`` is returned too.
             await _sc.prewarm_app_reach(state)
-            payload = await asyncio.to_thread(
-                _sc.read_messages,
-                state,
-                caller_session_key=loop.slot_key,
-                target=target,
-                limit=_judge.MAX_ROWS_PER_TARGET,
-                since=since or None,
-            )
+            payload = await asyncio.to_thread(_read_watched, target, since)
             rows = payload.get("messages") or []
             cursor = payload.get("next_since")
             total = payload.get("total")
@@ -655,18 +673,30 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
 
         return session_background_launch_secs(self.dashboard_state, session_key)
 
-    async def _pull_remote_reports(conductor_key: str) -> None:
+    def _slot_turn_running(slot_key: str) -> bool:
+        """Whether the dashboard slot *slot_key* has a turn running or admitted.
+
+        ``slot.running``, the state the fire path declines a busy slot on, so the
+        reconciler leaves a loop to the end of the turn that would refuse it.
+        A slot not in the table (a channel key, a tab not loaded) reads as idle.
+        """
+        state = self.dashboard_state
+        slot = state.get_slot(slot_key) if state is not None else None
+        return slot is not None and slot.running is True
+
+    async def _pull_remote_reports(conductor_key: str) -> bool:
         """Bind the patrol tick's remote report pull to this gateway's dashboard.
 
         The logic is ``remote_puller.on_patrol_tick``; imported here so a gateway
-        with no remote dispatch never loads it on its startup path.
+        with no remote dispatch never loads it on its startup path. True when the
+        board needed a pull; False with no dashboard.
         """
         state = self.dashboard_state
         if state is None:
-            return
+            return False
         from kiro_crew.dashboard.handlers import remote_puller
 
-        await remote_puller.on_patrol_tick(state, conductor_key)
+        return await remote_puller.on_patrol_tick(state, conductor_key)
 
     self.autonudge_svc = AutoNudgeService(
         base_dir=data_home(),
@@ -678,6 +708,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_closed=_worker_slot_closed,
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
+        slot_running=_slot_turn_running,
     )
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
@@ -745,7 +776,10 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         return False
     try:
         key = loop.slot_key
-        meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+        source = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        meta = {**(source or {}), LOOP_WAITS_FIELD: key}
         title = "Monitoring loop paused — a tool approval went unanswered"
         body = (
             f"The loop is paused at cycle {loop.cycle_count} and spends no "
@@ -754,7 +788,9 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         )
         if not is_channel_key(key):
             body += " Sending any message in that chat resumes it too."
-        self.dashboard_state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+        self.dashboard_state.notify(
+            "agent", title, body, meta=meta, channel=MONITOR_CHANNEL, waits_on_person=True
+        )
         return True
     except Exception:
         logger.debug("AutoNudge hold notification failed", exc_info=True)
@@ -798,9 +834,23 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
         state = self.dashboard_state
 
-        def _emit(title: str, body: str, *, merged: bool, no_sound: bool = False) -> None:
+        def _emit(
+            title: str, body: str, *, merged: bool, no_sound: bool = False, reports: bool = False
+        ) -> None:
             if not merged and not no_sound:
-                state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+                # A loop that stopped short of its goal stays stopped until the user
+                # restarts it or gives it up, so it waits on them; one whose pull
+                # request is ready only *reports*.
+                from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+                state.notify(
+                    "agent",
+                    title,
+                    body,
+                    meta=meta if reports else {**(meta or {}), LOOP_WAITS_FIELD: key},
+                    channel=MONITOR_CHANNEL,
+                    waits_on_person=not reports,
+                )
                 return
             payload = payload_from_legacy("agent", title, body, meta, channel=MONITOR_CHANNEL)
             if merged:
@@ -922,7 +972,7 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             body = f"{body}\n\n{monitor.target}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
-            _emit(title, body, merged=merged)
+            _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
             return True
         capped_out = loop.max_cycles and loop.cycle_count >= loop.max_cycles
         # Every branch below except the terminal one explains why the loop stopped
@@ -998,13 +1048,15 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             title = "Monitoring loop stopped — its cycles kept failing"
             body = (
                 f"The loop stopped after {loop.cycle_count} cycles because "
-                "several in a row reached a model session and then died "
-                "(a backend error, a persistent tool failure or a timeout), "
-                "so further cycles would wake, fail the same way and "
-                "accomplish nothing. Look at the session for the error, fix "
-                "the cause, then restart the loop from the goal popover — a "
-                "cycle that completes clears the streak, so a loop that can "
-                "make progress again is never held back."
+                "its cycles reached a model session and then died: several "
+                "in a row failed (a backend error, a persistent tool failure "
+                "or a timeout), or one met a spent usage limit, which fails "
+                "every cycle until it resets. Further cycles would wake, fail "
+                "the same way and accomplish nothing. Look at the session for "
+                "the error, fix the cause or wait for the limit to reset, then "
+                "restart the loop from the goal popover — a cycle that "
+                "completes clears the streak, so a loop that can make progress "
+                "again is never held back."
             )
         elif terminal:
             settled = getattr(loop.monitor, "outcome", None) if loop.monitor else None

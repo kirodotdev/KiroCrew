@@ -105,3 +105,13 @@ test_macos_pool_ceiling_posix.py   # executes bash + needs a real exec bit
 # Executes ci.yml's fork Windows scope step under bash inside a throwaway git repo;
 # on Windows `bash` resolves the WSL launcher, which cannot see the tmp repo.
 test_ci_fork_windows_scope_posix.py   # executes bash + needs a POSIX git checkout
+test_app_host_pods_sdk.py          # imports the host pod job, which runs on POSIX hosts (fcntl)
+test_app_host_pods_sdk_links.py    # imports the host pod job, which runs on POSIX hosts (fcntl)
+test_cloud_host_pod_job.py         # the host pod job runs on POSIX hosts (fcntl)
+test_cloud_host_pod_runner.py      # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_attached_sign_in_floor.py  # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_driver.py            # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_job_env.py           # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_key_rules.py         # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_overlap.py           # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_upstream.py          # imports the host pod job, which runs on POSIX hosts (fcntl)

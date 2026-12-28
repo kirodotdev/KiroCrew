@@ -43,6 +43,88 @@ test("classifyError: an HTTP status becomes 'server' and carries the status", ()
   assert.strictEqual(out.httpStatus, 503);
 });
 
+// The library's own HttpError for a feed that answered: a multi-line message
+// whose first line is "<status> <reason phrase>", with statusCode set.
+function libraryHttpError(statusCode, statusMessage) {
+  const { createHttpError } = require("builder-util-runtime");
+  return createHttpError({ statusCode, statusMessage, headers: { server: "edge" } }, { url: "/latest-mac.yml" });
+}
+
+// The library's own error for a request whose socket went idle before any
+// response arrived (HttpExecutor.addTimeOutHandler).
+function libraryRequestTimeout() {
+  const { HttpExecutor } = require("builder-util-runtime");
+  let raised;
+  const request = {
+    on: (_event, onSocket) => onSocket({ setTimeout: (_ms, fire) => fire() }),
+    abort: () => {},
+  };
+  HttpExecutor.prototype.addTimeOutHandler.call(null, request, (err) => { raised = err; }, 1);
+  return raised;
+}
+
+test("classifyError: a feed that answered 504 or 408 is 'server' with its status, not 'offline'", () => {
+  for (const [status, reason] of [[504, "Gateway Timeout"], [408, "Request Timeout"]]) {
+    const out = classifyError(libraryHttpError(status, reason));
+    assert.deepStrictEqual(out, { code: "server", detail: `${status} ${reason}`, httpStatus: status });
+  }
+});
+
+// The library's own error for an installer download that answered with a
+// status (HttpExecutor.doDownload): the status is in the message only.
+function libraryDownloadError(statusCode, statusMessage) {
+  const { HttpExecutor } = require("builder-util-runtime");
+  let raised;
+  const executor = Object.create(HttpExecutor.prototype);
+  executor.createRequest = (_options, onResponse) => {
+    onResponse({ statusCode, statusMessage });
+    return { on: () => {}, end: () => {} };
+  };
+  executor.doDownload(
+    { protocol: "https:", hostname: "download.example", path: "/KiroCrew.dmg" },
+    { callback: (err) => { raised = err; } },
+    0,
+  );
+  return raised;
+}
+
+test("classifyError: an installer download that answered 504 or 408 is 'server' with its status", () => {
+  for (const [status, reason] of [[504, "Gateway Timeout"], [408, "Request Timeout"]]) {
+    const err = libraryDownloadError(status, reason);
+    assert.ok(err instanceof Error && err.statusCode === undefined, "the library's download error has no statusCode");
+    const out = classifyError(err);
+    assert.strictEqual(out.code, "server");
+    assert.strictEqual(out.httpStatus, status);
+  }
+});
+
+test("classifyError: the library's request timeout, with no response, stays 'offline'", () => {
+  const err = libraryRequestTimeout();
+  assert.ok(err instanceof Error, "the library raised an error for the idle socket");
+  assert.strictEqual(classifyError(err).code, "offline");
+});
+
+test("classifyError: a local step that timed out with no status and no network code is 'unknown'", () => {
+  assert.strictEqual(classifyError(new Error("installer helper timed out after 900 s")).code, "unknown");
+});
+
+test("classifyError: a status under 'status' is read like 'statusCode'; a string status is not", () => {
+  assert.deepStrictEqual(classifyError(Object.assign(new Error("504 Gateway Timeout"), { status: 504 })), {
+    code: "server",
+    detail: "504 Gateway Timeout",
+    httpStatus: 504,
+  });
+  assert.strictEqual(classifyError(Object.assign(new Error("504 Gateway Timeout"), { statusCode: "504" })).code, "unknown");
+  assert.strictEqual(classifyError(Object.assign(new Error("socket hang up"), { code: "ECONNRESET", statusCode: 502 })).code, "server");
+});
+
+test("classifyError: the channel and checksum signals still win over a status", () => {
+  const checksum = Object.assign(new Error("sha512 checksum mismatch"), { statusCode: 504 });
+  assert.strictEqual(classifyError(checksum).code, "integrity");
+  const channel = Object.assign(new Error("Cannot find channel"), { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND", statusCode: 504 });
+  assert.strictEqual(classifyError(channel).code, "no-release");
+});
+
 test("classifyError: a missing app-update.yml is 'misconfigured'", () => {
   // This is the exact failure the build.publish fix prevents; if it ever
   // regresses, the user should be told to reinstall, not shown an ENOENT path.

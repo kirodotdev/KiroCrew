@@ -24,6 +24,9 @@ from .target import Hit, TargetInfo
 
 EmbedFn = Callable[[str], Any]
 
+#: Items written in the unit's order, a session cut where consecutive item times differ.
+BUILTIN_TARGET_VERSION = "item-times-1"
+
 
 def _stamp(at: float | None) -> str:
     """An item time in the format the ingest's timestamp parser reads."""
@@ -34,19 +37,44 @@ def _stamp(at: float | None) -> str:
 
 
 def _instance(unit: ItemUnit, items: Sequence[BenchItem]) -> BenchInstance:
-    """The unit's items as one instance: a session per item session, a turn per item."""
-    order: list[str] = []
-    turns: dict[str, list[BenchTurn]] = {}
-    times: dict[str, float | None] = {}
+    """The unit's items as one instance: a turn per item, written in the unit's order.
+
+    Sessions come in the order they first appear and each session's items in list
+    order, so the ingest writes every item where it would with one session per item
+    session (its text dedup keeps the first of two matching texts). The ingest dates
+    every row of a session by the session's time, so a session is cut into parts
+    between consecutive items whose times differ: the first part keeps the session's
+    id, the others take ``<id>#<n>``, and each row keeps its own item's time for the
+    store's decay, to the minute (``_stamp``'s precision, and the precision the
+    ingest's timestamp parser reads). An item with no time (``None``, or the ``0.0`` a
+    builder writes for an unknown one, which the recency baseline also ranks as
+    oldest) takes the session's time, its first item's.
+    """
+    by_session: dict[str, list[BenchItem]] = {}
     for item in items:
-        sid = item.session_id or "s"
-        if sid not in turns:
-            order.append(sid)
-            turns[sid] = []
-            times[sid] = item.at
-        turns[sid].append(BenchTurn(item.item_id, sid, "", item.text, _stamp(item.at)))
-    sessions = tuple(BenchSession(sid, tuple(turns[sid]), _stamp(times[sid])) for sid in order)
-    return BenchInstance(unit.unit_id, sessions, ())
+        by_session.setdefault(item.session_id or "s", []).append(item)
+    taken = set(by_session)
+    sessions: list[BenchSession] = []
+    for sid, members in by_session.items():
+        session_stamp = _stamp(members[0].at)
+        runs: list[tuple[str, list[BenchItem]]] = []
+        for item in members:
+            stamp = _stamp(item.at) if item.at else session_stamp
+            if not runs or runs[-1][0] != stamp:
+                runs.append((stamp, []))
+            runs[-1][1].append(item)
+        # The next suffix to try, so each candidate name is checked once.
+        n = 1
+        for index, (stamp, run) in enumerate(runs):
+            name = sid
+            if index:
+                while f"{sid}#{n}" in taken:
+                    n += 1
+                name = f"{sid}#{n}"
+                taken.add(name)
+            turns = tuple(BenchTurn(i.item_id, name, "", i.text, _stamp(i.at)) for i in run)
+            sessions.append(BenchSession(name, turns, stamp))
+    return BenchInstance(unit.unit_id, tuple(sessions), ())
 
 
 class ScratchBuiltinTarget:
@@ -68,6 +96,9 @@ class ScratchBuiltinTarget:
         self.info = TargetInfo(
             id="builtin",
             name="Crew memory",
+            # Names how items are dated (``_instance``): a run planned under another
+            # version is not resumed, so one report never pools two dating rules.
+            version=BUILTIN_TARGET_VERSION,
             ingest_modes=("items",),
             notes=["Crew's own store and ranking, on a temporary copy per unit"],
         )

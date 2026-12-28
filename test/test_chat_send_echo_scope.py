@@ -71,6 +71,8 @@ def echo_state(tmp_path, monkeypatch):
         *,
         _directive_user_origin,
         _directive_owner_origin=False,
+        _from_composer=False,
+        _directive_teammate_origin=False,
         _current_message=None,
     ):
         slot.append("assistant", "reply")

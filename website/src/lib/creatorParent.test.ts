@@ -43,6 +43,14 @@ describe('a tab nested by the host owner is still a root', () => {
     expect(conductorDefaultPicker({ ...conductor, parent: CREATOR }, 'kirocrew-conductor')).toBe(false)
   })
 
+  it('keeps it for a released conductor, whose birth stamp stays', () => {
+    setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor'])
+    const released = { agent: 'kirocrew-conductor', agent_kind: 'template', created_by: 'work' }
+    expect(conductorDefaultPicker({ ...released, crew_mode_root: true }, 'kirocrew-conductor')).toBe(true)
+    expect(conductorDefaultPicker({ ...released, crew_mode_root: false, crew_root: 'work' }, 'kirocrew-conductor')).toBe(false)
+    expect(conductorDefaultPicker(released, 'kirocrew-conductor')).toBe(false)
+  })
+
   it('lists no nest parent among the chats it was dispatched from', () => {
     expect(slotLineage(chat({ parent: NEST }))).toEqual([])
     expect(slotLineage(chat({ parent: CREATOR }))).toEqual(['work'])

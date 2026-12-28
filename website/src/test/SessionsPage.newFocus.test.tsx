@@ -26,7 +26,7 @@ function renderEmptyPage() {
       <Route path="/sessions" element={<SessionsPage />} />
     </Routes>,
     {
-      store: createTestStore({ ...state, dashboard: { ...state.dashboard, slots: [], slotsLoaded: true } }),
+      store: createTestStore({ ...state, dashboard: { ...state.dashboard, connected: true, slots: [], slotsLoaded: true } }),
       route: '/sessions',
     },
   )

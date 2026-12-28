@@ -12,8 +12,13 @@ file root IS the state object:
       "disable_all": false,
       "disabled_ids": ["<builtin-rule-id>", ...],
       "user_added": [{"id": "user-xxxx", "pattern": "rm -rf /tmp/mine",
-                      "enabled": true, "note": "use a scoped path instead"}]
+                      "enabled": true, "note": "use a scoped path instead"}],
+      "scope": {"<rule id>": "normal" | "approve_for_me" | "trust" | "yolo"}
     }
+
+``scope`` holds each rule's scope stop (``security.deny_scope``; set through
+``deny_scope_route``): how far up the chat modes the rule's override card
+shows. A rule that is on with no entry stops at its default.
 
 ``note`` is optional operator prose surfaced in the refusal when the rule fires,
 so the caller reads remediation instead of a raw regex. It is metadata only: it
@@ -90,9 +95,12 @@ def _read_denied_data() -> dict:
     toggle/delete pre-checks read through here off the event loop; folding that
     transient into ``{}`` would answer 404 "unknown user rule" for a rule that
     exists.
+
+    The bytes are decoded as the gate decodes them
+    (``hooks.load_denied_commands_state``): UTF-8 with or without a leading mark,
+    or UTF-16 / UTF-32 as Windows PowerShell 5.1 saves a file by default.
     """
     from kiro_crew.config import loosening_provenance
-    from kiro_crew.user_json import loads_user_json
 
     try:
         # Shows what the gate enforces: where the sandbox seals this keystone, a
@@ -104,7 +112,7 @@ def _read_denied_data() -> dict:
         )
         if content is None:
             return {}
-        loaded = loads_user_json(content.decode("utf-8"))
+        loaded = json.loads(content.decode(json.detect_encoding(content)))
         return loaded if isinstance(loaded, dict) else {}
     except OSError:
         # A read that raises is not an empty file: show what the gate enforces,
@@ -137,13 +145,19 @@ def _read_denied_strict() -> dict:
         )
         if content is None:
             return {}
-        raw = content.decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise ConfigCorruptError(str(exc)) from exc
-    from kiro_crew.user_json import loads_user_json
-
     try:
-        loaded = loads_user_json(raw)
+        # Decoded as the gate decodes it: UTF-8 with or without a leading mark, or
+        # UTF-16 / UTF-32. Strict, so bytes that are not text still refuse the save.
+        raw = content.decode(json.detect_encoding(content))
+    except UnicodeDecodeError as exc:
+        from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
+
+        reason = wide_bom_reason(content) or NOT_UTF8_REASON
+        raise ConfigCorruptError(f"denied_commands.json cannot be decoded: {reason}") from exc
+    try:
+        loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ConfigCorruptError(f"denied_commands.json is not valid JSON: {exc}") from exc
     if not isinstance(loaded, dict):
@@ -164,6 +178,7 @@ def _denied_state(data: dict) -> dict:
     *data* is the file root (the opt-out object itself), not a config wrapper.
     """
     from kiro_crew.hooks import _coerce_bool
+    from kiro_crew.security.deny_scope import scope_map
 
     denied = data if isinstance(data, dict) else {}
     disabled_ids = denied.get("disabled_ids", [])
@@ -178,6 +193,8 @@ def _denied_state(data: dict) -> dict:
         "disable_all": _coerce_bool(denied.get("disable_all", False), default=False),
         "disabled_ids": [i for i in disabled_ids if isinstance(i, str) and i],
         "user_added": list(user_added) if isinstance(user_added, list) else [],
+        # Each rule's scope stop (security.deny_scope), well-formed entries only.
+        "scope": scope_map(denied),
         # This function REBUILDS the object rather than passing it through, so an
         # unlisted key is invisible to every consumer downstream. A new key must
         # be added here or it silently does nothing.
@@ -372,6 +389,9 @@ def build_denied_commands_snapshot() -> dict:
             }
         )
 
+    from kiro_crew.dashboard.handlers.deny_scope_route import add_scope_fields
+
+    add_scope_fields(builtins, user_added, state)
     effective_count = sum(1 for b in builtins if b["enabled"]) + sum(
         1 for u in user_added if u["enabled"]
     )
@@ -409,7 +429,9 @@ async def _snapshot_response() -> web.Response:
     return web.json_response(await build_denied_commands_snapshot_async())
 
 
-async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dict:
+async def _write_denied_state(
+    mutate, *, resolving_pending: bool = False, unsynced: list[str] | None = None
+) -> dict:
     """Read-modify-write the keystone ``denied_commands.json`` atomically.
 
     ``mutate(denied: dict) -> None`` edits the opt-out object (the file root) in
@@ -422,13 +444,16 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     raises ``PendingEditBlocksSave`` before anything is written. The file is locked
     down to the owner only on every write: 0600 on POSIX and an owner-only DACL on Windows.
     The lockdown is applied to the temp file before any content reaches it, so
-    the keystone never exists in a world-readable file.
+    the keystone never exists in a world-readable file. A directory sync the disk
+    refused after the file was replaced is logged and, when *unsynced* is given,
+    appended to it (the path), so the caller can tell the owner the change may not
+    survive a power loss.
 
     The blocking read-modify-write (disk read, JSON (de)serialize, atomic
     replace) runs in a thread executor so it never stalls the gateway event
     loop; the async config lock still serializes concurrent mutations.
     """
-    from kiro_crew.atomic_write import atomic_write, text_bytes
+    from kiro_crew.atomic_write import atomic_write, fsync_dir, text_bytes
 
     path: Path = denied_commands_path()
 
@@ -462,11 +487,27 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
             # atomic_write(..., restrict_to_owner=True) refuses a linked parent
             # before it mkdir's, then locks the temp. A mkdir here would walk
             # through a planted link and create dirs under its target first.
-            atomic_write(path, payload, restrict_to_owner=True)
-        # The gate's fallback for a read that raises must reflect this save.
+            atomic_write(path, payload, restrict_to_owner=True, fsync=True)
+        # The gate's fallback for a read that raises must reflect this save, which
+        # is in place now, before the directory sync can raise.
         from kiro_crew import hooks as hooks_mod
 
         hooks_mod.record_denied_state_save(path, json.dumps(denied))
+        # Durable before the gate reloads it and the change is answered (the name
+        # too). The file is already in place and in force, so a sync the disk
+        # refused is not raised: the answer never reports a failure for a change
+        # the gate already follows. It is logged and handed to the caller, which
+        # tells the owner the change may not be saved.
+        try:
+            fsync_dir(path.parent)
+        except OSError:
+            logger.warning(
+                "could not sync %s; the denied-commands change may not be durable",
+                path.parent,
+                exc_info=True,
+            )
+            if unsynced is not None:
+                unsynced.append(str(path))
         return denied
 
     async with _get_config_lock():
@@ -517,8 +558,9 @@ async def _apply_mutation(request: web.Request, op: str, mutate) -> web.Response
     """
     from kiro_crew.config.loader import PendingEditBlocksSave
 
+    unsynced: list[str] = []
     try:
-        denied_state = await _write_denied_state(mutate)
+        denied_state = await _write_denied_state(mutate, unsynced=unsynced)
     except PendingEditBlocksSave as exc:
         _audit(request, operation=op, outcome="denied", resources="file_pending_review")
         return web.json_response({"error": str(exc), "code": exc.code}, status=409)
@@ -530,7 +572,21 @@ async def _apply_mutation(request: web.Request, op: str, mutate) -> web.Response
             status=500,
         )
     _reload_live_hooks(request, denied_state)
+    if unsynced:
+        _notify_not_saved(request)
     return None
+
+
+def _notify_not_saved(request: web.Request) -> None:
+    """Tell the owner a denied-commands change is in force but may not survive a power loss."""
+    from kiro_crew.kept_grants import NOT_SAVED
+
+    try:
+        request.app["state"].notify(
+            "safety", "A denied-command change may not be saved to disk", NOT_SAVED
+        )
+    except Exception:
+        logger.warning("could not show the denied-commands not-saved notice", exc_info=True)
 
 
 # ── GET ──
@@ -597,7 +653,8 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown builtin rule"}, status=404)
 
-    # Floor-enforced rules (always-on git-publish floor) are never opt-out-able:
+    # Floor-enforced rules (the always-on git-publish and environment-credential
+    # floors) are never opt-out-able:
     # a disable must be rejected here, before any state write, or the write
     # records a choice nothing ever reads (silent no-op opt-out). Enabling stays a
     # harmless write below. Pure set lookup — no FS, safe on the event loop.
@@ -862,6 +919,13 @@ def denied_edit_problem(endorsed: dict, edited: dict) -> str | None:
         return "a rule enforced by an always-on security floor cannot be disabled"
     if newly & pinned_builtin_command_ids_for_snapshot():
         return "a rule enforced by governance policy cannot be disabled"
+    from kiro_crew.security.deny_scope import ON_STOPS
+
+    scope = edited.get("scope", {})
+    if not isinstance(scope, dict) or not all(
+        isinstance(k, str) and k and isinstance(v, str) and v in ON_STOPS for k, v in scope.items()
+    ):
+        return "scope must map rule ids to " + ", ".join(sorted(ON_STOPS))
     rules = edited.get("user_added", [])
     if not isinstance(rules, list):
         return "user_added must be a list of rules"
@@ -1123,6 +1187,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         app_lifecycle_lock,
     )
     from kiro_crew.apps.teardown import (  # noqa: F401
+        run_on_disable,
         teardown_app_runtime,
     )
     from kiro_crew.config.loader import (  # noqa: F401

@@ -29,34 +29,30 @@ MAX_INSTRUCTIONS_CHARS = 4096
 #: pi's cut-off for the summary line it lists (``MAX_SERVER_DESCRIPTION_CHARS``).
 MAX_SUMMARY_CHARS = 250
 
+#: The cron server's text carries the triggers and the rules that span calls; a rule
+#: of one call (the script path, timezones, timeouts, ``verbose``/``ids``) lives with
+#: that tool. ``cron_add`` states its own in its description, not in its fields alone:
+#: Codex shows no field text of a tool whose schema is over 5,000 characters. The
+#: script's Skip/Done/Report contract and the ``async def`` refusal stay here:
+#: ``cron_add``'s own text does not state them.
 _CRON_TEMPLATE = (
     "Schedule recurring or one-shot jobs (reminders, polling, digests) and manage "
     "the jobs this session owns.\n"
-    '- `cron_add`: recurring or one-shot jobs ("every", "daily", "remind me", '
-    '"check regularly"). A plain "remind me to X" sets `notify_only=true`: the text '
-    "reaches the user and no agent runs. {prefer} for deterministic polling. Register "
-    "Python as "
-    "`script='~/.kiro/crew/crons/file.py:function'`; read `ctx.message`, deliver "
-    "with `ctx.notify()`, raise `Skip()` to retry, `Done(msg)` to deliver/remove, "
-    "`Report(msg)` to deliver/keep. To test a script, add a one-shot `cron_add` job "
-    "or `cron_trigger` an existing one; both are real runs. `kirocrew cron preview` is "
-    "for the user's own terminal: from your shell its `ctx.call_tool` calls can fail "
-    "inside your sandbox. The synchronous runner "
-    "refuses `async def`. For wall-clock times pass an IANA `timezone`, or `local` to "
-    "follow the user's computer; otherwise global config timezone, then `local`. Polling/scanner/digest: "
+    '- `cron_add` for "every", "daily", "remind me", "check regularly": a plain '
+    '"remind me to X" sets `notify_only=true` (the text reaches the user and no agent '
+    "runs). {prefer} for deterministic polling. `script`: raise `Skip()` to retry, "
+    "`Done(msg)` to deliver/remove, `Report(msg)` to deliver/keep; the synchronous "
+    "runner refuses `async def`. Polling/scanner/digest jobs: "
     "`persistent_session=false`, `minimal_context=true` (~200 tokens/wake, not "
-    "30-55k), `hide_in_chat=true`; conversational reminders keep all three "
-    "defaults for continuity. `timeout` bounds the script/command subprocess; "
-    "`timeout_secs` bounds the whole wake (default 1800, max 86400).\n"
-    "- `cron_list`: THIS session's jobs only; empty does not mean none exist "
-    "elsewhere. CLI/dashboard/other-session jobs require `kirocrew cron list` or "
-    "Schedule. Mutating another session's id returns `job not found`; "
-    "`cron_remove_all` reports no owned jobs. `verbose=true` returns full bodies; "
-    '`ids=["<job_id>"]` drills in.\n'
-    "- `cron_update(job_id=…)`: change schedule/message/agent/channel/flags without "
-    "losing id/history; don't remove/re-add. `cron_trigger(job_id=…)` fires once "
-    "now regardless of schedule; use to smoke-test new jobs. `cron_remove` / "
-    "`cron_remove_all` / `cron_pause` / `cron_resume` manage jobs."
+    "30-55k), `hide_in_chat=true`; jobs that build on their own earlier runs keep "
+    "all three defaults.\n"
+    "- To test a job, add a one-shot `cron_add` job or `cron_trigger` an existing one; "
+    "both are real runs. `kirocrew cron preview` is for the user's own terminal: from "
+    "your shell its `ctx.call_tool` calls can fail inside your sandbox.\n"
+    "- `cron_list`: THIS session's jobs only; empty does not mean none exist elsewhere "
+    "(`kirocrew cron list` or Schedule shows them), and another session's id answers "
+    "`job not found`. `cron_update(job_id=…)` changes a job in place, keeping its id "
+    "and history; don't remove and re-add."
 )
 
 #: How the cron text recommends a no-LLM job. Native Windows refuses a ``command``
@@ -77,16 +73,14 @@ CRON = cron_instructions()
 GUIDE = (
     "Answers where-is, how-to and settings questions about Kiro Crew itself, and "
     "opens guides and cards in the dashboard.\n"
-    "- `find_ui`, `search_docs`, guides, cards: for where-is, how-to and setting "
-    "questions about Kiro Crew itself (including why a tool keeps asking for "
-    "approval), call these first and follow each result's `next`; answer from what "
-    "they return, never from a config key you recall or code you read. A result "
-    "with a `guide_ref` goes to `guide_start` in the same turn, before the reply. "
-    "Guides need a chat open in the dashboard; cards need a message the user sent "
-    "there.\n"
-    "- Write no text before these calls: the user reads every word, so a line such "
-    'as "Let me check the layout first" is shown to them. Call the tool, then write '
-    "only the answer, or offer the guide or card."
+    "- `find_ui`, `search_docs`: for such a question (including why a tool keeps "
+    "asking for approval) call these first and follow each result's `next`; answer "
+    "from what they return, never from a config key you recall or code you read. A "
+    "result with a `guide_ref` goes to `guide_start` in the same turn, before the "
+    "reply. Guides need a chat open in the dashboard; cards need a message the user "
+    "sent there.\n"
+    "- Write no text before these calls: the user reads every word. Call the tool, "
+    "then write only the answer, or offer the guide or card."
 )
 
 SESSION_CONTROL = (

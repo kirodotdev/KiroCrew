@@ -299,8 +299,8 @@ class TestSynthesizeSystem:
     async def test_every_filesystem_step_runs_off_the_event_loop(self, monkeypatch) -> None:
         """No stat on the synthesis path may block the loop.
 
-        Three of them sit here and each stats a different tree: the sandbox probe
-        walks PATH, the cgroup wrap ensures the parent slice's limits, and the
+        Two of them sit here and each stats a different tree: the sandbox probe
+        walks PATH (and applies the cgroup scope, once), and the
         output check stats TMPDIR — which an operator can point at a network or
         FUSE mount. A stalled stat in any of them freezes every session and
         heartbeat this loop serves. Thread identity is asserted because it is the
@@ -309,15 +309,10 @@ class TestSynthesizeSystem:
         loop_thread = threading.get_ident()
         threads: dict[str, int] = {}
 
-        def record_cgroup(argv: list[str]) -> list[str]:
-            threads["cgroup"] = threading.get_ident()
-            return list(argv)
-
         def record_output(path: str) -> bool:
             threads["output"] = threading.get_ident()
             return _produced_audio(path)
 
-        monkeypatch.setattr("kiro_crew.voice_reply.cgroup_scope_argv", record_cgroup)
         monkeypatch.setattr("kiro_crew.voice_reply._produced_audio", record_output)
         fake_exec, _captured = _writing_exec("-o")
         with (
@@ -331,7 +326,7 @@ class TestSynthesizeSystem:
             result = await _synthesize_system("hello", voice="Alex")
         assert result is not None
         os.unlink(result)
-        assert set(threads) == {"cgroup", "output"}, f"a step was never reached: {threads}"
+        assert set(threads) == {"output"}, f"a step was never reached: {threads}"
         for step, tid in threads.items():
             assert tid != loop_thread, f"{step} ran on the event-loop thread"
 

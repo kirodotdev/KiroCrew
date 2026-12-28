@@ -18,6 +18,8 @@ The verbs speak the vocabulary the cloud sign-in already reads from kiro-cli:
   over a live session, so switching accounts is ``logout`` then ``login``. A
   company sign-in that lists several Kiro profiles never prompts: it keeps the
   profile already signed in with when listed, else the first, and names it.
+  ``login --api-key-stdin`` (and the cloud launcher's ``--api-key-receive`` /
+  ``--api-key-sealed``) signs in with a Kiro API key instead: ``cli_kas_api_key.py``.
 - ``whoami`` exits 0 and prints the identity when signed in, exits 1 when not;
   the text names the vault's profile ARN when it holds one; ``--format json`` prints
   the ``kiro-cli whoami --format json`` keys
@@ -166,12 +168,15 @@ def add_kas_login_parsers(sub: Any) -> None:
         default="",
         help="IAM Identity Center region (default: the Builder ID region)",
     )
+    from kiro_crew.cli_kas_api_key import add_api_key_flags
+
+    add_api_key_flags(login)
     whoami = sub.add_parser("whoami", help="Show which Kiro identity the vault is signed in as")
     whoami.add_argument("--format", default="text", choices=("text", "json"), help="Output format")
     sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
     sub.add_parser(
         "route",
-        help=f"Print which program owns the Kiro sign-in here: {ROUTE_KAS_BUNDLE} or {ROUTE_KIRO_CLI}",
+        help=f"Print which program owns the Kiro sign-in here ({ROUTE_KAS_BUNDLE}: Kiro Crew's own engine)",
     )
 
 
@@ -201,8 +206,7 @@ def _route(_args: argparse.Namespace) -> int:
     from kiro_crew.agent_sdk.kas_machine import machine_auth_in
 
     # Machine mode (``crew_client`` preview): the engine's token file is the sign-in,
-    # and kiro-cli never owns it. Off the bundle route the spawn refuses
-    # (``machine_route_not_bundle``).
+    # and kiro-cli never owns it.
     machine = machine_auth_in(cfg) is not None
     print(ROUTE_KAS_BUNDLE if machine or agent_owns_sign_in(cfg.agent) else ROUTE_KIRO_CLI)
     return 0
@@ -297,6 +301,12 @@ def _logout(_args: argparse.Namespace) -> int:
 
 
 def _login(args: argparse.Namespace) -> int:
+    from kiro_crew.cli_kas_api_key import api_key_login
+
+    # A Kiro API key (``cli_kas_api_key``) needs no device code and no vault.
+    with_key = api_key_login(args)
+    if with_key is not None:
+        return with_key
     from kiro_crew.auth.bridge import default_token_store, describe_vault_identity
     from kiro_crew.auth.whoami import resolve_signed_in
 
@@ -367,16 +377,22 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     The library's own text is the reason only when it is none of the causes
     :func:`kiro_crew.asset_downloader.network_failure_cause` names, or when the
     exception carries no host: aiohttp's connect timeout names it only in its
-    text (``Connection timeout to host <url>``).
+    text (``Connection timeout to host <url>``). A proxy set only by a setup script
+    is named instead of the network advice. That check can run a program, so the
+    async caller runs this in a thread.
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
+    from kiro_crew.http_proxy import pac_only_notice
 
     host = getattr(exc, "host", "")
     if host:
         why = f" ({host}): {network_failure_cause(exc) or exc}"
     else:
         why = f": {str(exc) or network_failure_cause(exc)}"
+    notice = pac_only_notice("Kiro Crew")
+    if notice:
+        return f"❌ {lead}{why}.\n   Nothing was stored. {notice}. Then run the command again."
     return (
         f"❌ {lead}{why}.\n"
         "   Nothing was stored. Check your network connection, then run the command again."
@@ -423,7 +439,8 @@ async def _run_device_login(
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            print(_unreachable("could not reach the sign-in service", exc), file=sys.stderr)
+            lead = "could not reach the sign-in service"
+            print(await asyncio.to_thread(_unreachable, lead, exc), file=sys.stderr)
             return 1
         # Line-buffered on purpose: the cloud sign-in reads these two lines out of
         # a log this process writes under nohup, where stdout is block-buffered.
@@ -440,12 +457,8 @@ async def _run_device_login(
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 # The service absorbs a few dropped polls itself; past its budget
                 # the outage is real, and the user gets a line, not a traceback.
-                print(
-                    _unreachable(
-                        "lost contact with the sign-in service while waiting for approval", exc
-                    ),
-                    file=sys.stderr,
-                )
+                lead = "lost contact with the sign-in service while waiting for approval"
+                print(await asyncio.to_thread(_unreachable, lead, exc), file=sys.stderr)
                 return 1
             except (UnknownLoginError, SignedOutDuringLoginError):
                 print(

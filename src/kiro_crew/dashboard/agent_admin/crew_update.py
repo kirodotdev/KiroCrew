@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -70,15 +71,43 @@ def _effort_inputs(crew: KiroCrewAgentConfig | None) -> tuple[str, str] | None:
     return (crew.kiro_agent, coerce_effort(crew.reasoning_effort))
 
 
+def _starters_masked(stored: object) -> bool:
+    """Whether a raw stored starters value holds one the roster would mask.
+
+    Judged on what the loader keeps (the config load's own cleaning), so the locked
+    check agrees with the read: an entry the loader drops is neither shown nor
+    protected.
+    """
+    from kiro_crew.member_starters import clean_starters
+
+    kept = clean_starters(stored, check_credentials=False).kept
+    return any(_roster_mask(s) != s for s in kept)
+
+
+def _starters_masked_response() -> web.Response:
+    return web.json_response(
+        {
+            "error": "the saved starters include one this API cannot show;"
+            " a list sent here would delete it",
+            "code": "starters_masked",
+        },
+        status=409,
+    )
+
+
 async def _apply_member_approval_to_live_thread(request: web.Request, name: str, mode: str) -> None:
     """Put crewmate ``name``'s live DM slot and live workers on ``mode`` (``/api/chat/mode``'s path)."""
     from kiro_crew import members as members_mod
+    from kiro_crew.dashboard import pending_modes
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
     from kiro_crew.dashboard.crewmate_approval import apply_to_live_sessions
 
     state = request.app.get("state")
     if state is None:
         return
+    # First what its sessions that are not back kept: one that comes back from here on
+    # takes nothing, and one that came back before is live now.
+    await pending_modes.end_for_bot(state, name)
     # Its workers follow the Profile too; a worker not live now takes the record
     # at its next turn.
     await apply_to_live_sessions(state, name, mode)
@@ -172,6 +201,14 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
     # by recomputing the redaction of `agent` would have to wait for the config
     # load inside the lock, and would therefore sit after these validations.
     body = {key: val for key, val in body.items() if not _carries_mask(val)}
+    # Its open chats take a new harness and name from here, so every one of them must be
+    # back. A new approval mode alone waits for less, below: it ends what the chats still
+    # coming back would bring with them.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if set(body) - {"approval_mode", "expected_approval_mode"}:
+        if (held := await hold_for_every_chat(request)) is not None:
+            return held
     # Binding-only fast path (the template pane's saved-as-you-go switch). The
     # generic path below writes a full ``cfg.save()`` snapshot, which races
     # every other config writer (CLI, settings PUTs) and silently reverts
@@ -216,9 +253,32 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # its load->save span and awaits in between). Without taking the same
         # lock here, that stale snapshot lands after the delta and silently
         # reverts the switch while both requests report success.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+        )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+        )
+
+        # The card Undo's recorded member_id is compared inside the rebind's
+        # cross-process critical section, so a crew recreated under this name by
+        # another process before that lock is refused rather than rebound.
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
         try:
             async with _get_config_lock():
-                await asyncio.to_thread(_rebind_crew_locked, name, expected, new_target)
+                # The binding replaced, read under the rebind's own file lock.
+                replaced = await asyncio.to_thread(
+                    _rebind_crew_locked,
+                    name,
+                    expected,
+                    new_target,
+                    expect_member_id=undo_expect if isinstance(undo_expect, str) else None,
+                )
+                if request.get(REQ_CAPTURE_CHANGES):
+                    request[REQ_CHANGES] = {"kiro_agent": (replaced, new_target)}
         except CapabilityError as exc:
             error = exc.code
             if exc.code == "capabilities_editor_required":
@@ -227,7 +287,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     "editor, so it cannot be switched here; change it in the Capabilities panel."
                 )
             return web.json_response({"error": error, "code": exc.code}, status=exc.status)
-        except _StaleBinding:
+        except _StaleBinding as exc:
+            if exc.args == ("identity_changed",):
+                return web.json_response(
+                    {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                    status=409,
+                )
             return web.json_response(
                 {
                     "error": "The crew's template changed underneath this switch; reload and retry.",
@@ -320,6 +385,18 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if "approval_mode" in body:
+        # The Bot's live thread takes the new mode below, so one still coming back after a
+        # restart is waited for. One this start could not read holds no save: what it kept
+        # is ended with the save (``pending_modes.end_for_bot``).
+        from kiro_crew.dashboard import owed_tabs, pending_modes, tab_waits
+
+        state = request.app.get("state")
+        loading = await tab_waits.hold_for_bot(request, name=name)
+        if loading is not None and not owed_tabs.over(state):
+            return loading
+        if not await pending_modes.until_read(state, owed_tabs.CHANGE_WAIT_SECONDS):
+            return tab_waits.sessions_loading()
     if "starred" in body and not isinstance(body["starred"], bool):
         return web.json_response(
             {"error": "starred must be a boolean", "code": "invalid_starred"}, status=400
@@ -516,19 +593,40 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # crewmate gets a new store). An ordinary update carries no key.
         from kiro_crew.dashboard.handlers.undo_identity_guard import (
             REQ_CARD_UNDO_CREWMATE_EXPECT,
+            REQ_CREWMATE_BEFORE_WRITE,
+            REQ_CREWMATE_EXPECT_SOURCE,
             UNDO_IDENTITY_CHANGED_CODE,
             UNDO_IDENTITY_CHANGED_MESSAGE,
             identity_mismatch,
         )
 
         undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
-        if isinstance(undo_expect, str) and identity_mismatch(
-            undo_expect or None, getattr(agent, "member_id", None) or None
-        ):
+        # Compared here before any side effect, and by the write itself with the record
+        # on disk under the cross-process lock.
+        expected_source = request.get(REQ_CREWMATE_EXPECT_SOURCE)
+        if (
+            isinstance(undo_expect, str)
+            and identity_mismatch(undo_expect or None, getattr(agent, "member_id", None) or None)
+        ) or (expected_source is not None and agent.source != expected_source):
             return web.json_response(
                 {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
                 status=409,
             )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+            REQ_REFUSE_MASKED_STARTERS,
+        )
+
+        # The Owner PATCH arms this: its read leaves a masked starter out, so a list
+        # it sends would delete that starter. Refused here on the record loaded under
+        # the gateway lock, before any side effect, and again by the write itself on
+        # the record on disk under the cross-process lock (another process's save).
+        refuse_masked_starters = "starters" in body and bool(
+            request.get(REQ_REFUSE_MASKED_STARTERS)
+        )
+        if refuse_masked_starters and _starters_masked(agent.starters):
+            return _starters_masked_response()
         if "kiro_agent" in body and body["kiro_agent"] != agent.kiro_agent:
             new_target = body["kiro_agent"]
             if not isinstance(new_target, str) or not TEMPLATE_NAME_RE.fullmatch(new_target):
@@ -565,6 +663,9 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         effort_inputs_before = _effort_inputs(agent)
         effort_before = agent.reasoning_effort
         conducts_before = agent.worker_conducts
+        # The Owner PATCH audits each field it changed. The record as loaded under
+        # this lock, before any edit below, is what the save replaces.
+        audit_before = copy.deepcopy(agent) if request.get(REQ_CAPTURE_CHANGES) else None
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
         _ev_before = {
@@ -878,9 +979,19 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # arrive after the drained worker published the new avatar pin. Store
         # cleanup independently checks the current locked config, so a landed
         # memory binding survives even when the request was cancelled.
-        from kiro_crew.memory_stores import MemberApprovalConflict, check_member_approval_mode
+        from kiro_crew.memory_stores import (
+            MemberApprovalConflict,
+            MemberFieldConflict,
+            MemberStartersMasked,
+            check_member_approval_mode,
+            check_member_starters,
+        )
 
         expected_on_disk = body.get("expected_approval_mode") if "approval_mode" in body else None
+        # The audited save takes its "before" from the values the write replaced on
+        # disk, under the cross-process lock: a CLI write since audit_before was taken
+        # is what it overwrote. The save itself stays last-write-wins.
+        replaced_on_disk: dict[str, object] | None = {} if audit_before is not None else None
 
         async def _persist() -> None:
             await _drained_to_thread(
@@ -890,6 +1001,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_store=prior_memory_store,
                     changed_fields=set(changed),
                     expected_approval_mode=expected_on_disk,
+                    expected_values=(
+                        None if expected_source is None else {"source": expected_source}
+                    ),
+                    replaced=replaced_on_disk,
+                    refuse_stored_starters=_starters_masked if refuse_masked_starters else None,
+                    before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                 )
             )
             if harness_changed:
@@ -974,8 +1091,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     ),
                     False,
                 )
-            # The write's permission check, run before the teardown it would follow.
+            # The write's permission and starters checks, run before the teardown
+            # they would follow.
             await _drained_to_thread(check_member_approval_mode, name, expected_on_disk)
+            await _drained_to_thread(
+                check_member_starters, name, _starters_masked if refuse_masked_starters else None
+            )
 
             def _busy(slot: Any, session_key: str) -> bool:
                 provider = state.sessions.get_provider(session_key)
@@ -1065,6 +1186,19 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        except MemberStartersMasked:
+            # Another process saved a starter this API would mask: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return _starters_masked_response()
+        except MemberFieldConflict:
+            # Another process changed the Bot's source: nothing was saved.
+            if _avatar_promoted:
+                await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
         except BaseException as exc:
             if isinstance(exc, Exception) and _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
@@ -1075,6 +1209,20 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             return harness_refusal
+        if audit_before is not None and replaced_on_disk is not None:
+            # (replaced on disk, stored) per field; audit_before only for a field the
+            # persist did not write.
+            request[REQ_CHANGES] = {
+                f: (
+                    (
+                        replaced_on_disk[f]
+                        if f in replaced_on_disk
+                        else getattr(audit_before, f, None)
+                    ),
+                    copy.deepcopy(getattr(agent, f, None)),
+                )
+                for f in dict.fromkeys(changed)
+            }
         if _avatar_promoted:
             await _drained_to_thread(_commit_promoted_avatar, name, _avatar_pin)
         if _remove_files_after_save:

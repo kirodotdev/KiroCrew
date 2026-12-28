@@ -93,7 +93,16 @@ describe('useKnowledgeFetch', () => {
     act(() => result.current.searchKnowledge('zzq'))
     expect(result.current.query).toBe('zzq')
     await waitFor(() => expect(result.current.results).toHaveLength(1))
-    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq')
+    // The chat the result goes into, so the gateway searches only what its agent may read.
+    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq', 'slot-a')
+  })
+
+  it('searches for a chat not opened yet as an empty chat, never as no chat', async () => {
+    mocks.knowledgeSearch.mockResolvedValue({ query: 'zzq', results: [], total_tokens: 0, max_tokens: 100 })
+    const { result } = renderHook(() => useKnowledgeFetch(null), { wrapper })
+
+    act(() => result.current.searchKnowledge('zzq'))
+    await waitFor(() => expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq', null))
   })
 
   it('does not search until a query is set', () => {

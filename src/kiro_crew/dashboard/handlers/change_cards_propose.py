@@ -11,6 +11,7 @@ Every helper is read from ``change_cards`` at call time, so a test's patch of
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -42,7 +43,12 @@ async def propose_in_slot(
     ):
         raise routes.CardError(403, "app_only", "only the owner can propose this change")
     try:
-        params = catalog.validate_params(kind, params)
+        if kind == catalog.KIND_OWNER_ACTION:
+            # An app's own kind is read from its manifest: off the event loop, where the
+            # read waits out a Windows sharing violation (``read_bytes_with_retry``).
+            params = await asyncio.to_thread(catalog.validate_params, kind, params)
+        else:
+            params = catalog.validate_params(kind, params)
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)
@@ -77,10 +83,13 @@ async def propose_in_slot(
         await store.flush(strict=True)
     except routes.CardError as exc:
         # Never shown, never in the transcript: the proposal did not happen.
-        store.discard(rec["id"])
+        for reopened in store.discard(rec["id"]):
+            await routes._broadcast(state, store.public(reopened))
         if undo_claim is not None:
             await undo_claim()
         raise routes.CardError(exc.status, exc.code, "the change card could not be saved")
+    for closed in store.take_replaced(rec["id"]):
+        await routes._broadcast(state, store.public(closed))
     public = store.public(rec)
     # The card is part of the conversation from here on: its row lands at this
     # point of the transcript, before the frame that makes it live.

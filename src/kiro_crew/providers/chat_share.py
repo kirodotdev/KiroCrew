@@ -67,6 +67,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
+    codex_external_sandbox_enabled,
 )
 from kiro_crew.agent_sdk.codex_transcripts import codex_home
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
@@ -270,6 +271,38 @@ def _self_signed_era(backend: str, env_overrides: Mapping[str, str] | None = Non
     return None
 
 
+#: The most bytes of one dsh or goose config file an era reads. The parse is
+#: linear in the bytes taken, so this bounds it; a larger file reads as one that
+#: cannot be read.
+_HARNESS_CONFIG_MAX_BYTES = 256 * 1024
+
+
+def _load_harness_config(path: Path) -> Any:
+    """The YAML document in the dsh or goose config file at *path*. Blocking file IO.
+
+    Another program writes these files. Only a regular file is opened, at most
+    ``_HARNESS_CONFIG_MAX_BYTES`` of it is taken, and it is loaded with
+    :class:`~kiro_crew.yaml_safe.NoAliasSafeLoader`, which refuses an alias and a
+    collection nested past its cap, so the value is a tree no larger than the file.
+
+    Raises ``FileNotFoundError`` for an absent file; ``OSError`` for one that cannot
+    be read, is not a regular file or is over the cap; ``UnicodeDecodeError``; and
+    ``yaml.YAMLError``. Both eras answer each of the last three as unreadable.
+    """
+    from kiro_crew.bounded_read import bounded_read_regular_file
+    from kiro_crew.yaml_safe import NoAliasSafeLoader
+
+    # One byte past the cap, so "at the cap" and "over it" differ by the length read.
+    raw = bounded_read_regular_file(str(path), _HARNESS_CONFIG_MAX_BYTES + 1)
+    if len(raw) > _HARNESS_CONFIG_MAX_BYTES:
+        raise OSError(f"{path.name} is over the {_HARNESS_CONFIG_MAX_BYTES}-byte read cap")
+    loader = NoAliasSafeLoader(raw.decode("utf-8"))
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 #: :func:`deepseek_spawn_identity`'s random token per credential set seen by this
 #: process. shortcut: never pruned, like ``_CODEX_ERA_TOKENS``; one entry per vault
 #: write of a mapped key, which stays a handful. Prune if rotations ever churn.
@@ -310,7 +343,9 @@ def _dsh_key_env_names(home: Path) -> set[str] | None:
 
     ``DEEPSEEK_API_KEY`` plus each ``apiKeyEnv`` the home and ACP profile layers
     name. Only the config layers are read, never ``.credentials.yaml`` or ``.env``.
-    A layer that exists but cannot be read or parsed is None: fail closed.
+    A layer that exists but cannot be read or parsed is None: fail closed. So is
+    one :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
     """
     import yaml  # type: ignore[import-untyped]
 
@@ -331,15 +366,12 @@ def _dsh_key_env_names(home: Path) -> set[str] | None:
 
     for relative in _DSH_CONFIG_FILES:
         try:
-            text = (home / relative).read_text(encoding="utf-8")
+            data = _load_harness_config(home / relative)
         except FileNotFoundError:
             continue
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
             return None
-        try:
-            _walk(yaml.safe_load(text), 0)
-        except yaml.YAMLError:
-            return None
+        _walk(data, 0)
     return names
 
 
@@ -440,7 +472,9 @@ def goose_spawn_identity(
     would ever join another.
 
     A config that cannot be read or parsed, or no provider at all, is ``""``,
-    which the placement turns into a key nothing can match: fail closed.
+    which the placement turns into a key nothing can match: fail closed. So is a
+    config :func:`_load_harness_config` refuses: a YAML alias, nesting past the
+    loader's cap, a file over the read cap, or anything but a regular file.
 
     With no *environ*, the environment goose is launched with: the gateway's, under
     ``agent.env`` (which can name the provider, and which a chat's child takes).
@@ -459,7 +493,7 @@ def goose_spawn_identity(
     env.update(env_overrides or {})
     path = goose_config_dir(env) / "config.yaml"
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = _load_harness_config(path)
     except FileNotFoundError:
         data = {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
@@ -575,6 +609,7 @@ class ChatSharePlacement:
         forward_ssh: bool,
         agent_env: dict[str, str] | None = None,
         kas_telemetry: bool = True,
+        codex_external_sandbox: bool = False,
         tree_root: str = "",
         member_scope: tuple[str, str] = ("", ""),
         tool_surface_pinned: bool = False,
@@ -608,6 +643,9 @@ class ChatSharePlacement:
         # takes it once at ``initialize``, so a founding spawn sends this same value
         # (``spawn_kas_telemetry``) and a process always carries what its key says.
         self._kas_telemetry = kas_telemetry
+        # The codex sandbox setting. Codex takes it once at spawn, so a founding spawn uses
+        # this same value (``spawn_codex_external_sandbox``).
+        self._codex_external_sandbox = codex_external_sandbox
         self._work_dir = work_dir
         self._agent = agent
         self._sandbox_mode = sandbox_mode
@@ -665,6 +703,7 @@ class ChatSharePlacement:
             harness_pin=getattr(p, "_harness_pin", "") or "",
             agent_env=self._agent_env,
             kas_telemetry=self._kas_telemetry,
+            codex_external_sandbox=self._codex_external_sandbox,
             tree_root=self._tree_root,
             member_id=self._member_scope[0],
             memory_store=self._member_scope[1],
@@ -684,12 +723,16 @@ class ChatSharePlacement:
         """The telemetry opt-out a founding KAS spawn sends: the one keyed on."""
         return self._kas_telemetry
 
+    def spawn_codex_external_sandbox(self) -> bool | None:
+        """The codex sandbox setting a founding spawn uses: the one keyed on, else fresh."""
+        return self._codex_external_sandbox if self.joinable else None
+
     def spawn_forward_ssh(self) -> bool | None:
         """The forwarding request a founding spawn uses: frozen on a joinable key, else fresh."""
         return self._forward_ssh if self.joinable else None
 
-    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool]:
-        """Re-read the five unsheddable inputs after the acquisition."""
+    async def _read_confirmation(self) -> tuple[str, str, str, bool, bool, bool]:
+        """Re-read the six unsheddable inputs after the acquisition."""
         from kiro_crew.kiro_prerequisite import pre_spawn_identity
         from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
@@ -711,14 +754,16 @@ class ChatSharePlacement:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
-        telemetry = await asyncio.to_thread(
-            _kas_telemetry_for,
-            self._provider._client.backend,
-            self._work_dir,
-            self._agent_env,
-            self._extra_env,
+        telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
+        return generation, era, tier, forward, telemetry, codex_sandbox
+
+    def _read_backend_settings(self) -> tuple[bool, bool]:
+        """KAS's telemetry and codex's sandbox setting, in one worker call. Blocking."""
+        backend = self._provider._client.backend
+        return (
+            _kas_telemetry_for(backend, self._work_dir, self._agent_env, self._extra_env),
+            _codex_external_sandbox_for(backend),
         )
-        return generation, era, tier, forward, telemetry
 
     async def _admit_joiner(self, placed: Acquisition) -> None:
         """Run the fork-governance admission a founder ran inside ``spawn()``.
@@ -778,12 +823,25 @@ class ChatSharePlacement:
 
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        if self._tool_surface_pinned and self._agent == MATE_WORKER_AGENT:
+            # The Bot's own file, merged in per session, decides this worker's tool
+            # surface, and no key field observes it.
+            return await self._place_alone(spawn, "the Bot's own file decides this worker's tools")
         for _ in range(_PLACEMENT_ATTEMPTS):
             placed = await RUNTIME_OWNERSHIP.acquire(
                 self.key, self.session_key, spawn, cap=self.cap
             )
             try:
-                generation, era, tier, forward, telemetry = await self._read_confirmation()
+                (
+                    generation,
+                    era,
+                    tier,
+                    forward,
+                    telemetry,
+                    codex_sandbox,
+                ) = await self._read_confirmation()
                 # A KAS key carries no spec, so the spec-decided admission (native
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.
@@ -809,6 +867,7 @@ class ChatSharePlacement:
                 and tier == self._sandbox_tier
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
+                and codex_sandbox == self._codex_external_sandbox
             ):
                 if native:
                     # The spec changed after the admission read in a way that
@@ -824,12 +883,14 @@ class ChatSharePlacement:
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
-                "(spec=%s era=%s tier=%s forward=%s telemetry=%s); retrying on the fresh key",
+                "(spec=%s era=%s tier=%s forward=%s telemetry=%s "
+                "codex_sandbox=%s); retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
+                codex_sandbox != self._codex_external_sandbox,
             )
             await _kill_stranded(
                 await _settle_release(placed.lease),
@@ -841,6 +902,7 @@ class ChatSharePlacement:
             self._sandbox_tier = tier
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
+            self._codex_external_sandbox = codex_sandbox
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -865,6 +927,7 @@ class ChatSharePlacement:
                 self._work_dir,
                 self._agent,
                 self._provider._tool_search_settings(),
+                session_key=self.session_key,
             )
         except Exception:  # noqa: BLE001 - unreadable admission keeps its own process
             return True
@@ -1068,6 +1131,11 @@ def _kas_telemetry_for(
     return True
 
 
+def _codex_external_sandbox_for(backend: str) -> bool:
+    """``agent.codex_external_sandbox`` for a codex chat; False for other backends. Blocking."""
+    return backend == ACP_BACKEND_CODEX and codex_external_sandbox_enabled()
+
+
 def _seeds_auto_permission_mode(provider: Any, backend: str) -> bool:
     """Whether this chat's session would start in Claude Code's ``auto`` mode.
 
@@ -1208,11 +1276,13 @@ async def resolve_chat_share(
 
     per_session = per_session_fields(backend)
 
-    def _read_placement_inputs() -> tuple[str, str, bool, dict[str, str], bool, bool, str | None]:
+    def _read_placement_inputs() -> (
+        tuple[str, str, bool, dict[str, str], bool, bool, str | None, bool]
+    ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
         pinned = keys_tool_surface(backend) and agent_pins_tool_surface(
-            work_dir, agent, provider._tool_search_settings()
+            work_dir, agent, provider._tool_search_settings(), session_key=session_key
         )
         return (
             (
@@ -1226,6 +1296,7 @@ async def resolve_chat_share(
             telemetry,
             pinned,
             _self_signed_era(backend, extra_env),
+            _codex_external_sandbox_for(backend),
         )
 
     (
@@ -1236,6 +1307,7 @@ async def resolve_chat_share(
         telemetry,
         pinned,
         harness_era,
+        codex_external_sandbox,
     ) = await asyncio.to_thread(_read_placement_inputs)
     return ChatSharePlacement(
         provider,
@@ -1254,6 +1326,7 @@ async def resolve_chat_share(
         forward_ssh=forward,
         agent_env=configured_env,
         kas_telemetry=telemetry,
+        codex_external_sandbox=codex_external_sandbox,
         tree_root=tree_root,
         member_scope=member_scope,
         tool_surface_pinned=pinned,

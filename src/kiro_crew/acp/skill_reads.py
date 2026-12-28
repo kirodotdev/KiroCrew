@@ -11,9 +11,12 @@ feed it the same events; the credit a backend earns cannot then depend on the
 transport that serves it.
 
 Two phases on purpose. :meth:`SkillReadTracker.note` resolves which served
-skills a tool call is about to deliver and holds the keys; it records nothing.
-:meth:`SkillReadTracker.credit` records them once the call's completed result
-arrives, so a read that was denied, errored, or never ran leaves no delivery.
+skills a tool call is about to deliver and holds the keys, and each skill's
+file opening; it records nothing. :meth:`SkillReadTracker.credit` records them
+once the call's result proves delivery: a completed result, or a failed one
+whose output holds the file's opening (``cat x/SKILL.md; false`` exits non-zero
+after printing the body). A read that was denied or never ran prints no body,
+so it leaves no delivery.
 
 The per-surface permission gate (``HookManager.on_tool_call``) cannot do this:
 file reads are auto-approved, so they never reach it.
@@ -64,8 +67,25 @@ def _tracked_id(tool_call_id: object) -> str:
     return tool_call_id if isinstance(tool_call_id, str) else ""
 
 
+def _lines(text: str) -> str:
+    """*text* with each line break as one newline.
+
+    A CRLF skill file, or a terminal that sends CRLF, then still matches.
+    """
+    return "\n".join(text.splitlines())
+
+
+def _proves(proof: str, output: str) -> bool:
+    """Whether a failed result's *output* holds *proof*, both ``_lines``-folded.
+
+    A proof of only whitespace proves nothing: a refusal's own text holds a
+    line break or a space.
+    """
+    return bool(proof.strip()) and proof in output
+
+
 class SkillReadTracker:
-    """Note a tool call's skill reads, credit them when the call completes.
+    """Note a tool call's skill reads, credit them once its result proves delivery.
 
     One per session. ``noted`` holds the digests of the ``tool_call_id``s
     already resolved: the arguments arrive on the initial ``tool_call`` for
@@ -73,19 +93,23 @@ class SkillReadTracker:
     (claude-agent-acp leaves ``rawInput`` empty on the initial notification),
     so both are observed and the set keeps one read from being credited
     twice. ``pending`` maps a noted call's digest to the served skill keys its
-    completion will credit -- names the loader resolved from the skills on
-    disk, not backend text. Both are bounded in count by
-    ``_MAX_NOTED_SKILL_READS`` and in key size by the digest.
+    result will credit -- names the loader resolved from the skills on disk,
+    not backend text. Both are bounded in count by ``_MAX_NOTED_SKILL_READS``
+    and in key size by the digest; a call's keys are served skills, so at most
+    the served set. ``openings`` maps each noted key to its file's opening, so
+    it holds at most one opening per served skill.
     """
 
     def __init__(self) -> None:
         self.noted: set[str] = set()
         self.pending: dict[str, list[str]] = {}
+        self.openings: dict[str, str] = {}
 
     def clear(self) -> None:
         """Forget every call: the owning session starts a new turn."""
         self.noted.clear()
         self.pending.clear()
+        self.openings.clear()
 
     async def note(self, tool_event: AcpEvent) -> None:
         """Resolve which skills *tool_event* is about to read, crediting later.
@@ -115,8 +139,8 @@ class SkillReadTracker:
                 self.clear()
             self.noted.add(tool_id)
         try:
-            keys = await asyncio.to_thread(
-                observer.resolve_tool_read_keys,
+            reads = await asyncio.to_thread(
+                observer.resolve_tool_read_openings,
                 tool_event.tool_name or "",
                 raw_params,
                 command,
@@ -124,23 +148,56 @@ class SkillReadTracker:
         except Exception:
             logger.warning("skill-read resolution failed", exc_info=True)
             return
-        if keys and tool_id:
-            self.pending[tool_id] = keys
+        if reads and tool_id:
+            self.openings.update(reads)
+            self.pending[tool_id] = list(reads)
 
     def credit(self, tool_result_event: AcpEvent) -> None:
-        """Credit the reads noted for a call whose result has now arrived.
+        """Credit the reads noted for a call whose result proves delivery.
 
-        Only a ``status == "completed"`` result (``tool_final``) credits, so a
-        read that was denied, errored, or never ran contributes no delivery.
-        In-memory only -- the ledger debounces its own disk write -- so this is
-        safe to run inline on the event loop.
+        A ``status == "completed"`` result (``tool_final``) credits every noted
+        read. A ``failed`` one credits only the skills whose opening its output
+        holds and no other printed opening noted in the turn holds: a command
+        that exits non-zero after printing the body delivered it, while a read
+        that was denied or never ran prints none. The reads a failed result does not
+        prove stay noted, since a backend can report a call failed and then
+        complete it under the same id. In-memory only -- the ledger debounces its
+        own disk write -- so this is safe to run inline on the event loop.
         """
-        if not tool_result_event.tool_final:
+        final = tool_result_event.tool_final
+        if not final and tool_result_event.tool_status != "failed":
             return
         tool_id = _tracked_id(tool_result_event.tool_call_id)
-        keys = self.pending.pop(_call_key(tool_id), None) if tool_id else None
-        if not keys:
+        call = _call_key(tool_id) if tool_id else ""
+        reads = self.pending.get(call) if call else None
+        if not reads:
             return
+        if final:
+            keys = reads
+            del self.pending[call]
+        else:
+            output = _lines(tool_result_event.tool_output)
+            printed = [
+                opening
+                for opening in map(_lines, self.openings.values())
+                if _proves(opening, output)
+            ]
+            proofs = {key: _lines(self.openings.get(key, "")) for key in reads}
+            # A proof another printed opening of the turn holds may be that skill's print alone.
+            keys = [
+                key
+                for key in reads
+                if _proves(proofs[key], output)
+                and sum(proofs[key] in opening for opening in printed) == 1
+            ]
+            if not keys:
+                return
+            credited = set(keys)
+            left = [key for key in reads if key not in credited]
+            if left:
+                self.pending[call] = left
+            else:
+                del self.pending[call]
         observer = get_global_skill_read_observer()
         if observer is None:
             return

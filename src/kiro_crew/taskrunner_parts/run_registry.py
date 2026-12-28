@@ -51,7 +51,13 @@ def _home_runs_file(work_dir: Path, default: str) -> str:
     if override is not None and override != _paths._default_home().resolve():
         # Both macOS bases count (``/Volumes/workplace`` and ``~/workplace``), so a
         # volume mounting after start never changes which name a folder gets.
-        for base in {_paths._default_workspace_base(), Path.home() / "workplace"}:
+        bases = {Path.home() / "workplace"}
+        try:
+            bases.add(_paths._default_workspace_base())
+        except OSError:
+            # A base that cannot even be probed holds no work dir of this process.
+            pass
+        for base in bases:
             shared_root = _resolve_workspace_root(base / _paths._WORKSPACE_DIR_NAME, create=False)
             if work_dir.is_relative_to(shared_root):
                 return f"runs-{data_home_id()}.json"
@@ -211,6 +217,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "source": run.source,
                     "spec_content": run.spec_content,
                     "auto_approve": run.auto_approve,
+                    "owner_grants_withheld": run.owner_grants_withheld,
                     "agent": run.agent,
                     "include_memory": run.include_memory,
                     "memory_default": run.memory_default,
@@ -515,6 +522,7 @@ def _load_runs(self: TaskRunner) -> None:
                 source=item.get("source", ""),
                 tasks=tasks,
                 auto_approve=item.get("auto_approve", False),
+                owner_grants_withheld=item.get("owner_grants_withheld") is True,
                 agent=item.get("agent", ""),
                 # A run persisted before the flag existed keeps memory.
                 include_memory=item.get("include_memory") is not False,

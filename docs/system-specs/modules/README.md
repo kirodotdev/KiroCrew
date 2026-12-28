@@ -44,6 +44,7 @@ agent loads only the one it needs.
 |---|---|
 | [security.md](security.md) | Sensitive paths, denied commands, credential redaction, the sandbox, and the keystone. |
 | [route-access.md](route-access.md) | The action name and stability tier a gateway route can declare: the route table (few entries so far) and the shrink-only baseline of unlabelled routes. |
+| [file-diff.md](file-diff.md) | The file viewer's any-size, any-format diff: the `/api/file-diff/*` routes, bases, the owner/OFF no-redaction rule, formats, reasons and the cache. |
 | [dashboard-token-auth.md](dashboard-token-auth.md) | Signed, IP-pinned dashboard tokens, session TTLs, and the refresh chain. Owns the mechanism; `security.md` owns the threat model. |
 | [governance.md](governance.md) | The two-level governance model, the scope catalog, and the PreToolUse gate. |
 | [platform-context.md](platform-context.md) | The Composed Platform Providers seam, edition resolution, and signed-plugin admission. |
@@ -60,6 +61,7 @@ agent loads only the one it needs.
 | [monitor-architecture.md](monitor-architecture.md) | The paradigm every monitoring loop follows: the seven layers, the plural probe contract, level-triggered decision, versioned state, and how to add a new monitored kind. Umbrella over the two implementation specs below. |
 | [agent-interrupt-controller.md](agent-interrupt-controller.md) | `kiro_crew.irq`: masking, coalescing, epoch resets and an error backstop, so a cheap probe interrupts an expensive agent turn instead of the turn polling. Also the app-facing probe SDK. |
 | [babysit-pr-watch.md](babysit-pr-watch.md) | In-gateway PR watch for babysit loops: `monitor_watch` or a finite `monitor_start` loop; `PrWatchProbe` fetches the pull request each tick and the wake judge decides whether to wake the owning session. No script-cron driver. |
+| [event-watch.md](event-watch.md) | Watches in Settings > Webhooks: the gateway polls GitHub, GitLab, a command, a file or an MCP tool and delivers one message for what is new. Sources, store, failures, invariants. |
 | [task.md](task.md) | Task models and state. |
 | [taskrunner.md](taskrunner.md) | The execution engine that runs a task spec to completion. |
 | [workflows.md](workflows.md) | The dynamic-workflow engine: the frozen `ctx` contract, the event stream, budgets, and the named conformance gates with the test pinning each. |
@@ -120,15 +122,14 @@ agent loads only the one it needs.
 
 | Spec | Subsystem |
 |---|---|
-| [aws-control.md](aws-control.md) | The AWS account portal and S3-backed cloud drive app: accounts, Drive/Library/Backup, consent and confirmation guards, and sharing. |
 | [command-bar.md](command-bar.md) | The dashboard's quick-search launcher and its on/off setting: the request-free root, ranking, scopes, and the fold of the former Command Bar app. |
 | [mochi.md](mochi.md) | The Mochi app. |
-| [auto-improvement.md](auto-improvement.md) | Measurement-first self-improvement loop: ruler calibration, keep-or-revert cycles, draft PRs, and the integration coverage over its endpoint surface. |
 
 ## Operations
 
 | Spec | Subsystem |
 |---|---|
+| [owner-actions.md](owner-actions.md) | Owner actions an app's agent tool asks for from a chat: the envelope and relay, who may answer (approval modes, standing grants), the card and channel carriers, a late yes, the secret kind, app-owned kinds and another app's host. |
 | [cloud.md](cloud.md) | Cloud connect and remote gateway login, the crew bundle builder, and the crew container runtime a remote crew runs as. |
 | [connections.md](connections.md) | Third-party account connections: provider registry and tiers, the mint endpoints, grant custody at the kiro-cli boundary, warm-table prewarming, owner-only disconnect, and the L0/L1 launch gates. |
 | [connector-capability-manifest.md](connector-capability-manifest.md) | The connector campaign's manifest field schema (one row per required operation) and the `W00`–`W16` work-stream DAG that sequences its provider rounds, and who owns each `ConformanceRun` and evidence-receipt conformance responsibility (none is enforced on `main` yet). |

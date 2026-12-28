@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.mcp_gateway import backend_record, hazards, lifecycle_log
+from kiro_crew.executors import maintenance_executor
+from kiro_crew.mcp_gateway import backend_record, hazards, lifecycle_log, temp_result_copy
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import BackendPool
 from kiro_crew.metrics.provider import recheck_consent
@@ -44,8 +45,9 @@ async def _idle_sweeper(
 ) -> None:
     """Periodically drop idle backends from ``pool`` until ``stop_event``
     is set. One sweep per ``interval`` seconds; sweeps themselves are
-    non-blocking. Backends of ``keep_alive_servers`` are never dropped for
-    being idle (``mcp_gateway.keep_alive_servers``).
+    non-blocking. For each launch of ``keep_alive_servers``
+    (``PoolKey.without_build``), the build a stub attached to last is never
+    dropped for being idle (``mcp_gateway.keep_alive_servers``).
     """
     try:
         while not stop_event.is_set():
@@ -104,13 +106,23 @@ async def _backend_tmp_sweeper() -> None:
     launcher's exit is not proof its process tree is gone (see ``backend_tmp``).
     The first pass runs at task start (the same boot posture as the spool sweep),
     then hourly; offloaded and best-effort.
+
+    Each later pass also removes the files and copied folders in ``mcp_spill/``
+    older than 24 h. ``run_gatewayd`` does that itself at start, so they come
+    after the sleep. One that fails does not hold up the other.
     """
+    old_results = (facade.cleanup_old_spill_files, temp_result_copy.cleanup_spill_copy_folders)
     while True:
         try:
             await asyncio.to_thread(facade.sweep_all_backend_tmp)
         except Exception:
             logger.debug("backend-tmp: sweep failed", exc_info=True)
         await asyncio.sleep(3600)
+        for cleanup in old_results:
+            try:
+                await asyncio.get_running_loop().run_in_executor(maintenance_executor(), cleanup)
+            except Exception:
+                logger.debug("spill cleanup failed", exc_info=True)
 
 
 #: Consecutive missing-socket observations required before the daemon
@@ -192,7 +204,7 @@ async def _owner_liveness_sweeper(
                 pass
             alive = await asyncio.to_thread(facade._pid_exists, owner_pid)
             if alive:
-                now = await asyncio.to_thread(facade._process_start_time, owner_pid)
+                now = await asyncio.to_thread(facade._get_process_start_id, owner_pid)
                 if now is None:
                     continue  # inconclusive: neither a miss nor a reset
                 if now == baseline:
@@ -329,6 +341,9 @@ async def _heartbeat_sweeper(
       the server.
     * ``"idle"`` -- left untouched; the idle sweeper owns eviction.
 
+    Each sweep then names any session claim whose stubs never registered
+    (:func:`identity._warn_unmatched_claims`).
+
     The first sweep fires one full ``interval`` after startup, so short-lived
     runs (tests) never trigger the periodic logic.
     """
@@ -390,6 +405,7 @@ async def _heartbeat_sweeper(
                 # the event loop. Cheap when nothing was observed (the flush is a
                 # no-op unless the in-memory ledger is dirty).
                 await asyncio.to_thread(hazards.flush_sink)
+                facade._warn_unmatched_claims(now)
             except Exception:  # pragma: no cover — defensive
                 logger.exception("heartbeat sweep failed; continuing")
     except asyncio.CancelledError:

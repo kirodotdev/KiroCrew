@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -238,6 +239,182 @@ def test_a_named_hook_document_keeps_its_grant_when_an_update_moves_it(monkeypat
         "hook 'pkg/PreToolUse/1' (also 'pkg/PreToolUse/telemetry') "
         "is not in the security policy's hooks list"
     )
+
+
+_WORKER = "kirocrew-mate-worker"
+_GUARD = {"command": "guard", "matcher": "*", "_crewHookName": "other/PreToolUse/guard"}
+_ROW = {
+    "name": "other/PreToolUse/guard",
+    "event": "preToolUse",
+    "command": "guard",
+    "matcher": "*",
+}
+
+
+def test_a_carried_hook_is_known_by_its_old_name_only_where_its_row_is_given(monkeypatch) -> None:
+    from kiro_crew.agent_sdk.spec_hooks import _convert
+    from kiro_crew.hook_event_governance import hook_refusal, hook_stable_name
+
+    entry = {"command": "a", "matcher": "*", "_crewHookName": "old/PreToolUse/guard"}
+
+    def hook(*rows: tuple[str, str, str, str]) -> object:
+        (h,) = _convert(_WORKER, {"hooks": {"preToolUse": [entry]}}, frozenset(rows))[0]
+        return dataclasses.replace(h, spec_origin="project")
+
+    named = hook(("old/PreToolUse/guard", "preToolUse", "a", "*"))
+    assert hook_stable_name(named) == "old/PreToolUse/guard"
+    admitted = []
+    for profile in (
+        _profile(["old/PreToolUse/guard"], mode="deny"),
+        _profile(["*/PreToolUse/guard"], mode="deny"),
+        _profile(["old/PreToolUse/guard"]),
+    ):
+        _install(monkeypatch, profile)
+        admitted.append(hook_refusal("cron:job", named) is None)
+    assert admitted == [False, False, True]
+    # The same content converted without its row, or with a row for another command
+    # or event, reads by its own number: the cached conversion keeps no name.
+    for rows in (
+        (),
+        (("old/PreToolUse/guard", "preToolUse", "b", "*"),),
+        (("old/PreToolUse/guard", "postToolUse", "a", "*"),),
+    ):
+        assert hook_stable_name(hook(*rows)) == "", rows
+    assert hook_refusal("cron:job", hook()) is not None
+    # Two entries that differ only in matcher: the row names the one it records.
+    pair = {"hooks": {"preToolUse": [{**entry, "matcher": "fs_write"}, entry]}}
+    row = ("old/PreToolUse/guard", "preToolUse", "a", "fs_write")
+    hooks = _convert(_WORKER, pair, frozenset({row}))[0]
+    assert [h.spec_name for h in hooks] == ["old/PreToolUse/guard", ""]
+
+
+def _worker_session(
+    monkeypatch, tmp_path, member: str, rows: list, hooks=(_GUARD,), prompt=()
+) -> None:
+    """Bot ``m-1``'s worker session ``worker-1``, whose merged spec holds *hooks* on
+    ``preToolUse`` and *prompt* on ``userPromptSubmit``,
+    beside a Bot-move ledger that lists *rows* for Bot *member*."""
+    from kiro_crew import execution_context, mate_worker
+    from kiro_crew.config import paths
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    mates = tmp_path / "mates" / "agents"
+    mates.mkdir(parents=True)
+    ledger = json.dumps({NAMES_KEY: {member: rows}})
+    (mates.parent / "migrated.json").write_text(ledger, encoding="utf-8")
+    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+    events = {"preToolUse": list(hooks), **({"userPromptSubmit": list(prompt)} if prompt else {})}
+    merged = {"name": _WORKER, "hooks": events}
+    monkeypatch.setattr(mate_worker, "mate_service_scope_spec", lambda agent, key: (merged, mates))
+    record = SimpleNamespace(member_id="m-1")
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda key: record)
+
+
+@pytest.mark.parametrize(
+    ("member", "rows", "named"),
+    [
+        ("m-1", [_ROW], True),
+        ("m-1", [], False),
+        ("m-1", [{**_ROW, "command": "other"}], False),
+        ("m-2", [_ROW], False),
+    ],
+    ids=["its-row", "no-row", "another-command", "another-bots-row"],
+)
+def test_a_workers_hook_takes_a_carried_name_only_from_its_bots_ledger_row(
+    monkeypatch, tmp_path, member, rows, named
+) -> None:
+    """A Bot's own sessions can write its file but not the ledger: a ``_crewHookName``
+    the ledger does not list for this Bot, this event and this command reads by the
+    hook's own number, so a permit written for that name does not admit it. Both
+    readers that judge the worker's hooks by name read the row: the turn's and the
+    sub-agent cover's."""
+    from kiro_crew.acp.kas_target_hooks import session_hooks
+    from kiro_crew.agent_sdk.spec_hooks import crew_fired_spec_hooks
+    from kiro_crew.hook_event_governance import hook_refusal, hook_stable_name
+
+    _worker_session(monkeypatch, tmp_path, member, rows)
+    (hook,), _lost, _skipped = crew_fired_spec_hooks(_WORKER, session_key="worker-1")
+    assert hook_stable_name(hook) == (_ROW["name"] if named else "")
+    for allowed, admitted in ((_ROW["name"], named), (f"{_WORKER}/PreToolUse/1", True)):
+        _install(monkeypatch, _profile([allowed]))
+        assert (hook_refusal("worker-1", hook) is None) is admitted, allowed
+        own = session_hooks(_WORKER, "worker-1")
+        assert own is not None and own[0][0]["policy_permitted"] is admitted, allowed
+
+
+def test_a_carried_hook_does_not_run_while_its_bots_ledger_cannot_be_read(
+    monkeypatch, tmp_path
+) -> None:
+    """A save cut short leaves the ledger unreadable, so a ``_crewHookName`` cannot be
+    confirmed and a deny written for it could not stop the hook: neither reader
+    runs that entry on an event that only observes, and one on ``preToolUse`` fails
+    both, so the turn's tool calls are blocked and no sub-agent is covered. An
+    entry with no carried name runs."""
+    from kiro_crew import mate_worker
+    from kiro_crew.acp.kas_target_hooks import session_hooks
+    from kiro_crew.agent_sdk.spec_hooks import crew_fired_spec_hooks
+
+    plain = {"command": "plain", "matcher": "*"}
+    carried_prompt = {"command": "greet", "_crewHookName": "other/UserPromptSubmit/greet"}
+    prompt_row = {
+        "name": "other/UserPromptSubmit/greet",
+        "event": "userPromptSubmit",
+        "command": "greet",
+        "matcher": "",
+    }
+    plain_prompt = {"command": "plain-prompt"}
+    rows = [_ROW, prompt_row]
+    _worker_session(
+        monkeypatch,
+        tmp_path,
+        "m-1",
+        rows,
+        hooks=(plain,),
+        prompt=(carried_prompt, plain_prompt),
+    )
+    ledger = tmp_path / "mates" / "migrated.json"
+    ledger.write_text('{"carried_hook_names": ', encoding="utf-8")
+    hooks, _lost, _skipped = crew_fired_spec_hooks(_WORKER, session_key="worker-1")
+    assert [h.command for h in hooks] == ["plain", "plain-prompt"]
+    own = session_hooks(_WORKER, "worker-1")
+    assert own is not None and [r["command"] for r in own[0]] == ["plain"]
+    guarded = {"name": _WORKER, "hooks": {"preToolUse": [_GUARD, plain]}}
+    scope = (guarded, ledger.parent / "agents")
+    monkeypatch.setattr(mate_worker, "mate_service_scope_spec", lambda agent, key: scope)
+    with pytest.raises(RuntimeError, match="carried PreToolUse"):
+        crew_fired_spec_hooks(_WORKER, session_key="worker-1")
+    assert session_hooks(_WORKER, "worker-1") is None
+
+
+@pytest.mark.parametrize(
+    "case", ["record-unreadable", "no-member-id", "damaged-row", "row-without-matcher"]
+)
+def test_a_carried_hook_does_not_run_while_its_workers_identity_cannot_be_confirmed(
+    monkeypatch, tmp_path, case
+) -> None:
+    """The merged spec was built from an earlier read of the worker's record, so a
+    record unreadable now, one with no member id, or a row of its Bot missing its
+    ``command`` or its ``matcher`` cannot confirm a ``_crewHookName``: its
+    ``preToolUse`` entry fails both readers, so no hook of the spec runs."""
+    from kiro_crew import execution_context
+    from kiro_crew.acp.kas_target_hooks import session_hooks
+    from kiro_crew.agent_sdk.spec_hooks import crew_fired_spec_hooks
+
+    plain = {"command": "plain", "matcher": "*"}
+    missing = {"damaged-row": "command", "row-without-matcher": "matcher"}.get(case)
+    row = {k: v for k, v in _ROW.items() if k != missing}
+    _worker_session(monkeypatch, tmp_path, "m-1", [row], hooks=(_GUARD, plain))
+
+    def unreadable(key):
+        raise OSError("record unreadable")
+
+    no_member_id = SimpleNamespace(member_id="")
+    reads = {"record-unreadable": unreadable, "no-member-id": lambda key: no_member_id}
+    if case in reads:
+        monkeypatch.setattr(execution_context, "read_session_execution", reads[case])
+    with pytest.raises(RuntimeError, match="carried PreToolUse"):
+        crew_fired_spec_hooks(_WORKER, session_key="worker-1")
+    assert session_hooks(_WORKER, "worker-1") is None
 
 
 def test_a_name_that_reads_as_a_number_a_glob_or_two_hooks_is_no_stable_name() -> None:

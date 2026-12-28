@@ -124,7 +124,6 @@ _MOVES = {
     "goose": ("test/real_adapters/goose.json", _ACP + "client_goose_session.py"),
     "deepseek": (_LAUNCH,),
     "strands": (_STRANDS_LOCK + ".in", _STRANDS_LOCK + ".txt"),
-    "kiro-cli": ("packaging/kiro-cli-sha256", "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"),
 }
 
 _BODY = """{pins}

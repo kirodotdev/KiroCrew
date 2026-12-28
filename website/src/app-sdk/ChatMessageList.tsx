@@ -26,7 +26,7 @@ import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
@@ -45,6 +45,9 @@ import type { TurnItem, DisplayItem } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
 import { withLiveThinking } from './liveThinking'
+import type { DrivingRun } from '../types/drivingRun'
+import { useTurnLive, type TurnLive } from '../pages/chat/turnLiveCards'
+import { RowLiveCards } from '../pages/chat/ComputerUseLiveCard'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { isToolRefusedRow } from '../lib/toolRowContract'
@@ -185,6 +188,14 @@ export interface ChatMessageListProps {
    *  `collapseAllSteps`), as the Sessions chat does; default false, so an
    *  embedded chat keeps showing every step. */
   collapseAllSteps?: boolean
+  /** The session these rows belong to, for a host that shows the Computer Use live
+   *  card (it needs the dashboard's query client): each turn that drives the desktop
+   *  draws that card as the chat page does (TurnBlock's `desktopLiveSessionKey`).
+   *  Absent, a turn renders as before. */
+  liveSessionKey?: string
+  /** That session's sub-agents that drove a window, for a host that sets `liveSessionKey`:
+   *  each has its live card in the turn that started it. Absent, there are none. */
+  drivingRuns?: readonly DrivingRun[]
   /** Tell each row its index in `messages`, so a Find in chat the host runs
    *  (its own `SearchHighlightContext` over this list) can mark the current
    *  match. Set only by a host that supplies that context: under another
@@ -230,23 +241,30 @@ export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
 
 // ── Stable helpers (outside component) ──
 
+const NO_DRIVING_RUNS: readonly DrivingRun[] = []
+
+/** An MCP App's row in a Bot's chat: its iframe holds what the person typed. */
+const isMcpAppRow = (item: DisplayItem): boolean => item.kind === 'single' && item.msg.role === CREWMATE_MCP_APP_ROLE
+
 /** One virtualized row's content. memo(): a settled row gets the SAME `item`
  *  object back from the reconcile and the same `renderItem` while nothing it
  *  draws from has moved, so a streaming flush or a keystroke in the host's
  *  composer re-renders only the row that changed. Produces no DOM of its own:
  *  the measured `data-display-index` wrapper around it is VirtualTranscript's. */
-const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps }: {
+const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps, liveSessionKey, live }: {
   item: DisplayItem
   index: number
   renderItem: (item: TurnItem, i: number) => React.ReactNode
   collapseAllSteps: boolean
+  liveSessionKey?: string
+  live?: TurnLive
 }) {
   // Every row draws translated text and app-language dates, and a language
   // switch reaches a memo boundary only through its own subscription.
   useLanguageGeneration()
   return item.kind === 'turn'
-    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
-    : <>{renderItem(item, index)}</>
+    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} live={live} />
+    : <>{renderItem(item, index)}<RowLiveCards sessionKey={liveSessionKey} live={live} /></>
 })
 
 // ── Main component ──
@@ -279,9 +297,12 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   hiddenRow,
   unreadRun,
   collapseAllSteps = false,
+  liveSessionKey,
+  drivingRuns = NO_DRIVING_RUNS,
   searchRows = false,
   transcript,
 }: ChatMessageListProps, ref) {
+  useLanguageGeneration()
   const messages = useMemo(() => withLiveThinking(rows, liveThinking), [rows, liveThinking])
   // Row indexing is inferred from the props that consume it, not a separate
   // flag: a host that reads indices supplies onDisplayItems (and hides through
@@ -349,7 +370,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       if (item.kind === 'single' && isSynthesisInjection(item.msg)) {
         flushTurn(true)
         turnItems.push(item)
-      } else if (item.kind === 'single' && opensDisplayTurn(item.msg)) {
+      } else if (item.kind === 'single' && (opensDisplayTurn(item.msg) || item.msg.role === CREWMATE_MCP_APP_ROLE)) {
         flushTurn(true)
         turns.push(item)
       } else {
@@ -360,6 +381,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
 
     return reconcileRows(turns)
   }, [messages, running, reconcileRows])
+
+  const turnLive = useTurnLive(displayItems, running && !!liveSessionKey, drivingRuns)
 
   // THE ROWS' VIEW OF `messages`: a new object exactly when the transcript
   // version moves (chat-core/transcript/transcriptVersion), which is on every
@@ -596,8 +619,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   const renderDisplayItem = useCallback((item: DisplayItem, i: number) => {
     const key = rowKeys[i]
     const node = item.kind === 'turn'
-      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
-      : renderItem(item, i)
+      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} live={turnLive(item)} />
+      : <>{renderItem(item, i)}<RowLiveCards sessionKey={liveSessionKey} live={turnLive(item)} /></>
     if (!indexRows) return <React.Fragment key={key}>{node}</React.Fragment>
     const hidden = hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)
@@ -613,7 +636,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         {node}
       </div>
     )
-  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, rowKeys])
+  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, liveSessionKey, rowKeys, turnLive])
 
   // Layout effect, not passive: see `onDisplayItems`.
   useLayoutEffect(() => { onDisplayItems?.(displayItems) }, [displayItems, onDisplayItems])
@@ -624,8 +647,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // streaming row and across a keystroke in the host's composer (see
   // `versioned`), so every other mounted row bails out of the redraw.
   const renderRowContent = useCallback((item: DisplayItem, i: number) => (
-    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} />
-  ), [renderItem, collapseAllSteps])
+    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} liveSessionKey={liveSessionKey} live={turnLive(item)} />
+  ), [renderItem, collapseAllSteps, liveSessionKey, turnLive])
   const isRowHidden = useCallback((item: DisplayItem, i: number) => (
     hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)
@@ -666,6 +689,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         onTopReached={transcript.onTopReached}
         prefetchStartIndex={transcript.prefetchStartIndex}
         announcement={transcript.announcement}
+        keepMounted={displayItems.some(isMcpAppRow) ? isMcpAppRow : undefined}
         isRowHidden={hiddenRow != null ? isRowHidden : undefined}
         hiddenRowStripUncovered={hiddenRow?.stripUncovered === true}
       />

@@ -161,6 +161,7 @@ from kiro_crew.connections.mint import (
     _dispose_mint,
     _mints,
     _mints_lock,
+    consent_declined,
 )
 from kiro_crew.connections.registry import is_preregistered  # noqa: F401
 from kiro_crew.connections.registry import Provider, get_visible_providers
@@ -1195,8 +1196,9 @@ class _WarmMintRuntime:
             raise
         return activation, requests
 
-    async def failed_providers(self, activation: int) -> list[Provider]:
-        """The providers ``activation``'s session reports failed, once its queued frames are read.
+    async def failed_providers(self, activation: int) -> list[tuple[Provider, bool]]:
+        """The providers ``activation``'s session reports failed, once its queued frames are
+        read, each with whether the person declined (``mint.consent_declined``).
 
         Not under ``self._lock``: the read only folds frames into the handle's own report, and
         the sweep never collects a session an adopted row still points at.
@@ -1209,8 +1211,13 @@ class _WarmMintRuntime:
             idle_exit=_MINT_FRAME_READ_SECONDS,
             no_report_ceiling=0.0,
         )
-        failed = (record.handle.mcp_session_report().payload() or {}).get("failed") or ()
-        return [p for p in record.providers if mcp_server_alias(p["slug"]) in failed]
+        report = record.handle.mcp_session_report()
+        failed = (report.payload() or {}).get("failed") or ()
+        return [
+            (p, consent_declined(report, p["slug"]))
+            for p in record.providers
+            if mcp_server_alias(p["slug"]) in failed
+        ]
 
     async def redrain_for(self, slug: str) -> _WarmMintResult | None:
         """Drain a current-compatible live session for ``slug`` without spawning another."""

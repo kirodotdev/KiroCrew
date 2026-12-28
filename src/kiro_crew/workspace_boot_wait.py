@@ -48,10 +48,15 @@ async def wait_for_saved_workspace() -> None:
         deadline = started + SAVED_WORKSPACE_WAIT_SECS
         while (remaining := deadline - loop.time()) > 0:
             await asyncio.sleep(min(_RECHECK_SECS, remaining))
-            if await asyncio.to_thread(loader_locations.pending_saved_workspace_root) is None:
+            pending = await asyncio.to_thread(loader_locations.pending_saved_workspace_root)
+            if pending is None:
                 logger.debug("saved workspace root ready after %.1fs", loop.time() - started)
                 return
-        logger.debug("saved workspace root still not there after %.0fs", SAVED_WORKSPACE_WAIT_SECS)
+        logger.warning(
+            "the saved workspace root %s is still not there after %.0fs; stopped waiting for it",
+            pending,
+            SAVED_WORKSPACE_WAIT_SECS,
+        )
     except (OSError, RuntimeError):
         # No worker thread (executor shutdown) or an unexpected filesystem error:
         # resolve as if there were no wait, which reports the root's own error.

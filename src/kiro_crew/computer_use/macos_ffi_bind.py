@@ -88,6 +88,7 @@ K_CF_NUMBER_DOUBLE = 13
 # is checked rather than assumed.
 K_AX_VALUE_CG_POINT = 1
 K_AX_VALUE_CG_SIZE = 2
+K_AX_VALUE_CF_RANGE = 4
 
 # ── Accessibility error codes ──
 AX_ERR_SUCCESS = 0
@@ -131,6 +132,7 @@ ELECTRON_OPT_IN_POLL_SECS = 0.25
 AX_MESSAGING_TIMEOUT_SECS = 2.0
 
 # ── CoreGraphics window-list ABI constants ──
+K_CG_WINDOW_LIST_ALL = 0
 K_CG_WINDOW_LIST_ON_SCREEN_ONLY = 1
 K_CG_WINDOW_LIST_EXCLUDE_DESKTOP = 16
 K_CG_WINDOW_LIST_INCLUDING_WINDOW = 8
@@ -167,6 +169,9 @@ CG_WINDOW_LAYER_MODAL_PANEL = 8
 # which the real-pointer guard looks past only when it can identify it
 # (``point_guard_macos``).
 CG_WINDOW_LAYER_DOCK = 20
+# Observed, not a named level: macOS 26 keeps one full-display Notification Center window
+# on this layer all the time, which the same guard looks past on the same terms.
+CG_WINDOW_LAYER_NOTIFICATION_CENTER = 21
 # ``CGGetDisplaysWithPoint`` asks for at most this many displays. One is enough: the
 # guard needs the rect of the display under the point, and mirrored displays share it.
 CG_DISPLAYS_PER_POINT = 1
@@ -323,6 +328,12 @@ class CGPoint(ctypes.Structure):
     _fields_ = [("x", c_double), ("y", c_double)]
 
 
+class CFRange(ctypes.Structure):
+    """CoreFoundation ``CFRange``: two ``CFIndex``."""
+
+    _fields_ = [("location", c_long), ("length", c_long)]
+
+
 class CGSize(ctypes.Structure):
     """CoreGraphics ``CGSize``."""
 
@@ -370,6 +381,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFStringGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFStringGetCString", c_bool, [c_void_p, c_char_p, c_long, c_uint32]),
     (LIB_CF, "CFStringGetTypeID", _CF_TYPE_ID, []),
+    # ── CoreFoundation: URLs (``AXURL``); the string belongs to the URL ──
+    (LIB_CF, "CFURLGetTypeID", _CF_TYPE_ID, []),
+    (LIB_CF, "CFURLGetString", c_void_p, [c_void_p]),
     # ── CoreFoundation: arrays ──
     (LIB_CF, "CFArrayGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFArrayGetCount", c_long, [c_void_p]),
@@ -463,6 +477,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [CGPoint, c_uint32, POINTER(c_uint32), POINTER(c_uint32)],
     ),
     (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
+    # The displays that are on, the main one first, for the desktop agent's drawings.
+    (LIB_CG, "CGGetActiveDisplayList", c_int32, [c_uint32, POINTER(c_uint32), POINTER(c_uint32)]),
     # Whether a mouse button is held, read from the HID system state. Read only.
     (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
@@ -573,6 +589,7 @@ class TypeIds:
     """
 
     string: int
+    url: int
     array: int
     dictionary: int
     number: int
@@ -601,6 +618,8 @@ class WindowInfo:
     bounds: "tuple[float, float, float, float] | None" = None
     # ``kCGWindowAlpha``, or ``None`` when the entry carried none it could read.
     alpha: "float | None" = None
+    # Whether ``bounds`` is ``None`` because they could not be read, and not for having no size.
+    unread: bool = False
 
 
 _libs: "Libs | None" = None
@@ -697,6 +716,7 @@ def _frameworks() -> Libs:
         )
         _type_ids = TypeIds(
             string=int(libs.cf.CFStringGetTypeID()),
+            url=int(libs.cf.CFURLGetTypeID()),
             array=int(libs.cf.CFArrayGetTypeID()),
             dictionary=int(libs.cf.CFDictionaryGetTypeID()),
             number=int(libs.cf.CFNumberGetTypeID()),

@@ -562,11 +562,15 @@ def _move_to_trash_locked(
     # A session left in place keeps its transcript in the sessions directory, so
     # its chat may be cached again. One that raised out of the loop stays marked,
     # which only keeps its search on the paged scan until a restart.
-    from kiro_crew import chat_search_cache
+    from kiro_crew import chat_search_cache, history_listing_store
 
     kept = [stem for uid, stems in purged if uid not in moved for stem in stems]
     if kept:
         chat_search_cache.untrash(_crew_sessions_dir(), kept)
+    # The moved ones leave the saved listing rows too, now that no save can take one.
+    gone = [stem for uid, stems in purged if uid in moved for stem in stems]
+    if gone:
+        history_listing_store.forget(_crew_sessions_dir(), gone)
 
     if revived:
         # Reported, not just skipped: the endpoint's own rule is that doing less

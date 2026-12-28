@@ -14,18 +14,24 @@ credential, or read the machine's application requests.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from collections.abc import Coroutine
+from contextvars import copy_context
 from typing import Any
 
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import local_authorization_revoke_asked as revoke_asked
 from kiro_crew.dashboard.crew_api_auth import request_limit
 from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
 from kiro_crew.dashboard.crew_api_memory_terms import SWITCH as MEMORY_GLOBAL_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+from kiro_crew.executors import crew_revoke_pool_off_loop
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +52,8 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
         "requested_entitlements": view["requested_entitlements"],
+        # The folders the app asks its conversations may work in; none are given by default.
+        "requested_workspace_roots": view["requested_workspace_roots"],
         # What a requested scope means, for the scopes the owner must be told about.
         "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
@@ -61,6 +69,12 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **(
             {"granted_entitlements": view["granted_entitlements"]}
             if "granted_entitlements" in view
+            else {}
+        ),
+        # Present only on an approved request: the work folders the owner gave.
+        **(
+            {"granted_workspace_roots": view["granted_workspace_roots"]}
+            if "granted_workspace_roots" in view
             else {}
         ),
         # Present only on an approved request: the memory setting given with bots:chat,
@@ -100,6 +114,28 @@ def _error(status: int, code: str, message: str) -> web.Response:
 _BODY_MAX = 4 * 1024
 
 _UNAVAILABLE = (503, "instance_unavailable", "local authorization is unavailable")
+_REVOKE_NOT_STORED = (
+    503,
+    "instance_unavailable",
+    "the revoke is not confirmed as stored: the app is refused until this gateway restarts, "
+    "so revoke it again",
+)
+
+
+async def _json_body(request: web.Request) -> tuple[Any, web.Response | None]:
+    """The body as JSON, capped on the bytes received, so a chunked body is read too.
+    ``(None, None)`` for one that is not JSON: the caller's shape check refuses it."""
+    # Deferred: the handlers package imports this module's routes.
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
+    raw = await read_capped_body(request, _BODY_MAX)
+    if raw is None:
+        return None, _error(400, "invalid_request", "the body is too large")
+    try:
+        return json.loads(raw), None
+    except (ValueError, RecursionError):  # RecursionError: JSON nested too deep
+        return None, None
+
 
 #: The contract's ``GrantStatus`` values and its ``Limit`` parameter.
 _GRANT_STATUSES = ("active", "throttled", "paused", "revoked")
@@ -108,7 +144,7 @@ _LIMIT_MAX = 100
 
 
 async def _host_owner_refusal(request: web.Request, operation: str) -> web.Response | None:
-    if is_host_owner_dashboard_request(request):
+    if is_host_owner_dashboard_request(request) or crew_api_owner_remote.admitted(request):
         return None
     caller = str(request.get("user") or "unknown")
 
@@ -196,6 +232,8 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "scopes": view["scopes"],
         "entitlements": view["entitlements"],
         "bots": view["bots"],
+        # The folders the owner gave a local grant's conversations to work in.
+        "workspace_roots": view["workspace_roots"],
         # The memory setting of its conversations with a Bot; null without bots:chat.
         "memory": view["memory"],
         # Whether its chat rows carry titles; null without the chat list scope.
@@ -216,7 +254,8 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
 
 async def list_grants(request: web.Request) -> web.Response:
     """The grants that work now, oldest first. A revoked grant is not listed; without
-    ``status`` the active and the paused ones are."""
+    ``status`` the active and the paused ones are, and so is an expired ``owner_remote``
+    one, which the owner can still renew."""
     if (denied := await _host_owner_refusal(request, "crew_api.grants.list")) is not None:
         return denied
     query = request.query
@@ -229,7 +268,9 @@ async def list_grants(request: web.Request) -> web.Response:
     ):
         return _error(400, "invalid_request", f"limit must be 1 to {_LIMIT_MAX}")
     try:
-        views = await asyncio.to_thread(lambda: la.gateway_local_authorization().grants())
+        views = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().grants(renewable=wanted is None)
+        )
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
     # A local grant is active, paused or gone: throttled and revoked match nothing.
@@ -252,30 +293,119 @@ async def list_grants(request: web.Request) -> web.Response:
     )
 
 
+def _revoke_ended(work: asyncio.Future[bool]) -> None:
+    if not work.cancelled() and (exc := work.exception()) is not None:
+        logger.warning("a local grant's revoke was not stored: %s", type(exc).__name__)
+
+
+#: How long the revoke's answer waits for the grant's turns to stop and its schedules to go.
+#: A chosen number, not a measured one: with ``la.RECORD_LOCK_SECS`` before it, the answer
+#: still comes within the 20 s that ``kirocrew grants revoke`` waits.
+STOP_WAIT_SECS = 8.0
+#: What an answer stopped waiting for, held until it ends: the event loop keeps no reference.
+_STILL_STOPPING: set[asyncio.Task[None]] = set()
+
+
+def _keep(task: asyncio.Task[None]) -> None:
+    _STILL_STOPPING.add(task)
+    task.add_done_callback(_STILL_STOPPING.discard)
+
+
+async def _waited(stopping: Coroutine[Any, Any, None]) -> None:
+    """Run *stopping*, which raises nothing, and wait for it at most :data:`STOP_WAIT_SECS`:
+    it needs threads that a disk that hangs may have taken. It goes on after that."""
+    task = asyncio.create_task(stopping)
+    _keep(task)
+    await asyncio.wait({task}, timeout=STOP_WAIT_SECS)
+
+
+async def _stop_turns_of(request: web.Request, grant_id: str) -> None:
+    """Stop the turns of grant *grant_id*, which is refused whatever happens here, so a stop
+    that raises is logged."""
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
+
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the grant is refused already
+        logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
+
+
+async def _delete_schedules_of(request: web.Request, grant_id: str) -> None:
+    """Delete the schedules of the revoked grant *grant_id*. One left behind runs nothing,
+    because each run judges the grant, so a step that raises is logged."""
+    from kiro_crew.dashboard.crew_api_schedules import remove_grant_schedules
+
+    try:
+        await remove_grant_schedules(request.app.get("state"), grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not delete the schedules of a revoked local grant", exc_info=True)
+
+
+async def _end_work_of(request: web.Request, grant_id: str) -> None:
+    """Stop the turns of the revoked grant *grant_id* and delete its schedules."""
+    await _stop_turns_of(request, grant_id)
+    await _delete_schedules_of(request, grant_id)
+
+
+async def _stored_later(request: web.Request, grant_id: str, work: asyncio.Future[bool]) -> None:
+    """Delete the grant's schedules once *work*, its revoke, is stored after the answer."""
+    try:
+        revoked = await asyncio.shield(work)
+    except Exception:  # noqa: BLE001 - logged by _revoke_ended; the owner asks again
+        return
+    if revoked:
+        await _delete_schedules_of(request, grant_id)
+
+
 async def revoke_grant(request: web.Request) -> web.Response:
-    """Revoke one grant and every token under it. A second call answers the same."""
+    """Revoke one grant and every token under it. A second call answers the same.
+
+    The grant is refused from the start of the call. When its record cannot be written, or
+    not within :data:`la.RECORD_LOCK_SECS`, its turns are stopped and the answer is 503: the
+    revoke is not known to be stored, so the owner asks again. One stored after that answer
+    still deletes the grant's schedules. It runs on threads of its own, so it starts at once
+    when a disk that hangs has taken all the shared ones."""
     if (denied := await _host_owner_refusal(request, "crew_api.grants.revoke")) is not None:
         return denied
     grant_id = request.match_info["grant_id"]
     # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
     subject = str(request["user"])
+
+    # Here and not only in the thread: revokes that wait for the record can hold them all.
+    attempt = revoke_asked.ask(grant_id)
+
+    def revoke() -> bool:
+        try:
+            store = la.gateway_local_authorization()
+            revoked = store.revoke_grant(grant_id, caller=subject, attempt=attempt)
+        except BaseException:
+            # The store settles it itself, unless the store was not found.
+            attempt.failed()
+            raise
+        attempt.over()
+        return revoked
+
+    loop = asyncio.get_running_loop()
+    until = loop.time() + la.RECORD_LOCK_SECS
+    work: asyncio.Future[bool] | None = None
     try:
-        revoked = await asyncio.to_thread(
-            lambda: la.gateway_local_authorization().revoke_grant(grant_id, caller=subject)
-        )
+        pool = await asyncio.wait_for(crew_revoke_pool_off_loop(), la.RECORD_LOCK_SECS)
+        work = loop.run_in_executor(pool, copy_context().run, revoke)
+        # A write that hangs goes on in its thread: a failure it ends with is only logged.
+        work.add_done_callback(_revoke_ended)
+        revoked = await asyncio.wait_for(asyncio.shield(work), max(0.0, until - loop.time()))
     except Exception:
-        # The record cannot be read or written, or the audit row failed.
-        return _error(*_UNAVAILABLE)
+        # No thread could be started, the record cannot be read or written, or the audit
+        # row failed.
+        if work is None:
+            attempt.failed()
+        else:
+            _keep(asyncio.create_task(_stored_later(request, grant_id, work)))
+        await _waited(_stop_turns_of(request, grant_id))
+        return _error(*_REVOKE_NOT_STORED)
     if not revoked:
         return _error(404, "not_found", "no such grant, or it has expired")
-    # The grant is revoked whatever happens next. The turns it runs are stopped too;
-    # a stop that raises is logged. Imported here: the cancel module imports this one.
-    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_grant
-
-    try:
-        await stop_turns_of_grant(request, grant_id)
-    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
-        logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
+    await _waited(_end_work_of(request, grant_id))
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 
@@ -283,12 +413,9 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     """Approve or deny one request. An approval may narrow the scopes, never widen them."""
     if (denied := await _host_owner_refusal(request, "crew_api.grant_requests.decide")) is not None:
         return denied
-    if request.content_length is None or request.content_length > _BODY_MAX:
-        return _error(400, "invalid_request", "the body is missing its length or too large")
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
     if not isinstance(body, dict) or body.get("decision") not in ("approve", "deny"):
         return _error(400, "invalid_request", "decision must be approve or deny")
     scopes = body.get("scopes")
@@ -316,6 +443,10 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         isinstance(entitlements, list) and all(isinstance(e, str) for e in entitlements)
     ):
         return _error(400, "invalid_request", "entitlements must be a list of strings")
+    # Left out, an approval gives no work folder: one is never given by default.
+    roots = body.get("workspace_roots", []) if approve else None
+    if approve and not (isinstance(roots, list) and all(isinstance(r, str) for r in roots)):
+        return _error(400, "invalid_request", "workspace_roots must be a list of strings")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -366,6 +497,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 chat_titles=chat_titles,
                 entitlements=entitlements,
                 memory_global=memory_global,
+                workspace_roots=roots,
                 caller=subject,
             )
         )
@@ -387,6 +519,14 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", str(exc))
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
+    except la.RootsNotRequested:
+        return _error(
+            400,
+            "invalid_request",
+            "workspace_roots must be a subset of the requested folders, each once",
+        )
+    except la.roots_terms.RootRefused as exc:
+        return _error(403 if exc.code == "mount_forbidden" else 400, exc.code, str(exc))
     except la.MemorySettingUnknown:
         return _error(400, "invalid_request", "memory must be read, read_write or none")
     except Exception:

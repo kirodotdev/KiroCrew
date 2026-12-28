@@ -18,6 +18,7 @@ import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
 import { apiTransport } from '../api/apiTransport'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { useFrameFit } from '../pages/chat/browserLiveFit'
 import { FRAME_ALIVE_MAX_RECOVERIES, useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 // Only a refused or stalled stash renders it, so it stays out of the first-load chunk.
 const McpAppLoadNotice = lazy(() => import('./McpAppLoadNotice'))
@@ -398,7 +399,12 @@ function OverlayChrome({
  * into the same iframe: after the app navigated its frame away, resetting the
  * guard there would let the replacement document drive the bridge.
  */
-export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload }) {
+export default function McpAppFrame({ payload, fitView = false }: {
+  payload: McpAppRenderPayload
+  /** Fit the inline app into the visible chat and keep its header in view under
+   *  what floats over the chat's top, as the Computer Use card does. */
+  fitView?: boolean
+}) {
   const [remounts, setRemounts] = useState(0)
   // shortcut: at most FRAME_ALIVE_MAX_RECOVERIES remounts per mount, counted
   // in total (an answer does not reset it), so a document that never answers
@@ -408,13 +414,15 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
   const remount = useCallback(() => setRemounts(n => n + 1), [])
   return (
     <RemountOnHostMove>
-      <McpAppBridgeFrame key={remounts} payload={payload} recoverable={recoverable} onSpent={remount} />
+      {/* Another render is another app: loaded into this iframe, the navigation guard would retire its bridge. */}
+      <McpAppBridgeFrame key={`${payload.spool_id}:${remounts}`} payload={payload} fitView={fitView} recoverable={recoverable} onSpent={remount} />
     </RemountOnHostMove>
   )
 }
 
-function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
+function McpAppBridgeFrame({ payload, fitView, recoverable, onSpent }: {
   payload: McpAppRenderPayload
+  fitView: boolean
   /** Whether a frame left holding a spent URL may still be remounted. */
   recoverable: boolean
   /** Remount this frame: its document stopped answering the alive ping. */
@@ -553,6 +561,9 @@ function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
   // useFrameSrc: the first lands on the `src` attribute and a re-mint navigates
   // in place, leaving no spent URL in history (see the hook).
   const frameSrc = useFrameSrc(iframeRef, stashed.url)
+  // `shown` re-measures once the frame replaces its placeholder.
+  const unfitted = useRef<HTMLDivElement>(null)
+  const fit = useFrameFit(fitView ? wrapperRef : unfitted, iframeRef, { fitBelow: true, shown: !!stashed.url })
   // The browser can reload this frame by itself onto its spent URL: the app
   // document's bridge guard answers the ping, so no answer remounts the frame.
   useFrameAliveRecovery(iframeRef, stashed.url, recoverable, onSpent)
@@ -1106,7 +1117,7 @@ function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
   // advertised height would clip the app's own layout.
   // resizeTick is a deliberate recompute trigger, not a value.
   void resizeTick
-  const displayHeight = expanded ? expandedHeightPx(presentation) : height
+  const displayHeight = expanded ? expandedHeightPx(presentation) : Math.min(height, fit.maxHeight ?? height)
 
   // The overlay is promoted IN PLACE (position: fixed on this same wrapper)
   // rather than portaled, because portaling would move the iframe in the DOM and
@@ -1120,7 +1131,10 @@ function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
   // therefore still float above the sheet.
   const wrapperClass = isOverlay
     ? 'fixed left-1/2 top-1/2 z-[90] rounded-lg border border-border overflow-hidden bg-card shadow-2xl'
-    : 'my-2 rounded-md border border-border overflow-hidden bg-card'
+    : `my-2 rounded-md border border-border ${fitView ? 'overflow-clip' : 'overflow-hidden'} bg-card`
+  // Sticky in the chat's scroller, which `overflow-clip` above allows; `before`
+  // covers the app where it scrolls past (the Computer Use card's header).
+  const stickyHeader = fitView && !isOverlay
   const wrapperStyle: React.CSSProperties | undefined = isOverlay
     ? { width: overlayWidthPx(), transform: 'translate(-50%, -50%)' }
     : breakout
@@ -1158,7 +1172,10 @@ function McpAppBridgeFrame({ payload, recoverable, onSpent }: {
             }
           : {})}
       >
-        <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-bg-elevated">
+        <div
+          className={`flex items-center justify-between px-3 py-1.5 border-b border-border bg-bg-elevated ${stickyHeader ? "sticky z-[1] before:absolute before:inset-x-0 before:bottom-full before:h-screen before:bg-card before:content-['']" : ''}`}
+          style={stickyHeader ? { top: fit.topInset } : undefined}
+        >
           <span className="text-[12px] font-mono text-muted truncate">
             {payload.sub_agent && (
               <>

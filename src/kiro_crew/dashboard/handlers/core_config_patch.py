@@ -356,23 +356,26 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return _deny("invalid JSON", "invalid JSON body", code="body_not_object")
 
-    path_key: str = body.get("path", "")
+    path_key = body.get("path", "")
+    if not isinstance(path_key, str):
+        return _deny("path must be a string", code="invalid_field_type")
     value: Any = body.get("value")
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
-    from kiro_crew.shared_crew.teammate_access import is_admission_config_key
+    from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key
 
-    if is_admission_config_key(path_key) and not is_host_owner_dashboard_request(request):
-        # A Shared Crew teammate passes the owner gate above, but which listeners run,
-        # which tunnels this machine opens to other crews and who an allow-list lets
-        # in stay the machine owner's to decide.
-        message = (
-            "only the Crew owner can manage remote crews"
-            if path_key == "instances" or path_key.startswith("instances.")
-            else "only the Crew owner can change who may reach this Crew"
-        )
+    owner_rule = owner_rule_for_config_key(path_key)
+    if owner_rule is not None and not is_host_owner_dashboard_request(request):
+        # A Shared Crew teammate passes the owner gate above; these keys stay the
+        # machine owner's (``teammate_rules``).
+        if path_key == "instances" or path_key.startswith("instances."):
+            message = "only the Crew owner can manage remote crews"
+        elif owner_rule.action == "config.access":
+            message = "only the Crew owner can change who may reach this Crew"
+        else:
+            message = "only the Crew owner can change this security setting"
         return _deny(
             message,
-            f"admission key {path_key}",
+            f"owner-only key {path_key}",
             status=403,
             code="owner_only",
         )
@@ -452,8 +455,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 "config PATCH %s: %r is not a whole number; read as %d", path_key, raw, value
             )
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
-        if value < lo or value > hi:
-            return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
+        if "off_value" in spec and value == spec["off_value"]:
+            pass  # the one value its loader keeps outside the range: the off switch
+        elif value < lo or value > hi:
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            return _deny(f"must be between {lo} and {hi}{off}", f"{path_key}={value}")
     elif spec["type"] == "bool":
         if not isinstance(value, bool):
             return _deny("must be a boolean", f"{path_key}={value}")

@@ -39,7 +39,7 @@ for (const theme of ['dark', 'light']) {
     await page.goto(`${base}/capture/gateway-notice.html?theme=${theme}&lang=${lang}`)
     await page.locator('[data-scene="rows"]').waitFor({ timeout: 20000 })
     await page.waitForTimeout(500)
-    for (const scene of ['rows', 'more', 'recovery', 'turn']) {
+    for (const scene of ['rows', 'more', 'recovery', 'turn', 'budget']) {
       const path = `${OUT}/${scene}-${lang}-${theme}.png`
       await page.locator(`[data-scene="${scene}"]`).screenshot({ path })
       console.log('wrote', path)

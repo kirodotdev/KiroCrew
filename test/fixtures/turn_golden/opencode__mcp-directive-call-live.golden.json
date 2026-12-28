@@ -39,6 +39,8 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "admission_work_id": "",
+            "admission_queue_ids": [],
             "background_queued": false,
             "run_started_ts": null,
             "turn_started_ts": null,
@@ -87,6 +89,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -139,6 +143,7 @@
             "last_read_ts": null,
             "read_epoch": null,
             "links": [],
+            "teammate_session": true,
             "subagents_running": false,
             "subagents_running_routed": false,
             "subagents_queued": 0,
@@ -321,6 +326,8 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "admission_work_id": "",
+            "admission_queue_ids": [],
             "background_queued": false,
             "run_started_ts": null,
             "turn_started_ts": null,
@@ -369,6 +376,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -421,6 +430,7 @@
             "last_read_ts": null,
             "read_epoch": null,
             "links": [],
+            "teammate_session": true,
             "subagents_running": false,
             "subagents_running_routed": false,
             "subagents_queued": 0,
@@ -467,8 +477,8 @@
   },
   "transcript": {
     "dashboard_chat-golden-1.jsonl": [
-      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\"}",
-      "{\"role\": \"tool\", \"content\": \"Tool: kirocrew-core_monitor_start\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_live_1\", \"purpose\": \"\", \"input\": \"{\\n  \\\"message\\\": \\\"Watch CI on this PR; stop when it is green.\\\",\\n  \\\"interval_secs\\\": 300\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"done\": true, \"output\": \"Monitor loop requested for this session.\\n[[KIROCREW_SESSION_DIRECTIVE]]{\\\"kind\\\":\\\"monitor_start\\\",\\\"args\\\":{\\\"message\\\":\\\"Watch CI on this PR; stop when it is green.\\\",\\\"interval_secs\\\":300,\\\"gate\\\":true}}\"}}",
+      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\", \"rows_before_window\": 0}",
+      "{\"role\": \"tool\", \"content\": \"Tool: kirocrew-core_monitor_start\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_live_1\", \"purpose\": \"\", \"input\": \"{\\n  \\\"message\\\": \\\"Watch CI on this PR; stop when it is green.\\\",\\n  \\\"interval_secs\\\": 300\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"crew_tool\": {\"kind\": \"other\", \"status\": \"completed\"}, \"done\": true, \"output\": \"Monitor loop requested for this session.\\n[[KIROCREW_SESSION_DIRECTIVE]]{\\\"kind\\\":\\\"monitor_start\\\",\\\"args\\\":{\\\"message\\\":\\\"Watch CI on this PR; stop when it is green.\\\",\\\"interval_secs\\\":300,\\\"gate\\\":true}}\"}}",
       "{\"role\": \"assistant\", \"content\": \"done\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"native_message_id\": \"msg-1\", \"mid\": \"<mid:2>\"}}"
     ]
   }

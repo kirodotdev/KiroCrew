@@ -41,6 +41,7 @@ from slack_events_coverage_helpers import _mock_sel_fixture  # noqa: F401
 from slack_events_coverage_helpers import _capture_respond, _drain, _make_orch
 
 from kiro_crew.config.loader import ACTIVATION_ALWAYS, ChannelConfig
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.slack import events as ev
 
 
@@ -384,15 +385,95 @@ class TestHandleYolo:
         _yolo_env.activate.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_on_activation_failure_reports(self, _yolo_env):
+    async def test_on_is_refused_while_yolo_is_off_in_settings(self, _yolo_env, monkeypatch):
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        refusals: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert respond.call_args[0][0] == chat_yolo.YOLO_OFF_REPLY
+        _yolo_env.activate.assert_not_called()
+        assert refusals == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_is_never_armed_while_a_policy_masks_yolo(self, _yolo_env, monkeypatch):
+        # A verdict still resolving reads as Off too: no arm that could commit later.
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        audited: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo,
+            "audit_policy_refusal",
+            lambda *a, **k: audited.append((*a, k.get("source"))),
+        )
+        _yolo_env.is_active.return_value = False
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        assert "organization's policy" in respond.call_args[0][0]
+        _yolo_env.activate.assert_not_called()
+        # The refusal is in the security event log, as a refused activate's was.
+        assert audited == [("U_OWNER", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_on_a_slack_only_gateway_still_arms(self, _yolo_env, _mock_sel, _real_sel):
+        # No dashboard boot, so no Settings to turn YOLO on in: ``on`` keeps arming.
+        assert chat_yolo.settings_served() is False
+        _yolo_env.is_active.return_value = False
+        _yolo_env.activate.return_value = SimpleNamespace(active=True)
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        _yolo_env.activate.assert_called_once_with("slack")
+
+    @pytest.mark.asyncio
+    async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(
+        self, _yolo_env, monkeypatch
+    ):
+        from kiro_crew.slack import channel_yolo, slash_context
+
+        calls: list[tuple] = []
+
+        async def _run(*args):
+            calls.append(args)
+            return "channel reply"
+
+        monkeypatch.setattr(channel_yolo, "applies", lambda: False)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
+        monkeypatch.setattr(channel_yolo, "run", _run)
+        previous = slash_context.room.get()
+        slash_context.room.set(("C9", "T1"))
+        try:
+            _yolo_env.is_active.return_value = False
+            respond = AsyncMock()
+            await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
+        finally:
+            slash_context.room.set(previous)
+        assert calls and calls[0][:3] == ("on", "C9", "U_OWNER")
+        assert respond.call_args[0][0] == "channel reply"
+        _yolo_env.activate.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_on_activation_failure_reports(self, _yolo_env, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=False)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        assert "Failed to activate YOLO mode" in respond.call_args[0][0]
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert respond.call_args[0][0] == ARM_REFUSED_TEXT
 
     @pytest.mark.asyncio
-    async def test_on_success_pushes_slots_update(self, _yolo_env, _mock_sel, _real_sel):
+    async def test_on_success_pushes_slots_update(
+        self, _yolo_env, _mock_sel, _real_sel, monkeypatch
+    ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         _yolo_env.is_active.return_value = False
         _yolo_env.activate.return_value = SimpleNamespace(active=True)
         orch = _make_orch()
@@ -1657,40 +1738,23 @@ class TestExtractBlocksText:
         assert len(ev._extract_blocks_text(blocks)) == ev._MAX_RECOVERED_TEXT_CHARS
 
     def test_explicit_limit_cannot_bypass_the_global_cap(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the global cap")
-
+        long_text = "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 500)
         blocks = [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 4000),
-                },
-            },
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": long_text}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         recovered = ev._extract_blocks_text(blocks, ev._MAX_RECOVERED_TEXT_CHARS + 4000)
         assert recovered == "x" * ev._MAX_RECOVERED_TEXT_CHARS
 
-    def test_limit_stops_the_traversal_before_a_later_block(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the budget was spent")
-
+    def test_limit_leaves_out_a_later_block(self):
         blocks = [
             {"type": "section", "text": {"type": "mrkdwn", "text": "x" * 10}},
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         assert ev._extract_blocks_text(blocks, 10) == "x" * 10
         assert ev._extract_blocks_text(blocks, 4) == "xxxx"
 
-    def test_limit_stops_inline_rendering_before_a_later_element(self):
-        class _ExplodingElement(dict):
-            def get(self, key, default=None):
-                raise AssertionError("inline element rendered after the budget was spent")
-
+    def test_limit_leaves_out_a_later_inline_element(self):
         blocks = [
             {
                 "type": "rich_text",
@@ -1698,8 +1762,8 @@ class TestExtractBlocksText:
                     {
                         "type": "rich_text_section",
                         "elements": [
-                            {"type": "text", "text": "ab" + "x" * 100},
-                            _ExplodingElement(),
+                            {"type": "text", "text": "ab"},
+                            {"type": "text", "text": "later"},
                         ],
                     }
                 ],

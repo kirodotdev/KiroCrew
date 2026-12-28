@@ -1,13 +1,13 @@
 /**
  * DiscoverySearchBar — the shared search chrome of the provider-discovery
- * modals (SkillBrowserModal, McpBrowserModal): combobox input with clear
+ * surfaces (SkillBrowserModal, McpBrowse): combobox input with clear
  * button, the providers/result-count meta line, and the three pre-result
  * placeholder states (short query, loading, empty). Before a search the
  * short-query state heads the featured list when the modal has one.
  *
- * Extracted so the two modals share one implementation instead of a byte
+ * Extracted so the two surfaces share one implementation instead of a byte
  * clone (jscpd runs at a 0% duplication threshold in CI). Behavior lives in
- * the modals — this renders their state.
+ * the surfaces — this renders their state.
  */
 import { forwardRef } from 'react'
 import { Search, Loader2, X } from 'lucide-react'

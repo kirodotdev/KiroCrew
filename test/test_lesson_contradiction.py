@@ -45,6 +45,11 @@ _TOKEN = github_classic(seed=61)
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 _CRON_LOGGER = "kiro_crew.dashboard.handlers.cron"
+#: A contradiction verdict in the prompt's full JSON shape; a bare verdict keeps the lesson.
+_CONTRADICTS = (
+    '{"verdict": "CONTRADICTORY", "situation": "formatting a file", '
+    '"old": "use X format", "new": "do not use X format"}'
+)
 
 
 def _discriminating_embed(text: str) -> list[float]:
@@ -206,7 +211,7 @@ class TestResolveContradictions:
         from kiro_crew.dashboard.handlers.cron import _resolve_contradictions
 
         state = MagicMock()
-        session = _FakeBgSession("CONTRADICTORY")
+        session = _FakeBgSession(_CONTRADICTS)
         state.sessions.get_bg_session = AsyncMock(return_value=session)
 
         candidates = [{"key": "lesson.old", "rule": "Use X format", "similarity": 0.65}]
@@ -249,7 +254,7 @@ class TestResolveContradictions:
         from kiro_crew.dashboard.handlers import cron
 
         state = MagicMock()
-        session = _FakeBgSession("CONTRADICTORY", emit_permission=True)
+        session = _FakeBgSession(_CONTRADICTS, emit_permission=True)
         state.sessions.get_bg_session = AsyncMock(return_value=session)
 
         candidates = [{"key": "lesson.old", "rule": "Use X", "similarity": 0.6}]
@@ -267,7 +272,7 @@ class TestResolveContradictions:
         assert kwargs["source"] == "contradiction_check"
         session.destroy.assert_awaited_once()
 
-    async def test_auto_approved_tool_call_is_audited(self):
+    async def test_tool_call_frame_is_audited_as_invoked(self):
         """An auto-approved EVENT_TOOL_CALL (no permission request to reject) is
         still SEL-audited so no invocation escapes the log."""
         from kiro_crew.dashboard.handlers import cron
@@ -284,7 +289,7 @@ class TestResolveContradictions:
         assert result == []  # UNRELATED verdict keeps the lesson
         mock_sel.return_value.log_tool_invocation.assert_called_once()
         _, kwargs = mock_sel.return_value.log_tool_invocation.call_args
-        assert kwargs["outcome"] == "allowed"
+        assert kwargs["outcome"] == "invoked"
         assert kwargs["source"] == "contradiction_check"
         assert kwargs["tool_name"] == "fs_read"
         session.destroy.assert_awaited_once()
@@ -350,7 +355,7 @@ class TestResolveAndSupersede:
                 # A person-saved row is never swept, so seed extracted findings.
                 await asyncio.to_thread(vs.set_semantic, key, value, 1.0, "consolidation")
             state = MagicMock()
-            session = _FakeBgSession("CONTRADICTORY")
+            session = _FakeBgSession(_CONTRADICTS)
             state.sessions.get_bg_session = AsyncMock(return_value=session)
             candidates = [{"key": "lesson.old", "rule": old_rule["rule"], "similarity": 0.6}]
 

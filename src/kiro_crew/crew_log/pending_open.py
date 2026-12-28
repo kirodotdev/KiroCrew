@@ -184,7 +184,7 @@ def _write_marker(session_id: str, log: "CrewLog", marker: Path, done: int) -> N
 
     start = log.last_seq
     point: "dict[str, Any] | None" = None
-    segment = newest_segment(crew_log_dir(_KIND, session_id))
+    segment = newest_segment(crew_log_dir(_KIND, session_id), nonempty=True)
     if segment is not None:
         point = {
             "segment": segment.name,

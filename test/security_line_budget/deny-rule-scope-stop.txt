@@ -1,0 +1,2 @@
++157
+security/deny_scope.py: the per-rule scope stop of a denied-command rule (Off, Normal, Approve for me, Trust, YOLO), its default (Trust), and the read of the stop from the keystone denied_commands.json, used by the override answer and the YOLO passes.

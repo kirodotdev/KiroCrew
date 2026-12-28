@@ -13,6 +13,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const { gatewaySocketPath, isStaleSocket } = require("./gateway-socket");
 const { dialTarget, listenerSecretsFor } = require("./local-token");
 
 const KIROCREW_EXE_NAMES = new Set(["kirocrew", "kirocrew-backend"]);
@@ -509,9 +510,11 @@ async function askGatewayIdle({
         } else resolve(unreadable);
       });
     };
-    const attempt = (secret) => new Promise((resolve) => {
+    const socket = gatewaySocketPath({ backendUrl, home: kirocrewHome, fsMod, pathMod });
+    const attempt = (secret, socketPath = socket) => new Promise((resolve) => {
       const req = httpMod.request(
         {
+          ...(socketPath ? { socketPath } : {}),
           hostname: u.hostname,
           port: u.port,
           path: u.pathname,
@@ -527,7 +530,7 @@ async function askGatewayIdle({
           try { read(req, res, resolve); } catch { resolve(down); }
         },
       );
-      req.on("error", () => resolve(down));
+      req.on("error", (error) => resolve(socketPath && isStaleSocket(error) ? attempt(secret, "") : down));
       req.on("timeout", () => { req.destroy(); resolve(down); });
       req.end(body);
     });
@@ -731,6 +734,8 @@ function syncDir(dir, fsMod) {
  *   (`gateway_shutdown_budget.GRACEFUL_SHUTDOWN_SECS`). Worst case this adds
  *   that much to the stop: only when a shim outlived timeoutMs AND its gateway
  *   ignores SIGTERM -- the case where the alternative is a lost flush.
+ * @param {() => void} [opts.onAccepted] called when the gateway accepted
+ *   /api/shutdown: from then on it ends itself, whether or not the caller waits.
  * @returns {Promise<void>}
  */
 async function stopGatewayGracefully(
@@ -756,6 +761,7 @@ async function stopGatewayGracefully(
     userStop = false,
     // A stop before the app's own relaunch: passed to postShutdown, see there.
     restart = false,
+    onAccepted = () => {},
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -857,6 +863,7 @@ async function stopGatewayGracefully(
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
     postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
+      if (ok) onAccepted();
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });

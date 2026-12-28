@@ -460,6 +460,9 @@ def _embed_threads() -> int:
     ``os.cpu_count``: under a CPU-set restriction (``--cpuset-cpus``, ``taskset``)
     the latter reports the host's cores, so the cap below would compute from 64 on
     a 2-core allowance and answer four threads where two is the whole allowance.
+    The default policy below also caps that count by a cgroup ``cpu.max`` quota
+    (:func:`kiro_crew.session_start_sizing.quota_capped_cpus`), which sets no
+    mask: a 2-CPU ``docker --cpus`` limit on a 64-core host defaults to one thread.
 
     An operator value OTHER than the declared :data:`_DEFAULT_EMBED_THREADS` is
     honoured up to that count. Default policy caps the default one core BELOW it
@@ -478,11 +481,14 @@ def _embed_threads() -> int:
     :data:`_LARGE_HOST_MIN_CORES` or more (there it runs
     :data:`_LARGE_HOST_EMBED_THREADS`) -- any other number can.
     """
+    from kiro_crew.session_start_sizing import quota_capped_cpus
+
     raw = _read_memory_config().get("embedding_threads")
     cores = affinity_cpu_count()
     requested = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
     if requested and requested != _DEFAULT_EMBED_THREADS:
         return max(1, min(requested, cores or _DEFAULT_EMBED_THREADS))
+    cores = quota_capped_cpus(cores)
     if cores is None:
         return _DEFAULT_EMBED_THREADS
     if cores >= _LARGE_HOST_MIN_CORES:

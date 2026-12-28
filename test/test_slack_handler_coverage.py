@@ -37,12 +37,16 @@ from slack_handler_coverage_helpers import (  # noqa: F401 -- fixtures are reque
 from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
 from kiro_crew.cron import CronJob, CronSchedule, CronStoreBusy
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.messaging import commands as mc
 from kiro_crew.session import FirstTurnState
 from kiro_crew.slack import handler as h
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_reporter import build_status
 from kiro_crew.testing.wait import await_until
+
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
 
 
 class _LiveTask:
@@ -92,7 +96,9 @@ class TestYoloCommand:
         assert "OFF" in _texts(slack)
 
     @pytest.mark.asyncio
-    async def test_on_then_status_then_already_on(self, slack, sessions, owner):
+    async def test_on_then_status_then_already_on(self, slack, sessions, owner, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         await _slash("!yolo on", slack, sessions)
         assert h.is_yolo_mode() is True
         assert "enabled" in _texts(slack)
@@ -126,6 +132,8 @@ class TestYoloCommand:
         gate inside the test and therefore exercised no handler code, passing even
         with the fix reverted.
         """
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         from kiro_crew import safety_override as so
 
         await _slash("!yolo on", slack, sessions)
@@ -149,7 +157,9 @@ class TestYoloCommand:
             ), "the grant must be torn down even while the verdict is unknown"
 
     @pytest.mark.asyncio
-    async def test_off_when_active_and_when_already_off(self, slack, sessions, owner):
+    async def test_off_when_active_and_when_already_off(self, slack, sessions, owner, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         await _slash("!yolo on", slack, sessions)
         slack.actions.clear()
         await _slash("!yolo off", slack, sessions)
@@ -164,6 +174,8 @@ class TestYoloCommand:
     async def test_off_is_confirmed_only_once_its_record_is_gone_for_good(
         self, slack, sessions, owner, monkeypatch
     ):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         from kiro_crew import kept_grants
 
         await _slash("!yolo on", slack, sessions)
@@ -186,7 +198,9 @@ class TestYoloCommand:
         assert "not active" in _texts(slack)
 
     @pytest.mark.asyncio
-    async def test_renew_when_active(self, slack, sessions, owner):
+    async def test_renew_when_active(self, slack, sessions, owner, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         await _slash("!yolo on", slack, sessions)
         slack.actions.clear()
         await _slash("!yolo renew", slack, sessions)

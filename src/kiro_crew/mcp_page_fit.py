@@ -13,12 +13,14 @@ from typing import Any
 
 # From the owners, not the ``kiro_crew.validation`` facade: ``kirocrew-mate`` loads this
 # at start, and the facade would load every validation owner with it.
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
+from kiro_crew.mcp_reply_limit import length, page_limit, reply_limit
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
 
 def fit_page_reply(
-    page: dict[str, Any], offset: int, render: Callable[[dict[str, Any]], str]
+    page: dict[str, Any],
+    offset: int,
+    render: Callable[[dict[str, Any]], str],
 ) -> str:
     """Render *page* (``entries``, ``has_more``, ``next_offset``), leaving rows out past the cut.
 
@@ -26,17 +28,20 @@ def fit_page_reply(
     the most leading rows that fit (at least one) with ``has_more`` true and
     ``next_offset`` at *offset* plus the rows kept, so the next page starts at the
     first row left out. Binary search: each trial renders the whole page, which
-    redaction may change, so the size is read after it.
+    redaction may change, so the size is read after it. The cut and the trimmed size are
+    the calling engine's (``mcp_reply_limit``).
     """
     text = render(page)
     rows = page.get("entries")
-    if not isinstance(rows, list) or len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+    if not isinstance(rows, list) or length(sanitize_string(text)) <= reply_limit():
         return text
 
-    # Read only here: that module loads the facade, which the start of a call avoids.
-    from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
+    limit = page_limit()
 
     def kept(count: int) -> str:
+        if count == len(rows):
+            # Every row stays: the page's own pagination fields are still true.
+            return render(page)
         return render(
             {**page, "entries": rows[:count], "has_more": True, "next_offset": offset + count}
         )
@@ -44,7 +49,7 @@ def fit_page_reply(
     lo, hi = 1, len(rows)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if len(sanitize_string(kept(mid))) <= MAX_READ_REPLY_CHARS:
+        if length(sanitize_string(kept(mid))) <= limit:
             lo = mid
         else:
             hi = mid - 1

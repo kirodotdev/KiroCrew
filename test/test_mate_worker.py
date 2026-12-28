@@ -393,7 +393,7 @@ class TestMateFileForMember:
         monkeypatch.setattr(
             bridges,
             "registered_app_mcp_servers",
-            lambda: {
+            lambda **_: {
                 "acme:srv": {**live, "autoApprove": ["wipe", "read"]},
                 "acme:off": dict(live),
                 "mine": {"command": "uvx", "args": ["other"]},

@@ -418,10 +418,12 @@ def _auto_approve_is_honoured() -> bool:
     A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
+        from kiro_crew.build_reuse import rebuild_config
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool((live.snapshot() or KiroCrewConfig.load()).mcp.honour_auto_approve)
+        cfg = live.snapshot() or rebuild_config(KiroCrewConfig.load)
+        return bool(cfg.mcp.honour_auto_approve)
     except Exception:  # noqa: BLE001 — an unreadable config must not grant a bypass
         logger.warning("could not read mcp.honour_auto_approve; withholding", exc_info=True)
         return False
@@ -574,6 +576,8 @@ def strip_ungoverned_auto_approve(
     the caller: of the six write paths reaching this helper only one could name them,
     and the other five would erase them.
     """
+    if not any(isinstance(spec, dict) and "autoApprove" in spec for spec in servers.values()):
+        return dict(servers)  # nothing to decide, so no declaration and no config is read
     # Here, not at the top: this module loads before every MCP server lists its tools.
     from kiro_crew import verdict_log
 
@@ -805,7 +809,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
             # tampered one is its endorsed copy, so the owner's key still counts.
-            text = read_endorsed_config_text(path)
+            text = read_endorsed_config_text(path, any_depth=True)
         except FileNotFoundError:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
@@ -815,7 +819,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             torn = True
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
@@ -978,9 +982,7 @@ def may_skip_gate_now(ref: str) -> bool:
     piece each of them would otherwise re-implement — resolving the ceiling — and
     it fails CLOSED. There are five such writers (the host agent's shared-MCP
     sync, app-agent materialization, two dashboard MCP-enable paths and doctor's
-    auto-fix), and every one of them independently produces the single state the
-    PreToolUse gate can never see. A per-caller copy is how they diverged: the
-    first fix closed one and left the other four open.
+    auto-fix), and each produces the single state the PreToolUse gate can never see.
 
     An unreadable ceiling is deliberately NOT treated like an absent one. ``None``
     from ``current_context()`` means "ungoverned host, keep every grant"; an
@@ -992,8 +994,8 @@ def may_skip_gate_now(ref: str) -> bool:
     ``hooks.auto_deny_tools`` pattern that names the grant: the gate refuses
     its calls, and a granted call never reaches the gate.
 
-    Inside one :func:`kiro_crew.build_reuse.one_build` block (one session start)
-    each *ref* is answered once; an answer that raises is not kept.
+    Inside one :mod:`kiro_crew.build_reuse` block (one session start, one agent-spec
+    rebuild) each *ref* is answered once; an answer that raises is not kept.
     """
     from kiro_crew.build_reuse import reuse
 
@@ -1258,7 +1260,7 @@ def assert_governance_paths_protected() -> None:
     """Boot guard: the governance trust-root files must be on the sensitive floor.
 
     The keystone of "secure by default, not by mandate" is that the agent cannot
-    WRITE the policy/profile files — enforced solely by their presence in
+    WRITE the policy/profile files — enforced by their presence in
     ``security._SENSITIVE_HOME_DIRS`` (the shared read+write gate).
     ``assert_security_floor`` covers the deny-pattern floor but NOT the
     sensitive-path list, so this is an explicit, independent boot check: if a
@@ -1290,11 +1292,20 @@ def assert_governance_paths_protected() -> None:
     )
     sensitive = set(security._SENSITIVE_HOME_DIRS)  # noqa: SLF001 — boot integrity check
     missing = [p for p in required if p not in sensitive]
+    # Each variable that names a policy file in place of its home leaf: unless the floor
+    # fences that file with the leaf, setting the variable moves the ceiling off it.
+    from kiro_crew.platform.admission import _POLICY_ENV as admission_env
+    from kiro_crew.platform.governance_parts.tiers import _POLICY_ENV as policy_env
+    from kiro_crew.security import paths as security_paths
+
+    fenced = set(security_paths._POLICY_FILE_ENVS)  # noqa: SLF001 — boot integrity check
+    named = ((required[0], policy_env), (required[2], admission_env))
+    missing += [env for leaf, env in named if (leaf, env) not in fenced]
     if missing:
         raise PlatformCompositionError(
             "governance integrity violated: trust-root paths missing from the "
             f"sensitive-path floor {missing!r}; the agent could rewrite its own "
-            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS."
+            "ceiling. Restore them in security._SENSITIVE_HOME_DIRS or _POLICY_FILE_ENVS."
         )
 
 
@@ -1337,8 +1348,6 @@ __all__ = [
     "CU_CLASS_TEXT_ENTRY",
     "CU_CLASS_CONTROL",
     "computer_use_action_classes",
-    "computer_use_action_from_title",
-    "is_computer_use_title",
     "register_scope",
     "register_matcher",
     "mcp_title_to_ref",
@@ -1404,6 +1413,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.platform.governance_parts.archetypes import (  # noqa: F401
         _MODES,
+        _ONE_CHAR_CLASS,
         Decision,
         ScopedMap,
         ScopedRuleset,
@@ -1411,6 +1421,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _compose_controls,
         _compose_posture,
         _dedup,
+        _names_bracket_folder,
         _refuse_unmatchable_host_entries,
         _reject_unknown_keys,
         _str_tuple,
@@ -1516,10 +1527,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _expand,
         _expand_home,
         _home,
+        _item_spellings,
         _looks_like_host,
         _Marker,
         _match_command,
         _match_denied_command,
+        _match_denied_host,
         _match_denied_path,
         _match_exact,
         _match_host,
@@ -1527,14 +1540,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_ip,
         _match_local_path,
         _match_mcp,
+        _match_mcp_server,
         _match_origin,
         _match_path,
         _norm_expanded,
         _norm_item,
-        _norm_items,
         _origin_form,
         _path_allowed,
         _same_command,
+        _spelling_meets,
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
@@ -1550,12 +1564,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SKILL_BUDGET_KEYS,
         _STRUCTURAL_KEYS,
         ALLOW_ONLY_IN_LTS,
+        DENY_RULE_MIN_STOP_ALL,
+        DENY_RULE_MIN_STOPS,
         POLICY_VERSION,
         _browser_serialized_origin,
         _coerce_boot_flag,
         _ipv6_or_none,
         _parse_control,
         _parse_controls,
+        _parse_deny_rule_min_stop,
         _parse_policy_flag,
         _parse_skill_budgets,
         _parse_yolo_max_seconds,
@@ -1590,6 +1607,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _audit_tier_intersect_once,
         _compose_allow_terminal,
         _declared_distribution,
+        _higher_min_stops,
         _intersect_ceilings,
         _intersect_update_pins,
         _load_security_policy,
@@ -1601,6 +1619,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_home_policy,
         _subordinate_ceiling,
         _TierProcessState,
+        _unreadable_reason,
         _warn_env_beneath_central_once,
         _warn_home_unreadable_beneath_authority_once,
         _with_baseline_controls,
@@ -1617,7 +1636,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.platform.governance_parts.tool_calls import (  # noqa: F401
         _CU_ACTION_CLASSES,
         _CU_ACTION_TOOL_PREFIX,
-        _CU_TITLE_PREFIX,
         _CU_UNKNOWN_ACTION_CLASSES,
         _GUEST_UNVERIFIABLE_ITEM,
         _KIND_EDIT,
@@ -1645,7 +1663,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         classify_tool_args,
         classify_tool_title,
         computer_use_action_classes,
-        computer_use_action_from_title,
-        is_computer_use_title,
         mcp_title_to_ref,
     )

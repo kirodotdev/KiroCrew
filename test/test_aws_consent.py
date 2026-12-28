@@ -274,6 +274,7 @@ class TestGrantIsOnTheKeystoneFloor:
         propagates and the previous store survives byte-identical."""
         import tempfile
 
+        from kiro_crew import atomic_write
         from kiro_crew.config.loader import aws_consent_path
 
         _grant()  # a healthy, locked-down store exists
@@ -283,6 +284,8 @@ class TestGrantIsOnTheKeystoneFloor:
             raise OSError("no space left on device")
 
         monkeypatch.setattr(tempfile, "mkstemp", _no_space)
+        # Windows stages through this instead of mkstemp.
+        monkeypatch.setattr(atomic_write, "_mkstemp_by_name", _no_space)
 
         with pytest.raises(OSError):
             _grant(aws_consent.SERVICE_TRANSCRIBE)
@@ -906,6 +909,28 @@ class TestConsentEndpointReads:
         assert body["granted"] is False
         assert body["grant"] is None
 
+    @pytest.mark.parametrize("service", ["s3", "ce"])
+    @pytest.mark.parametrize("target, revoked", [("", False), ("kit", True)])
+    def test_only_the_grants_own_key_can_show_that_its_account_changed(
+        self, home, service, target, revoked
+    ):
+        """With its app away the service has no key to name, and the default credentials
+        that are probed then can be another account's."""
+        from kiro_crew.dashboard.handlers import aws_consent as handler
+
+        _grant(service, profile="kit", region="us-east-1", account="111122223333")
+        other = aws_consent.Identity(ok=True, account="999988887777", arn="arn:aws:iam::9:u/x")
+        with (
+            patch.object(handler.aws_consent, "probe_identity", AsyncMock(return_value=other)),
+            patch.object(
+                handler, "_effective_target", AsyncMock(return_value=(target, "us-east-1"))
+            ),
+        ):
+            resp = asyncio.run(handler.api_aws_consent_get(self._req({"service": service})))
+        body = json.loads(resp.text)
+        assert body["revokedOnAccountChange"] is revoked and body["granted"] is False
+        assert (aws_consent.read_grant(service) is None) is revoked
+
     def test_an_unresolved_identity_is_reported_not_fatal(self, home):
         from kiro_crew.dashboard.handlers import aws_consent as handler
 
@@ -1072,6 +1097,7 @@ class TestConsentDecisionsAreAudited:
             aws_consent.audit_decision("polly", outcome="denied", detail="x")
         logged = [r for r in caplog.records if r.name == aws_consent.logger.name]
         assert [r.getMessage() for r in logged] == ["could not write the AWS consent audit event"]
+        assert logged[0].levelno == logging.WARNING  # a dropped consent row must show
         assert str(logged[0].exc_info[1]) == "sel down"
 
 

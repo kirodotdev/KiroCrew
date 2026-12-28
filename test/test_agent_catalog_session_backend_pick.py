@@ -48,7 +48,7 @@ def _gate(config: KiroCrewConfig, key: str = KEY) -> str:
     return backend_to_stored(answer)
 
 
-@pytest.mark.parametrize(("default", "pick"), [("", "kas"), ("kas", "kiro")])
+@pytest.mark.parametrize(("default", "pick"), [("", "kas"), ("kas", "claude")])
 def test_a_chat_created_on_a_harness_reports_that_harness(default, pick):
     config = _config(default, default)
     members.note_session_backend_pick(KEY, pick)
@@ -83,8 +83,8 @@ def test_a_pick_outranks_the_bots_own_harness_pin():
         "atlas": KiroCrewAgentConfig(member_id=MEMBER_ID, kiro_agent="atlas", acp_backend="kas"),
     }
     assert agent_catalog._session_backend(config, DM_KEY) == "kas" == _gate(config, DM_KEY)
-    members.note_session_backend_pick(DM_KEY, "kiro")
-    assert agent_catalog._session_backend(config, DM_KEY) == "kiro" == _gate(config, DM_KEY)
+    members.note_session_backend_pick(DM_KEY, "claude")
+    assert agent_catalog._session_backend(config, DM_KEY) == "claude" == _gate(config, DM_KEY)
 
 
 @pytest.mark.parametrize("harness", kas_pin_harnesses())
@@ -128,18 +128,36 @@ def test_a_bot_pinned_where_bots_cannot_run_reads_the_floor_quietly_when_kas_is_
     assert shown == "kiro" == _gate(config, DM_KEY)
 
 
+def test_a_denied_kas_reports_the_harness_that_carries_the_bot(monkeypatch, caplog):
+    """KAS denied, Goose and Pi left: the gate's own landing (Goose) cannot run a
+    Bot, so a Goose pin starts on Pi, and the catalog names Pi quietly."""
+    from kiro_crew.agent_sdk import backends
+
+    monkeypatch.setattr(crewmate_harness, "_pin_fallback_logged", set())
+    monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"goose", "pi"}))
+    config = _config("pi", "pi")
+    config.agents = {
+        "atlas": KiroCrewAgentConfig(member_id=MEMBER_ID, kiro_agent="atlas", acp_backend="goose"),
+    }
+    with caplog.at_level(logging.WARNING):
+        shown = agent_catalog._session_backend(config, DM_KEY)
+    assert not crewmate_harness._pin_fallback_logged
+    assert shown == "pi" == crewmate_harness.kas_pin_landing()
+    assert _gate(config, DM_KEY) == "pi"
+
+
 def test_a_pick_outranks_the_member_route_of_a_bots_worker():
     config = _config("", "kas")
     members.note_crewmate_worker_session(KEY)
-    members.note_session_backend_pick(KEY, "kiro")
-    assert agent_catalog._session_backend(config, KEY) == "kiro" == _gate(config)
+    members.note_session_backend_pick(KEY, "claude")
+    assert agent_catalog._session_backend(config, KEY) == "claude" == _gate(config)
 
 
 def test_a_fork_reports_the_pick_it_carries_until_it_is_withdrawn():
     config = _config("kas", "kas")
     # chat_fork publishes the parent's pick for the child's key ...
-    members.note_session_backend_pick(KEY, "kiro")
-    assert agent_catalog._session_backend(config, KEY) == "kiro" == _gate(config)
+    members.note_session_backend_pick(KEY, "claude")
+    assert agent_catalog._session_backend(config, KEY) == "claude" == _gate(config)
     # ... and clears it again when the fork is withdrawn.
     members.note_session_backend_pick(KEY, "")
     assert agent_catalog._session_backend(config, KEY) == "kas" == _gate(config)

@@ -621,12 +621,33 @@ def test_no_renderer_reads_memory_meta_or_a_log_module(renderer: str) -> None:
 _PER_TURN_DAYS = [date(2026, 11, d) for d in range(1, 19) if d not in (5, 12)]
 
 
-def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") -> None:
+def _write(receipts: dict, *, session: str, phase: str, store: str, now: datetime) -> None:
+    """One receipt line, built and written through the real path and its caps."""
+    from kiro_crew import injection_receipts as ir
+
+    line = ir.build_line(
+        receipts,
+        session_key=session,
+        turn_index=1,
+        user_msg_id="",
+        model="m",
+        agent="a",
+        phase=phase,
+        store=store,
+        now=now,
+    )
+    ir.write_line(line)
+
+
+def _write_per_turn(
+    home: Path, *, recall_session: str, turn_store: str = "", policy: int | None = None
+) -> None:
     """Receipt lines for the per-message-lesson stage, written through ``write_line``.
 
     The real caps apply. Sessions ``s0..s199`` start on the sixteen days; one
-    follow-up turn a day runs in *turn_store*, and the first day's would have been
-    sent ``lesson.need``. One recall, in *recall_session*, names that lesson.
+    follow-up turn a day runs in *turn_store* under *policy* (default: the current
+    one), and the first day's would have been sent ``lesson.need``. One recall, in
+    *recall_session*, names that lesson.
     """
     from kiro_crew import injection_receipts as ir
 
@@ -634,20 +655,6 @@ def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") ->
 
     def at(day: date, hour: int) -> datetime:
         return datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)
-
-    def write(receipts: dict, *, session: str, phase: str, store: str, now) -> None:
-        line = ir.build_line(
-            receipts,
-            session_key=session,
-            turn_index=1,
-            user_msg_id="",
-            model="m",
-            agent="a",
-            phase=phase,
-            store=store,
-            now=now,
-        )
-        ir.write_line(line)
 
     # The trace version's first outcome line opens the window the day before.
     ir.write_line(
@@ -662,14 +669,14 @@ def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") ->
     for n in range(200):
         receipts = {ir.LESSONS: {"ids": ctrl, "omitted": 0}}
         day = _PER_TURN_DAYS[n % len(_PER_TURN_DAYS)]
-        write(receipts, session=f"s{n}", phase="session_start", store="", now=at(day, 9))
+        _write(receipts, session=f"s{n}", phase="session_start", store="", now=at(day, 9))
     for index, day in enumerate(_PER_TURN_DAYS):
         need = ["lesson.need"] if index == 0 else []
         with ir.collect() as sink:
             ir.record_stage(
                 ir.INJECT_LESSONS_PER_TURN,
                 mode="shadow",
-                policy=ir.INJECT_LESSONS_PER_TURN_POLICY,
+                policy=ir.INJECT_LESSONS_PER_TURN_POLICY if policy is None else policy,
                 would_add=need,
                 chars=180 if need else 0,
                 lessons=[
@@ -677,7 +684,7 @@ def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") ->
                     for k in need
                 ],
             )
-        write(sink, session=f"s{index}", phase="turn", store=turn_store, now=at(day, 10))
+        _write(sink, session=f"s{index}", phase="turn", store=turn_store, now=at(day, 10))
     outcome = ir.build_outcome_line(
         ir.RECALL,
         session_key=recall_session,
@@ -695,6 +702,8 @@ def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") ->
 def test_the_per_message_lessons_row_counts_days_past_the_sample_window(
     home: Path, capsys, recall_session: str, missed: int, verdict: str, reason: str
 ) -> None:
+    from kiro_crew import injection_receipts as ir
+
     _config(home, inject_lessons_per_turn="shadow")
     _write_per_turn(home, recall_session=recall_session)
 
@@ -703,7 +712,7 @@ def test_the_per_message_lessons_row_counts_days_past_the_sample_window(
     # Sixteen counted days although samples stopped after the 14-day window.
     assert (card["mode"], card["policy"], card["days"], card["sessions"]) == (
         "shadow",
-        1,
+        ir.INJECT_LESSONS_PER_TURN_POLICY,
         16,
         200,
     )
@@ -717,6 +726,46 @@ def test_the_per_message_lessons_row_counts_days_past_the_sample_window(
     text = _run(capsys, stage="inject_lessons_per_turn")
     assert "would inject inject_lessons_per_turn:" in text
     assert "legacy user_explicit=1" in text
+
+
+def test_a_new_per_message_policy_is_scored_only_from_its_own_days(home: Path, capsys) -> None:
+    from kiro_crew import injection_receipts as ir
+
+    _config(home, inject_lessons_per_turn="shadow")
+    # Under policy 1 alone this passes: s0's would-add lesson was recalled in s0.
+    _write_per_turn(home, recall_session="s0", policy=1)
+    # The current policy starts at 10:00 on the 20th and would add no lesson.
+    for day in (20, 21, 22):
+        session = f"p{day}"
+        receipts = {ir.LESSONS: {"ids": ["lesson.ctrl00"], "omitted": 0}}
+        at = datetime(2026, 11, day, 9, tzinfo=timezone.utc)
+        _write(receipts, session=session, phase="session_start", store="", now=at)
+        with ir.collect() as sink:
+            ir.record_stage(
+                ir.INJECT_LESSONS_PER_TURN,
+                mode="shadow",
+                policy=ir.INJECT_LESSONS_PER_TURN_POLICY,
+                chars=0,
+                lessons=[],
+            )
+        at = datetime(2026, 11, day, 10, tzinfo=timezone.utc)
+        _write(sink, session=session, phase="turn", store="", now=at)
+
+    card = _card(_run(capsys, json=True), "inject_lessons_per_turn")
+
+    # The change day can hold both policies' counts, so the window opens the next midnight.
+    assert (card["policy"], card["window_start"], card["days"], card["sessions"]) == (
+        ir.INJECT_LESSONS_PER_TURN_POLICY,
+        "2026-11-21T00:00:00+00:00",
+        2,
+        2,
+    )
+    assert (card["base"], card["changed"], card["would_inject"]["turns"]) == (2, 0, 2)
+    assert card["miss"]["items"] == 0
+    assert (card["verdict"], card["verdict_reason"]) == (
+        "wait",
+        f"2/{msr.DAYS_BAR} days, 2/{msr.SESSIONS_BAR} sessions",
+    )
 
 
 def test_another_stores_shadow_days_do_not_count(home: Path, capsys) -> None:

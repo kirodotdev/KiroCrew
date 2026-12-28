@@ -14,6 +14,9 @@ import type { DeniedCommandsData } from '../../api/client'
  * snapshot the panel then re-renders from.  `securityPosture` feeds the Live
  * Security Posture card, and `governancePolicy` feeds the ceiling viewer.
  */
+const holdsRules = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: holdsRules }))
+
 vi.mock('../../api/client', () => ({
   // The real class, not a stub: `trustFailureMessage` branches on `instanceof
   // ApiError` to decide whether a structured body is available to read.
@@ -28,6 +31,7 @@ vi.mock('../../api/client', () => ({
     }
   },
   api: {
+    viewerOwnerOk: vi.fn(async () => false),
     deniedCommands: vi.fn(),
     toggleBuiltinDeniedCommand: vi.fn(),
     setDeniedCommandsDisableAll: vi.fn(),
@@ -107,6 +111,7 @@ async function renderPanel(data: DeniedCommandsData = snapshot()) {
 describe('SecurityPanel — denied commands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.toggleBuiltinDeniedCommand as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.setDeniedCommandsDisableAll as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     // mockReset, not just clearAllMocks: a `...Once` rejection a test never
@@ -119,6 +124,21 @@ describe('SecurityPanel — denied commands', () => {
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())
     ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({})
     ;(api.tailnetStatus as ReturnType<typeof vi.fn>).mockResolvedValue(TAILNET_OFF)
+  })
+
+  it('a teammate searches and unfolds the rules, with every write off', async () => {
+    holdsRules.mockReturnValue(true)
+    await renderPanel()
+    expect(await screen.findAllByTestId('owner-only-notice')).toHaveLength(1)
+    expect(screen.getByLabelText(TOGGLE_DESC)).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: `Actions for pattern ${USER_PATTERN}` })).toBeDisabled()
+    expect(screen.getByLabelText(NOTE_LABEL())).toBeDisabled()
+    expect(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') })).toBeDisabled()
+    const search = screen.getByLabelText(i18nT('pages.settings.securityPanel.search_rules_placeholder'))
+    expect(search).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeEnabled()
+    fireEvent.change(search, { target: { value: 'zzz-no-such-rule' } })
+    expect(screen.queryByLabelText(TOGGLE_DESC)).toBeNull()
   })
 
   it('toggling a built-in OFF opens the confirm modal and only mutates after ack', async () => {
@@ -208,11 +228,11 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('says in the danger color that YOLO allows unlocked rules and still refuses locked ones', async () => {
+  it('says in the danger color that YOLO approves every rule not at the YOLO stop', async () => {
     await renderPanel()
 
     const hint = screen.getByTestId('denied-yolo-unlocked')
-    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.yolo_skips_unlocked_deny_rules'))
+    expect(hint).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.yolo_true'))
     expect(hint.className).toContain('text-danger')
   })
 
@@ -228,24 +248,20 @@ describe('SecurityPanel — denied commands', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('disable-all stays available and functional when governance-locked', async () => {
-    // A policy pin on ONE rule sets governance_locked, but the backend keeps
-    // pinned rules enforced under disable_all — so the disable-all control must
-    // remain operable to opt every OTHER (unpinned) rule out.
-    await renderPanel(snapshot({ governance_locked: true }))
+  it('has no disable-all switch; a disable_all an older setup left on is named and can be cleared', async () => {
+    // Every built-in rule ships off, so a switch to turn them all off read as if
+    // they were on. Set all rules is the bulk control; an old disable_all still holds.
+    await renderPanel()
+    expect(screen.queryByRole('switch', { name: 'Disable all built-in denies' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('denied-disable-all-on')).not.toBeInTheDocument()
+  })
 
-    const disableAll = screen.getByRole('switch', { name: 'Disable all built-in denies' })
-    expect(disableAll).toBeEnabled()
-    expect(disableAll).toHaveAttribute('aria-checked', 'false')
-
-    // Turning it ON opens the confirm modal (same guarded flow as unlocked).
-    fireEvent.click(disableAll)
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(
-      screen.getByLabelText("I understand this weakens Kiro Crew's protection."),
-    )
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable' }))
-    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(true))
+  it('clears a disable_all left on by an older setup with one click', async () => {
+    await renderPanel(snapshot({ disable_all: true }))
+    const notice = screen.getByTestId('denied-disable-all-on')
+    expect(notice).toHaveTextContent(i18nT('pages.settings.securityPanel.denyScope.disable_all_on'))
+    fireEvent.click(within(notice).getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.disable_all_clear') }))
+    await waitFor(() => expect(api.setDeniedCommandsDisableAll).toHaveBeenCalledWith(false))
   })
 
   it('add-pattern sends a plain regex straight to the API', async () => {
@@ -639,6 +655,7 @@ describe('SecurityPanel — denied commands', () => {
 describe('SecurityPanel — rule search', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    holdsRules.mockReset().mockReturnValue(false)
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue(snapshot())
     ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govNoPolicy())
     ;(api.securityPosture as ReturnType<typeof vi.fn>).mockResolvedValue(posture())

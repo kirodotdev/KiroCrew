@@ -599,6 +599,7 @@ def refused_lock(monkeypatch, tmp_path):
 
     (tmp_path / gateway_lock.LOCK_FILENAME).write_text("4242\n", encoding="utf-8")
     monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
     return tmp_path
 
 

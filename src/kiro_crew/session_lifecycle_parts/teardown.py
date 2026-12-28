@@ -167,6 +167,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: _TeardownScope | None = None,
 ) -> bool:
     """Kill a live session while preserving the exact reset semantics.
@@ -230,6 +231,11 @@ async def reset(
     caller acting on an explicit user request needs: a channel member holds its lease for
     its whole listening life, so refusing on the lease alone refuses that caller forever
     and the retry-when-idle it offers can never succeed.
+
+    ``refuse_if`` is :meth:`discard_conversation`'s predicate: busy-ness this layer
+    cannot see (the agent switch's running KAS job), read in the pop's lock hold so
+    no await separates the answer from the pop. A true answer declines the reset,
+    changing nothing. It must be synchronous.
     """
     owner = self._owner
     logger = self._deps.logger
@@ -240,6 +246,8 @@ async def reset(
     async with owner._lock:
         current = owner._sessions.get(key)
         if expect_session is not None and current is not expect_session:
+            return False
+        if refuse_if is not None and refuse_if():
             return False
         if skip_if_busy and _turn_in_flight(
             current, refuse_only_on_active_turn=refuse_only_on_active_turn

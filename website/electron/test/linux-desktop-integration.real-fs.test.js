@@ -9,7 +9,9 @@ const realOs = require("node:os");
 const realPath = require("node:path");
 const realChildProcess = require("node:child_process");
 const MODULE_PATH = require.resolve("../linux-desktop-integration");
-const { integrateLinuxDesktop, startLinuxDesktopIntegration } = require("../linux-desktop-integration");
+const {
+  integrateLinuxDesktop, resolveSystemBinary, rewriteExec, startLinuxDesktopIntegration,
+} = require("../linux-desktop-integration");
 const {
   LINUX_FILESYSTEM_ONLY,
   BUNDLED_DESKTOP,
@@ -24,6 +26,39 @@ const {
   managedLauncherSnapshot,
   assertPublishDeferred,
 } = require("./linux-desktop-integration-test-helpers");
+
+test("the FUSERMOUNT_PROG Exec line starts the AppImage, with or without = in its path", LINUX_FILESYSTEM_ONLY, (t) => {
+  const root = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "kirocrew-ldi-exec-"));
+  t.after(() => realFs.rmSync(root, { recursive: true, force: true }));
+  const script = realPath.join(root, "print.cjs");
+  realFs.writeFileSync(
+    script, 'console.log(`${process.env.FUSERMOUNT_PROG}|${process.argv.slice(2).join(" ")}`);\n'
+  );
+  const bins = {
+    env: resolveSystemBinary(realFs, realPath, "env"), sh: resolveSystemBinary(realFs, realPath, "sh"),
+  };
+  if (!bins.env || !bins.sh) return t.skip("this host has no env or sh in a system folder");
+  for (const name of ["plain dir", "a=b $x"]) {
+    const appImage = realPath.join(root, name, "K.AppImage");
+    realFs.mkdirSync(realPath.dirname(appImage));
+    // A link to this Node, not a stub file: a `noexec` temporary folder refuses to run one.
+    realFs.symlinkSync(process.execPath, appImage);
+    // A `nosymfollow` mount follows no link, whatever the launcher does; any other failure is a real one.
+    try {
+      realFs.statSync(appImage);
+    } catch (e) {
+      if (e.code !== "ELOOP") throw e;
+      return t.skip("the temporary folder's mount follows no symlinks");
+    }
+    const execLine = rewriteExec("AppRun %U", appImage, "", "/opt/f m/fusermount3", bins);
+    // Undo the value-string layer and `%%`; sh reads the remaining double quotes as a launcher does.
+    const command = execLine.replace(/\\\\/g, "\\")
+      .replace(/%U$/, () => '"$1" kirocrew://chat').replace(/%%/g, "%");
+    const done = realChildProcess.spawnSync(bins.sh, ["-c", command, "sh", script], { encoding: "utf8" });
+    assert.ifError(done.error);
+    assert.equal(done.stdout, "/opt/f m/fusermount3|kirocrew://chat\n", done.stderr);
+  }
+});
 
 test("real filesystem keeps managed metadata stable and detects chmod", LINUX_FILESYSTEM_ONLY, (t) => {
   const root = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), "kirocrew-ldi-"));

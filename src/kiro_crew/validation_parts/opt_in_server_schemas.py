@@ -545,7 +545,15 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # was wrong; a second shape here would either contradict it or restate it,
         # and a restatement goes stale the day the catalog grows.
         FieldSpec("model", dict, required=True),
-        FieldSpec("view", dict, required=True),
+        # One of the two, never both: the page inline, or an absolute path to the
+        # page's HTML that the gateway reads through the outbound-file gate
+        # (``dashboard/handlers/dashboard_view_file.py``). Which one was sent is the
+        # route's check, since a ToolSchema has no "exactly one of". The path reaches
+        # the route byte-for-byte (item_no_sanitize), as ``deploy_artifact``'s
+        # ``local_dir`` does: normalising a decomposed (NFD) file name would name
+        # another file than the one on disk.
+        FieldSpec("view", dict),
+        FieldSpec("view_file", str, max_len=4096, item_no_sanitize=True),
         # Optional: a client can drop an empty object, and the package store reads a
         # missing theme as ``{"tokens": {}}``.
         FieldSpec("theme", dict),
@@ -553,6 +561,11 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # behaves as it did before widgets existed. Typed only as a list for the same
         # reason as above; ``dashboard_widgets`` owns the shape and its refusals.
         FieldSpec("widgets", list),
+        # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
+        # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
+        FieldSpec("refresh", list),
+        # The same again: summaries of the refresh data (``dashboard_summaries``).
+        FieldSpec("summaries", list),
     ],
 )
 
@@ -703,6 +716,12 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
                 str,
                 max_len=16,
                 pattern=re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$"),
+                # find_ui's catalogue (mcp_guide_tool_list) states the same shape.
+                pattern_hint=(
+                    "expected a language code of 2-3 letters with at most one more part "
+                    "of 2-8 letters or digits after '-' or '_', such as 'en', 'zh-CN' "
+                    "or 'zh-Hant'"
+                ),
             ),
             FieldSpec("surface", str, max_len=64, pattern=re.compile(r"^[a-z][a-z0-9-]{0,63}$")),
             FieldSpec(

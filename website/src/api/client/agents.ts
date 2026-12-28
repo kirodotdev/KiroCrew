@@ -12,6 +12,7 @@ import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
 import { isOwnerOnlyRefusal } from '../crewApiError'
+import { askedOnce, whileSessionLoads } from '../sessionLoading'
 import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
@@ -68,6 +69,8 @@ export interface MemberHeldLimit {
  *  field is not a frontend break. */
 /** One of a Bot's channel connections (`GET /api/members/{slug}/channels`). */
 export interface BotChannelConnection {
+  /** The entry's own configured name, unchanged when its server joins or splits a group. */
+  entry: string
   server: string
   channel_type: string
   /** Written by the Bots page; a hand-written entry is shown read-only. */
@@ -75,18 +78,80 @@ export interface BotChannelConnection {
   /** The channel host accepts the entry as written. */
   valid: boolean
   allow_senders: string[]
-  /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
+  /** The conversations the Bot listens in; empty is every conversation. */
+  allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty when unset. */
+  owner_id?: string
+  /** The channels policy denied this entry when the host last read it; a restart does not start it. */
   denied?: boolean
-  /** The host has not started this entry as it is now. */
+  /** The host does not run this entry as it is now. */
   restart_needed: boolean
+  /** Why the host held this entry back: its chat app's preview is off, or the
+   *  built-in WeCom or another Bot's entry uses the same WeCom AI bot. '' when not. */
+  held?: '' | 'preview_off' | 'builtin_same_bot' | 'same_bot_twice'
+  /** WeCom: another connection took the bot over, so this one stopped until a restart. */
+  taken_over?: boolean
+  /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
+  credentials_rejected?: boolean
+  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  unreachable?: boolean
+  /** WeCom: started, and WeCom has not answered its first sign-in yet. */
+  connecting?: boolean
+  /** WeCom: an inbox this connection kept cannot be read; it tries again. */
+  inbox_unreadable?: boolean
+  /** WeCom: its Bot ID was changed outside the Bots page; it needs a new connection. */
+  bot_id_changed?: boolean
+  /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
+   *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
+  refused_senders?: { id: string; at: number }[]
+  /** On a `same_bot_twice` hold: the name of the Bot that already uses this Bot ID. */
+  held_by?: string
+  /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
+  shared_with?: string[]
+  /** On a shared connection: the Bot that takes direct messages, '' when none does. */
+  direct_messages?: string
+  /** Why a shared connection was not started: two Bots would take one channel. */
+  refused?: '' | 'shared_conversation' | 'shared_no_list'
+  /** The other Bot of that pair, and the channel both list ('' when neither lists any). */
+  refused_bot?: string
+  /** Both participants are named when this entry holds neither of them. */
+  refused_second?: string
+  refused_conversation?: string
   has_bot_token?: boolean
   has_app_token?: boolean
+  has_bot_id?: boolean
+  has_secret?: boolean
+  /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
+  needs_tokens?: boolean
+  /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
+  senders?: BotChannelSender[]
+}
+
+/** Why a sender's role does or does not reach the Bot. */
+export type BotChannelSenderStatus = 'owner' | 'applied' | 'not_shared' | 'sharing_off' | 'builtin_off'
+
+export interface BotChannelSender {
+  id: string
+  /** The name the owner gave under Share Slack access; '' when none. */
+  name: string
+  role: string
+  status: BotChannelSenderStatus
 }
 
 export interface BotChannelsRead {
   preview: boolean
+  /** A channel host runs: a save, a remove and a connection restart apply at once. */
+  live?: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
+  /** `slack.transport`: over `relay` a Slack connection takes no token and needs a channel id. */
+  slack_transport?: 'relay' | 'socket'
+  /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
+  saved_owner_id?: string
+  /** The harness this Bot chats on when it cannot mount a connection's tools; empty when it can. */
+  no_tools_harness?: string
+  /** The harnesses it could switch to that can, when `no_tools_harness` is set. */
+  reply_harnesses?: string[]
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
@@ -94,7 +159,19 @@ export interface BotChannelSave {
   member: string
   create: boolean
   tokens: Record<string, string>
-  allow_senders: string[]
+  /** Left out on an edit, the stored list is kept. */
+  allow_senders?: string[]
+  /** Ids the gateway appends to the stored list under its config lock. */
+  add_senders?: string[]
+  /** Ids the gateway takes out of the stored list under its config lock. */
+  remove_senders?: string[]
+  /** On an edit, the connection the dialog or row was read from: a save made after
+   *  another tab replaced it (a new Bot ID) is refused, never applied to the new one. */
+  entry?: string
+  /** Empty is every conversation; left out keeps the stored list. */
+  allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
+  owner_id?: string
 }
 
 export interface MemberRosterRow {
@@ -309,7 +386,7 @@ export interface MemberGoal {
 }
 
 /** The check-in switches and their shared timing. weekday: 0 = Sunday.
- *  The heartbeat runs every `interval` minutes (30, 60, 120 or 240; 60 by default), not at `time`,
+ *  The heartbeat runs every `interval` minutes (10, 30, 60, 120 or 240; 60 by default), not at `time`,
  *  and only in its active hours: whole hours from `active_from` (0-23) up to, not including,
  *  `active_to` (1-24); 0 and 24, the default, are the whole day. */
 export interface GoalSchedules {
@@ -420,6 +497,51 @@ export interface CrewTeam {
 export interface DashboardFieldSpec {
   type: 'number' | 'string' | 'boolean' | 'array' | 'object'
   source: { agentic: true } | { fold: string; path: string }
+}
+
+/** One refresh script of a Bot page, as the Dashboard tab's Refresh button shows it. */
+export interface DashboardRefreshSource {
+  type: string
+  /** The label of the page field that shows this source, else its type. */
+  label?: string
+  /** Its job is off: a new or changed script waits for the owner to turn it on. */
+  off?: boolean
+  /** The id of its refresh job, for a link to that job in Schedule. */
+  job?: string | null
+  /** Its script file was edited after it was written, so every run is refused. */
+  changed?: boolean
+  /** It has no job in Schedule (deleted there): nothing runs it until the page is
+   *  applied again. */
+  missing?: boolean
+  every_min: number
+  /** False while the gateway has not built the page's records yet: no age is known,
+   *  so none is shown (and never "no data yet"). Absent from an older gateway. */
+  aged?: boolean
+  /** When its data last landed (ISO), or null when it never has. */
+  at: string | null
+  stale_after: string | null
+  failed_at: string | null
+  last_error: string | null
+}
+
+export interface DashboardRefreshState {
+  sources: DashboardRefreshSource[]
+  /** Seconds until a press is accepted again; 0 when it is now. */
+  wait_s: number
+  /** False while a refresh has nowhere to record (the Crew Dashboard or the crew log
+   *  is off): every run is skipped, never counted as a failure. */
+  recording?: boolean
+  /** True while the Bot is paused: its own schedule skips every run. */
+  paused?: boolean
+  /** The page's summaries, each with whether the owner turned it on, whether today's
+   *  policy refuses it (then it does not run, whatever `on` says), and the sources and
+   *  prompt the yes is to (scrubbed). Absent from an older gateway. */
+  summaries?: { name: string; label: string; digest: string; on: boolean; refused?: boolean; from: string[]; prompt: string }[]
+  /** The most model calls an hour the page's summaries make together once on. */
+  summary_calls_an_hour?: number
+  /** True when the list of turned-on summaries cannot be read: neither on nor off, so
+   *  the bar shows its read error where the summaries go. */
+  summaries_unreadable?: boolean
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.
@@ -562,7 +684,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // born ONLY through this route (the generic slot-create endpoint refuses
     // mode="member"), so this is also the only place a member slot key comes from.
     memberThread: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j) as Promise<{ slot_key: string; slug: string; member: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j)) as Promise<{ slot_key: string; slug: string; member: string }>,
     // A crewmate's once-only first greeting. The server decides: it starts one
     // turn only on the empty pinned thread of Mate or of a crewmate whose
     // create asked for it (`first_greeting`), at most once
@@ -571,7 +693,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // text to follow, so on a "follow the browser" install it is the only
     // language the server can write the welcome in.
     memberGreet: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j) as Promise<{ outcome: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j)) as Promise<{ outcome: string }>,
     // Fresh start on a crewmate's pinned thread: stop any turn, then drop the
     // conversation so the next turn starts clean. Same slot key; the
     // transcript stays. `reset_at` is the server's time of the reset; `outcome`
@@ -581,7 +703,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // for that fault, so the page's own in-session fold (set from `reset_at`
     // regardless) is what the user sees; only a reload loses it.
     memberFreshStart: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j)) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
     // Export one crewmate as a .crewmate file (owner-only). The preview and the
     // file come from one server-side plan, so the view lists what the file holds.
     memberExportPreview: (slug: string, member: string, choices?: CrewmateExportChoices) =>
@@ -656,7 +778,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // `preview_changed` when another page was staged since.
     memberDashboardPreviewApply: (slug: string, member: string, stagedMs: number) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/preview/apply?member=' + encodeURIComponent(member), { staged_ms: stagedMs })
-        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string }>,
+        .then(j) as Promise<{ ok: boolean; instance_version: number; template_id: string; refresh?: { error?: string } }>,
     // The person's Discard: drop the staged page the preview read named. Same gates
     // as Keep; 409 `preview_changed` when another page was staged since, ok when
     // nothing is staged any more.
@@ -667,12 +789,12 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // Keyed by the slot: the gateway reads every field from that session's own work
     // ledger and crew log, and answers 404 `not_root_session` for a dispatched or
     // adopted one.
-    sessionDashboard: (slot: string, locale = '', preview = false) => {
+    sessionDashboard: (slot: string, locale = '', preview = false, signal?: AbortSignal) => {
       const p = new URLSearchParams()
       if (locale) p.set('locale', locale)
       if (preview) p.set('preview', '1')
       const query = p.toString()
-      return fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard' + (query ? '?' + query : '')).then(j) as Promise<DashboardRead | null>
+      return fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard' + (query ? '?' + query : ''), signal ? { signal } : undefined).then(j) as Promise<DashboardRead | null>
     },
     /** The whole read, after the page refused a patch it could not place in order.
      *
@@ -687,6 +809,24 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
           + encodeURIComponent(member) + '&dashboard=' + encodeURIComponent(dashboard),
         { method: 'POST' },
       ).then(j) as Promise<{ dashboard?: string; read: { [key: string]: unknown } } | null>,
+    /** The Refresh button's state: each refresh script of the page in force, with
+     *  when its data last landed, and `wait_s` until a press is accepted again.
+     *  `null` from an older gateway, which has no such route (its 404 carries no JSON
+     *  body); a coded 404 such as `member_not_found` is still an error. */
+    memberDashboardRefreshState: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member),
+      ).then(r => (r.status === 404 && !(r.headers.get('content-type') ?? '').includes('application/json') ? null : j(r))) as Promise<DashboardRefreshState | null>,
+    /** The person's Refresh press: run the page's refresh scripts now, no model turn.
+     *  429 `refresh_too_soon` inside 30 s of the last press. */
+    memberDashboardRefresh: (slug: string, member: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
+        .then(j) as Promise<DashboardRefreshState & { started: number }>,
+    /** The owner's yes to one of the page's summaries (or, with `on` false, its withdrawal), as the page in force defines it. */
+    // The digest alone names the summary: its name is shown scrubbed.
+    memberDashboardSummaryOn: (slug: string, member: string, digest: string, on = true) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/summaries/on?member=' + encodeURIComponent(member), { digest, on })
+        .then(j) as Promise<{ ok: boolean }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps
     // it). `member` is the exact crew name (slugs are lossy).
@@ -737,8 +877,13 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<BotChannelsRead>,
     saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
-    removeBotChannel: (slug: string, kind: string, member: string) =>
-      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // *entry* is the connection the dialog was opened on: a remove made after another
+    // tab replaced it is refused instead of removing the new one.
+    removeBotChannel: (slug: string, kind: string, member: string, entry = '') =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member) + (entry ? '&entry=' + encodeURIComponent(entry) : '')).then(j) as Promise<BotChannelsRead>,
+    // Restarts one connection's server from its saved entry; no other server restarts.
+    restartBotChannel: (slug: string, member: string, server: string) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     // With the Crew API data preview on, the record and its goal and key-result writes
@@ -796,10 +941,11 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       // sent via the body-form route PUT /api/agents so a path-normalising
       // proxy cannot decode the path segment to an HTTP delimiter and return 502.
       // Same predicate as the server's `agent_record_write`.
-      if (needsProxySafePath(name)) {
-        return put('/api/agents', { ...body, name }).then(j)
-      }
-      return put('/api/agents/' + encodeURIComponent(name), body).then(j)
+      const send = () => needsProxySafePath(name)
+        ? put('/api/agents', { ...body, name })
+        : put('/api/agents/' + encodeURIComponent(name), body)
+      const { approval_mode: mode } = body as { approval_mode?: unknown }
+      return (mode === undefined ? send() : askedOnce(send)).then(j)
     },
     deleteKirocrewAgent: (name: string) => del(agentPath(name)).then(j),
     /** Stage a crew's picture on the server (a `.pending` file only — the

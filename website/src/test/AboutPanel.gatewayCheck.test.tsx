@@ -1043,7 +1043,7 @@ describe('AboutPanel gateway update check', () => {
 
     expect(await screen.findByTestId('auto-update-read-error')).toBeTruthy()
     live()
-    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false')
   })
 
   it('moves on a click after a failed read, and keeps what the save answered', async () => {
@@ -1055,16 +1055,16 @@ describe('AboutPanel gateway update check', () => {
     expect(await screen.findByTestId('auto-update-read-error')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('switch', { name: LABEL }))
-    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true'))
     await waitFor(() => expect(screen.queryByTestId('auto-update-save-error')).toBeNull())
     // Settled, and still where the gateway said it is.
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
-    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('after a failed read, a failed save falls back to the last value a save confirmed', async () => {
-    // The gateway is off after the first save; the second never landed, so
-    // the switch must not drop to the default, on, beside its save error.
+    // The gateway is on after the first save; the second never landed, so
+    // the switch must not drop to the default, off, beside its save error.
     let saves = 0
     stubFetch({}, {
       config: () => Promise.resolve({ status: 500, body: { error: 'zzq' } }),
@@ -1078,10 +1078,10 @@ describe('AboutPanel gateway update check', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: LABEL }))
     await waitFor(() => expect(saves).toBe(1))
-    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(screen.getByRole('switch', { name: LABEL }))
     expect(await screen.findByTestId('auto-update-save-error')).toHaveTextContent('boom')
-    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true'))
   })
 
   it("after a failed read, a save's answer replaces the default notice, and a click in flight shows neither", async () => {
@@ -1098,8 +1098,8 @@ describe('AboutPanel gateway update check', () => {
       i18nT('pages.settings.aboutPanel.auto_update_setting_unavailable'))
 
     fireEvent.click(screen.getByRole('switch', { name: LABEL }))
-    // In flight: the switch shows the click, so "shows the default: on" is false.
-    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false'))
+    // In flight: the switch shows the click, so "shows the default: off" is false.
+    await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true'))
     expect(screen.queryByTestId('auto-update-read-error')).toBeNull()
     expect(screen.queryByTestId('auto-update-refresh-error')).toBeNull()
 
@@ -1108,7 +1108,7 @@ describe('AboutPanel gateway update check', () => {
     expect(await screen.findByTestId('auto-update-refresh-error')).toHaveTextContent(
       i18nT('pages.settings.aboutPanel.auto_update_save_answer_shown'))
     expect(screen.queryByTestId('auto-update-read-error')).toBeNull()
-    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('says a refresh failed, and keeps the last value read', async () => {
