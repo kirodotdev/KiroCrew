@@ -46,6 +46,22 @@ MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
 
+#: How long to wait after a job's turn failed before the prompt that goes on from it: KAS
+#: hands back what the turn did not read (``steering_cleared``) just after the turn's end,
+#: and the prompt carries it (``held_job_notices.carry_owed``).
+FAILED_WAKE_SETTLE_SECS = 2.0
+#: What goes on from a turn a job's end started that failed. The notice that opened the
+#: turn is in the session's history, so the prompt names no job.
+FAILED_WAKE_PROMPT = (
+    "[Background job turn failed]\n"
+    "Kiro Crew started this turn, not the user. A background job ended and the turn that "
+    "followed failed before you finished it, for example on a rate limit or a lost "
+    "connection. Read each job notification in this conversation that you have not acted on "
+    "yet, tell its result and go on with the task. Do not start a job again that ended or "
+    "still runs, and do not repeat a step you finished. If nothing is left to do, say so in "
+    "one line."
+)
+
 _LOCK = threading.Lock()
 #: Session keys whose run reads its own jobs, with how many runs admitted each.
 _ADMITTED: dict[str, int] = {}
@@ -663,6 +679,8 @@ __all__ = [
     "awake",
     "awake_bounded",
     "DEADLINE",
+    "FAILED_WAKE_PROMPT",
+    "FAILED_WAKE_SETTLE_SECS",
     "IDLE",
     "MAX_RUN_WAKES",
     "WAKE",

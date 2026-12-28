@@ -1008,12 +1008,13 @@ async def _run_inner_impl(
                     msg = _resume
                     continue
                 if _withheld is None:
-                    # A stream that ends with no completion event ended
-                    # normally too, and its Stop hooks fire the same way.
+                    # A stream with no completion event ended normally, its Stop hooks too.
                     _next = await _fire_stop_hooks(_ended)
                     # A job's end starts the next prompt; the parent hears once, at the last.
                     _read_wake = _next is None and await _next_job_wake(_ended)
                     _next = "" if _read_wake else _next
+                    if _next is None and _wake_now:
+                        _next = await _rts.failed_wake(_ended, _stop_hook_may_continue)
                     if _next is None and _stop_hook_may_continue():
                         _record = (_persist_usage_row, _separate_next_answer)
                         _next = await _rts.late_answer(self._manager, info, usage, _ended, *_record)

@@ -161,6 +161,24 @@ async def jobs_wait(
         info._jobs_wait = False
 
 
+async def failed_wake(ended: Any, may_continue: Callable[[], bool]) -> str | None:
+    """After a turn a job's end started, which *ended*: the prompt that goes on from it when
+    it failed, else None.
+
+    KAS starts no turn again for that end, and the run has no prompt of its own to send
+    again. A failure of the prompt this returns is retried as any other prompt's.
+    """
+    import asyncio
+
+    from kiro_crew.agent_sdk import background_settle
+    from kiro_crew.agent_sdk.held_job_notices import STOP_FAILED
+
+    if getattr(ended, "stop_reason", "") != STOP_FAILED:
+        return None
+    await asyncio.sleep(background_settle.FAILED_WAKE_SETTLE_SECS)
+    return background_settle.FAILED_WAKE_PROMPT if may_continue() else None
+
+
 async def late_answer(
     manager: Any,
     info: Any,
@@ -193,4 +211,11 @@ async def late_answer(
     return told
 
 
-__all__ = ["counted", "jobs_wait", "late_answer", "publish_execution", "servers_reader"]
+__all__ = [
+    "counted",
+    "failed_wake",
+    "jobs_wait",
+    "late_answer",
+    "publish_execution",
+    "servers_reader",
+]
