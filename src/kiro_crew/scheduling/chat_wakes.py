@@ -656,9 +656,7 @@ class ChatWakes:
             ),
         )
         if left is None:
-            # The delivery id: a signed event's own id (set above), else the store's. An
-            # outside sender's id never reaches this gateway's bookkeeping.
-            self._taken(chat, message.delivery_id, signed=signed is not None)
+            self._taken(chat, self._settles(message, signed), signed=signed is not None)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
@@ -667,7 +665,7 @@ class ChatWakes:
         if await asyncio.to_thread(_is_gone, state, chat, late):
             logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
             await self._forget(chat, state, late)
-            self._end(message.delivery_id, {"error": "the chat is gone"})
+            self._end(self._settles(message, signed), {"error": "the chat is gone"})
             return None
         if self._told.get(chat) != message.delivery_id:
             self._told[chat] = message.delivery_id
@@ -700,6 +698,18 @@ class ChatWakes:
                 logger.warning("chat wakes: could not remove schedule %s of %s", job.id, chat)
         if removed:
             await end_removed_runs(self.cron, removed)
+
+    def _settles(self, message: Message, signed: bool | None) -> str:
+        """The id the bookkeeping of *message* uses: the delivery id, which is a signed
+        event's own id (``_receive``), else the store's. An unsigned event's own id only
+        when a fire here waits on it: this gateway's own schedule event goes out unsigned
+        while the signing key is not on disk, and its fire must still end. An outside
+        sender's id can then only end a wait that already exists; it marks no occurrence
+        that was never sent, and the real event still comes once."""
+        own = message.event.get("id")
+        if signed is None and isinstance(own, str) and own in self._waiters:
+            return own
+        return message.delivery_id
 
     def _taken(self, chat: Conversation, event_id: str, *, signed: bool = False) -> None:
         """The chat took *event_id*: answer its fire once the turn it started has ended. A

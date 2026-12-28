@@ -48,6 +48,9 @@ class Wakes:
         self.calls.append(("cancel", job_id))
         return job_id == "j1"
 
+    def idle_every(self, job_id: str | None) -> int | None:
+        return None  # no quiet-time schedule here
+
 
 def _state(wakes: Any, *, running: bool = True) -> Any:
     loop = asyncio.get_event_loop()
@@ -272,12 +275,16 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
     message = Message("d1", "crew", event)
+    # Its fire waits on it, as ``_fire`` does: an unsigned event is this gateway's own
+    # only while the signing key is not on disk, and then that fire must end.
+    waiter = wakes._waiter("sch_j_60")
     first = await wakes._receive(CHAT, message, audited={})
     again = await wakes._receive(CHAT, message, audited={})
     assert isinstance(first, NotNow) and isinstance(again, NotNow) and len(notes) == 1
     gone["value"] = True
     assert await wakes._receive(CHAT, message, audited={}) is None
     assert "sch_j_60" in wakes._done
+    assert waiter.result() == {"error": "the chat is gone"}
 
 
 @pytest.mark.asyncio
