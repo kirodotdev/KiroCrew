@@ -497,13 +497,60 @@ def list_windows(app: AppRef) -> "tuple[WindowRef, ...]":
     their size rather than guessing which one is "real".
     A window whose title could not be read (``WindowInfo.title_read``) is left out: the
     target policy judges each listed window by its title, and "" there is unknown, not
-    untitled.
+    untitled. So is one whose title the window list shortened, unless accessibility gives
+    its full title now and the policy allows that one (:func:`_spelled_out`): what the list
+    left out of it is not known. Its row keeps the list's title.
     """
+    own = [info for info in _windows_of(app.pid) if info.title_read]
+    known = _spelled_out(app, [info for info in own if other_space_macos.ELIDED in info.title])
     return tuple(
         WindowRef(window_id=info.window_id, title=info.title, bounds=info.bounds)
-        for info in _windows_of(app.pid)
-        if info.title_read
+        for info in own
+        if other_space_macos.ELIDED not in info.title or info.window_id in known
     )
+
+
+def _spelled_out(app: AppRef, shortened: "list[macos_ffi.WindowInfo]") -> "frozenset[int]":
+    """The ids of those of *shortened*, windows of *app* with a shortened title, to list.
+
+    A window is listed when accessibility hands it out now with a title that spells the
+    list's title out (:func:`_spells_out`) and that the policy does not refuse. One that is
+    handed out to nobody, whose title was not read or is another one, or that the policy
+    refuses is left out. The app is asked as :func:`_answers` asks it, for one window at a
+    time, front to back, and no more once :data:`ASK_SECS` are over. An app that does not
+    answer uses them up with its first window, so it costs one wait.
+    """
+    if not shortened:
+        return frozenset()
+    known: set[int] = set()
+    cfg = enable_state.load_policy_config()
+    ends = time.monotonic() + ASK_SECS
+    for info in shortened:
+        handed = _answers([app], (info,))[app.pid]
+        full = handed[0][1] if handed else ""
+        if full and _spells_out(full, info.title) and not policy.title_is_refused(full, cfg):
+            known.add(info.window_id)
+        if time.monotonic() >= ends:
+            break
+    return frozenset(known)
+
+
+def _spells_out(full: str, shortened: str) -> bool:
+    """Does *full* begin as *shortened* does and hold its other parts in their order?
+
+    The title accessibility gives a window can hold more than the window list's, such as
+    the app's name after it, so only the parts the list kept are looked for.
+    """
+    start, *rest = shortened.split(other_space_macos.ELIDED)
+    if not full.startswith(start):
+        return False
+    at = len(start)
+    for part in rest:
+        found = full.find(part, at)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return True
 
 
 class MacOSWindows:
