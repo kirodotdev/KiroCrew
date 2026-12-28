@@ -1234,6 +1234,9 @@ class TestRunProbe:
         # root-residue guard. Anchoring it under tmp_path keeps the leak
         # assertion at full strength while any stray resolution stays in tmp.
         monkeypatch.setenv("HOME", str(tmp_path / "leaked-HOME"))
+        # The 2s keystroke budget is not what this test checks: a busy macOS runner
+        # can take longer to start the sandboxed child, and a timeout reads as None.
+        monkeypatch.setattr(tc, "PROBE_TIMEOUT_S", 30)
         out = await tc._run_probe(["/bin/sh", "-c", "env"], None)
         assert out is not None
         assert "leaked-" not in out
