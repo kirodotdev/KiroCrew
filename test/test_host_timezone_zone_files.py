@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import stat
+import struct
 import sys
 import time
 import types
@@ -82,6 +83,27 @@ def zone_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(host_timezone, "_LOCALTIME", etc / "localtime")
     monkeypatch.setattr(host_timezone, "_ETC_TIMEZONE", etc / "timezone")
     return root
+
+
+def _unheld(named: str) -> str:
+    etc_timezone, localtime = host_timezone._ETC_TIMEZONE, host_timezone._LOCALTIME
+    why = "but that zone's file does not hold the zone data of"
+    return f"{etc_timezone} names {named!r}, {why} {localtime}; using it"
+
+
+def _tzif(v1_transitions: int) -> bytes:
+    """A TZif v2 file of one zone at +09:00 (JST): ``zic``'s fat layout fills the 32-bit v1 block,
+    its slim one (no transitions) leaves it empty; the v2 block and footer are the same."""
+
+    def block(times: int, width: int) -> bytes:
+        header = b"TZif2" + bytes(15) + struct.pack(">6L", 0, 0, 0, times, 1, 4)
+        ttinfo = struct.pack(">lBB", 32400, 0, 0)
+        return header + bytes(times * width) + bytes(times) + ttinfo + b"JST\0"
+
+    return block(v1_transitions, 4) + block(1, 8) + b"\nJST-9\n"
+
+
+_FAT_TOKYO, _SLIM_TOKYO = _tzif(1), _tzif(0)
 
 
 def _warnings(caplog) -> list[str]:
@@ -259,7 +281,7 @@ def test_without_zone1970_tab_a_zone_shared_by_several_names_is_none(
             host_timezone._LOCALTIME.write_bytes(data)
             host_timezone._ETC_TIMEZONE.write_text(named, encoding="utf-8")
             assert host_timezone.detect_host_timezone() == zone
-    assert _warnings(caplog) == []
+    assert _warnings(caplog) == [_unheld("Europe/Paris")]
 
 
 @pytest.mark.parametrize("checked", [len(_ZONE1970_TAB), 64 * 1024])
@@ -407,7 +429,10 @@ def test_a_localtime_no_zone_holds_leaves_etc_timezone_as_written(
         assert host_timezone.detect_host_timezone() == ""
         host_timezone._ETC_TIMEZONE.write_text("Europe/Paris\n", encoding="utf-8")
         assert host_timezone.detect_host_timezone() == "Europe/Paris"
-    assert _warnings(caplog) == []
+        assert host_timezone.detect_host_timezone() == "Europe/Paris"
+    # Only a zone file can disagree: with none the C library runs on UTC whatever is named.
+    zone_file = localtime in ("no-zone", "unloadable")
+    assert _warnings(caplog) == ([_unheld("Europe/Paris")] if zone_file else [])
 
 
 def test_the_walk_runs_again_only_when_the_copy_or_its_zone_file_changes(
@@ -440,3 +465,43 @@ def test_a_zone_tree_installed_after_a_miss_is_walked(zone_tree, tmp_path, monke
     assert host_timezone.detect_host_timezone() == ""
     shutil.copytree(zone_tree, later, symlinks=True)
     assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
+
+
+@pytest.mark.parametrize("named", ["", "Asia/Tokyo", "Europe/Paris"])
+def test_a_slim_copy_of_a_fat_zone_file_is_that_zone(named, zone_tree, caplog) -> None:
+    """Fat and slim files of one zone differ only in the v1 block a 64-bit C library skips."""
+    for name in ("Asia/Tokyo", "Japan"):
+        (zone_tree / name).write_bytes(_FAT_TOKYO)
+    host_timezone._LOCALTIME.write_bytes(_SLIM_TOKYO)
+    host_timezone._ETC_TIMEZONE.write_text(f"{named}\n", encoding="utf-8")
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
+    etc_timezone, localtime = host_timezone._ETC_TIMEZONE, host_timezone._LOCALTIME
+    stale = f"{etc_timezone} names {named!r}, but {localtime} is a copy of Asia/Tokyo; using it"
+    assert _warnings(caplog) == ([stale] if named == "Europe/Paris" else [])
+
+
+@posix_only
+@pytest.mark.parametrize("named", ["", "Europe/Paris"])
+def test_a_link_to_a_zone_file_outside_zoneinfo_is_that_zone(
+    named, zone_tree, tmp_path, caplog
+) -> None:
+    """``/etc/localtime`` -> ``/opt/tz/Tokyo``: its path names no zone, so its data does."""
+    target = tmp_path / "opt" / "tz" / "Tokyo"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(_TOKYO)
+    host_timezone._LOCALTIME.symlink_to(target)
+    host_timezone._ETC_TIMEZONE.write_text(f"{named}\n", encoding="utf-8")
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
+    etc_timezone, localtime = host_timezone._ETC_TIMEZONE, host_timezone._LOCALTIME
+    stale = f"{etc_timezone} names {named!r}, but {localtime} is a copy of Asia/Tokyo; using it"
+    assert _warnings(caplog) == ([stale] if named else [])
+
+
+def test_the_zone_data_of_a_v1_or_malformed_file_is_all_of_it() -> None:
+    assert host_timezone._zone_data(_FAT_TOKYO) == host_timezone._zone_data(_SLIM_TOKYO)
+    assert _FAT_TOKYO != _SLIM_TOKYO
+    v1 = b"TZif" + bytes(40)
+    assert host_timezone._zone_data(v1) == v1
+    assert host_timezone._zone_data(_TOKYO) == _TOKYO

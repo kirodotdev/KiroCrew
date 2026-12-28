@@ -16,7 +16,7 @@ on a worker thread) refreshes on read once the published value is older than
 every other program: a gateway started with ``TZ=UTC`` stays on UTC. A ``TZ`` that
 names a zone file (``TZ=:/usr/share/zoneinfo/Asia/Tokyo``) is the zone named after the last
 ``zoneinfo/`` in the path the file resolves to, if that zone's first file on ``zoneinfo.TZPATH``
-holds the same bytes, and one naming ``/etc/localtime`` is the system setting. Any other
+holds the same zone data, and one naming ``/etc/localtime`` is the system setting. Any other
 ``TZ`` that does not load as an IANA zone (a POSIX rule such as ``CET-1CEST``) is skipped:
 the system setting is read as if ``TZ`` were unset, with a warning when it names a zone.
 """
@@ -27,6 +27,7 @@ import asyncio
 import logging
 import os
 import stat
+import struct
 import threading
 import time
 import zoneinfo
@@ -72,9 +73,9 @@ _STATE_LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
 
 _LOCALTIME = Path("/etc/localtime")
-# Debian and Ubuntu name the zone here too: after a link that names no zoneinfo/ path, and for a
-# copied /etc/localtime (container images, a bind mount) when that zone's file holds the copy's
-# bytes or the walk names no zone for them.
+# Debian and Ubuntu name the zone here too: for a copied /etc/localtime (container images, a bind
+# mount) or a link that names no zoneinfo/ path, when that zone's file holds the same zone data or
+# the walk names no zone for it.
 _ETC_TIMEZONE = Path("/etc/timezone")
 #: The largest zone file or zone1970.tab read, in bytes; no real one nears it.
 _ZONE_FILE_MAX = 64 * 1024
@@ -155,14 +156,13 @@ def _zone_of_tz_file(path: str) -> str:
 def _detect_system_zone() -> str:
     """The zone the system itself is set to, ignoring ``TZ``, or ``""``.
 
-    A linked ``/etc/localtime`` names it by the path it links to, else ``/etc/timezone`` does. A
-    copied one names it by ``/etc/timezone`` if that zone's file holds the copy's bytes, else by
-    the zone file that does, else by ``/etc/timezone`` as written.
+    A linked ``/etc/localtime`` names it by the ``zoneinfo/`` path it links to. A copied one, or
+    a link to a file outside any ``zoneinfo/`` folder, is named by ``/etc/timezone`` if that zone's
+    file holds the same zone data, else by the zone file that does, else by ``/etc/timezone`` as
+    written, with one warning.
     """
-    linked = False
     try:
-        linked = _LOCALTIME.is_symlink()
-        if linked:
+        if _LOCALTIME.is_symlink():
             target = str(_LOCALTIME.resolve())
             if "zoneinfo/" in target:
                 return target.split("zoneinfo/", 1)[1]
@@ -173,8 +173,7 @@ def _detect_system_zone() -> str:
             named = _zone_file_bytes(_ETC_TIMEZONE).decode("utf-8").strip()
         except Exception:
             named = ""
-        if not linked:
-            named = _zone_of_copy(named)
+        named = _zone_of_copy(named)
         if named:
             return named
     if platform_compat.IS_WINDOWS:
@@ -233,28 +232,59 @@ def _zone_file_bytes(path: str | Path, size: int | None = None) -> bytes:
 
 
 def _holds(name: str, data: bytes) -> bool:
-    """Whether the file ``ZoneInfo(name)`` reads, its first on ``zoneinfo.TZPATH``, holds *data*."""
+    """Whether the file ``ZoneInfo(name)`` reads, its first on ``zoneinfo.TZPATH``, holds *data*'s
+    zone data (:func:`_zone_data`)."""
     # A file without the TZif magic is no zone to the C library, which then runs on UTC.
     roots = zoneinfo.TZPATH if name and data.startswith(b"TZif") else ()
     first = next((p for p in (os.path.join(r, name) for r in roots) if os.path.isfile(p)), "")
-    return bool(first) and _zone_file_bytes(first, len(data)) == data
+    return bool(first) and _zone_data(_zone_file_bytes(first)) == _zone_data(data)
+
+
+def _zone_data(data: bytes) -> bytes:
+    """What a 64-bit C library reads of TZif *data*: its v2+ block and footer, else all of it.
+
+    ``zic`` writes the 32-bit v1 block full (fat) or empty (slim), so two files of one zone can
+    differ there alone.
+    """
+    # shortcut: a fat file also lists transitions to 2037 its slim twin leaves to the footer, so
+    # those two of a zone with daylight saving still differ; compare decoded offsets at sample
+    # instants (ZoneInfo.from_file) if a host shows that.
+    if len(data) < 44 or data[4:5] < b"2":
+        return data
+    isut, isstd, leap, times, types, chars = struct.unpack(">6L", data[20:44])
+    body = data[44 + times * 5 + types * 6 + chars + leap * 8 + isstd + isut :]
+    return body if body.startswith(b"TZif") else data
 
 
 def _zone_of_copy(named: str) -> str:
-    """The zone of ``/etc/localtime`` as a copied file, the file the C library reads.
+    """The zone of ``/etc/localtime`` as a copy or an off-tree link, the file the C library reads.
 
-    *named*, ``/etc/timezone``'s zone, if its file holds the copy's bytes, else the zone the walk
-    names for them, with one warning when *named* is another, else *named*.
+    *named*, ``/etc/timezone``'s zone, if its file holds the same zone data, else the zone the walk
+    names for it, with one warning when *named* is another, else *named*, with one warning
+    when ``/etc/localtime`` is a zone file at all.
     """
     data = _zone_file_bytes(_LOCALTIME)
     if _holds(named, data) and _loadable(named, fresh=True):
         return named
     found = _zone_like_localtime(data)
-    if found and named and _STALE_ETC_TIMEZONE_WARNED[0] != (named, found):
+    # Only a zone file the C library reads can disagree; with none it runs on UTC whatever is named.
+    if named and data.startswith(b"TZif") and _STALE_ETC_TIMEZONE_WARNED[0] != (named, found):
         _STALE_ETC_TIMEZONE_WARNED[0] = (named, found)
-        logger.warning(
-            "%s names %r, but %s is a copy of %s; using it", _ETC_TIMEZONE, named, _LOCALTIME, found
-        )
+        if found:
+            logger.warning(
+                "%s names %r, but %s is a copy of %s; using it",
+                _ETC_TIMEZONE,
+                named,
+                _LOCALTIME,
+                found,
+            )
+        else:
+            logger.warning(
+                "%s names %r, but that zone's file does not hold the zone data of %s; using it",
+                _ETC_TIMEZONE,
+                named,
+                _LOCALTIME,
+            )
     return found or named
 
 
@@ -321,6 +351,7 @@ def _names_holding(data: bytes) -> set[str] | None:
     """
     names: set[str] = set()
     entries = 0
+    wanted = _zone_data(data)
     for root in zoneinfo.TZPATH:
         folders = [""]
         while folders:
@@ -333,7 +364,7 @@ def _names_holding(data: bytes) -> set[str] | None:
                             return None
                         name = f"{rel}/{entry.name}" if rel else entry.name
                         if not entry.is_dir(follow_symlinks=False):
-                            if _zone_file_bytes(entry.path, len(data)) == data:
+                            if _zone_data(_zone_file_bytes(entry.path)) == wanted:
                                 names.add(name)
                         # Leap-second and POSIX-rule variants, which available_timezones() skips
                         # too, and a zoneinfo tree nested in a root: no zone key has such a part.
