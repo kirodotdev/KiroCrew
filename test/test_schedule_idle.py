@@ -95,7 +95,9 @@ def test_a_loop_nobody_stops_ends_at_todays_defaults() -> None:
     assert (idle.MAX_WAKES, idle.MAX_RUNTIME_SECS) == (24, 14400)
     assert not idle.spent(23, created=NOW, now=NOW + 14399)
     assert idle.spent(24, created=NOW, now=NOW + 1)
-    assert idle.spent(0, created=NOW, now=NOW + 14400)
+    # The time limit counts once it woke the chat: a quiet time over 4 h still wakes once.
+    assert not idle.spent(0, created=NOW, now=NOW + 86400)
+    assert idle.spent(1, created=NOW, now=NOW + 14400)
 
 
 @pytest.mark.parametrize(
@@ -200,6 +202,12 @@ def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle
     wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
     rows = wakes.idle = idle.IdleRows(home / idle.FILE_NAME)
     setattr(wakes, "idle_every", lambda job: jobs.get(job) if job else None)
+
+    def idle_job(chat: Any, event_id: object) -> str | None:
+        job = idle.job_of(event_id)
+        return job if chat == CHAT and job in jobs else None
+
+    setattr(wakes, "idle_job", idle_job)
     return wakes, rows
 
 
@@ -364,7 +372,7 @@ async def test_its_own_turn_ends_before_the_next_quiet_time_starts(
     slot.turn_running, slot.task = True, turn
     wakes, rows = _wakes(home, slot, {"j1": EVERY})
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
-    wakes._taken(CHAT, "sch_j1_1800000000")
+    wakes._taken(CHAT, "sch_j1_1800000000", signed=True)
     await asyncio.sleep(0)
     assert rows.wakes("j1") == 0  # its turn still runs
     ended_after = chat_wakes.time.time()
@@ -384,7 +392,7 @@ async def test_the_24th_wake_ends_the_loop(home: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
     retired: list[str] = []
     monkeypatch.setattr(wakes, "_retire", lambda _chat, job: retired.append(job))
-    wakes._taken(CHAT, "sch_j1_1800000000")
+    wakes._taken(CHAT, "sch_j1_1800000000", signed=True)
     await async_wait_until(lambda: "sch_j1_1800000000" in wakes._done)
     assert retired == ["j1"]
 
@@ -394,7 +402,7 @@ async def test_a_refused_send_is_tried_again_with_backoff(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """NU-A9: the inbox refused it twice; the third try is taken, within the run's time."""
-    wakes, rows = _wakes(home, _slot(), {})
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
     tries: list[int] = []
     sent: list[dict[str, Any]] = []
 
@@ -411,7 +419,7 @@ async def test_a_refused_send_is_tried_again_with_backoff(
 
     monkeypatch.setattr(idle, "backoff", backoff)
     far = chat_wakes.time.monotonic() + 60
-    await wakes._send_retried(CHAT, {"id": "e"}, EVERY, far)
+    await wakes._send_retried(CHAT, {"id": "e"}, "j1", far)
     assert tries == [0, 1] and len(sent) == 3
 
 
@@ -437,14 +445,14 @@ async def test_a_refused_send_of_another_schedule_is_not_tried_again(
 async def test_tries_stop_when_the_runs_time_is_up(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wakes, rows = _wakes(home, _slot(), {})
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
 
     async def send(_chat: Any, _event: dict[str, Any]) -> None:
         raise Fault("unavailable")
 
     monkeypatch.setattr(wakes, "send", send)
     with pytest.raises(Fault):
-        await wakes._send_retried(CHAT, {"id": "e"}, EVERY, chat_wakes.time.monotonic() + 1)
+        await wakes._send_retried(CHAT, {"id": "e"}, "j1", chat_wakes.time.monotonic() + 1)
 
 
 @pytest.mark.asyncio
@@ -468,3 +476,120 @@ async def test_a_quiet_time_under_a_minute_is_kept_as_asked(key: None, home: Pat
             await again.stop()
     finally:
         await wakes.stop()
+
+
+# ── Review round 1 (#61004): what cancel, shutdown and outside events must not do ──
+
+
+def _running(slot: Any) -> asyncio.Event:
+    done = asyncio.Event()
+    slot.turn_running, slot.task = True, asyncio.create_task(done.wait())
+    return done
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_its_own_wake_leaves_no_row(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The usual way a loop ends: its wake's turn cancels it. The row stays gone."""
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW, "wakes": 3}
+    rows.save()
+    monkeypatch.setattr(wakes, "_created", lambda _job: chat_wakes.time.time())
+    done = _running(slot)
+    wakes._taken(CHAT, "sch_j1_1800000000", signed=True)
+    await asyncio.sleep(0)
+    setattr(wakes, "idle_job", lambda _chat, _event_id: None)  # cancel removed the job
+    rows.forget("j1")
+    rows.save()
+    done.set()
+    await async_wait_until(lambda: "sch_j1_1800000000" in wakes._done)
+    again = idle.IdleRows(home / idle.FILE_NAME)
+    again.load()
+    assert rows.rows == {} and again.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_an_unsigned_event_naming_a_job_counts_for_nothing(home: Path) -> None:
+    """An outside sender picks its own id; only a signed wake moves the loop."""
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
+    wakes._taken(CHAT, "sch_j1_1800000000", signed=False)
+    await asyncio.sleep(0)
+    assert rows.wakes("j1") == 0 and rows.end("j1") == 0.0
+    assert "sch_j1_1800000000" in wakes._done
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_its_turn_runs_counts_no_wake(home: Path) -> None:
+    slot = _slot()
+    wakes, rows = _wakes(home, slot, {"j1": EVERY})
+    _running(slot)
+    wakes._taken(CHAT, "sch_j1_1800000000", signed=True)
+    await asyncio.sleep(0)
+    (watcher,) = wakes._ends
+    watcher.cancel()
+    await asyncio.gather(watcher, return_exceptions=True)
+    slot.task.cancel()
+    assert rows.wakes("j1") == 0 and not (home / idle.FILE_NAME).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_backoff_sends_nothing_more(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
+    sent: list[int] = []
+
+    async def send(_chat: Any, _event: dict[str, Any]) -> None:
+        sent.append(1)
+        raise Fault("full")
+
+    def backoff(_n: int, _every: float) -> float:
+        setattr(wakes, "idle_every", lambda _job: None)  # cancelled while it waits
+        return 0.0
+
+    monkeypatch.setattr(wakes, "send", send)
+    monkeypatch.setattr(idle, "backoff", backoff)
+    with pytest.raises(Fault):
+        await wakes._send_retried(CHAT, {"id": "e"}, "j1", chat_wakes.time.monotonic() + 60)
+    assert sent == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_loop_past_its_limit_is_dropped_when_the_chat_opens(
+    key: None, home: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It waited in a closed chat while the loop reached 24 wakes: no turn, and it ends."""
+    store, address = _store(home)
+    store.send(address=address, event=_wake("sch_j1_1800000000"))
+    wakes, rows = _wakes(home, _slot(), {"j1": EVERY})
+    rows.rows["j1"] = {"end": NOW - 120, "wakes": idle.MAX_WAKES}
+    monkeypatch.setattr(wakes, "_created", lambda _job: NOW - 3600)
+    retired: list[str] = []
+    monkeypatch.setattr(wakes, "_retire", lambda _chat, job: retired.append(job))
+    handed = Handed()
+    await wake_batch.Batcher(wakes, CHAT).dispatch(store, address, handed)
+    assert handed.ids == [] and retired == ["j1"] and _left(store, address) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_retiring_forgets_the_row_even_when_the_job_is_gone(home: Path) -> None:
+    wakes, rows = _wakes(home, _slot(), {})
+    rows.rows["j1"] = {"end": NOW, "wakes": 24}
+    rows.save()
+    wakes._retire(CHAT, "j1")  # no engine: nothing to remove
+    await async_wait_until(lambda: not wakes._ends)
+    again = idle.IdleRows(home / idle.FILE_NAME)
+    again.load()
+    assert rows.rows == {} and again.rows == {}
+
+
+def test_a_stored_end_that_is_no_epoch_in_seconds_is_no_row(tmp_path: Path) -> None:
+    (tmp_path / idle.FILE_NAME).write_text(
+        '{"ms": {"end": 1800000000000, "wakes": 1}, "ok": {"end": 1800000000, "wakes": 2}}',
+        encoding="utf-8",
+    )
+    rows = idle.IdleRows(tmp_path / idle.FILE_NAME)
+    rows.load()
+    assert list(rows.rows) == ["ok"]

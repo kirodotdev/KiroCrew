@@ -458,7 +458,7 @@ class Batcher:
         rows = self._wakes.idle
         if len(turn) != 1 or turn[0].signed is None or rows is None:
             return 0.0
-        job = idle.job_of(turn[0].id)
+        job = self._wakes.idle_job(self._chat, turn[0].id)
         every = self._wakes.idle_every(job)
         if job is None or every is None:
             return 0.0
@@ -468,19 +468,37 @@ class Batcher:
     def _older_runs(self, rows: list[Row]) -> list[Row]:
         """The quiet-time events that a newer event of their job waits behind: one wake per
         job, so a restart that sent another brings no second (no burst)."""
-        from kiro_crew.scheduling import idle
-
         newest: dict[str, Row] = {}
+        jobs = {
+            row.id: self._wakes.idle_job(self._chat, row.id) if row.signed is not None else None
+            for row in rows
+        }
         for row in rows:
-            job = idle.job_of(row.id) if row.signed is not None else None
-            if job is not None and self._wakes.idle_every(job) is not None:
+            job = jobs[row.id]
+            if job is not None:
                 newest[job] = row
         older = []
         for row in rows:
-            job = idle.job_of(row.id) if row.signed is not None else None
-            if job is not None and job in newest and newest[job] is not row:
+            job = jobs[row.id]
+            if job is not None and newest[job] is not row:
                 older.append(row)
         return older
+
+    def _ended_runs(self, rows: list[Row], now: float) -> set[str]:
+        """The ids of quiet-time events whose loop reached its limit (:func:`.idle.spent`):
+        dropped, and the loop ended, so a chat opened late gets no wake of it."""
+        from kiro_crew.scheduling import idle
+
+        ended: set[str] = set()
+        counts = self._wakes.idle
+        for row in rows:
+            job = self._wakes.idle_job(self._chat, row.id) if row.signed is not None else None
+            if job is None or counts is None:
+                continue
+            if idle.spent(counts.wakes(job), self._wakes._created(job), now):
+                ended.add(row.id)
+                self._wakes._retire(self._chat, job)
+        return ended
 
     async def _tell_why(self, port: Port, address: str) -> None:
         """A row put back has no reason: give the first one the refusal that holds it, so the
@@ -522,7 +540,7 @@ class Batcher:
         now = time.time()
         ran = await self._already_ran(rows)
         stale, unknown = await self._stale(rows)
-        ran |= stale | {row.id for row in self._older_runs(rows)}
+        ran |= stale | {row.id for row in self._older_runs(rows)} | self._ended_runs(rows, now)
         repeats = [row for row in rows if row.signed is not None and row.id in ran]
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
         todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
@@ -654,5 +672,5 @@ class Batcher:
             return await receive(first), turn[:1]
         if answer is None:
             for row in turn:
-                self._wakes._taken(chat, row.id)
+                self._wakes._taken(chat, row.id, signed=row.signed is not None)
         return answer, turn

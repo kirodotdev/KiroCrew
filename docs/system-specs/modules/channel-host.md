@@ -1655,7 +1655,12 @@ it keeps; the time lives in cron instead of the inbox store.
   store refuses is tried again after 15 s doubling to 300 s (never past N) within the run's
   time limit. Its own turn ends before the full N starts again, so a chat cannot loop faster
   than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
-  after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults). `list`
+  after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
+  count once it woke the chat, so a quiet time over 4 hours still wakes once). A wake of a
+  loop that ended while it waited, in a closed chat say, is dropped. Only a wake this gateway
+  signed for a job of this chat moves its count and deadline; an outside event's id never
+  does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
+  no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
   names it `after N quiet`, with its deadline as next. The `monitor_start` loop and its engine
   are unchanged.
 - **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call

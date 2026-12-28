@@ -16,7 +16,8 @@ makes one), and these rules decide when its event may start its turn:
   Only a wake whose turn ran counts toward :data:`MAX_WAKES` (NU-A33).
 * Its own turn ends, and only then does the full N start again: a chat cannot loop on itself
   faster than once per N. A loop nobody stops ends after :data:`MAX_WAKES` wakes or
-  :data:`MAX_RUNTIME_SECS`, today's ``max_cycles`` and ``max_runtime_secs`` defaults.
+  :data:`MAX_RUNTIME_SECS` (counted once it woke the chat), today's ``max_cycles`` and
+  ``max_runtime_secs`` defaults. A wake of a loop that ended in the meantime is dropped.
 
 Nothing here runs or is written until a quiet-time schedule has woken its chat once.
 """
@@ -41,6 +42,8 @@ MAX_RUNTIME_SECS = 14400
 BACKOFF_SECS = 15
 BACKOFF_MAX_SECS = 300
 FILE_NAME = "idle.json"
+#: Year 2286: past it a stored end is not an epoch in seconds.
+_LATEST_EPOCH = 1e10
 
 
 def deadline(end: float, every: float, due: float) -> float:
@@ -58,8 +61,10 @@ def release(at: float, quiet_since: float | None, now: float, every: float) -> f
 
 
 def spent(wakes: int, created: float, now: float) -> bool:
-    """Whether a loop that woke its chat *wakes* times since *created* ends now."""
-    return wakes >= MAX_WAKES or now - created >= MAX_RUNTIME_SECS
+    """Whether a loop that woke its chat *wakes* times since *created* ends now. The time
+    limit counts only once it woke the chat, so a quiet time longer than it still wakes
+    once."""
+    return wakes >= MAX_WAKES or (wakes > 0 and now - created >= MAX_RUNTIME_SECS)
 
 
 def backoff(tries: int, every: float) -> float:
@@ -101,7 +106,12 @@ class IdleRows:
             if not isinstance(row, dict):
                 continue
             end, wakes = row.get("end"), row.get("wakes")
-            if isinstance(end, (int, float)) and isinstance(wakes, int):
+            # An epoch in seconds a date can show; anything else is no row.
+            if (
+                isinstance(end, (int, float))
+                and 0 <= end < _LATEST_EPOCH
+                and isinstance(wakes, int)
+            ):
                 self.rows[str(job)] = {"end": float(end), "wakes": wakes}
 
     def save(self) -> None:

@@ -388,7 +388,12 @@ class ChatWakes:
             and self.idle is not None
             and idle_timing.spent(self.idle.wakes(job.id), job.created_ts, time.time())
         ):
-            self._retire(chat, job.id)
+            if self._pending.get(job.id):
+                # Its event still waits: the reader drops it and ends the job then
+                # (``wake_batch``), so no wake of an ended loop comes later.
+                job.run_skipped = True
+            else:
+                self._retire(chat, job.id)
             return None
         follows = await asyncio.to_thread(
             wake_rights.grant_follows,
@@ -416,7 +421,7 @@ class ChatWakes:
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
         stop_at = time.monotonic() + budget
         try:
-            await self._send_retried(chat, event, every, stop_at)
+            await self._send_retried(chat, event, job.id if every is not None else None, stop_at)
         except Fault:
             # Maybe not stored: the fire never started, so a one-shot stays due and is tried
             # again. The store may have taken it all the same, so the next fire tries this
@@ -443,20 +448,24 @@ class ChatWakes:
         return None
 
     async def _send_retried(
-        self, chat: Conversation, event: dict[str, Any], every: int | None, stop_at: float
+        self, chat: Conversation, event: dict[str, Any], job_id: str | None, stop_at: float
     ) -> None:
-        """:meth:`send`; for a quiet-time job (*every*) a refusal is tried again after
-        :func:`.idle.backoff`, while the run's time (*stop_at*, monotonic) lasts (NU-A9)."""
+        """:meth:`send`; for a quiet-time job (*job_id*) a refusal is tried again after
+        :func:`.idle.backoff`, while the run's time (*stop_at*, monotonic) lasts and the job
+        is still there: a cancel during the wait sends nothing more (NU-A9)."""
         tries = 0
         while True:
             try:
                 await self.send(chat, event)
                 return
             except Fault:
+                every = self.idle_every(job_id)
                 delay = idle_timing.backoff(tries, every) if every is not None else 0.0
                 if every is None or self._stopping or time.monotonic() + delay >= stop_at:
                     raise
             await asyncio.sleep(delay)
+            if self.idle_every(job_id) is None:
+                raise Fault("unavailable")  # Cancelled while it waited.
             tries += 1
 
     def _retire(self, chat: Conversation, job_id: str) -> None:
@@ -465,18 +474,14 @@ class ChatWakes:
         engine may be running the job's fire."""
 
         async def retire() -> None:
-            if self.cron is None or not await self.cron.remove_job_async(
+            removed = self.cron is not None and await self.cron.remove_job_async(
                 job_id, actor="system", source="schedule limit"
-            ):
-                return
-            if self.idle is not None:
-                wakes = self.idle.wakes(job_id)
-                self.idle.forget(job_id)
+            )
+            wakes = self.idle.wakes(job_id) if self.idle is not None else 0
+            if self.idle is not None and self.idle.forget(job_id):
                 await self._save_idle()
-            else:
-                wakes = 0
             state = self._orch.dashboard_state
-            if state is not None:
+            if removed and state is not None:
                 state.notify(
                     "agent",
                     "A chat's repeating wake-up stopped",
@@ -648,7 +653,7 @@ class ChatWakes:
             ),
         )
         if left is None:
-            self._taken(chat, str(message.event.get("id")))
+            self._taken(chat, str(message.event.get("id")), signed=signed is not None)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
@@ -691,13 +696,12 @@ class ChatWakes:
         if removed:
             await end_removed_runs(self.cron, removed)
 
-    def _taken(self, chat: Conversation, event_id: str) -> None:
+    def _taken(self, chat: Conversation, event_id: str, *, signed: bool = False) -> None:
         """The chat took *event_id*: answer its fire once the turn it started has ended. A
         quiet-time job's next deadline counts from that end (:mod:`.idle`), also for an event
-        from before a restart, which no fire waits for."""
-        job = idle_timing.job_of(event_id)
-        if self.idle_every(job) is None:
-            job = None
+        from before a restart, which no fire waits for. Only an event this gateway signed
+        (*signed*) for a job of this chat counts: an outside sender's id names no job."""
+        job = self.idle_job(chat, event_id) if signed else None
         if event_id not in self._waiters and job is None:
             self._end(event_id, {})
             return  # No fire waits: one from before a restart, already settled by the engine.
@@ -707,9 +711,13 @@ class ChatWakes:
 
         async def after() -> None:
             if turn is not None:
-                with contextlib.suppress(BaseException):
+                try:
                     await asyncio.wait({turn})
-            if job is not None and self.idle is not None:
+                except asyncio.CancelledError:
+                    if job is not None:
+                        raise  # Stopped before its turn ended: no end, no wake counted.
+            # Cancelled while its turn ran: the job is gone, and so is its row.
+            if job is not None and self.idle is not None and self.idle_job(chat, event_id):
                 wakes = self.idle.ended(job, time.time())
                 await self._save_idle()
                 if idle_timing.spent(wakes, self._created(job), time.time()):
@@ -723,6 +731,14 @@ class ChatWakes:
         task = asyncio.create_task(after(), name=f"chat-wakes-end-{chat.tab}")
         self._ends.add(task)
         task.add_done_callback(self._ends.discard)
+
+    def idle_job(self, chat: Conversation, event_id: object) -> str | None:
+        """The quiet-time job of *chat* that *event_id* names, or None."""
+        job_id = idle_timing.job_of(event_id)
+        job = self.cron.get_job(job_id) if job_id and self.cron is not None else None
+        if job is None or job.target_session_key != chat.inbox:
+            return None
+        return job_id if self.idle_every(job_id) is not None else None
 
     def _created(self, job_id: str) -> float:
         job = self.cron.get_job(job_id) if self.cron is not None else None
