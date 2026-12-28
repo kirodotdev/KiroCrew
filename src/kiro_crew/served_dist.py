@@ -23,7 +23,7 @@ from pathlib import Path
 
 #: The packaging layer's names (``packaging/build-desktop.sh``): the shared bundle,
 #: the bundled-runtime root, which must match
-#: ``platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME``, and the two backend
+#: ``platform_compat_bundle.BUNDLED_BACKEND_DIST_DIRNAME``, and the two backend
 #: trees only a universal build stages (tests pin all three to the script).
 SHARED_DIST_DIRNAME = "dashboard-dist"
 BACKEND_DIST_DIRNAME = "backend-dist"

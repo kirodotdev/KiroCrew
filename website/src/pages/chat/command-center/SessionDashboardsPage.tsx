@@ -20,7 +20,7 @@ import type { ChatSlot } from '../../../types'
 /** One free summary read per visible card, sharing chat's websocket-invalidated cache. */
 function SavedSummary({ slot, active }: { slot: string; active: boolean }) {
   const { t } = useTranslation()
-  const summary = useQuery({ queryKey: ['session-summary', slot], queryFn: () => api.sessionSummary(slot),
+  const summary = useQuery({ queryKey: ['session-summary', slot], queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     enabled: active, staleTime: 30_000, refetchOnWindowFocus: false, retry: false })
   const intents = summary.data?.enabled ? [...summary.data.intents].sort((a, b) => b.last_touched_turn - a.last_touched_turn) : []
   return <section className="space-y-2">

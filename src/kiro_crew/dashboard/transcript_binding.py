@@ -27,14 +27,21 @@ that has done neither its own.
 
 :func:`bind_transcript` is the one place a slot's binding is chosen. Call it after
 anything that can change the slot's history key.
+
+A slot's aliases are found by reading every live slot. The startup restore builds
+hundreds of slots in a row, so it holds :func:`alias_index` open meanwhile, which looks
+them up instead.
 """
 
 from __future__ import annotations
 
+import contextlib
+import weakref
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 #: The agent binding a switch commits and a turn resolves together, so its fields
 #: join, leave and seed from the saved line as one unit, never field by field.
@@ -174,10 +181,13 @@ def write_project(binding: TranscriptBinding, value: str) -> None:
     "" over "" is not: a computed default that found no directory chose nothing. A
     ``_CommitToken`` write is provisional; :func:`rollback_project` undoes it.
     """
-    from kiro_crew.dashboard.chat_handlers import _CommitToken
+    if type(value) is not str:
+        # Asked only then: a restored chat's directory is a plain string, and that module
+        # loads every handler.
+        from kiro_crew.dashboard.chat_handlers import _CommitToken
 
-    if isinstance(value, _CommitToken):
-        binding._commit = (value, binding.assigned, binding.picked)
+        if isinstance(value, _CommitToken):
+            binding._commit = (value, binding.assigned, binding.picked)
     if value or binding.project:
         binding.assigned = True
     if value != binding.project:
@@ -207,6 +217,76 @@ def rollback_project(slot: Any, token: str, prior: str) -> None:
     binding._commit = None
 
 
+class _AliasIndex:
+    """Which slots were bound on which transcript, and which hold which binding.
+
+    Every slot is filed when :func:`bind_transcript` binds it, which happens after every
+    change of its history key. A reader still tests each slot it finds here
+    (:func:`_live_others`), so the entry of a slot that was closed or bound elsewhere
+    since is skipped, not trusted. Bindings and slots are filed by ``id``.
+    """
+
+    __slots__ = ("_by_binding", "_by_transcript")
+
+    def __init__(self) -> None:
+        self._by_transcript: dict[str, dict[int, Any]] = {}
+        self._by_binding: dict[int, dict[int, Any]] = {}
+
+    def file(self, slot: Any, history_key: str) -> None:
+        self._by_transcript.setdefault(history_key, {})[id(slot)] = slot
+        self._by_binding.setdefault(id(slot._binding), {})[id(slot)] = slot
+
+    def on_transcript(self, history_key: str) -> list[Any]:
+        return list(self._by_transcript.get(history_key, {}).values())
+
+    def holding(self, binding: TranscriptBinding) -> list[Any]:
+        return list(self._by_binding.get(id(binding), {}).values())
+
+
+_ALIAS_INDEXES: weakref.WeakKeyDictionary[DashboardState, _AliasIndex] = weakref.WeakKeyDictionary()
+
+
+@contextlib.contextmanager
+def alias_index(state: DashboardState) -> Iterator[None]:
+    """While open, a slot's aliases are looked up, not searched for among every slot.
+
+    For a caller that builds many slots in a row. The answers are the ones the search
+    gives. A block inside another one uses the outer index.
+    """
+    if state in _ALIAS_INDEXES:
+        yield
+        return
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    index = _ALIAS_INDEXES[state] = _AliasIndex()
+    for slot in list(state._slots.values()):
+        if isinstance(getattr(slot, "_binding", None), TranscriptBinding):
+            index.file(slot, slot_history_key(slot))
+    try:
+        yield
+    finally:
+        _ALIAS_INDEXES.pop(state, None)
+
+
+def _index_of(state: Any) -> _AliasIndex | None:
+    try:
+        return _ALIAS_INDEXES.get(state)
+    except TypeError:
+        return None  # a stand-in with no hash, or no weak reference
+
+
+def _live_others(slots: dict[str, Any], slot: Any, filed: list[Any] | None) -> list[Any]:
+    """The live slots beside *slot* that carry a binding: all of them, or those in *filed*.
+
+    A slot-shaped double in the slot table has no binding, so it is never one.
+    """
+    if filed is None:
+        found = [other for other in list(slots.values()) if other is not slot]
+    else:
+        found = [o for o in filed if o is not slot and slots.get(o.key) is o]
+    return [o for o in found if isinstance(getattr(o, "_binding", None), TranscriptBinding)]
+
+
 def bind_transcript(state: Any, slot: _ChatSlot, *, line_pending: bool = False) -> None:
     """Point *slot* at the binding its transcript's live aliases hold.
 
@@ -227,7 +307,8 @@ def bind_transcript(state: Any, slot: _ChatSlot, *, line_pending: bool = False) 
     the agent on its saved line, applied next, comes first.
 
     Membership is derived from ``state._slots`` on every call rather than kept in a
-    registry, so a closed slot can never leave a stale group behind.
+    registry, so a closed slot can never leave a stale group behind. Inside
+    :func:`alias_index` the candidates are looked up, then checked the same way.
     """
     _share_binding(state, slot)
     if not line_pending:
@@ -258,13 +339,8 @@ def _share_binding(state: Any, slot: _ChatSlot) -> None:
     if not isinstance(own, TranscriptBinding) or not isinstance(slots, dict):
         return  # a slot-shaped stand-in, or a state with no slot table
     key = slot_history_key(slot)
-    # Only real slots carry a binding; a slot-shaped double in ``_slots`` has none.
-    live = [
-        other
-        for other in list(slots.values())
-        if other is not slot and isinstance(getattr(other, "_binding", None), TranscriptBinding)
-    ]
-    for other in live:
+    index = _index_of(state)
+    for other in _live_others(slots, slot, index.on_transcript(key) if index else None):
         if slot_history_key(other) == key:
             shared = other._binding
             seeded = own.assigned and not shared.assigned and own.project != shared.project
@@ -289,6 +365,8 @@ def _share_binding(state: Any, slot: _ChatSlot) -> None:
                 # A peer that never chose or read a model takes the joiner's, whole.
                 _copy_unit(own, shared, MODEL_UNIT)
             slot._binding = shared
+            if index:
+                index.file(slot, key)
             if seeded:
                 _reset_if_running(state, slot)
             # A reset armed for the shared session (a project change still waiting
@@ -305,7 +383,7 @@ def _share_binding(state: Any, slot: _ChatSlot) -> None:
                         other, "_pending_reset_project_only", False
                     )
             return
-    if any(other._binding is slot._binding for other in live):
+    if _peers(state, slot):
         private = TranscriptBinding(
             project=slot._binding.project,
             assigned=slot._binding.assigned,
@@ -318,6 +396,8 @@ def _share_binding(state: Any, slot: _ChatSlot) -> None:
         _copy_unit(slot._binding, private, AGENT_UNIT)
         _copy_unit(slot._binding, private, MODEL_UNIT)
         slot._binding = private
+    if index:
+        index.file(slot, key)
 
 
 def _copy_unit(source: TranscriptBinding, target: TranscriptBinding, unit: tuple[str, ...]) -> None:
@@ -337,11 +417,9 @@ def _peers(state: Any, slot: Any) -> list[Any]:
     slots = getattr(state, "_slots", None)
     if binding is None or not isinstance(slots, dict):
         return []
-    return [
-        other
-        for other in list(slots.values())
-        if other is not slot and getattr(other, "_binding", None) is binding
-    ]
+    index = _index_of(state)
+    filed = index.holding(binding) if index else None
+    return [other for other in _live_others(slots, slot, filed) if other._binding is binding]
 
 
 def live_project_outranks_disk(state: Any, slot: Any) -> bool:

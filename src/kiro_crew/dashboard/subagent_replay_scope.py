@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.dashboard import owed_tabs
+
 logger = logging.getLogger(__name__)
 
 #: Every subagent entry type starts with this, and the serialized record carries
@@ -459,14 +461,14 @@ STARTUP_RESTORE_WAIT_SECS = 300.0
 
 
 def startup_restore_wait(state: Any) -> Callable[[], Awaitable[object]] | None:
-    """What a socket's first replay waits on when it subscribed before ``ready``.
+    """What a socket's first replay waits on when it subscribed before the restore's end.
 
-    A restarted gateway accepts sockets before its boot restore puts the slots
+    A restarted gateway serves sockets before its boot restore puts the slots
     back, so a tab reconnecting at once names slots that are not open yet. A
-    socket that subscribes once the dashboard is ready, or on a state that never
+    socket that subscribes once every chat is back, or on a state that never
     began a rebuild, does not wait.
     """
-    if state.ready or not state.slot_list_rebuilding:
+    if owed_tabs.over(state) or not state.slot_list_rebuilding:
         return None
     rebuilt = state.startup_tabs_rebuilt
     return lambda: asyncio.wait_for(rebuilt.wait(), STARTUP_RESTORE_WAIT_SECS)

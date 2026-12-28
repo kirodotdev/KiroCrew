@@ -359,6 +359,15 @@ describe('DefaultApprovalModeSetting', () => {
     expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
+  it('counts the chats the start still brings back, which take the mode when they are', async () => {
+    mocks.chatAllChatsMode.mockResolvedValueOnce({ ok: true, mode: 'trust', applied: 1, later: 4, saved: false })
+    server.mode = 'trust'
+    renderSetting()
+    await waitFor(async () => expect((await select()).value).toBe('trust'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(await screen.findByText('Applied to 5 open chats, but Kiro Crew could not save the default.')).toBeInTheDocument()
+  })
+
   it('says so when another window changed the default since this page read it', async () => {
     mocks.chatAllChatsMode.mockRejectedValueOnce(new ApiError(409, 'changed', '{"code":"all_chats_changed","mode":"normal"}'))
     server.mode = 'trust'

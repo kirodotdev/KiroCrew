@@ -187,3 +187,16 @@ test("a window that was closed gets no restart", { timeout: 10_000 }, async () =
   await idle();
   assert.strictEqual(built.spawnCalls.length, 1, built.logs.join("\n"));
 });
+
+test("a gateway that restarts while the app quits stays down", { timeout: 10_000 }, async () => {
+  const built = await openDashboard();
+  built.quit.now = true;
+  die(built, 80, null);
+  await idle();
+  assert.strictEqual(built.spawnCalls.length, 1, built.logs.join("\n"));
+});
+
+test("off Windows the gateway keeps its restarts to itself", { timeout: 10_000 }, async () => {
+  const built = await openDashboard();
+  assert.ok(!("KIROCREW_DESKTOP_RESTARTS" in built.spawnCalls[0][2].env));
+});

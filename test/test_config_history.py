@@ -752,7 +752,7 @@ def test_a_restore_over_a_held_outside_edit_keeps_the_edit(
     assert f"To undo this: kirocrew config restore {config_history.digest(_doc(note=2))}" in out
     assert "It was not applied" in out
     [aside] = _aside()
-    assert f"set aside in {aside}. To use it, copy all of its text" in caplog.text
+    assert f"set aside in {aside}. To use it, run `kirocrew config edit`" in caplog.text
     copied = shutil.copy(aside, tmp_path / "copy.json")
     _config_cmd(
         argparse.Namespace(config_action="set", file=str(copied), local=False, key=None, value=None)

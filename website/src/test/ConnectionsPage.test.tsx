@@ -368,7 +368,7 @@ describe('disconnect feedback', () => {
       name: 'Notion',
       revoke_page_url: 'https://www.notion.so/my-integrations',
     }, 'Disconnected locally.')).toEqual({
-      kind: 'success',
+      kind: 'info',
       text: 'Disconnected locally.',
       revoke: {
         href: 'https://www.notion.so/my-integrations',

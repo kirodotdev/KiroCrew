@@ -485,6 +485,33 @@ def _owner_saved(path: Path, crew: dict[str, frozenset[str]], since: float) -> b
         return False
 
 
+def _recorded_since(path: Path, hooks: object) -> float | None:
+    """When the seal began, for a write of *hooks* to *path* that is to be recorded; or None."""
+    from kiro_crew import sandbox_wrap
+
+    since = sandbox_wrap.sealed_since()
+    if (
+        not hooks
+        or since is None
+        or path.parent.resolve() != _ledger_path().parent.resolve()
+        or agents_dir_linked()
+    ):
+        return None
+    return since
+
+
+def crew_write_on_record(path: Path, hooks: object, payload: bytes) -> bool:
+    """Whether a spec at *path* that holds *payload* already may stay without a
+    :func:`crew_written`: its hooks need no record, or these bytes are on record as Crew's."""
+    if _recorded_since(path, hooks) is None:
+        return True
+    try:
+        crew = _load_ledger(_ledger_path())[3]
+    except (OSError, ValueError):
+        return False
+    return hashlib.sha256(payload).hexdigest() in crew.get(path.name, frozenset())
+
+
 @contextlib.contextmanager
 def crew_written(
     path: Path, hooks: object, *, payload: bytes, copied: bool = False
@@ -498,15 +525,8 @@ def crew_written(
     as the owner's save. The digest is recorded before the write and the one it replaces is kept
     until the write lands; if the record cannot be written, this raises before the write,
     which then does not happen."""
-    from kiro_crew import sandbox_wrap
-
-    since = sandbox_wrap.sealed_since()
-    if (
-        not hooks
-        or since is None
-        or path.parent.resolve() != _ledger_path().parent.resolve()
-        or agents_dir_linked()
-    ):
+    since = _recorded_since(path, hooks)
+    if since is None:
         yield
         return
     try:

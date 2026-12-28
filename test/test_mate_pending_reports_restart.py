@@ -86,19 +86,26 @@ def woken(monkeypatch):
 
 
 async def _settle():
-    for _ in range(5):
-        await asyncio.sleep(0)
-    await async_wait_until(
-        lambda: all(task.get_name() != "mate-pending-writer-busy" for task in asyncio.all_tasks())
-    )
-    others = [
-        t
-        for t in asyncio.all_tasks()
-        if t is not asyncio.current_task() and t.get_name() != "mate-pending-writer"
-    ]
-    if others:
+    # Bounded: a flush that ends can schedule one more (``schedule_flush``'s again), and
+    # that one starts only after the tasks it followed have finished.
+    for _ in range(20):
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await async_wait_until(
+            lambda: all(
+                task.get_name() != "mate-pending-writer-busy" for task in asyncio.all_tasks()
+            )
+        )
+        others = [
+            t
+            for t in asyncio.all_tasks()
+            if t is not asyncio.current_task() and t.get_name() != "mate-pending-writer"
+        ]
+        if not others:
+            return
         _, pending = await asyncio.wait(others, timeout=5)
         assert not pending, f"{len(pending)} task(s) still running after 5s"
+    raise AssertionError("tasks kept starting after 20 settle rounds")
 
 
 def _report(state, worker="chat-w1", reply="PR #12 is green"):
@@ -130,6 +137,8 @@ async def test_a_report_held_for_a_busy_bot_is_delivered_once_after_a_restart(wo
     assert len(woken) == 1
     key, prompt, kept_at_dispatch = woken[0]
     assert key == THREAD and "PR #12 is green" in prompt
+    # Recorded with no thread to name, as while a restart brings it back.
+    assert "/members?member=alpha&session=chat-w1" in prompt
     # The kept copy was gone before the wake started, so no restart repeats it.
     assert kept_at_dispatch == {}
 

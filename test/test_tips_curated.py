@@ -165,7 +165,7 @@ class TestCuratedTips:
             (
                 "mcp-gateway",
                 (
-                    "MCP Servers > Sharing > Servers",
+                    "MCP Servers > Sharing",
                     "**Share**",
                     "**Enable all shareable**",
                     "confirm any prompt that appears",
@@ -224,17 +224,22 @@ class TestCuratedTips:
         assert "Overview" not in section
         assert '"+ New"' not in section
 
-    def test_add_server_doc_says_every_registry_install_starts_disabled(self) -> None:
-        """The add-mcp-server tip links mcp-apps.md, which must not narrow the
-        consent default to servers that need environment variables."""
+    def test_add_server_doc_says_what_runs_is_shown_before_add_turns_it_on(self) -> None:
+        """The add-mcp-server tip links mcp-apps.md, which must say that Add starts the
+        server, that the launch is shown first, and how to add one without starting it."""
         doc = (
             Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "docs" / "mcp-apps.md"
         ).read_text(encoding="utf-8")
         section = doc[doc.index("## Adding a server") : doc.index("## Enabling it")]
-        assert "Every official-registry install lands disabled" in section
-        assert "that need environment variables install disabled" not in section
-        steps = ("review the installed server's spec", "environment variables", "enable it")
-        positions = [section.index(step) for step in steps]
+        steps = (
+            "the dialog shows what it runs or connects to",
+            "keys it needs",
+            "Pressing **Add** there turns the server on",
+            "to add it without starting it",
+            "nothing is added and the dialog shows the new launch",
+        )
+        text = " ".join(section.split())
+        positions = [text.index(step) for step in steps]
         assert positions == sorted(positions)
 
     def test_service_tip_qualifies_supported_platforms(self) -> None:

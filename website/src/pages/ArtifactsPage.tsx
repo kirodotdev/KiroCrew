@@ -8,6 +8,7 @@ import { useCollapseOnScroll, COLLAPSE_MS, CHROME_ATTR } from '../hooks/useColla
 import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import SegmentedControl from '../components/SegmentedControl'
 import { api } from '../api/client'
+import { frontUntilRead } from '../api/readGate'
 import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/ui'
 import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
@@ -414,13 +415,13 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     queryKey: listFiltered
       ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
       : ['artifacts', 'all-tags'],
-    queryFn: () =>
-      api.artifacts({
+    queryFn: ctx =>
+      frontUntilRead(ctx, () => api.artifacts({
         tag: tagFilter || undefined,
         kind: kindFilter || undefined,
         touchedBy: touchedByScope || undefined,
         chatFolder: chatFolderScope || undefined,
-      }),
+      })),
   })
 
   // Separate unfiltered query that drives the tag dropdown options so users

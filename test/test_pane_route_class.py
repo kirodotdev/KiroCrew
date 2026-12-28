@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.dashboard.instance_pane_route_class import (
     _ALLOW,
@@ -94,6 +95,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The one-time Kiro CLI removal notice is the host owner's own read; a
         # relayed pane never shows it, so it never dismisses it.
         ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
+        # The saved session list a page draws before its gateway is up. Only a top-level
+        # page asks for it (``website/index.html``), and a relayed pane is a frame.
+        ("GET", "/api/chat/short-list"),
         # A Bot's definition is the host owner's write ("The Bot's definition and
         # every other members write stay denied", instance_pane_route_class): its
         # removal, avatar, capabilities and worker kit, and their previews, in both
@@ -819,6 +823,7 @@ def test_reader_expands_literal_union_parameter(
     } <= spa_call_sites(tmp_path)
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_pane_route_class")
 @pytest.mark.asyncio
 async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: Any) -> None:
     """Every HTTP call the SPA makes resolves to a live route classified ALLOW,
@@ -829,7 +834,8 @@ async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: An
 
     from kiro_crew.dashboard.instance_pane_route_class import _resolve
 
-    locations = spa_call_site_lines()
+    with source_corpus.untraced():
+        locations = spa_call_site_lines()
     calls = set(locations)
     assert len(calls) > 300, "the SPA call-site reader found almost nothing"
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)

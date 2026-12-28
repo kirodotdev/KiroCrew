@@ -131,7 +131,7 @@ export type McpGatewayFootprint = {
   stale_chats: string[]
 }
 
-export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientTransport) {
+export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetch }: ClientTransport) {
   const probeCache = {
     mcpProbeCache: () => fetch('/api/mcp/probe').then(j),
   }
@@ -152,9 +152,21 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
     /** Full description + install-plan preview for one discovered server. */
     mcpDiscoverDetail: (provider: string, id: string) =>
       get(`/api/mcp/discover/detail?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').McpDiscoverDetail>,
-    /** Install a discovered MCP server. Throws ApiError(409) on name collision. */
-    mcpDiscoverInstall: (provider: string, id: string) =>
-      post('/api/mcp/discover/install', { provider, id }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+    /** Install a discovered MCP server. Throws ApiError(409) on name collision.
+     *  `enable` turns it on, which needs `expected`: the launch the person was shown,
+     *  so an entry that changed since is refused (409 `plan_changed`), not run. `env`
+     *  carries values for the entry's own `required_env` names only. */
+    mcpDiscoverInstall: (provider: string, id: string, opts?: { enable: boolean; expected?: import('../../types').McpInstallPlan['spec']; env?: Record<string, string> }) =>
+      post('/api/mcp/discover/install', { provider, id, ...opts }).then(j) as Promise<import('../../types').McpDiscoverInstallResult>,
+
+    /** The places Browse searches: built in, added by the edition, or by the user. */
+    mcpSources: () => get('/api/mcp/sources').then(j) as Promise<{ sources: import('../../types').McpSource[] }>,
+    /** Adds a registry after the gateway has read it. `key` is write-only. */
+    mcpSourceAdd: (source: { name: string; url: string; key?: string }) =>
+      post('/api/mcp/sources', source).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceUpdate: (id: string, patchBody: { name?: string; url?: string; key?: string; enabled?: boolean }) =>
+      patch(`/api/mcp/sources/${encodeURIComponent(id)}`, patchBody).then(j) as Promise<{ source: import('../../types').McpSource }>,
+    mcpSourceRemove: (id: string) => del(`/api/mcp/sources/${encodeURIComponent(id)}`).then(j) as Promise<{ ok: boolean }>,
 
     mcpCustomAdd: (servers: Record<string, import('../../types').McpCustomSpec>, enable: boolean) =>
       post('/api/mcp/custom', { servers, enable }).then(j) as Promise<{ ok: boolean; added: string[]; enabled: boolean; agent_spec_rewritten?: boolean }>,

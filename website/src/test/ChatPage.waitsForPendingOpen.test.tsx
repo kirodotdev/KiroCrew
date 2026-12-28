@@ -171,7 +171,7 @@ describe('the active chat leaves the list while a new chat is on its way', () =>
     await act(async () => { store.dispatch(sseSlots(withoutOrigin)) })
     await act(async () => {})
     expect(store.getState().chat.activeSlot).toBeNull()
-    expect(api.chatSlotDetail).not.toHaveBeenCalledWith(OLDEST, expect.anything())
+    expect(vi.mocked(api.chatSlotDetail).mock.calls.map(c => c[0])).not.toContain(OLDEST)
 
     await act(async () => { create.land(); await created })
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW))

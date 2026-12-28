@@ -902,22 +902,32 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
 
 
 def test_a_folder_deeper_than_the_stack_is_refused_not_crashed(
-    fake: FakeBrowser, audits: list, tmp_path: Path
+    fake: FakeBrowser, audits: list, tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     import sys
 
     top = tmp_path / "work" / "deep"
     top.mkdir(parents=True)
-    leaf = top
+    made = [top]
+
+    def dismantle() -> None:
+        # Bottom up, one folder at a time: ``shutil.rmtree`` recurses once per level on
+        # Python 3.12.3, so pytest could not delete this ``tmp_path`` there.
+        for folder in reversed(made):
+            folder.rmdir()
+
+    request.addfinalizer(dismantle)
     # Deeper than Python's own stack would allow for a recursive walk (made one level
     # at a time: ``mkdir(parents=True)`` itself recurses per level).
     try:
         for _ in range(sys.getrecursionlimit() + 50):
-            leaf = leaf / "d"
+            leaf = made[-1] / "d"
             leaf.mkdir()
+            made.append(leaf)
     except OSError:
         pytest.skip("this file system caps the path length")
     (leaf / "x.txt").write_bytes(b"x")
+    request.addfinalizer((leaf / "x.txt").unlink)
     out = _upload(fake, {"path": str(top), "via": "drop"})
     # Refused by name, not a crash, and nothing staged.
     assert out["code"] == "too_deep" and _calls(fake, "drop_files") == []

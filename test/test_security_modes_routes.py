@@ -127,6 +127,7 @@ class TestAllChats:
             "ok": True,
             "mode": "trust",
             "applied": 2,
+            "later": 0,
             "saved": True,
         }
         assert route.defaults == ["trust"]
@@ -153,6 +154,7 @@ class TestAllChats:
             "ok": True,
             "mode": "off",
             "applied": 0,
+            "later": 0,
             "saved": True,
         }
         assert route.defaults == ["off"]

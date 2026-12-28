@@ -879,6 +879,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
+        "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start
         "dashboard/chat_api/slot_note.py",
         "dashboard/chat_api/slot_settings.py",
         # Owners composed into dashboard/session_control.py, their redactor calls
@@ -1095,6 +1096,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A refresh type the redactor would rewrite is refused at save: the redactor is
         # the test, and the refusal names the type by its redacted spelling only.
         "artifact_store/dashboard_refresh.py",
+        # A summary field's model text is scrubbed before it is written to the Bot's
+        # crew log as a dashboard record; the module opens no other output path.
+        "dashboard/page_summaries.py",
+        # A summary name the redactor would rewrite is refused at save, named by its
+        # redacted spelling only; the module opens no output path.
+        "artifact_store/dashboard_summaries.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",

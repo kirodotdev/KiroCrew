@@ -34,13 +34,13 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import crew_mode
 from kiro_crew import members as members_mod
 from kiro_crew.config.sections_limits import WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT
-from kiro_crew.dashboard import archived_prefix
+from kiro_crew.dashboard import archived_prefix, owed_tabs
 from kiro_crew.dashboard import warm_task_brief_facts as facts
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.dashboard import warm_task_brief_welcome as welcome
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.slot_preparing import preparing_message
-from kiro_crew.dashboard.slot_retention import _MAX_FOREGROUND_KEY
+from kiro_crew.dashboard.slot_retention import _MAX_FOREGROUND_KEY, foreground_slot_keys
 from kiro_crew.dashboard.warm_task_brief_check import _scan_views, redact_whole
 from kiro_crew.dashboard.warm_task_brief_checking import checking_text
 from kiro_crew.dashboard.warm_task_brief_inputs import language_of as _language_of
@@ -334,6 +334,19 @@ def handle_focus_frame(
     if isinstance(cached_anchor, float) and now - cached_anchor < away_secs:
         _skip(slot_key, "short_away")
         return
+
+    def _once_it_is_back() -> None:
+        if slot_key in foreground_slot_keys(state):
+            _start_brief(state, slot_key, seen_at)
+
+    if state.get_slot(slot_key) is None and owed_tabs.when_built(state, slot_key, _once_it_is_back):
+        _skip(slot_key, "still_loading")
+        return
+    _start_brief(state, slot_key, seen_at)
+
+
+def _start_brief(state: "DashboardState", slot_key: str, seen_at: float | None) -> None:
+    """Schedule the brief of thread *slot_key*, last seen at *seen_at*, unless one runs."""
     slot = state.get_slot(slot_key)
     if slot is None or not is_brief_thread(slot):
         _skip(slot_key, "not_member_thread")

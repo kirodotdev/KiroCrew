@@ -89,7 +89,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_teammate
+from kiro_crew.dashboard import crew_api_chat_rows, crew_api_teammate, tab_waits
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, ITEMS_PATH
 from kiro_crew.dashboard.crew_api_conversation_lists import _page, _paging
@@ -532,12 +532,18 @@ async def _list_items(request: web.Request) -> web.Response:
             raise RuntimeError("no dashboard state")
         from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
-        # The app audience's rows, as the chat list reads them.
-        source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
         owner_id = str(getattr(state, "owner_id", "") or "")
-        found = await asyncio.to_thread(
-            _find, source, dict(state._slots), wanted, owner_id, any_creator=teammate
-        )
+
+        async def _listed_chat() -> tuple[Any, bytes, str] | None:
+            # The app audience's rows, as the chat list reads them.
+            source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
+            return await asyncio.to_thread(
+                _find, source, dict(state._slots), wanted, owner_id, any_creator=teammate
+            )
+
+        found, loading = await tab_waits.crew_api_find(request, _listed_chat)
+        if loading is not None:
+            return loading
         items: list[dict[str, Any]] | str | None = None
         if found is not None:
             items = await _read(

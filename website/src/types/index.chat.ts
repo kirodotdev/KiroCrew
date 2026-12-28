@@ -373,6 +373,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Transcript session key this slot reads and writes, from the backend
    *  `slot_history_key` rule; what the resume endpoint reads. Absent on an older payload. */
   history_key?: string
+  /** A short row (`store/shortList.ts`) for a chat the gateway has not rebuilt yet since it
+   *  started. The live row that replaces it has no such field. */
+  restoring?: true
   /** Opaque id of the server's slot object, new each time a session is opened
    *  under this key. A failed close's restore keeps it; a reopen elsewhere does not.
    *  Absent on an older payload. */
@@ -1030,7 +1033,7 @@ export interface Notification {
   /** A held note's priority from before it was held; with Smart notification off
    *  the note is shown and counted with it again (`restoreHeldPriorities`). */
   held_priority?: string | null
-  /** A waiting note that asks now, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
+  /** A note the crew's own Do Not Disturb spares, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
   asks_now?: boolean
 }
 

@@ -106,7 +106,7 @@ describe('ChatPage', () => {
       openKiroSignIn: fn(), openMemberCapabilities: fn(), openModelPickerFromError: fn(), openTurnLimitSetting: fn(), quoteWholeMessage: fn(),
       handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
       renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
-      renderedDisplayItems: [], stableMsgKey: (x: ChatMessage) => String(x.ts), handleLoadEarlier: fn(), isPinned: () => false,
+      renderedDisplayItems: [], rowsShown: true, stableMsgKey: (x: ChatMessage) => String(x.ts), handleLoadEarlier: fn(), isPinned: () => false,
       handleJumpToQuote: fn(), handleTogglePinForMessage: fn(), handleSteerAction: fn(),
       steerActionPending: {}, steerActionRefusals: {}, steerActionRequestFailures: {},
     } as unknown as Parameters<typeof useTranscriptRendering>[0]
