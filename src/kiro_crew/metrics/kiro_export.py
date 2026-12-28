@@ -10,10 +10,14 @@ When it exports (:func:`exported`, called by the recorder build):
 whenever local recording is on, by default or by choice. It is the one
 destination that exports under the recording default: an operator's own entries
 still need ``telemetry.enabled: true`` written or ``KIROCREW_TELEMETRY=1``
-(``consent_pins.outbound_consented``). No acknowledgement is waited for: the data
-points carry a hash of the install id and nothing that names a person (see
-"Identity" below). Settings > Privacy and the start-up line in
-``metrics/notice.py`` say it is on and how to turn it off.
+(``consent_pins.outbound_consented``). No acknowledgement is waited for: its
+batches carry a hash of the install id and nothing that names a person (see
+"Identity" below). The sign-in request (``metrics/signin_event.py``, see the end
+of "Identity") does name the person, by its bearer token, links this install's
+batches to that account on the receiving side, and runs under this same default;
+whether that needs a consent step of its own is an open decision. Settings >
+Privacy and the start-up line in ``metrics/notice.py`` say it is on, name the
+sign-in event, and say how to turn it off.
 
 Every switch that stops recording stops it: ``telemetry.enabled: false`` or any
 non-bool, ``kirocrew telemetry disable``, ``KIROCREW_TELEMETRY=0``,
@@ -46,9 +50,20 @@ What it sends, narrowed by the core (``metrics/destination_filter.py``):
 Identity, added per request by the session: ``x-kiro-machineid``, a SHA-256 of
 the existing install id under a fixed prefix, which the endpoint accepts for
 anonymous ingestion. Never creates the id; without it no request is made. No
-sign-in token or other credential is sent. The hash is never logged or written
-to config; it is the only identity on the descriptor (the ``machineId`` point
-attribute), and the raw install id never leaves the machine.
+sign-in token or other credential is sent on this destination's batches. The
+hash is never logged or written to config; it is the only identity on the
+descriptor (the ``machineId`` point attribute), and the raw install id never
+leaves the machine.
+
+The one exception to "no sign-in token" is not a batch of this destination:
+``metrics/signin_event.py`` sends ONE request after a Google or GitHub loopback
+sign-in saves its token, and only while this destination is kept. It carries the
+new Kiro access token as a bearer, so the endpoint can name the user, and two
+points: ``kirocrew.auth.signed_in`` with the sign-in page's analytics device ID
+as ``amplitude_device_id``, and ``kirocrew.auth.identified`` without it, which
+the receiving side keys on this install's ``machineId`` and so links this
+install's usage to the account. It goes through this module's session
+(:func:`build_session`), so the same endpoint pin, redirect and TLS rules apply.
 """
 
 from __future__ import annotations

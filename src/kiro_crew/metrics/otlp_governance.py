@@ -11,7 +11,10 @@ hold metrics to it:
   (``policy_distribution.apply_ceiling``) stops the next export, the shutdown
   flush included, without waiting for a rebuild. The MCP gateway daemon has no
   context and gets no runtime install; it keeps its composed companion's ceiling
-  until it restarts.
+  until it restarts;
+* :func:`permits_now` -- before a one-off request sent outside any reader (the
+  sign-in event, ``metrics/signin_event.py``), against the policy that applies
+  at that moment.
 
 Policy layer only, like the beacon probe: both run process-wide with no session,
 so a per-surface profile is not asked. No ceiling is still asked through
@@ -170,6 +173,24 @@ def governed_destinations(
                 host,
             )
     return tuple(allowed)
+
+
+def permits_now(endpoint: object, ceiling: Any, *, redact: "Redactor | None" = None) -> bool:
+    """Whether *ceiling*, the policy that applies now, lets one request reach *endpoint*.
+
+    For a request sent outside a reader, which :func:`gate_exporter` never sees:
+    the same fail-closed decision, asked at the moment of the send, so a policy
+    installed at runtime binds it as it binds the next export. Each call is one
+    send, so each is SEL-audited, and a refusal is logged with the host only.
+    """
+    permitted, host, rule, reason = _decide(ceiling, hosts_of(endpoint))
+    _audit(host, permitted, rule, reason, redact)
+    if not permitted:
+        logger.warning(
+            "OTLP request to host %r refused by the security policy (capabilities.telemetry)",
+            host,
+        )
+    return permitted
 
 
 def gate_exporter(
