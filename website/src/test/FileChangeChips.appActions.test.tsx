@@ -5,11 +5,11 @@
  * same context the file viewer's overflow menu sends; a row without the surface
  * does not render; a file the turn deleted gets no row.
  */
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
-const invokeApi = vi.fn().mockResolvedValue({})
+const invokeApi = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
     invokeFileMenuItem: (...a: unknown[]) => invokeApi(...a),
@@ -18,7 +18,8 @@ vi.mock('../api/client', () => ({
 }))
 vi.mock('../components/AppIcon', () => ({ default: () => null }))
 vi.mock('../store', () => ({
-  store: { getState: () => ({ chat: { activeSlot: 'slot-1' } }) },
+  // The ACTIVE chat differs from the one whose transcript holds the card.
+  store: { getState: () => ({ chat: { activeSlot: 'other-chat' } }) },
 }))
 
 import FileChangeChips, { type FileChangeEntry } from '../components/FileChangeChips'
@@ -31,7 +32,7 @@ const DECL = {
   when: { kinds: ['file'] },
 }
 
-function renderCard(fileChanges: FileChangeEntry[], decls: unknown[]) {
+function renderCard(fileChanges: FileChangeEntry[], decls: unknown[], slotKey: string | null = 'slot-1') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(['apps'], [{
     name: 'doc-store',
@@ -40,14 +41,14 @@ function renderCard(fileChanges: FileChangeEntry[], decls: unknown[]) {
   }])
   return render(
     <QueryClientProvider client={qc}>
-      <FileChangeChips fileChanges={fileChanges} />
+      <FileChangeChips fileChanges={fileChanges} slotKey={slotKey ?? undefined} />
     </QueryClientProvider>,
   )
 }
 
 const written: FileChangeEntry = { path: '/w/notes.md', before: '', after: 'hi\n', after_read: true } as FileChangeEntry
 
-beforeEach(() => { invokeApi.mockClear() })
+beforeEach(() => { invokeApi.mockReset(); invokeApi.mockResolvedValue({}) })
 
 describe('file-change-row app rows', () => {
   it('renders a row naming the surface and POSTs the file-overflow context', () => {
@@ -89,8 +90,23 @@ describe('file-change-row app rows', () => {
     )
   })
 
+  it('renders no row when the owning chat is unknown', () => {
+    const { container } = renderCard([written], [{ ...DECL, surfaces: ['file-change-row'] }], null)
+    expect(container.querySelector('[data-fcc-app-actions]')).toBeNull()
+  })
+
+  it('clears the last failure when the next action starts', async () => {
+    invokeApi.mockRejectedValueOnce(new Error('store refused'))
+    renderCard([written], [{ ...DECL, surfaces: ['file-change-row'] }])
+    const btn = screen.getByTestId('fcc-app-action-doc-store-send')
+    await act(async () => { fireEvent.click(btn) })
+    expect(screen.getByTestId('fcc-app-action-error').textContent).toContain('store refused')
+    await act(async () => { fireEvent.click(btn) })
+    expect(screen.queryByTestId('fcc-app-action-error')).toBeNull()
+  })
+
   it('renders the card with no QueryClientProvider and no app rows', () => {
-    const { container } = render(<FileChangeChips fileChanges={[written]} />)
+    const { container } = render(<FileChangeChips fileChanges={[written]} slotKey="slot-1" />)
     expect(container.querySelector('[data-testid="fcc-row-/w/notes.md"]')).toBeTruthy()
     expect(container.querySelector('[data-fcc-app-actions]')).toBeNull()
   })

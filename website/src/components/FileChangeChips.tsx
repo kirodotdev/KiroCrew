@@ -333,7 +333,9 @@ function TruncatedRow({ fc, isArtifact, onFileOpen, appActions }: {
   const name = basename(fc.path)
   return (
     <div data-testid={`fcc-row-${fc.path}`} className="fcc-row group/fcrow pierre-surface" title={fc.path}>
-      <div data-fcc-header className="flex items-center gap-2 min-h-[36px] px-[10px] py-1.5 bg-[color-mix(in_srgb,var(--bg-elevated)_50%,var(--bg))] font-mono text-[12px] leading-[18px] text-muted">
+      {/* `flex-wrap`: a long snapshot notice must not push app actions past the
+          card's clipped edge on a narrow screen. */}
+      <div data-fcc-header className="flex flex-wrap items-center gap-2 min-h-[36px] px-[10px] py-1.5 bg-[color-mix(in_srgb,var(--bg-elevated)_50%,var(--bg))] font-mono text-[12px] leading-[18px] text-muted">
         <FileDiff size={13} className="shrink-0 text-muted" aria-hidden />
         {onFileOpen ? (
           <button type="button" data-fcc-filename className="min-w-0 truncate text-left text-muted hover:text-accent cursor-pointer bg-transparent border-none p-0 font-mono text-[12px]" onClick={() => onFileOpen(fc.path)} title={fc.path} aria-label={i18nT('components.fileChangeChips.open_in_side_panel', { path: fc.path })}>{name}</button>
@@ -590,10 +592,12 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
  *   shows the true total + aggregate stats while collapsed).                */
 const COLLAPSED_COUNT = 8
 
-function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, disclosureKey, appItems }: {
+function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, disclosureKey, appItems, slotKey }: {
   fileChanges: FileChangeEntry[]
   /** Rows apps contribute to the `file-change-row` surface. */
   appItems: readonly ContributedFileMenuItem[]
+  /** The chat whose transcript holds this card; app rows dispatch as it. */
+  slotKey?: string
   /** Already validated by `omittedFilesOf`; 0 renders no notice. */
   omittedFiles: number
   onFileOpen?: (path: string) => void
@@ -607,11 +611,13 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
   const [sideBySide, setSideBySide] = useDiffSplit()
   // A contributed row's dispatch failure, said once under the header.
   const [appError, setAppError] = useState<string | null>(null)
+  const clearAppError = useCallback(() => setAppError(null), [])
   // Only a file the turn left on disk gets app rows: a deleted one has
-  // nothing for an app to act on.
+  // nothing for an app to act on. With no owning chat known, no row: the
+  // app would be told the wrong session.
   const appActionsFor = (fc: FileChangeEntry) =>
-    appItems.length > 0 && fileChangeOnDisk(fc)
-      ? <FileChangeAppActions path={fc.path} items={appItems} onError={setAppError} />
+    slotKey && appItems.length > 0 && fileChangeOnDisk(fc)
+      ? <FileChangeAppActions path={fc.path} items={appItems} ownerSlot={slotKey} onError={setAppError} onStart={clearAppError} />
       : undefined
   const n = fileChanges.length
   // Count once per file: reused by each row AND the header roll-up.
@@ -772,7 +778,7 @@ function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boole
  * attaches the count only alongside a non-empty list, and the budget always
  * retains at least one entry, so a notice with no rows has no producer.
  */
-const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFiles, onOpenDiff, onFileOpen, style = 'expanded', artifactPaths, disclosureKey }: {
+const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFiles, onOpenDiff, onFileOpen, style = 'expanded', artifactPaths, disclosureKey, slotKey }: {
   fileChanges: FileChangeEntry[]
   /** `meta.file_changes_omitted_files` as the gateway sent it; absent is 0. */
   omittedFiles?: unknown
@@ -785,6 +791,8 @@ const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFile
    *  card so generated docs read distinctly from source-file edits. */
   artifactPaths?: Set<string>
   disclosureKey?: string
+  /** The chat whose transcript holds the card. Absent: no app rows. */
+  slotKey?: string
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   if (!fileChanges?.length) return null
@@ -814,7 +822,7 @@ const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFile
   }
   return (
     <FileChangeRowItems>
-      {appItems => <ExpandedList fileChanges={fileChanges} omittedFiles={omitted} onFileOpen={onFileOpen} artifactPaths={artifactPaths} disclosureKey={disclosureKey} appItems={appItems} />}
+      {appItems => <ExpandedList fileChanges={fileChanges} omittedFiles={omitted} onFileOpen={onFileOpen} artifactPaths={artifactPaths} disclosureKey={disclosureKey} appItems={appItems} slotKey={slotKey} />}
     </FileChangeRowItems>
   )
 })

@@ -6,7 +6,13 @@
  * file's row; any further rows sit behind a "..." button in the same
  * `FileRowMenu` the Files tab opens, so a contributed row looks and dispatches
  * the same on every surface. Activation POSTs the same `FileMenuContext` the
- * file viewer's overflow menu sends, with this surface's name.
+ * file viewer's overflow menu sends, with this surface's name, under the
+ * session key of the chat whose transcript holds the row (`ownerSlot`), which
+ * need not be the active chat.
+ *
+ * The controls sit behind a divider, as their own group of at most two
+ * buttons (the inline row and "..."), apart from the row's own chevron and
+ * filename.
  */
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
@@ -24,7 +30,7 @@ import {
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { i18nT } from '../i18n/t'
 
-export const FILE_CHANGE_ROW_SURFACE = 'file-change-row' as const
+const FILE_CHANGE_ROW_SURFACE = 'file-change-row' as const
 
 const NO_ITEMS: readonly ContributedFileMenuItem[] = []
 
@@ -58,14 +64,21 @@ export function fileChangeOnDisk(fc: { after: string; after_read?: boolean }): b
   return fc.after !== ''
 }
 
-export default function FileChangeAppActions({ path, items, onError }: {
+export default function FileChangeAppActions({ path, items, ownerSlot, onError, onStart }: {
   path: string
   items: readonly ContributedFileMenuItem[]
+  ownerSlot: string
   onError: ReportFileMenuError
+  /** A new action is starting: the host clears the last one's failure. */
+  onStart: () => void
 }) {
   const visible = useMemo(() => visibleFileMenuItems(items, { path, kind: 'file' }), [items, path])
   const [menu, setMenu] = useState<FileRowMenuAnchor | null>(null)
-  useEscapeLayer(!!menu, () => { menu?.close(); return 'take' }, ESCAPE_PRIORITY.menu)
+  // An app list refresh can leave no row for the menu while it is open; the
+  // menu goes with it, so no hidden layer keeps answering Escape.
+  const hasMenuRows = visible.length > 1
+  useEffect(() => { if (!hasMenuRows) setMenu(null) }, [hasMenuRows])
+  useEscapeLayer(!!menu && hasMenuRows, () => { menu?.close(); return 'take' }, ESCAPE_PRIORITY.menu)
   useEffect(() => {
     if (!menu) return
     const onPointer = (e: PointerEvent) => {
@@ -81,21 +94,27 @@ export default function FileChangeAppActions({ path, items, onError }: {
   }, [menu])
   if (visible.length === 0) return null
   const [first, ...rest] = visible
-  const dispatch = (item: ContributedFileMenuItem) =>
-    invokeFileMenuItem(item, { surface: FILE_CHANGE_ROW_SURFACE, path, kind: 'file' }, onError)
+  const dispatch = (item: ContributedFileMenuItem) => {
+    onStart()
+    invokeFileMenuItem(item, { surface: FILE_CHANGE_ROW_SURFACE, path, kind: 'file' }, onError, ownerSlot)
+  }
   const toggleMenu = (el: HTMLElement) => {
     if (menu) { menu.close(); return }
+    // Opening the menu starts the next action, so the last failure goes.
+    onStart()
     const r = el.getBoundingClientRect()
     setMenu({
       anchorElement: el,
       anchorRect: { top: r.top, right: r.right, bottom: r.bottom, left: r.left, width: r.width, height: r.height },
-      close: () => { setMenu(null); el.focus() },
+      // `preventScroll`: the menu also closes when the transcript scrolls the
+      // row away, and focusing the trigger must not scroll it back.
+      close: () => { setMenu(null); el.focus({ preventScroll: true }) },
     })
   }
   return (
     // The row's own click opens or toggles the file; these controls are buttons,
     // which the row's click handler already leaves alone.
-    <span data-fcc-app-actions className="flex min-w-0 shrink items-center gap-1">
+    <span data-fcc-app-actions className="flex min-w-0 shrink items-center gap-1 border-l border-border pl-2">
       <button
         type="button"
         data-testid={`fcc-app-action-${first.app}-${first.id}`}
@@ -105,7 +124,7 @@ export default function FileChangeAppActions({ path, items, onError }: {
         <FileMenuItemIcon name={first.icon} />
         <FileMenuItemLabel item={first} />
       </button>
-      {rest.length > 0 && (
+      {hasMenuRows && (
         <button
           type="button"
           data-testid="fcc-app-actions-more"
@@ -119,13 +138,13 @@ export default function FileChangeAppActions({ path, items, onError }: {
           <MoreHorizontal size={14} className="lucide-inline" />
         </button>
       )}
-      {menu && (
+      {menu && hasMenuRows && (
         <FileRowMenu
           node={{ path, kind: 'file' }}
           anchor={menu}
           projectRoot=""
           hostFileActions={false}
-          contrib={{ surface: FILE_CHANGE_ROW_SURFACE, items: rest }}
+          contrib={{ surface: FILE_CHANGE_ROW_SURFACE, items: rest, ownerSlot }}
           onError={onError}
         />
       )}

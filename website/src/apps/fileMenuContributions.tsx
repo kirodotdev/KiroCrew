@@ -435,6 +435,9 @@ export function invokeFileMenuItem(
   item: ContributedFileMenuItem,
   ctx: FileMenuContext,
   onError: ReportFileMenuError,
+  /** The slot that owns the file, for a surface drawn inside one chat's
+   *  transcript (`file-change-row`), which need not be the active chat. */
+  ownerSlot?: string,
 ): void {
   // Read the owning slot at dispatch time and send it as the X-Session-Key, the same
   // way MarkdownPanel's own promote and pin actions in this very menu do.
@@ -445,7 +448,7 @@ export function invokeFileMenuItem(
   // through. Read HERE, in the one dispatcher all three surfaces call, rather than
   // threaded as a prop through each of them: a surface that forgot the prop would fail
   // OPEN, and silently.
-  const slot = filePopoutSlot() ?? store.getState().chat.activeSlot
+  const slot = ownerSlot ?? filePopoutSlot() ?? store.getState().chat.activeSlot
   void api.invokeFileMenuItem(
     item,
     ctx,
