@@ -115,7 +115,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/mcp/sources", api_mcp_source_add)
     app.router.add_patch("/api/mcp/sources/{id}", api_mcp_source_update)
     app.router.add_delete("/api/mcp/sources/{id}", api_mcp_source_remove)
-    # Manual MCP server management (Add Custom modal + per-server JSON edit)
+    # Manual MCP server management (Add your own + per-server Edit setup)
     app.router.add_post("/api/mcp/custom", api_mcp_custom_add)
     app.router.add_get("/api/mcp/custom/{name}", api_mcp_custom_get)
     app.router.add_put("/api/mcp/custom/{name}", api_mcp_custom_update)

@@ -1,12 +1,16 @@
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
 import { useAppDispatch, useAppStore } from '../store'
+import { setAgentSwitchNotice } from '../store/chatSlice'
 import { createChatForView, handOffUnstagedPrefill, reportCreateFailure, showCreatedChat } from '../lib/createdChatView'
 import { isElectron } from '../lib/electron'
 import { useCloseAction } from '../hooks/useCloseAction'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import type { PageIntroPage } from '../hooks/usePageIntro'
+import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { i18nT } from '../i18n/t'
+import { offlineProps } from '../utils/offline'
 import { useAskingNavigate, useGuardedLeave } from './NavigationLeaveGuard'
 import { Btn, IconButton } from './ui'
 
@@ -33,6 +37,21 @@ export default function PageIntro({ page, className, stay, onClose, onTurnOff }:
   const { closeAction, closeActionSupported } = useCloseAction()
   const mayQuit = isElectron && !(closeActionSupported && closeAction === 'background')
   const discover = page === 'discover'
+  // A new chat needs the gateway, so its button is off without one, as the sidebar's New chat is: not `disabled`, so Tab reaches it and a press says why.
+  const connected = useConnected()
+  const connecting = useGatewayConnecting()
+  const chatLabel = discover ? i18nT('components.pageIntro.try_in_chat') : i18nT('components.pageIntro.set_up_in_chat')
+  const offline = connected ? undefined : offlineProps(false, i18nT('utils.offline.create_sessions'), chatLabel, connecting)
+  const reason = offline?.title
+  const refusal = useRef<AgentSwitchNotice | null>(null)
+  const refuse = (why: string) => {
+    dispatch(setAgentSwitchNotice(why))
+    refusal.current = store.getState().chat.agentSwitchNotice
+  }
+  // The refusal goes once its reason is no longer true, and with the guide. A later notice stays.
+  useEffect(() => () => {
+    if (refusal.current && store.getState().chat.agentSwitchNotice === refusal.current) dispatch(setAgentSwitchNotice(null))
+  }, [reason, dispatch, store])
   const setUpInChat = useMutation({
     networkMode: 'always',
     mutationFn: async () => {
@@ -55,7 +74,8 @@ export default function PageIntro({ page, className, stay, onClose, onTurnOff }:
           {discover ? i18nT('components.pageIntro.discover_body') : mayQuit ? i18nT('components.pageIntro.schedule_body_while_running') : i18nT('components.pageIntro.schedule_body')}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Btn type="button" busy={setUpInChat.isPending} onClick={() => guardedLeave(() => setUpInChat.mutate(), '/chat')}>{discover ? i18nT('components.pageIntro.try_in_chat') : i18nT('components.pageIntro.set_up_in_chat')}</Btn>
+          {/* Spread only while offline: `aria-disabled="false"` would contradict `busy`. */}
+          <Btn type="button" busy={setUpInChat.isPending} {...offline} className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed" onClick={() => reason ? refuse(reason) : guardedLeave(() => setUpInChat.mutate(), '/chat')}>{chatLabel}</Btn>
           <Btn type="button" className="border-transparent px-1 text-muted hover:border-transparent hover:bg-transparent hover:text-text" onClick={onTurnOff}>{i18nT('components.pageIntro.turn_off')}</Btn>
         </div>
       </section>

@@ -16,10 +16,16 @@ import { FOLLOW_UP_MS } from './handsFree'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
 const pulses = vi.hoisted(() => vi.fn())
+/** The options of every move played with `useAnimate`. */
+const played = vi.hoisted(() => [] as { duration?: number; repeat?: number }[])
 vi.mock('framer-motion', async original => {
   const real = await original<typeof import('framer-motion')>()
   return {
     ...real,
+    useAnimate: <T extends Element>() => {
+      const [scope, animate] = real.useAnimate<T>()
+      return useMemo(() => [scope, (...args: Parameters<typeof animate>) => { played.push(args[2] as { duration?: number; repeat?: number }); return animate(...args) }] as const, [scope, animate])
+    },
     useAnimationControls: () => {
       const controls = real.useAnimationControls()
       return useMemo(() => ({ ...controls, start: (...args: Parameters<typeof controls.start>) => { pulses(); return controls.start(...args) } }), [controls])
@@ -71,22 +77,94 @@ describe('SurfaceGhost', () => {
     expect(pulses).toHaveBeenCalledTimes(2)
   })
 
-  it('at rest it looks the other way for a moment now and then, and blinks; still, it does neither', () => {
+  it('at rest it stirs now and then, looks the other way every third time, and nothing moves in between', () => {
     vi.useFakeTimers()
+    const moves: { on: string; options: KeyframeAnimationOptions; cancel: () => void }[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement, _frames, options) {
+      const move = { on: this.dataset.stirs ?? '', options: options as KeyframeAnimationOptions, cancel: vi.fn() }
+      moves.push(move)
+      return move as unknown as Animation
+    }
     try {
       const mood = () => screen.getByTestId('desktop-agent-ghost').dataset.mood
+      const pass = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+      const loops = () => played.filter(p => p.repeat)
+      played.length = 0
       const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      expect(moves).toEqual([])
+      pass(650)
+      expect(moves.map(m => m.on).sort()).toEqual(['blink', 'body', 'glint', 'glow'])
+      // Each ends by itself, and is drawn in steps.
+      for (const { options } of moves) {
+        expect(options.duration).toBe(1_500)
+        expect(options.easing).toMatch(/^steps\(/)
+        expect(options.iterations ?? 1).toBe(1)
+      }
+      pass(6_900)
+      expect(moves).toHaveLength(4)
+      pass(2_200)
+      expect(moves).toHaveLength(8)
       expect(mood()).toBe('idle')
-      expect(document.querySelector('[data-desktop-agent-blink]')).not.toBeNull()
-      act(() => { vi.advanceTimersByTime(3_900) })
+      pass(7_400)
+      // The third: the pose that looks the other way has no eyes to close.
+      expect(moves).toHaveLength(11)
       expect(mood()).toBe('listening')
-      act(() => { vi.advanceTimersByTime(1_400) })
+      pass(1_500)
       expect(mood()).toBe('idle')
+      expect(moves).toHaveLength(11)
+      expect(loops()).toEqual([])
       view.rerender(<SurfaceGhost mood="idle" still life="rest" light />)
-      expect(document.querySelector('[data-desktop-agent-blink]')).toBeNull()
-      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(moves.at(-1)?.cancel).toHaveBeenCalled()
+      pass(60_000)
+      expect(moves).toHaveLength(11)
       expect(mood()).toBe('idle')
     } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it('under a mark of its own only the light stirs, and a run or a card keeps its own move', () => {
+    vi.useFakeTimers()
+    const on: string[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement) { on.push(this.dataset.stirs ?? ''); return { cancel: () => {} } as Animation }
+    try {
+      const view = render(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
+      act(() => { vi.advanceTimersByTime(700) })
+      expect(on.sort()).toEqual(['glint', 'glow'])
+      on.length = 0
+      view.rerender(<SurfaceGhost mood="working" still={false} life="work" ring="working" light />)
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(on).toEqual([])
+    } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it('a ghost that stops in the middle of a stir stands still at once', () => {
+    vi.useFakeTimers()
+    const moves: { on: string; cancel: () => void }[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement) {
+      const move = { on: this.dataset.stirs ?? '', cancel: vi.fn() }
+      moves.push(move)
+      return move as unknown as Animation
+    }
+    try {
+      const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      act(() => { vi.advanceTimersByTime(700) })
+      const lean = moves.find(move => move.on === 'body')
+      expect(lean?.cancel).not.toHaveBeenCalled()
+      view.rerender(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
+      expect(lean?.cancel).toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(moves.filter(move => move.on === 'body')).toEqual([lean])
+      expect(moves.filter(move => move.on === 'glow').length).toBeGreaterThan(1)
+    } finally {
+      Element.prototype.animate = real
       vi.useRealTimers()
     }
   })

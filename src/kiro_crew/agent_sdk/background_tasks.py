@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
+from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,9 @@ METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
 METHOD_JOB_MOVE = "_kiro/job/moveToBackground"
 JOB_CLIENT_METHODS = (METHOD_JOB_CANCEL, METHOD_JOB_OUTPUT, METHOD_JOB_MOVE)
-#: The note on a stopped job (``dashboard.background_stop_notices``), and its id's prefix.
+#: The note on a stopped job, whose id is this prefix and a random part.
 METHOD_STEER = "_session/steer"
-NOTE_ID_PREFIX = "notify-"
+NOTE_ID_PREFIX = "notify-crew-stop-"
 #: What a job call may send: the engine's job methods and that note.
 JOB_CALL_METHODS = (*JOB_CLIENT_METHODS, METHOD_STEER)
 
@@ -350,10 +351,8 @@ class _Session:
     #: The engine process that runs it, so its exit can end its jobs (``runtime_exited``).
     runtime_tag: str = ""
     touched: float = field(default_factory=time.monotonic)
-    #: The job whose end notification came last, until a wake turn starts.
-    pending_wake_task: str | None = None
-    #: That notification was a check-in on a job still running, not its end.
-    pending_wake_check_in: bool = False
+    #: The job notices whose turn the engine has not started yet.
+    pending: PendingWakes = field(default_factory=PendingWakes)
     #: The origin (``reason``, ``task_id``) of the wake turn the chat reads now or read last.
     wake: dict[str, Any] | None = None
     #: Wake turns the engine started that no chat turn has taken yet, oldest first, so
@@ -434,6 +433,7 @@ def _retire_wakes(sess: _Session) -> None:
     sess.wakes.clear()
     sess.wake_frames.clear()
     sess.wake_current = None
+    sess.pending = PendingWakes()
 
 
 def never_stops(_session_id: str, _tool_call_id: str) -> bool:
@@ -465,6 +465,8 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
+        #: Call and job ids a person moved to the background (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, None] = OrderedDict()
 
     # ── writes, from adapters ──
 
@@ -628,22 +630,29 @@ class BackgroundTaskStore:
         ]
 
     def note_wake_notification(
-        self, session_id: str, task_id: str, *, check_in: bool = False
+        self,
+        session_id: str,
+        task_id: str,
+        *,
+        check_in: bool = False,
+        notice_id: str | None = None,
+        held: bool = False,
     ) -> None:
-        """A job's notification reached *session_id*: the very next frame may be its wake.
-
-        Its end, or a *check_in* on it while it still runs (KAS starts a turn for
-        that too). Not for a job the model stopped itself (``job_cancel``): KAS
-        starts no wake for it. Any other frame in between disarms it
-        (:meth:`disarm_wake`).
-        """
+        """A job's notification, its end or a *check_in* on it, reached *session_id*: a turn
+        KAS starts tells of it. *held*: KAS holds it for the running turn. Not for a job
+        the model stopped (``job_cancel``): KAS starts no wake for it."""
         task = self.get(session_id, task_id)
         if task is not None and task.stop_reason == "model":
-            self.disarm_wake(session_id)
             return
-        sess = self._session(session_id, "")
-        sess.pending_wake_task = task_id
-        sess.pending_wake_check_in = check_in
+        self._session(session_id, "").pending.add(
+            notice_id or task_id, PendingNotice(task_id, check_in=check_in, held=held)
+        )
+
+    def pending_wakes(self, session_id: str) -> PendingWakes:
+        """*session_id*'s notices whose turn has not started. A session no job was seen
+        on gets an empty record that is not kept: KAS reports a job before its notices."""
+        sess = self._records.get(session_id)
+        return PendingWakes() if sess is None else sess.pending
 
     def wake_may_follow(self, session_id: str) -> bool:
         """Whether a job's wake may still reach *session_id*: a job ended under
@@ -654,35 +663,28 @@ class BackgroundTaskStore:
         ended = sess.ended_awaiting_wake
         return bool(ended) and time.monotonic() - ended < WAKE_GRACE_SECS
 
-    def disarm_wake(self, session_id: str) -> None:
-        """A frame other than a job's notification or its wake reached *session_id*."""
-        sess = self._records.get(session_id)
-        if sess is not None:
-            sess.pending_wake_task = None
-
     def note_wake_start(self, session_id: str, frame: object = None) -> bool:
         """An engine-started ``turn_start`` *frame* reached *session_id*: a job's wake?
 
-        Only when it comes right after a job's end notification, the frame KAS sends
-        just before the wake it starts for that job. Any other turn the engine starts,
-        such as a Kiro Workflows step on the chat's session, is no job wake and stays
-        unread, as on main (:meth:`is_job_wake`). Its reason comes with its first chunk.
+        Only while a job's notification waits for its turn (``agent_sdk.pending_wakes``).
+        Any other, such as a Kiro Workflows step's, stays unread (:meth:`is_job_wake`).
+        Its reason comes with its first chunk.
         """
         sess = self._records.get(session_id)
-        if sess is None or sess.pending_wake_task is None:
+        told = sess.pending.note_turn_start(prompt=False) if sess is not None else []
+        if sess is None or not told:
             return False
-        if sess.pending_wake_check_in:
+        if told[0].check_in:
             # KAS names its check-in turns ``job-end-wake`` too, so the mark says what
             # the turn is (:meth:`wake_check_in`, :meth:`note_wake_reason`), and it names
             # no job: the job, still running, has not ended.
             sess.wake_current = {"reason": None, "task_id": None, "check_in": True}
         else:
-            sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
+            ended = [n.job_id for n in told if not n.check_in]
+            sess.wake_current = {"reason": None, "task_id": ended[0], "ended": ended}
         self._queue_wake(sess, sess.wake_current)
         sess.wake_starts += 1
         sess.wake_open += 1
-        sess.pending_wake_task = None
-        sess.pending_wake_check_in = False
         sess.ended_awaiting_wake = 0.0
         if frame is not None:
             sess.wake_frames.append(frame)
@@ -757,6 +759,7 @@ class BackgroundTaskStore:
         """A prompt's turn started on *session_id*: it reads every queued wake as its own."""
         sess = self._records.get(session_id)
         if sess is not None:
+            sess.pending.note_turn_start(prompt=True)
             sess.wakes.clear()
             sess.wakes_dropped = 0
             sess.wake_current = None
@@ -909,6 +912,11 @@ class BackgroundTaskStore:
         sess = self._records.get(session_id)
         wake = None if sess is None else sess.wake
         return wake.get("task_id") if isinstance(wake, dict) else None
+
+    def wake_ended_ids(self, session_id: str) -> list[str]:
+        """Every job whose end the wake turn *session_id* reads now tells of."""
+        sess = self._records.get(session_id)
+        return list(sess.wake.get("ended") or ()) if sess is not None and sess.wake else []
 
     def wake_origin(self, session_id: str) -> dict[str, Any] | None:
         """``{"reason", "task_id"}`` of the wake turn *session_id*'s chat reads or read last."""
@@ -1278,10 +1286,16 @@ async def provider_job_call(
         host_refused,
     )
     from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk import background_job_moves
 
     call = getattr(provider, "kas_job_call", None)
     if call is None or method not in JOB_CALL_METHODS:
         return None
+    moving = method == METHOD_JOB_MOVE
+    if moving:
+        background_job_moves.asking(STORE, params.get("toolCallId"))
+    result: Any = None
+    refused = False
     try:
         result = await call(method, params, timeout)
     except (AcpRuntimeError, AcpError) as exc:
@@ -1295,6 +1309,9 @@ async def provider_job_call(
         refused = host_refused(exc) or host_refused(exc.__cause__)
         message = one_line(str(exc), NOTICE_MAX) or "The engine refused it."
         raise JobCallError(message, refused=refused) from exc
+    finally:
+        if moving:
+            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
     return result if isinstance(result, dict) else None
 
 
