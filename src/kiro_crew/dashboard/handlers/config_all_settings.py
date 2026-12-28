@@ -179,7 +179,8 @@ READONLY_REASONS: dict[str, str] = {
     # (dashboard/handlers/hooks.py _answer_fields): agent output leaves to an
     # outside system.
     "hooks.return_answer": WHY_SHARE,
-    # Markers the product sets; flipping one by hand skips a step a person must see.
+    # Legacy privacy markers older builds set; they gate nothing that is sent
+    # (privacy_ack_version only skips the start-up notice, metrics/notice.py).
     "dashboard.privacy_acked": WHY_MARKER,
     "dashboard.privacy_ack_version": WHY_MARKER,
     "dashboard.kiro_telemetry_ack_version": WHY_MARKER,

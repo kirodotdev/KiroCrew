@@ -1076,7 +1076,7 @@ class KiroCrewConfig:
         # permits export. A whole-document save (the boot default-config write,
         # a CLI one-shot) would otherwise freeze the default in as that opt-in.
         # Absent stays absent until someone writes the key through a delta
-        # writer (Settings, the Privacy chapter, ``kirocrew telemetry``).
+        # writer (Settings, ``kirocrew telemetry``).
         # The base file only: an overlay value is not in config.json, and keeping
         # the snapshot's default there would invent an opt-in under the overlay.
         # A stored value that is not a bool goes back as stored, so the next load
