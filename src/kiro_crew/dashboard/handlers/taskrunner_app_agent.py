@@ -70,8 +70,15 @@ def _own_filed_stem(app: str, agent: str) -> bool:
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
-        declared = _declared_agents(app_dir(app)) if agent.startswith(f"{app}--") else None
-        if declared is None or agent not in declared[2]:
+        # The declared set holds names and stems alike, and a declared name is never read as
+        # a stem: the part after the prefix must be a declared name that is itself no stem.
+        # shortcut: a no-name spec whose file stem starts with ``<app>--`` is refused by its
+        # filed stem; upgrade when ``_declared_agents`` tells names from stems.
+        name = agent.removeprefix(f"{app}--")
+        if name == agent or name.startswith(f"{app}--"):
+            return False
+        declared = _declared_agents(app_dir(app))
+        if declared is None or name not in declared[2]:
             return False
         path = session_agent_spec_path(agent)
         return (

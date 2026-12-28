@@ -310,7 +310,10 @@ def app_agents(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denials) -> Path
 
 
 #: What each installed app ships: an agent file's stem and the ``name`` it declares, if any.
-_SHIPPED = {"exampleapp": {"helper": None, "named": "named"}, "otherapp": {"x": "x", "nb": None}}
+_SHIPPED = {
+    "exampleapp": {"helper": None, "named": "named", "foo": "exampleapp--foo"},
+    "otherapp": {"x": "x", "nb": None},
+}
 
 
 @pytest.fixture
@@ -592,9 +595,11 @@ async def test_a_caller_with_no_app_claim_names_any_agent(
 
 #: Names ``exampleapp`` sends, and whether each is its own. ``helper`` is the nameless spec's
 #: bare stem: the resolver picks no file for it, so only the filed stem reaches that agent.
-_STEMS = dict.fromkeys(["named", "exampleapp--named", "exampleapp--helper"], True) | dict.fromkeys(
+_OWN = ["named", "exampleapp--named", "exampleapp--helper", "exampleapp--foo"]
+_STEMS = dict.fromkeys(_OWN, True) | dict.fromkeys(
     "helper x nb otherapp--x otherapp--nb exampleapp--x exampleapp--otherapp--x "
-    "exampleapp--exampleapp--helper EXAMPLEAPP--helper exampleapp--Helper exampleapp--helper.json "
+    "exampleapp--exampleapp--helper exampleapp--exampleapp--foo EXAMPLEAPP--helper exampleapp--Helper "
+    "exampleapp--helper.json "
     "exampleapp/helper ownerbot exampleapp--ownerbot exampleapp--notes exampleapp--secret topsecret "
     "exampleapp--handmade".split(),
     False,
@@ -621,7 +626,8 @@ async def test_an_app_names_its_own_agent_by_the_stem_the_bridge_filed_and_no_ot
 @pytest.mark.asyncio
 @_agent_routes
 @pytest.mark.parametrize(
-    "case", ["owner-file-declares-the-stem", "no-install-record", "lookup-fails"]
+    "case",
+    ["owner-file-declares-the-stem", "no-install-record", "lookup-fails", "name-as-stem", "pinned"],
 )
 async def test_a_filed_stem_that_cannot_be_proved_is_refused(
     tmp_path, installed_apps, denials, handler, match_info, body, method, case, monkeypatch
@@ -629,14 +635,25 @@ async def test_a_filed_stem_that_cannot_be_proved_is_refused(
     """The resolver must pick the filed file and the app's install must list it; a fault is a no."""
     from kiro_crew.apps import manager
 
-    if case == "owner-file-declares-the-stem":  # a declared name wins over a stem
+    sent = "exampleapp--foo" if case in ("name-as-stem", "pinned") else "exampleapp--helper"
+    if (
+        case == "name-as-stem"
+    ):  # a declared name is no stem: the app's copy is gone, the owner's is there
+        (installed_apps / "exampleapp--exampleapp--foo.json").unlink()
+        (installed_apps / "exampleapp--foo.json").write_text("{}", encoding="utf-8")
+    elif case == "pinned":  # the owner's file declares that name too, and a pin picks it
+        spec = json.dumps({"name": "exampleapp--foo"})
+        (installed_apps / "exampleapp--foo.json").write_text(spec, encoding="utf-8")
+        pins = {"exampleapp--foo": "exampleapp--foo.json"}
+        monkeypatch.setattr("kiro_crew.agent_spec_pins.spec_pins", lambda: dict(pins))
+    elif case == "owner-file-declares-the-stem":  # a declared name wins over a stem
         spec = json.dumps({"name": "exampleapp--helper"})
         (installed_apps / "mine.json").write_text(spec, encoding="utf-8")
     elif case == "no-install-record":
         (manager.app_dir("exampleapp") / manager.INSTALLED_META_FILENAME).unlink()
     else:  # through the facade, as the handler reads it
         monkeypatch.setattr(manager, "_declared_agents", MagicMock(side_effect=OSError()))
-    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": "exampleapp--helper"})
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": sent})
     resp = await handler(req)
     assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
     assert getattr(runner, method).await_args is None and denials.call_count == 1
