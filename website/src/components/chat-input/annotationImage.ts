@@ -19,7 +19,11 @@ function readAsDataURL(blob: Blob): Promise<string> {
 function naturalSize(src: string): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const img = new Image()
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+    img.onload = () => {
+      // An SVG with no size of its own decodes at 0×0: nothing to draw on.
+      if (!img.naturalWidth || !img.naturalHeight) reject(new Error('image has no size of its own'))
+      else resolve({ width: img.naturalWidth, height: img.naturalHeight })
+    }
     img.onerror = () => reject(new Error('not a decodable image'))
     img.src = src
   })
@@ -28,7 +32,7 @@ function naturalSize(src: string): Promise<{ width: number; height: number }> {
 /** A staged image as the annotator's background: the bytes the tile shows,
  *  embedded as a data URL, at the picture's own pixel size so the annotated
  *  export keeps its resolution. Rejects on a file the gateway no longer
- *  serves or bytes that do not decode. */
+ *  serves, bytes that do not decode, or an image with no size of its own. */
 export async function loadAnnotationImage(src: string): Promise<SketchBackground> {
   const blob = await fetchImageBlob(src)
   const dataURL = await readAsDataURL(blob)

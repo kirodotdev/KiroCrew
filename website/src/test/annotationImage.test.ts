@@ -51,4 +51,12 @@ describe('loadAnnotationImage', () => {
     stubImage('error')
     await expect(loadAnnotationImage('/api/file-raw?path=%2Fx%2Fbad.png')).rejects.toThrow()
   })
+
+  // An SVG with no width/height of its own decodes at 0×0: a background of no
+  // size would export the strokes alone and replace the picture with them.
+  it('rejects an image that has no size of its own', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['<svg/>'], { type: 'image/svg+xml' }), { status: 200 })))
+    stubImage({ width: 0, height: 0 })
+    await expect(loadAnnotationImage('/api/file-raw?path=%2Fx%2Ficon.svg')).rejects.toThrow()
+  })
 })

@@ -698,7 +698,6 @@ function ChatInput({
   const { handleUndoKey, stepUndoHistory, appendBoundary, endUndoBurst, removeFileEndingUndoBurst, removeDirEndingUndoBurst, reseed: reseedUndoHistory } = useUndoHistory({
     value, pasteBlocks, autoFocusKey, composerControl, pasteBlocksRef, valueFromUserRef, optimizingRef, onChange, onPasteBlocksChange, onRemoveFile, onRemoveDir, inputRef, ime,
   })
-  const imageAnnotation = useImageAnnotation({ files: pendingFiles, onUploadFiles, removeFile: removeFileEndingUndoBurst, returnFocusRef: composerAnchorRef })
   const listContinuation = useTextareaListContinuation(pasteBlocksRef, ime, endUndoBurst)
   const attachListContinuation = listContinuation.ref
   const setComposerTextareaRef = useCallback((textarea: HTMLTextAreaElement | null) => {
@@ -822,6 +821,7 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
+  const imageAnnotation = useImageAnnotation({ files: pendingFiles, resizedInfo, uploading: uploading || uploadsRunning, onUploadFiles, removeFile: removeFileEndingUndoBurst, returnFocusRef: composerAnchorRef })
   const { terminalHeaderRef, fileStripRef, sessionStripRef, stripH } = useStripHeights({
     terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
