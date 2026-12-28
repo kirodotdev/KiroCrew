@@ -1,0 +1,97 @@
+"""The "gateway already running" guard in docs/guides/assets/setup.sh fires.
+
+`pgrep -f` reads its pattern as an extended regular expression, where `\\|` is
+a literal bar. The guard once used `\\|` for alternation, so it matched no
+process and setup.sh installed its user service over a running gateway
+(#59462). These tests start a stand-in whose command line holds
+`kirocrew gateway`, then run the guard's own line from the script against it.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+from kiro_crew.platform_compat import terminate_and_reap_sync
+from kiro_crew.testing.wait import default_timeout, wait_until
+
+ROOT = Path(__file__).resolve().parents[1]
+SETUP_SH = ROOT / "docs" / "guides" / "assets" / "setup.sh"
+
+pytestmark = pytest.mark.skipif(
+    not sys.platform.startswith("linux")
+    or shutil.which("pgrep") is None
+    or shutil.which("bash") is None,
+    reason="the stand-in's command line is read from /proc and the guard needs pgrep and bash",
+)
+
+
+def _guard_line() -> str:
+    lines = [
+        ln
+        for ln in SETUP_SH.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("if pgrep -f ")
+    ]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _guard_pattern() -> str:
+    match = re.match(r'if pgrep -f "([^"]+)"', _guard_line())
+    assert match, _guard_line()
+    return match.group(1)
+
+
+@pytest.fixture
+def stand_in_gateway():
+    tag = f"guard-test-{uuid.uuid4().hex}"
+    proc = subprocess.Popen(
+        ["bash", "-c", f'exec -a "kirocrew gateway {tag}" sleep 120'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    cmdline = Path(f"/proc/{proc.pid}/cmdline")
+    try:
+        wait_until(
+            lambda: tag.encode() in cmdline.read_bytes(),
+            ignoring=(OSError,),
+            describe=lambda: cmdline.read_bytes() if cmdline.exists() else "gone",
+        )
+        yield proc.pid
+    finally:
+        terminate_and_reap_sync(proc, grace=default_timeout())
+
+
+def test_guard_pattern_finds_a_running_gateway(stand_in_gateway: int) -> None:
+    result = subprocess.run(
+        ["pgrep", "-f", _guard_pattern()],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert str(stand_in_gateway) in result.stdout.split(), result
+
+
+def test_guard_block_stops_the_script(stand_in_gateway: int, tmp_path: Path) -> None:
+    # Run from a file: a `bash -c` command line would itself hold the phrase.
+    script = tmp_path / "guard.sh"
+    script.write_text(
+        f"{_guard_line()}\n    echo FIRED\n    exit 0\nfi\necho SILENT\n", encoding="utf-8"
+    )
+    result = subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert result.stdout.strip() == "FIRED", result
