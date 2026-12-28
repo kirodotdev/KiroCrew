@@ -26,6 +26,7 @@ from pathlib import Path
 from kiro_crew import pinned_fs, skill_trust
 from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
+from kiro_crew.frontmatter import invocation_disabled
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -997,6 +998,7 @@ def preview_pending_update(
         version=current_version + 1,
         pinned=frontmatter_pinned(_live_fm),
         pointer_only=str(_live_fm.get("inject_on_trigger", "")).strip().lower() == "false",
+        user_only=invocation_disabled(_live_fm),
     )
     # Redact both sides: this feeds the dashboard API, and the candidate is
     # only redacted in place at approve time (so an un-approved draft may
@@ -1185,6 +1187,7 @@ def approve_pending_update_checked(self, slug: str, *, src: Path | None = None) 
         version=new_version,
         pinned=live_pinned,
         pointer_only=live_pointer_only,
+        user_only=invocation_disabled(live_fm),
     )
     # Snapshot the current live SKILL.md into .versions/ (point-of-no-return
     # is the live overwrite below; if the snapshot fails, live is untouched).

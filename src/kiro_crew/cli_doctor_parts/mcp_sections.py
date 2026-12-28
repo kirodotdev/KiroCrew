@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -356,9 +357,18 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                # The spec rebuild's writer: owner-only, since the file carries MCP
-                # credentials, and the shared-home verdict above is the one it asks.
-                _agent._atomic_json_write(agent_path, agent_data)
+                from kiro_crew.apps.bridges_mcp_config import write_owner_only
+                from kiro_crew.host_import_ledger import rewrite_spec
+
+                payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
+                rewrite_spec(
+                    agent_path,
+                    agent_data.get("hooks"),
+                    payload=payload,
+                    # Owner-only, as the app writer of this file writes it: the
+                    # spec carries MCP credentials.
+                    write=lambda: write_owner_only(agent_path, payload),
+                )
                 print("  → Auto-fixed agent config")
 
     if not probe_targets:

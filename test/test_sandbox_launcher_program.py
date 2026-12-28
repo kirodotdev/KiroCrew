@@ -97,6 +97,7 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "operator_writable_dirs",
         "bus_sockets",
         "keep_session_bus",
+        "app_data_open",
         "tmux_tmpdir",
     }
     unknown = set(overrides) - set(base) - optional

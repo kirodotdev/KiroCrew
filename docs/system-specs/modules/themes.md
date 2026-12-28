@@ -209,8 +209,8 @@ the stored art, as it keeps the render cache.
 in the shell's own userData directory and refuses any other type, an empty body
 or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
 `?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
-place of the ghosts and of the closing wordmark, over the theme accent the splash
-already follows; with no art, or art that fails to load, the stock ghosts play.
+place of the ghosts, over the theme accent the splash already follows; with no
+art, or art that fails to load, the stock ghosts play.
 Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
 decodes it, and one frame is painted onto a canvas, as the dashboard's
 `PackLoaderImage` does, so an animated SVG holds still.
@@ -344,7 +344,7 @@ Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
-| `GET` | `/api/themes` | List custom + installed themes (the frontend adds built-ins) |
+| `GET` | `/api/themes` | List official, custom and installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |
 | `GET` | `/api/theme/{slug}/assets/{path}` | Serve a pack asset (nosniff + content-type allowlist, validator + 304) |
 | `GET` | `/api/theme/{slug}/overlay/{id}` | Serve overlay HTML (locked CSP, validator + 304) |
@@ -420,9 +420,12 @@ dashboard load into header-only round trips.
   direction, from the parent to each live theme iframe.
 - **CSS containment** — install-time denylist (no `@import`, external `url()`,
   dangerous functions/bindings, forbidden selectors, `z-index` >
-  `_THEME_OVERLAY_MAX_ZINDEX`) via a string-aware top-level rule tokenizer, plus
+  `_THEME_OVERLAY_MAX_ZINDEX`; the layout rules live in
+  `dashboard/theme_css_layout.py`) via a string-aware rule tokenizer that also
+  reads a CSS Nesting rule's own declarations, plus
   a **runtime positive-selector scoper** (`scopeOverridesCss`, `website/src/hooks/themeCss.ts`) that keeps only
-  allowlisted selector forms and drops every non-`@media` at-rule.
+  allowlisted selector forms and drops every non-`@media` at-rule; a nested
+  inner rule is checked as the selector the browser resolves it to.
   The scoper is the **load-bearing runtime boundary** for attacker-authored
   `overrides.css` injected into the main document; both hand-rolled parsers are
   slated for consolidation onto CSSOM rule-walking as a **pre-1.0 blocker**,
@@ -690,10 +693,27 @@ Contribute a theme ONE way. A pack is the right vehicle when it needs a persona
 cannot carry one); registration is the right vehicle when the theme needs
 structural CSS beyond the variable set.
 
+## Official Packs
+
+Two packs ship in the code package, under `src/kiro_crew/official_themes/<slug>/`:
+**Kiro Christmas** (`kiro-christmas`) and **Kiro New Year** (`kiro-new-year`).
+`_OFFICIAL_THEME_SLUGS` names them, and a request can reach no other directory
+there. They use the same read routes, checks and CSP as an installed pack.
+
+- `GET /api/themes` lists them first, with `official: true`. The picker offers them,
+  and the list with **Edit** and **Delete** leaves them out.
+- They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
+  editor cannot create a theme under their slug (`409`).
+- A pack or theme the person already has under the same slug wins, and the official
+  one is not listed. Deleting theirs brings the official one back.
+- Their files may be hard links, because an installer such as uv makes them. The
+  asset read accepts one, for these packs only, when its bytes match the digest in the
+  installed package's RECORD (`skills_discovery._recorded_bytes_match`).
+- An official pack carries no persona and no sound.
+
 ## Sample / Test Packs
 
-No theme-bearing packs ship in the code package (wheel/sdist/frozen). Sample
-and test packs live **outside the repo**; the full-L2 install/validate/persona
+Sample and test packs never ship in the code package (wheel/sdist/frozen). They live **outside the repo**; the full-L2 install/validate/persona
 regression is exercised entirely from fixtures built in a temp directory (see
 `test/test_theme_install.py::TestFullL2Fixture`), so nothing shippable carries
 a persona or third-party-derived branding.

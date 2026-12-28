@@ -7,11 +7,13 @@ import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useComputerUseLive'
-import { useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
+import { useShows, useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
 import { stepFromRow } from '../desktop-agent/desktopAgentSteps'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
 import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
-import { AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, appLabel } from './ComputerUseLiveParts'
+import { AgentName, AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, agentLabel, appLabel } from './ComputerUseLiveParts'
+import type { DrivingRun } from '../../types/drivingRun'
+import { runAnchor, type TurnLive } from './turnLiveCards'
 import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 /**
@@ -41,6 +43,9 @@ import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liv
  * and scrolls away with the chat, under its header.
  * Only the running turn's card watches, and only while it is on screen (or expanded)
  * in a visible tab, so a scrolled-off card stops the stream as the browser card does.
+ * A sub-agent's window has the same card (`run`), in the turn that started the run
+ * (`turnLiveCards`): it says which sub-agent drives it, follows the run and not the turn,
+ * and watches through the chat, which the gateway checks the run against.
  * Strictly read-only: there is no takeover, no click-through and no input relay.
  */
 
@@ -55,8 +60,10 @@ export interface ComputerUseLiveCardProps {
   anchorKey: string
   /** When that row was written, ms on the gateway's clock; null when it names no time. */
   anchorTs: number | null
-  /** The turn is still running: only then does the card watch. */
+  /** The turn is still running, or, with `run`, the run is: only then does the card watch. */
   running: boolean
+  /** The sub-agent of this chat whose window the card shows, instead of the chat's own. */
+  run?: { id: string; session: string; name: string }
 }
 
 type CardState = 'live' | 'paused' | 'off' | 'relay' | 'waiting' | 'ended'
@@ -77,7 +84,7 @@ function copyPixels(from: HTMLCanvasElement | null, to: HTMLCanvasElement | null
   to.getContext('2d')?.drawImage(from, 0, 0)
 }
 
-function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: ComputerUseLiveCardProps) {
+function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: ComputerUseLiveCardProps) {
   useLanguageGeneration()
   const reduce = useReducedMotion()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -93,11 +100,12 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
   const [expanded, setExpanded] = useState(false)
   const [relaySize, setRelaySize] = useState<{ w: number; h: number } | null>(null)
 
-  const live = useComputerUseLive(sessionKey, running && (onScreen || expanded), paintRef)
-  const relay = useTurnRelayedPicture(sessionKey, anchorKey, anchorTs, running)
+  const live = useComputerUseLive(sessionKey, running && (onScreen || expanded), paintRef, run?.id)
+  const relay = useTurnRelayedPicture(run?.session ?? sessionKey, anchorKey, anchorTs, running, run?.id)
   const caption = cardCaption(live, relay)
   const hasPicture = caption.canvas || relay.frame !== null
   const state = cardState(live, hasPicture, running)
+  useShows(run?.session ?? sessionKey, anchorKey, hasPicture || expanded)
   // An ended turn with no picture draws nothing (below), and the same card can run
   // again (a reload that draws the turn before it reads as running, a running latch
   // that drops and comes back): the observer and the fit attach to each new root.
@@ -162,7 +170,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
       <div className="flex items-center gap-2 px-3 py-2 min-h-[44px]" data-testid="cu-live-staged">
         {liveBadge}
         <span className="min-w-0 flex-1 truncate text-[13px] text-muted">
-          {`${label} · ${i18nT('pages.chat.browserLiveCard.showing_full_screen')}`}
+          {`${run ? `${agentLabel(run.name)} · ` : ''}${label} · ${i18nT('pages.chat.browserLiveCard.showing_full_screen')}`}
         </span>
       </div>
     )
@@ -171,9 +179,10 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
     if (caption.taken !== null) meta.push(caption.taken)
     head = (
       <div className="order-last min-w-0 flex-1 flex flex-col justify-center gap-1 py-1" data-testid="cu-live-done">
-        <div className="flex items-center gap-2 text-[14px] font-semibold text-text-strong">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[14px] font-semibold text-text-strong">
           <AppWindow size={15} aria-hidden="true" className="text-muted shrink-0" />
-          <span className="truncate" data-testid="cu-live-app">{label}</span>
+          <span className="min-w-0 max-w-[calc(100%-1.5rem)] truncate" data-testid="cu-live-app">{label}</span>
+          {run && <AgentName name={run.name} />}
         </div>
         <div className="text-[12px] text-muted" data-testid="cu-live-done-meta">{meta.join(' · ')}</div>
         {hasPicture && (
@@ -192,8 +201,9 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
     // `before` is the card's surface above it, so the frame never shows between the
     // overlay and the header once it has scrolled past.
     head = (
-      <div className="sticky z-[1] flex items-center gap-2 px-3 py-2 border-b border-border bg-card min-h-[44px] before:absolute before:inset-x-0 before:bottom-full before:h-screen before:bg-card before:content-['']" style={{ top: fit.topInset }} data-testid="cu-live-head">
+      <div className="sticky z-[1] flex flex-wrap items-center gap-2 px-3 py-2 border-b border-border bg-card min-h-[44px] before:absolute before:inset-x-0 before:bottom-full before:h-screen before:bg-card before:content-['']" style={{ top: fit.topInset }} data-testid="cu-live-head">
         {liveBadge}
+        {run && <AgentName name={run.name} first />}
         <AppPill app={caption.app} />
         <IconButton ref={expandRef} aria-label={expandLabel} onClick={expand} data-testid="cu-live-expand">
           <Maximize2 size={14} aria-hidden="true" />
@@ -219,12 +229,14 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
         layout
         layoutId={`computer-use-live-${sessionKey}-${anchorKey}`}
         transition={liveCardTransition(reduce)}
+        role={run ? 'group' : undefined}
+        aria-label={run ? agentLabel(run.name) : undefined}
         data-testid="computer-use-live-card"
         data-state={state}
         data-expanded={expanded ? 'true' : undefined}
         className={liveCardClass(false, 'clip')}
       >
-        <div className={done && !expanded ? 'flex items-stretch gap-3 p-2' : 'flex flex-col'}>
+        <div className={`@container ${done && !expanded ? 'flex items-stretch gap-3 p-2' : 'flex flex-col'}`}>
           {/* The header sticks within this box, so it leaves with the frame and never
               covers the caption. The done row lays its children out itself. */}
           <div className={done && !expanded ? 'contents' : undefined}>
@@ -255,10 +267,24 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running }: Compu
           relayFrame={relay.frame}
           live={state === 'live'}
           oneLine={busyWait}
+          agent={run?.name}
         />
       )}
     </LiveCardRow>
   )
 }
 
-export default memo(ComputerUseLiveCard)
+const LiveCard = memo(ComputerUseLiveCard)
+export default LiveCard
+
+/** The card of a window a sub-agent drives. */
+export const SubagentLiveCard = ({ sessionKey, run }: { sessionKey: string; run: DrivingRun }) => (
+  <LiveCard sessionKey={sessionKey} run={run} anchorKey={runAnchor(run)} anchorTs={run.since} running={run.running} />
+)
+
+/** The same below a row that is no turn of its own: a prompt, or a lone reply, that a
+ *  person retried from. The cards show while the row is hidden for the pinned prompt
+ *  that stands in for its bubble (`data-pinned-standin`), as its actions do. */
+export const RowLiveCards = ({ sessionKey, live }: { sessionKey: string | null | undefined; live: TurnLive | undefined }) => (
+  sessionKey && live?.runs.length ? <div style={{ visibility: 'visible' }}>{live.runs.map(run => <SubagentLiveCard key={run.id} sessionKey={sessionKey} run={run} />)}</div> : null
+)

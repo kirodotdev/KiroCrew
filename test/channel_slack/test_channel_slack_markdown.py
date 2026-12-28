@@ -343,7 +343,7 @@ def test_a_markdown_link_with_balanced_parentheses_becomes_a_slack_link() -> Non
 def test_a_grant_revoked_during_the_conversation_check_stops_the_next_part(
     slack, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kirocrew_channel_slack.guard import Guard
+    from kirocrew_channel_kit.guard import Guard
 
     fake, mcp = slack
     posting = next(m for m in mcp.middleware if isinstance(m, Guard)).posting

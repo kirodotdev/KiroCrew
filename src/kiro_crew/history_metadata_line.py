@@ -35,6 +35,11 @@ METADATA_LINE_READABLE = "readable"
 METADATA_LINE_TRANSIENT = "transient"
 METADATA_LINE_CORRUPT = "corrupt"
 
+#: How many message rows a dashboard save wrote ahead of its open window. A size
+#: rotation started by another writer's append moves at most these rows, so the
+#: window stays in the live file (``ConversationLog._maybe_rotate``).
+ROWS_BEFORE_WINDOW_KEY = "rows_before_window"
+
 # Metadata reads retry briefly before reporting "no metadata": on Windows a
 # just-written session file can be transiently unopenable while an indexer or AV
 # scanner holds it (ERROR_SHARING_VIOLATION -> PermissionError). Those holds are
@@ -48,7 +53,8 @@ def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
     """The metadata record a transcript's first line holds, and that line's state.
 
     An empty line and a line that is JSON but not a metadata object both read as
-    ``({}, METADATA_LINE_READABLE)``. Bytes that are not UTF-8 or not JSON are
+    ``({}, METADATA_LINE_READABLE)``. Bytes that are not UTF-8, not JSON, or JSON no reader
+    can load (nested too deep, an integer past the interpreter's digit limit) are
     ``METADATA_LINE_CORRUPT``: every line writer encodes UTF-8 and replaces the file
     atomically, so such bytes are damage (a torn or foreign write), never a write in
     flight, and no retry reads them. A damaged line cannot establish whether this was a
@@ -62,7 +68,7 @@ def parse_metadata_line(raw_first: bytes) -> tuple[dict[str, Any], str]:
         return {}, METADATA_LINE_READABLE
     try:
         data = json.loads(first)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return {}, METADATA_LINE_CORRUPT
     if isinstance(data, dict) and data.get("_type") == "metadata":
         return data, METADATA_LINE_READABLE

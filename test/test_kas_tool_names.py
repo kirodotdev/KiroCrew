@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from kiro_crew import mcp_work
+from kiro_crew import mcp_dashboard_tool_list, mcp_work
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -37,6 +37,7 @@ from kiro_crew.skills import SkillsLoader
 
 WORK = "kirocrew-work"
 CORE = "kirocrew-core"
+BOT_CHAT_AGENT = "kirocrew-mate-conductor"
 
 
 @pytest.fixture(autouse=True)
@@ -271,11 +272,14 @@ class TestKasNamingRule:
         too_long = [p for p in pairs if len(kas_mcp_tool_id(*p)) >= KAS_MCP_TOOL_ID_MAX_LEN]
         assert too_long == []
 
-    def test_the_block_examples_follow_the_direct_call_rule_only(self):
+    @pytest.mark.parametrize("agent", [None, "kirocrew-worker"])
+    def test_the_block_examples_follow_the_direct_call_rule_only(self, agent):
         direct, deferred = _assert_active_tool_guidance(
-            tool_names.tool_names_block(PROVIDER_LABEL_KAS)
+            tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)
         )
-        for server, tool in tool_names._EXAMPLES:
+        examples = tool_names._examples_for(agent)
+        assert examples
+        for server, tool in examples:
             assert f"`{tool}` on `{server}` is `{kas_mcp_tool_id(server, tool)}`" in direct
             assert f"`{kas_mcp_tool_id(server, tool)}`" not in deferred
             assert f"`{kas_mcp_display_name(server, tool)}`" not in deferred
@@ -374,3 +378,111 @@ class TestMemoryRecallFollowsTheJobToolRow:
         context = "".join(parts)
         assert "Call memory_recall" in context
         _assert_recall_guidance(context, "kirocrew-worker")
+
+
+def _row(agent: str | None) -> tuple[str, ...]:
+    """*agent*'s job-tool row; ``None`` is the default agent, any other name a custom one."""
+    return JOB_TOOLS.get(agent or "kirocrew", CUSTOM_AGENT_JOB_TOOLS)
+
+
+def _mounts_work(agent: str | None) -> bool:
+    return any(tool_id.startswith(f"{WORK}::") for tool_id in _row(agent))
+
+
+class TestExamplesFollowTheJobToolRow:
+    """The direct-call examples teach the spelling on a server the agent's job-tool row
+    mounts. They do not say the tool is in the session: a worker's row holds no
+    ``work_ledger_record``, so the test is on the server, not the tool."""
+
+    @pytest.mark.parametrize("agent", [None, *sorted(JOB_TOOLS), CUSTOM_AGENT])
+    def test_every_example_names_a_server_in_the_agents_row(self, agent):
+        servers = {tool_id.partition("::")[0] for tool_id in _row(agent)}
+        examples = tool_names._examples_for(agent)
+        assert examples
+        assert {server for server, _ in examples} <= servers
+        if _mounts_work(agent):
+            recall = (RECALL,) if _keeps_recall_direct(agent) else ()
+            assert examples == tool_names._WORK_EXAMPLES + recall
+        else:
+            (example,) = examples
+            assert "::".join(example) in _row(agent)
+
+    @pytest.mark.parametrize("agent", [None, "kirocrew", CUSTOM_AGENT])
+    def test_no_example_names_a_server_the_agent_lacks(self, agent):
+        assert not _mounts_work(agent)
+        block = tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)
+        assert f"`{WORK}`" not in block
+        assert "mcp_kirocrew_work_" not in block
+
+    @pytest.mark.parametrize("agent", sorted(a for a in JOB_TOOLS if _mounts_work(a)))
+    def test_a_row_with_the_work_server_keeps_the_three_work_examples(self, agent):
+        direct, _ = _assert_active_tool_guidance(
+            tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)
+        )
+        for server, tool in tool_names._WORK_EXAMPLES:
+            assert f"`{tool}` on `{server}` is `{kas_mcp_tool_id(server, tool)}`" in direct
+
+    def test_the_default_agent_is_shown_memory_recall_alone(self):
+        direct, _ = _assert_active_tool_guidance(tool_names.tool_names_block(PROVIDER_LABEL_KAS))
+        example = f"`{RECALL[1]}` on `{CORE}` is `{kas_mcp_tool_id(*RECALL)}`"
+        assert f"Direct-call examples: {example}.\n" in direct
+
+    @pytest.mark.parametrize("agent", [None, *sorted(JOB_TOOLS), CUSTOM_AGENT])
+    def test_no_example_starts_a_sub_agent(self, agent):
+        """A focused sub-agent reads its agent's block, and its task says to start none."""
+        assert (CORE, "spawn_run") not in tool_names._examples_for(agent)
+
+    def test_a_single_example_reads_as_one(self):
+        assert tool_names._examples(((CORE, "spawn_run"),)) == (
+            "`spawn_run` on `kirocrew-core` is `mcp_kirocrew_core_spawn_run`"
+        )
+
+    @pytest.mark.parametrize(
+        ("agent", "budget"),
+        # Measured: 2,201, 2,424 and 2,582 bytes. The default agent's block leaves out
+        # the three work examples it cannot call (223 bytes), and every block carries
+        # the loader line (_kas_loader_line, 389 bytes) that prompt.md leaves out.
+        [(None, 2_225), (CUSTOM_AGENT, 2_450), ("kirocrew-worker", 2_600)],
+    )
+    def test_the_kas_block_fits_its_budget(self, agent, budget):
+        assert len(tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent).encode()) <= budget
+
+
+@pytest.mark.parametrize(
+    "agent", [None, "kirocrew-worker", "kirocrew-conductor", BOT_CHAT_AGENT, CUSTOM_AGENT]
+)
+def test_kas_block_names_both_loader_spellings(agent):
+    """The KAS block, not ``prompt.md``, names the engine's two loader spellings; both
+    quote its two answers for a deferred tool, so a model still recognises the exact
+    refusal. The loader's own "not available" is told apart from the direct-call
+    fallback above it, which keys on the same words."""
+    _, deferred = _assert_active_tool_guidance(
+        tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)
+    )
+    (line,) = [line for line in deferred.splitlines() if "`tool_load`" in line]
+    assert "`This tool is deferred` or `has not been loaded yet` means load the tool first" in line
+    assert "`load_resource` or `tool_load`" in line
+    assert "use the one your tool list has" in line
+    assert "if that loader itself is not available, use the other" in line
+    assert "not the direct-call fallback above" in line
+    # One ID spelled out: without it a small model asked for the browser looked for a
+    # command of that name in the shell.
+    assert f"(`browser` is `tool::{CORE}::browser`" in line
+    assert "then call `tool_call` with that same ID" in line
+    assert "tool_search" not in line
+
+
+def test_a_bots_chat_is_given_the_exact_id_of_its_hand_off_tool():
+    """A Bot hands work over with ``session_create``, which its row leaves behind the loader.
+    With the bare name alone a small model ran `session_create --help` in the shell, or did
+    the work itself."""
+    hand_off = "kirocrew-dashboard::session_create"
+    bots = tool_names.tool_names_block(PROVIDER_LABEL_KAS, BOT_CHAT_AGENT)
+    assert f"`browser` is `tool::{CORE}::browser`, `session_create` is `tool::{hand_off}`)" in bots
+    assert hand_off not in JOB_TOOLS[BOT_CHAT_AGENT]
+    assert "session_create" in {
+        tool["name"] for tool in mcp_dashboard_tool_list._tool_definitions()
+    }
+    for agent in (None, CUSTOM_AGENT, *JOB_TOOLS):
+        if agent != BOT_CHAT_AGENT:
+            assert hand_off not in tool_names.tool_names_block(PROVIDER_LABEL_KAS, agent)

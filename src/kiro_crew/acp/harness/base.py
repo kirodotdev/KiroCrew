@@ -35,9 +35,15 @@ process and the session table; the harness only says what to put in them.
 from __future__ import annotations
 
 import abc
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+
+from kiro_crew.mcp_server_policy import note_session_servers
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "HarnessAdapter",
@@ -191,6 +197,7 @@ class ProcessSession(Protocol):
     _extra_env: dict[str, str]
     _session_key: str | None
     _model: str
+    model_pin_scoped_out: str
     _agent_version_read: bool
     _session_harness_deny_rules: tuple[str, ...]
     _session_mcp_unhonoured: frozenset[str]
@@ -896,6 +903,29 @@ class HarnessAdapter(LaunchAdapter):
         """
         return None
 
+    async def note_mcp_servers(
+        self, handle: Any, agent: str, spec: Any, wire_servers: Any, custom_agents: Any
+    ) -> None:
+        """Record on *handle* what this session runs, for the ``mcp_servers`` scope.
+
+        Called once the host answered the start, load or re-inject, so what an earlier
+        start of the same chat recorded holds until then. *wire_servers* is the array the
+        host took, *spec* the spec of *agent* it was built from and *custom_agents* the
+        batch it registered. A failure is logged and leaves no record: the agent's file answers.
+        """
+        key = handle._session_key or ""
+        try:
+            handle.started_servers = await asyncio.to_thread(
+                note_session_servers,
+                key,
+                agent,
+                wire_servers or (),
+                spec=spec,
+                batch=custom_agents,
+            )
+        except Exception:
+            logger.warning("session %s: its MCP servers were not recorded", key, exc_info=True)
+
     @abc.abstractmethod
     def session_mcp_servers(
         self,
@@ -977,7 +1007,8 @@ class HarnessAdapter(LaunchAdapter):
         """Prepare one session before its ``session/new`` or ``session/load`` goes out.
 
         *options* are the caller's per-session choices this host reads (a permission
-        mode, for one), or None when the caller made none.
+        mode, for one), or None when the caller made none. The runtime adds
+        ``restored`` for a ``session/load``.
 
         Returns the session's state, handed back to every seam below, or None.
         Off-loop work (a settings file this host reads per session) belongs here.
@@ -1008,6 +1039,16 @@ class HarnessAdapter(LaunchAdapter):
         harness built-ins the session keeps (``None`` for all of them).
         """
         return None
+
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """The names of the MCP servers *state*'s session was sent, in its array's order.
+
+        A permission request of the session is read against them: which server the call
+        names, and which of them is a Crew-owned Connection. Asked only where
+        :attr:`per_session_state` is True, and every such host answers from the array
+        :meth:`session_meta` was handed.
+        """
+        return ()
 
     async def after_session_start(
         self,

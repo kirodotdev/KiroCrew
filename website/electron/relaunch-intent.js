@@ -7,7 +7,7 @@
  * choose, and the desktop tells it which quit is a user stop (`stopOnQuit`'s
  * `userStop`). A relaunch is a restart: the GPU-crash fallback's automatic one, the
  * update "Restart now", the dashboard's relaunch, a managed update's apply. Each of
- * them calls `app.relaunch()` before it quits, except the "Restart now" of an armed
+ * them calls `app.relaunch()` before it quits, except the "Restart now" of a staged
  * update, which quits for the installer and calls `noteRelaunch()` itself.
  * `watchRelaunch(app)` wraps `app.relaunch` once at startup so every caller is seen.
  */

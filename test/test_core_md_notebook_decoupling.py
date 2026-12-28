@@ -134,7 +134,7 @@ def test_the_scan_catches_every_import_form(source, importer, is_package):
     "source",
     [
         "from kiro_crew import md_notebook_state",
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES",
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS",
         "import kiro_crew.apps.builtins.md_notebook_other",
     ],
 )

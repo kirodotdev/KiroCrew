@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -163,6 +164,16 @@ async def retire_stale_member_slot(state: DashboardState | None, cfg, store: str
             exc_info=True,
         )
         return False
+    # The deleted Bot's held reports, and later ones from its workers a CLI delete left
+    # running, would otherwise wake the new Bot with its work.
+    from kiro_crew.dashboard.mate_thread_wakes import hand_over_thread
+
+    if not await hand_over_thread(state, key):
+        logger.warning(
+            "could not drop the deleted Bot's kept reports on store %r; the adopt is refused",
+            store,
+        )
+        return False
     slot = state.get_slot(key)
     if slot is None or slot.mode != members_mod.DM_SLOT_MODE:
         return True
@@ -293,14 +304,20 @@ async def api_member_thread(request: web.Request) -> web.Response:
 
 
 async def open_member_thread(
-    state: DashboardState, slug: str, *, caller: str, origin: Any
+    state: DashboardState,
+    slug: str,
+    *,
+    caller: str,
+    origin: Any,
+    refuse_new: Callable[[], web.Response | None] | None = None,
 ) -> web.Response:
     """Get or create the pinned DM thread of the Bot whose slug is *slug*.
 
     The half of ``POST /api/members/{slug}/thread`` after its caller checks, for
     a caller the gateway already trusts (the bot messaging host opening the chat a
     channel session is made from). *caller* names it in the audit rows, *origin*
-    is the new slot's origin. *slug* must already be validated.
+    is the new slot's origin. *slug* must already be validated. *refuse_new* is asked when
+    the thread has no slot yet, before anything is written; its answer, if any, is returned.
     """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
@@ -405,6 +422,8 @@ async def open_member_thread(
         )
 
     slot = state._slots.get(slot_key)
+    if slot is None and refuse_new is not None and (refused := refuse_new()) is not None:
+        return refused
     if slot is None:
         # A dormant thread (gateway restart outside the restore window, or a
         # thread the user closed) still has its canonical transcript on disk.

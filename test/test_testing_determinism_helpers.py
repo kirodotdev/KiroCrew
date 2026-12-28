@@ -1737,6 +1737,77 @@ class TestTheReportOnlyFloors:
             fake._pool.shutdown(wait=True)
         assert conftest._pool_activity() == {}
 
+    def test_teardown_waits_for_each_call_the_test_handed_a_shared_pool(self, monkeypatch):
+        from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
+        floor = sys.modules["conftest_floor_determinism"]
+        calls: list = []
+        monkeypatch.setattr(floor, "_POOL_CALLS", calls)
+        floor._track_pool_calls()  # already installed for this test: records, never twice
+        assert EnqueueOnlyThreadPoolExecutor.submit._floor_records
+        pool = EnqueueOnlyThreadPoolExecutor(max_workers=1)
+        release = threading.Event()
+        waited: list = []
+        real_wait = floor.futures_wait
+
+        def wait_after_release(pending, timeout):
+            # The work ends only once the teardown waits for it.
+            waited.append((list(pending), timeout))
+            release.set()
+            return real_wait(pending, timeout=timeout)
+
+        monkeypatch.setattr(floor, "futures_wait", wait_after_release)
+        try:
+            left = pool.submit(release.wait, _JOIN_CEILING_SECS)
+            assert calls == [left]
+            floor._join_shared_pool_work()
+            assert [pending for pending, _timeout in waited] == [[left]]
+            assert 0 < waited[0][1] <= floor._POOL_JOIN_SECS
+            assert left.done() and calls == []
+            # Nothing left running: nothing is waited for.
+            pool.submit(lambda: None).result(_JOIN_CEILING_SECS)
+            floor._join_shared_pool_work()
+            assert len(waited) == 1
+        finally:
+            release.set()
+            pool.shutdown(wait=True)
+
+    def test_teardown_gives_up_a_call_that_does_not_end_at_its_bound(self, monkeypatch):
+        from concurrent.futures import Future
+
+        floor = sys.modules["conftest_floor_determinism"]
+        wedged: Future = Future()
+        monkeypatch.setattr(floor, "_POOL_CALLS", [wedged])
+        bounds: list = []
+        monkeypatch.setattr(floor, "futures_wait", lambda _pending, timeout: bounds.append(timeout))
+        floor._join_shared_pool_work()
+        assert len(bounds) == 1 and 0 < bounds[0] <= floor._POOL_JOIN_SECS
+        assert not wedged.done() and floor._POOL_CALLS == []
+
+    def test_teardown_also_waits_for_a_call_that_a_waited_call_submits(self, monkeypatch):
+        from concurrent.futures import Future
+
+        floor = sys.modules["conftest_floor_determinism"]
+        builder: Future = Future()
+        work: Future = Future()
+        calls = [builder]
+        monkeypatch.setattr(floor, "_POOL_CALLS", calls)
+        waited: list = []
+
+        def wait(pending, timeout):
+            # The builder hands the pool the real work as it ends, as a cold
+            # ``submit_crew_stream`` does; the work ends when it is waited for.
+            waited.append(list(pending))
+            if builder in pending:
+                calls.append(work)
+                builder.set_result(None)
+            else:
+                work.set_result(None)
+
+        monkeypatch.setattr(floor, "futures_wait", wait)
+        floor._join_shared_pool_work()
+        assert waited == [[builder], [work]] and calls == []
+
     def test_a_pool_whose_worker_waits_is_idle_whatever_its_idle_tokens_say(
         self, request, monkeypatch
     ):

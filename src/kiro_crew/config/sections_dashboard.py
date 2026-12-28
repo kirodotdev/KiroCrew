@@ -77,6 +77,7 @@ LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
 
 FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
+    "wecom_v2": ("mcp_events",),
 }
 
 #: Feature previews that read as on while the config does not name them. A person's
@@ -89,10 +90,12 @@ FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
-#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+#: ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer, and
+#: ``bot_messaging``, whose built-in chat server must respect an unread opt-out.
 FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
     *FEATURE_PREVIEW_DEFAULT_ON,
     "ask_kiro_crew",
+    "bot_messaging",
 )
 
 
@@ -161,10 +164,6 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
-    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
-    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
-    # threshold compaction on them.
-    "background_compaction",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -181,6 +180,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
+    "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
     # installed App's Crew API grant: making it, its token exchange and every use of its
@@ -204,7 +206,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
-    "webhooks",
+    # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
+    # channel servers (channel_servers.servers) at gateway start only while it and
+    # mcp_events are on.
+    "wecom_v2",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
@@ -370,7 +375,8 @@ class DashboardConfig:
             "for a reverse proxy on this computer that forwards callers on other "
             "machines. The port serves the Crew API only, reads no cookie, never "
             "treats a request as a direct local request (it always counts as "
-            "forwarded by the proxy) and refuses Owner routes. "
+            "forwarded by the proxy) and refuses Owner routes, except the few open to a "
+            "credential made with kirocrew grants create-remote. "
             "The proxy must send a Host naming 127.0.0.1, [::1] or localhost; a "
             "request to a Crew API route with any other Host is refused with 400. "
             "A computer with no IPv6 loopback serves 127.0.0.1 alone. An integer that is "
@@ -501,8 +507,10 @@ class DashboardConfig:
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
-            "installed_app_crew_api, which reads as on until it is set false. Takes "
-            "effect on the next dashboard read; no restart.",
+            "installed_app_crew_api, which reads as on until set false. "
+            "The dashboard reads a change on its next read; a preview the "
+            "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
+            "channel_servers) starts or stops only after a gateway restart.",
             properties={
                 name: {
                     "type": "boolean",
@@ -614,9 +622,10 @@ class DashboardConfig:
             "Refresh Auto Titles",
             "Re-examine a session's auto-generated title as the conversation "
             "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
-            "the first auto title: the only refresh left is the one after the "
-            "first turn for a title that began as a bare link, a ticket key or "
-            "the truncated first message. Takes effect on the next turn; no restart.",
+            "the first auto title: the only refresh left is one for a title that "
+            "began as a bare link, a ticket key or the truncated first message. It "
+            "comes after the first turn, or after a later one when the model found "
+            "no topic in the first. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(
@@ -725,7 +734,9 @@ class DashboardConfig:
             "Seconds the gateway's event loop may go silent before it dumps all "
             "thread stacks and exits. Leave unset for the automatic default: "
             "25 seconds for desktop/foreground launches and 90 seconds for a "
-            "managed systemd/launchd service. An explicit value overrides both. "
+            "managed systemd/launchd service, a pod, or a gateway whose own "
+            "supervisor sets KIROCREW_SUPERVISED=1. An explicit value overrides the "
+            "automatic choice. "
             "Raise it on a host that does heavy subprocess work (long builds, "
             "test suites, many child reaps), which can wedge the loop briefly "
             "without being genuinely dead. Clamped to 10s..300s. The desktop app "
@@ -765,8 +776,8 @@ class DashboardConfig:
             "Cautious Boot After Crash",
             "When the gateway starts and finds a recent loop-stall crash dump "
             "(under 30 minutes old) from the previous instance, stagger the "
-            "startup burst — MCP servers, cron scheduler, app backends, "
-            "session restores — with short pauses instead of launching "
+            "startup burst (MCP servers, cron scheduler, app backends) "
+            "with short pauses instead of launching "
             "everything at once, so a host still under memory pressure is "
             "not pushed straight back into the same collapse.",
             restart=True,
@@ -1363,6 +1374,25 @@ class DashboardConfig:
             "effect on the next return; no restart.",
         ),
     )
+    smart_notification: bool = field(
+        default=False,
+        metadata=_meta(
+            "Smart notification",
+            "When it is on, notifications that need nothing from you are no longer "
+            "shown, make no sound, banner or push and are not forwarded to a chat app; "
+            "the bell lists what waits on you and you answer it there. They are still stored, so "
+            "turning it off shows them again. Read at each delivery; no restart.",
+        ),
+    )
+    smart_notification_remote_crews: bool = field(
+        default=True,
+        metadata=_meta(
+            "Smart notification: remote crews",
+            "While Smart notification is on, the bell also lists what waits on you on "
+            "every connected remote crew, and you answer it there. Each crew "
+            "needs its own Smart notification on. No restart.",
+        ),
+    )
     show_unread_dot: bool = field(
         default=True,
         metadata=_meta(
@@ -1388,6 +1418,19 @@ class DashboardConfig:
             "Open the Command Bar launcher on the quick-search shortcut (Cmd+K or "
             "Ctrl+K). Off opens the search palette instead, which also searches "
             "knowledge, skills and prompts.",
+        ),
+    )
+    # Off by default: focus mode starts off on every page load, as it always has.
+    # On, the dashboard opens in focus mode where focus mode is offered (a
+    # desktop-size window that is not a touch screen). Read once per page load.
+    focus_mode_default: bool = field(
+        default=False,
+        metadata=_meta(
+            "Start in focus mode",
+            "Open the dashboard in focus mode, with the top bar and nav rail "
+            "hidden until you move the pointer to the window edge. The shortcut "
+            "and the top bar button still turn it off until the next reload. "
+            "This setting does not apply on a phone or a touch screen.",
         ),
     )
     channels_enabled: bool = field(

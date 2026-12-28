@@ -7,7 +7,6 @@ import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Toggle } from '../../components/ui'
 import type { McpServer } from '../../types'
-import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { reportForError } from '../../utils/errorReport'
@@ -24,11 +23,20 @@ export function toolGrantRef(server: string, tool: string): string {
   return exact(server) && exact(tool) ? `@${server}/${tool}` : ''
 }
 
-const toolGrantsPrefix = ['mcp-tool-grants']
+export const toolGrantsPrefix = ['mcp-tool-grants']
 export const toolGrantsKey = (server: string) => [...toolGrantsPrefix, server]
 
 export function useToolGrants(server: string) {
   return useQuery({ queryKey: toolGrantsKey(server), queryFn: () => api.mcpToolGrants(server) })
+}
+
+/** Take a tool's Always allow away, going by what the gateway holds now: another tab
+ *  can have given one since this page read them. Asked past the query cache, which would
+ *  join a read that started before the press. Rejects when the answer is not known. */
+export async function revokeToolGrant(server: string, ref: string): Promise<McpToolGrants | undefined> {
+  if (!ref) return undefined
+  const held = await api.mcpToolGrants(server)
+  return held.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase()) ? api.mcpToolGrantSet(ref, false) : held
 }
 
 /** The one line above a server's tools when its tools cannot be always allowed. */
@@ -36,6 +44,7 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   const { data, error } = useToolGrants(server)
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
   const text = refusalText(data?.refusal)
   if (error) return (
     // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
@@ -45,79 +54,14 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   return <div className="text-[12px] text-muted mb-1" data-testid="mcp-always-allow-refusal">{text}</div>
 }
 
-/** How many of the listed tools are always allowed, so the open list says it
- *  without reading every switch. It counts only tools that show a switch (a
- *  name that forms an exact grant), and says nothing until the grants have
- *  loaded, or when a refusal disables every switch and none is on. */
-export function McpToolGrantsCount({ server, tools }: { server: string; tools: string[] }) {
-  const { data } = useToolGrants(server)
-  if (!data) return null
-  const granted = new Set(data.grants.map(g => g.ref.toLowerCase()))
-  const refs = tools.map(t => toolGrantRef(server, t)).filter(Boolean)
-  const on = refs.filter(ref => granted.has(ref.toLowerCase())).length
-  if (!refs.length || (refusalText(data.refusal) && on === 0)) return null
-  return (
-    <div className="text-[12px] text-muted mb-1" data-testid="mcp-always-allow-count">
-      {i18nT('pages.overview.mcpTab.always_allow_on_count', { on: fmtNumber(on), total: fmtNumber(refs.length) })}
-    </div>
-  )
-}
-
-export default function McpToolAlwaysAllow({ server, tool, toolOff }: { server: string; tool: string; toolOff?: boolean }) {
-  const qc = useQueryClient()
-  const descriptionId = useId()
-  const { data } = useToolGrants(server)
-  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
-  const handoffHint = useMcpHandoffHint()
-  const ref = toolGrantRef(server, tool)
-  const on = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
-  const refusal = refusalText(data?.refusal)
-  const set = useMutation({
-    mutationFn: (next: boolean) => api.mcpToolGrantSet(ref, next),
-    onSuccess: (snap: McpToolGrants) => { qc.setQueryData(toolGrantsKey(server), snap) },
-    // Every copy re-reads after each write; the last read sees them all.
-    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
-  })
-  // An off tool shows its switch only while granted, and keeps it once pressed, so the focus stays.
-  if (!ref || (toolOff && !on && set.isIdle)) return null
-  // Existing base grants stay removable; an overlay-owned list cannot be changed here.
-  const refused = !!refusal && (!on || data?.refusal === 'set_elsewhere')
-  const description = refused ? refusal : i18nT(on ? 'pages.overview.mcpTab.always_allow_undo' : 'pages.overview.mcpTab.always_allow_hint')
-  // `contents`: the switch sits in the tool's own grid cell beside the tool name,
-  // and the hint and error take the cell's full width under both.
-  return (
-    <span className="contents">
-      {/* Hover names an off switch, which shows no words. */}
-      <span className="inline-flex items-center gap-2" title={on ? undefined : i18nT('pages.overview.mcpTab.always_allow')}>
-        <Toggle
-          checked={on}
-          disabled={!data || refused}
-          busy={set.isPending}
-          label={i18nT('pages.overview.mcpTab.always_allow')}
-          describedBy={descriptionId}
-          onChange={next => set.mutate(next)}
-        />
-        {/* The words show only beside a switch that is on, so on and off read
-            apart without comparing knobs; the switch keeps its name either way.
-            Their slot is kept when off, so turning one on never moves it. */}
-        <span className={`text-[12px] text-text ${on ? '' : 'invisible'}`}>{i18nT('pages.overview.mcpTab.always_allow')}</span>
-        {/* The tool's own state, apart from the grant's name. */}
-        {toolOff ? <span className="text-[12px] text-muted">{i18nT('pages.overview.mcpTab.always_allow_tool_off')}</span> : null}
-      </span>
-      <span id={descriptionId} className={on && !refused ? 'col-span-2 text-[12px] text-muted' : 'sr-only'}>{description}</span>
-      {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
-      {set.isError ? <span className="col-span-2"><ErrorNotice variant="inline" message={i18nT('pages.overview.mcpTab.always_allow_failed')} report={reportForError(set.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /></span> : null}
-    </span>
-  )
-}
-
 /** Every Always allow grant the page offers no switch for: a server whose tools it
  *  cannot list, a tool its list does not show, a server that is off, a server with
- *  no row (a project's own MCP config). A tool that is off keeps its switch in its
- *  tool list. Each switch only turns its grant off: one turned on here would not
+ *  no row (a project's own MCP config), a tool that a config file keeps off. Any other
+ *  tool that is off keeps its switch in its tool list. Each switch only turns its grant off: one turned on here would not
  *  be bound to the launches the card's grant was given for. */
 export function McpOtherToolGrants({ servers, listsTools }: {
-  /** Every server row, unfiltered; undefined until the list has loaded. */
+  /** Every server the page lists, before its search; undefined until the list has loaded.
+   *  One that Connections shows instead is not in it, so its grants are listed here. */
   servers: McpServer[] | undefined
   /** The row's own test for showing its tool list (and so its switches). */
   listsTools: (s: McpServer) => boolean
@@ -133,7 +77,7 @@ export function McpOtherToolGrants({ servers, listsTools }: {
   // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
   const notice = error ? <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} /> : null
   const switched = new Set(servers.filter(s => s.enabled !== false && listsTools(s)).flatMap(s => (s.tools ?? [])
-    .map(t => toolGrantRef(s.name, t).toLowerCase())))
+    .filter(t => !s.disabledToolsShared?.includes(t)).map(t => toolGrantRef(s.name, t).toLowerCase())))
   const rows = new Map(turnedOff.map(ref => [ref.toLowerCase(), { ref, granted: false }]))
   for (const g of data?.grants ?? []) rows.set(g.ref.toLowerCase(), { ref: g.ref, granted: true })
   // Sorted, so a row keeps its place when its grant goes.

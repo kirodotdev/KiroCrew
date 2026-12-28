@@ -1549,7 +1549,8 @@ class TestClientSeam:
         monkeypatch.setenv("USERPROFILE", str(home))
         work = tmp_path / "work"
         work.mkdir()
-        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        # A file that exists: a cached path that is gone is resolved again.
+        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(
             harness_claude, "_claude_adapter_installed_version", lambda _argv: "0.84.0"
         )
@@ -1627,7 +1628,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: version)
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
         assert claude_adapter_honours_session_options() is expected
@@ -1646,7 +1647,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        argv = ["/x/claude-agent-acp"]
+        argv = [__file__]
         monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (argv, ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: "")
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})

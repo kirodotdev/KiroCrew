@@ -1,6 +1,7 @@
 """Tests for ACP client: model-substitution advisories and the session/new re-issue."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -699,11 +700,13 @@ class TestSubstitutionFollow:
         assert "availableModels" not in seed
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME"])
+    @pytest.mark.parametrize("variable", ["CLAUDE_CONFIG_DIR", "HOME", "relative"])
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])
     async def test_a_launch_records_the_directory_its_process_reads(
         self, tmp_path, monkeypatch, shared, variable
     ):
+        """A relative directory is the chat folder's, not the gateway's."""
+
         async def argv():
             return ["node", "adapter.js"]
 
@@ -715,6 +718,8 @@ class TestSubstitutionFollow:
             claude_harness, "_claude_adapter_installed_version", lambda argv: "0.94.0"
         )
         env = {variable: str(tmp_path / "own")}
+        if variable == "relative":
+            env = {"CLAUDE_CONFIG_DIR": "own"}
         if shared:
             harness = harness_for(ACP_BACKEND_CLAUDE)
             harness.apply_spawn_env(dict(env))
@@ -732,6 +737,44 @@ class TestSubstitutionFollow:
             await claude_harness.ClaudeLaunch().resolve_spawn(ctx)
         own = tmp_path / "own"
         assert state._claude_config_dir == (own / ".claude" if variable == "HOME" else own)
+
+    def test_the_seed_leaves_the_mode_the_launched_process_settings_choose(self, tmp_path):
+        own = tmp_path / "own"
+        own.mkdir()
+        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": "plan"}}))
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = own
+        payload = json.loads(client._render_claude_settings_payload())
+        assert "defaultMode" not in payload.get("permissions", {})
+
+    @pytest.mark.parametrize("folder", [".claude", "own"])
+    @pytest.mark.parametrize(
+        "in_home, mode, seeded",
+        [(False, "auto", "default"), (False, "plan", None), (True, "acceptEdits", None)],
+    )
+    def test_a_config_dir_inside_the_project_follows_the_project_rule(
+        self, tmp_path, monkeypatch, folder, in_home, mode, seeded
+    ):
+        home = tmp_path if in_home else tmp_path.parent / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        own = tmp_path / folder
+        own.mkdir()
+        (own / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": mode}}))
+        client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = own
+        payload = json.loads(client._render_claude_settings_payload())
+        assert payload.get("permissions", {}).get("defaultMode") == seeded
+
+    def test_a_config_dir_beside_the_chats_folder_in_one_checkout_is_the_projects(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        for name in ("app", "config"):
+            (tmp_path / name).mkdir()
+        settings = json.dumps({"permissions": {"defaultMode": "auto"}})
+        (tmp_path / "config" / "settings.json").write_text(settings)
+        client = AcpClient(work_dir=tmp_path / "app", acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_config_dir = tmp_path / "app" / ".." / "config"
+        payload = json.loads(client._render_claude_settings_payload())
+        assert payload["permissions"]["defaultMode"] == "default"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared", [False, True], ids=["per-chat", "shared"])

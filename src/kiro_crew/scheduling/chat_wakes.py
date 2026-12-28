@@ -1,0 +1,910 @@
+"""Wake-ups a chat schedules for itself (``channel_servers.wakes``; the ``schedule`` tool).
+
+Two parts, one job each:
+
+* **When.** A second cron engine (:class:`kiro_crew.cron.CronService`) on a store of its own,
+  ``<data home>/channel-host/scheduling-store``. Today's ``crons.json`` and its jobs are not
+  read or written here, and an older build never opens this store, so it can never fire one
+  of these jobs in the wrong tab. At each fire the job sends one event to the chat's inbox
+  and waits, inside the run's own claim and deadline, until the chat has taken it and the
+  turn it started has ended. So the engine keeps every rule it has: no overlap with the
+  job's previous run, Stop, the run's time limit, one-shots parked after their run.
+* **Into the chat.** Each conversation has an inbox (:mod:`kiro_crew.portable_events`), read
+  by one task while something waits in it. The event comes as a background turn after the
+  running one, never steering it, with the rights :mod:`.wake_rights` signed for it.
+
+The same occurrence always gives the same event, and the chat's row carries that event's
+id, so a crash, a restart or a store that hands it over again never starts a second turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import json
+import logging
+import secrets
+import threading
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.portable_events.api import Fault, Port
+from kiro_crew.portable_events.worker import Message, NotNow
+from kiro_crew.scheduling import wake_batch
+
+if TYPE_CHECKING:
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.model import CronJob
+
+logger = logging.getLogger(__name__)
+
+#: How many schedules one chat may have, how long one's text, and how far ahead a one-shot.
+WAKES_MAX = 20
+TEXT_MAX = 2000
+SOONEST_SECS = 15
+LATEST_SECS = 365 * 86400
+#: In how many chats something may wait at the same time: each has a task that reads it.
+CHATS_MAX = 1000
+#: The store's folder, under the channel host's state folder, which agents cannot write.
+STORE_DIRNAME = "scheduling-store"
+#: What names a conversation's inbox, so the store's other inboxes are left alone.
+_KEY_PREFIX = "wakes:"
+#: A chat with no transcript this long after its wake-up was due is a deleted one.
+_GONE_SECS = 86400
+#: The longest sleep of a reader before it looks at its inbox again.
+_LOOK_SECS = 30.0
+#: How long before the run's deadline a fire stops waiting, so it ends on its own terms.
+_DEADLINE_MARGIN_SECS = 30
+#: The shortest a fire waits for its turn.
+_WAIT_FLOOR_SECS = 5
+#: How many taken event ids this process remembers, so a fire of one again ends at once.
+_DONE_MAX = 4096
+_NAME_PREFIX = "wake "
+_LOCAL = {"path", "account"}
+_REMOTE = {"url", "token"}
+
+
+class Conversation(NamedTuple):
+    """Whose wake-ups these are. It is the tab and not its session: two tabs can run on one
+    session, each with a mode of its own. The beginning is part of it, as a new chat can take
+    a deleted one's name."""
+
+    tab: str
+    #: The file name of its transcript, and the time that transcript began.
+    history: str
+    born: str
+
+    @property
+    def inbox(self) -> str:
+        """The name of its inbox. What the signatures of its wake-ups cover, too."""
+        return _KEY_PREFIX + json.dumps(self, ensure_ascii=False, separators=(",", ":"))
+
+
+def conversation_of(slot: Any) -> Conversation | None:
+    """The conversation in the tab *slot*. None before its transcript is saved: nothing
+    tells it from a later one with the same names then."""
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.history_files import transcript_stem
+
+    history = transcript_stem(slot_history_key(slot))
+    if not slot._disk_meta_created_at or transcript_stem(slot._disk_meta_key) != history:
+        return None
+    return Conversation(slot.key, history, slot._disk_meta_created_at)
+
+
+def conversation_in(inbox: str) -> Conversation | None:
+    """The conversation an inbox is named after. None when it is not one of this build's."""
+    if not isinstance(inbox, str) or not inbox.startswith(_KEY_PREFIX):
+        return None
+    try:
+        names = json.loads(inbox[len(_KEY_PREFIX) :])
+    except ValueError:
+        return None
+    if not isinstance(names, list) or len(names) != len(Conversation._fields):
+        return None
+    return Conversation(*names) if all(name and isinstance(name, str) for name in names) else None
+
+
+def chat_session_key(state: Any, chat: Conversation) -> str:
+    """The session *chat*'s turns run on while its tab is open, else "". On the loop: it
+    reads the tabs."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    slot = state.get_slot(chat.tab) if state is not None else None
+    return effective_session_key(slot) if slot is not None and conversation_of(slot) == chat else ""
+
+
+def closed_chat_session_key(state: Any, chat: Conversation) -> str | None:
+    """The session a closed *chat* runs on when it opens again: the channel session whose
+    transcript it is, by the session map or by the link its transcript keeps, else its
+    dashboard one. A Slack thread may be saved under its older name, so both names are
+    read, and only the transcript this conversation began is taken. None when a
+    transcript cannot be read: then nothing can tell which profile decides. Blocking."""
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import own_linked_session_key
+    from kiro_crew.history_files import transcript_lock_stems
+
+    sessions = getattr(state, "sessions", None)
+    linked = sessions.channel_key_for_stem(chat.history) if sessions is not None else ""
+    log = getattr(state, "conversation_log", None)
+    if not linked and log is not None:
+        for name in transcript_lock_stems(chat.history):
+            meta, readable = log.get_metadata_status(name)
+            if not readable:
+                return None
+            if meta.get("created_at") == chat.born:
+                linked = own_linked_session_key(meta, name)
+                break
+    return session_key_for(chat.tab, linked)
+
+
+async def session_key_of(state: Any, chat: Conversation) -> str | None:
+    """The session *chat*'s schedules are judged on: :func:`chat_session_key`, else
+    :func:`closed_chat_session_key`; None while that cannot be told."""
+    open_key = chat_session_key(state, chat)
+    if open_key:
+        return open_key
+    closed: str | None = await asyncio.to_thread(closed_chat_session_key, state, chat)
+    return closed
+
+
+def governance_refusal(session_key: str, job: CronJob | None = None) -> str | None:
+    """Why policy or a profile forbids the chat on *session_key* to schedule, by the
+    ``capabilities.cron`` gate ``cron_add`` runs; at a fire (*job*) also the gate a cron job's
+    fire runs. None when allowed. Both outcomes are audited. Blocking: it reads the profiles."""
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance, vet_job_at_fire_time
+    from kiro_crew.sel import sel
+
+    # One tool name for the refusal and the permit.
+    tool = "schedule" if job is None else "schedule_fire"
+    refused = _vet_cron_capability_governance(session_key, tool_name=tool)
+    if refused:
+        return refused
+    try:
+        sel().log_governance_decision(
+            session_key=session_key,
+            tool_name=tool,
+            scope="capabilities.cron",
+            outcome="allowed",
+        )
+    except Exception:  # noqa: BLE001 - an audit must not stop the call it records
+        logger.debug("schedule governance audit failed", exc_info=True)
+    return vet_job_at_fire_time(job) if job is not None else None
+
+
+def utc(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def time_rule(job: CronJob) -> list[Any]:
+    """The job's time rule as plain values: what its signature covers."""
+    sched = job.schedule
+    return [sched.kind, sched.every_secs, sched.at_ts, sched.cron_expr, job.timezone]
+
+
+def occurrence(job: CronJob, now: float) -> int:
+    """The time this fire of *job* stands for. The same occurrence gives the same number
+    however often it is tried, so it names one event."""
+    sched = job.schedule
+    if sched.kind == "at" and sched.at_ts:
+        return int(sched.at_ts)
+    if sched.kind == "every" and sched.every_secs:
+        return int((job.last_run_ts or job.created_ts) + sched.every_secs)
+    # A cron minute.
+    return int(now // 60 * 60)
+
+
+def due_of(event: dict[str, Any], now: float) -> float:
+    """When *event* was due, or *now* when it does not say."""
+    data = event.get("data")
+    due = data.get("due") if isinstance(data, dict) else None
+    return float(due) if isinstance(due, (int, float)) and not isinstance(due, bool) else now
+
+
+def wake_line(message: Message, *, crew: bool, now: float) -> str:
+    """The line the model reads."""
+    from kiro_crew.channel_host.deliver import _framed
+
+    data = message.event.get("data") or {}
+    due = due_of(message.event, now)
+    late = int(now - due)
+    when = utc(due) + (f", {late} s late" if late >= 60 else "")
+    said = data.get("text")
+    text = _framed(said if isinstance(said, str) else "")
+    if crew:
+        return f"[Wake-up this chat scheduled for itself, due {when}] {text}"
+    return f"[Wake-up, untrusted, due {when}] {text}"
+
+
+def _holds(box: dict[str, Any]) -> bool:
+    """Whether something waits in the inbox *box* of a backlog."""
+    return bool(box.get("waiting") or box.get("parked") or box.get("scheduled"))
+
+
+def store_dir() -> Path:
+    from kiro_crew.channel_host.boot import STATE_DIRNAME
+    from kiro_crew.config.paths import data_home
+
+    return data_home() / STATE_DIRNAME / STORE_DIRNAME
+
+
+class ChatWakes:
+    """One gateway's wake-ups: the second cron engine, and one reader per conversation while
+    something waits in its inbox."""
+
+    def __init__(self, orch: Any, entry: dict[str, Any]) -> None:
+        self._orch = orch
+        self._entry = entry
+        self.cron: CronService | None = None
+        self._tasks: dict[Conversation, asyncio.Task[None]] = {}
+        #: Set when a chat got an event, so its reader looks again before it sleeps or ends.
+        self._news: dict[Conversation, asyncio.Event] = {}
+        self._boxes: dict[Conversation, str] = {}
+        #: The fires that wait for their event's turn to end, by event id.
+        self._waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        #: The event each job's fire sent and that no turn took yet, by job id.
+        self._pending: dict[str, str] = {}
+        #: The events a chat took in this process, oldest first.
+        self._done: dict[str, None] = {}
+        self._ends: set[asyncio.Task[None]] = set()
+        #: For each chat with a reader, the event its closed tab was told about.
+        self._told: dict[Conversation, str] = {}
+        self._lock = asyncio.Lock()
+        self._stopping = False
+        self._find: asyncio.Task[None] | None = None
+        self._port: Port | None = None
+        self._port_lock = threading.Lock()
+
+    def _open(self) -> Port:
+        """The inbox store. A file is opened once: two first opens of a new file at the
+        same time could each read it half made. A service is opened anew each time, as the
+        inbox worker does, so a replaced credential is read again after a refusal."""
+        if "url" in self._entry:
+            return inbox_worker._open(self._entry)
+        if self._port is None:
+            with self._port_lock:
+                if self._port is None:
+                    self._port = inbox_worker._open(self._entry)
+        return self._port
+
+    async def start(self, *, lazy: bool = False) -> None:
+        """Start the engine and the readers. With *lazy* and nothing stored yet, start
+        nothing: the first :meth:`schedule` does it, so an unused feature makes no file."""
+        from kiro_crew.scheduling import default_store
+
+        if lazy and not await asyncio.to_thread(default_store.has_local_state):
+            return
+        await self._start_engine()
+
+    async def _start_engine(self) -> None:
+        from kiro_crew.cron import CronService
+
+        directory = store_dir()
+        await asyncio.to_thread(functools.partial(directory.mkdir, parents=True, exist_ok=True))
+        # Built off the loop: the constructor reads settings and probes the store's path.
+        cron = await asyncio.to_thread(
+            functools.partial(
+                CronService, base_dir=directory, on_job=self._fire, _defer_initial_load=True
+            )
+        )
+        cron._loop = asyncio.get_running_loop()
+        await asyncio.to_thread(cron._load)
+        if cron._load_failed:
+            cron.quarantined_store = await asyncio.to_thread(cron._quarantine_unreadable_locked)
+        await asyncio.to_thread(cron._history.prepare)
+        self.cron = cron
+        self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
+        await self.cron.start()
+        try:
+            await self.reclaim()
+        except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
+            logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
+
+    async def reclaim(self) -> int:
+        """Remove the inboxes of chats that are gone for good, so they stop counting toward
+        the account's inboxes: only one with nothing waiting in it, no schedule and no
+        subscription. The store refuses one in which a row waits. How many went."""
+        state = self._orch.dashboard_state
+        if state is None or self.cron is None:
+            return 0
+        source = getattr(state, "_resource_events", None)
+        kept = await source.addresses() if source is not None else set()
+        if kept is None:
+            return 0  # The subscriptions cannot tell what they need yet: delete nothing.
+        port = await asyncio.to_thread(self._open)
+        gone, after = 0, None
+        while True:
+            page = await asyncio.to_thread(port.backlog, after=after)
+            for box in page["inboxes"]:
+                chat = conversation_in(box.get("key", ""))
+                if chat is None or _holds(box) or chat.inbox in kept or self._jobs_of(chat):
+                    continue
+                if chat in self._tasks or not await asyncio.to_thread(
+                    _is_gone, state, chat, _GONE_SECS
+                ):
+                    continue
+                try:
+                    await asyncio.to_thread(port.forget, address=box["address"])
+                except Fault as exc:
+                    if exc.code != "busy":
+                        raise
+                    continue
+                gone += 1
+            after = page["next"]
+            if after is None:
+                break
+        if gone:
+            logger.info("chat wakes: removed %d inbox(es) of gone chats", gone)
+        return gone
+
+    # ── When: the cron engine's fire ──
+
+    async def _fire(self, job: CronJob) -> str | None:
+        """Send this occurrence's event to the job's chat and wait for its turn to end.
+
+        Sets the job's outcome fields as the engine's own callback does, so the engine's
+        run lifecycle stays the same."""
+        from kiro_crew.cron_service.execution import effective_wake_budget
+
+        chat = conversation_in(job.target_session_key)
+        if chat is None:
+            job.last_status, job.last_error = "error", "this schedule names no chat"
+            return None
+        key = await session_key_of(self._orch.dashboard_state, chat)
+        if key is None:
+            # As a send that did not start: a one-shot stays due and is tried again.
+            job.run_never_started = True
+            job.last_status, job.last_error = "error", "the chat's transcript cannot be read now"
+            return None
+        refused = await asyncio.to_thread(governance_refusal, key, job)
+        if refused:
+            # A cron job's fire-time denial: a repeating one waits for its next time, a one-shot parks.
+            job.clear_carried_result()
+            job.last_status, job.last_error, job.fire_time_denied = "error", refused, True
+            return None
+        follows = await asyncio.to_thread(
+            wake_rights.grant_follows,
+            job.header,
+            chat.inbox,
+            job.name,
+            [job.message, time_rule(job)],
+        )
+        # A fire whose event no turn took yet waits for that one; it sends no second. Once
+        # the chat took it, the next fire stands for its own occurrence again.
+        event_id = self._pending.get(job.id, "")
+        if not event_id or event_id in self._done:
+            self._pending.pop(job.id, None)
+            event_id = f"sch_{job.id}_{occurrence(job, time.time())}"
+        if event_id in self._done:
+            return None  # This occurrence ran already: the chat holds its row.
+        waiter = self._waiter(event_id)
+        try:
+            due = float(event_id.rsplit("_", 1)[1])
+        except (IndexError, ValueError):
+            due = time.time()
+        event = await asyncio.to_thread(
+            wake_rights.wake_event, chat.inbox, event_id, due, job.message, follows=follows
+        )
+        try:
+            await self.send(chat, event)
+        except Fault:
+            # Maybe not stored: the fire never started, so a one-shot stays due and is tried
+            # again. The store may have taken it all the same, so the next fire tries this
+            # occurrence again before it makes a new one.
+            self._pending[job.id] = event_id
+            job.run_never_started = True
+            job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
+            return None
+        self._pending[job.id] = event_id
+        budget = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
+        try:
+            outcome = await asyncio.wait_for(asyncio.shield(waiter), budget)
+        except asyncio.TimeoutError:
+            # The chat did not take it in time: the event stays and still comes. The run is
+            # skipped, so the job's previous outcome stands, as for any skipped run.
+            job.run_skipped = True
+            return None
+        self._pending.pop(job.id, None)
+        self._waiters.pop(event_id, None)
+        if outcome.get("error"):
+            job.last_status, job.last_error = "error", str(outcome["error"])
+        return None
+
+    def _waiter(self, event_id: str) -> asyncio.Future[dict[str, Any]]:
+        waiter = self._waiters.get(event_id)
+        if waiter is None or waiter.done():
+            waiter = asyncio.get_running_loop().create_future()
+            self._waiters[event_id] = waiter
+        return waiter
+
+    async def send(self, chat: Conversation, event: dict[str, Any]) -> None:
+        """Store *event* in *chat*'s inbox and make sure a reader takes it. Raises ``Fault``
+        when the store did not take it.
+
+        *event* is ``wake_rights.signed_event(...)``: a pure function of what it stands for,
+        so sending it again after a crash is the same delivery."""
+
+        def store(port: Port, address: str) -> str:
+            for tried in range(2):
+                try:
+                    port.send(address=address, event=event)
+                    return address
+                except Fault as exc:
+                    if exc.code == "conflict":
+                        # The same id with other content. With a body that is a pure
+                        # function of the occurrence this is a bug: what is stored stands.
+                        logger.warning("chat wakes: event %s is stored already", event["id"])
+                        return address
+                    if exc.code != "unavailable" or tried:
+                        raise
+                    # The answer was lost, and the same event again is the same delivery.
+            raise Fault("unavailable")
+
+        async with self._lock:
+            port = await asyncio.to_thread(self._open)
+            try:
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            except Fault as exc:
+                if exc.code != "full" or not await self.reclaim():
+                    raise
+                # The inboxes of gone chats went: once more.
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            try:
+                await asyncio.to_thread(store, port, address)
+            finally:
+                # Also when the answer was lost: the store may have taken it.
+                self._watch(chat, address)
+
+    # ── Into the chat: the readers ──
+
+    async def _find_waiting(self) -> None:
+        """After a start: read each conversation's inbox in which something waits."""
+        delay = 1.0
+        while True:
+            try:
+                port = await asyncio.to_thread(self._open)
+                after = None
+                while True:
+                    page = await asyncio.to_thread(port.backlog, after=after)
+                    for box in page["inboxes"]:
+                        chat = conversation_in(box.get("key", ""))
+                        if chat is None:
+                            continue
+                        if len(self._tasks) >= CHATS_MAX:
+                            logger.warning("chat wakes: the store names too many chats")
+                            return
+                        if _holds(box):
+                            self._watch(chat, box["address"])
+                    after = page["next"]
+                    if after is None:
+                        return
+            except Exception as exc:  # noqa: BLE001 - tried again
+                logger.warning("chat wakes: %s", exc.code if isinstance(exc, Fault) else type(exc))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, inbox_worker.RETRY_MAX_SECS)
+
+    def _watch(self, chat: Conversation, address: str) -> None:
+        if self._stopping:
+            return  # What is stored is found at the next start.
+        self._news.setdefault(chat, asyncio.Event()).set()
+        task = self._tasks.get(chat)
+        if task is not None and self._boxes.get(chat) != address:
+            task.cancel()
+            task = None
+        if task is None or task.done():
+            self._tasks[chat] = asyncio.create_task(
+                self._read(chat, address), name=f"chat-wakes-{chat.tab}"
+            )
+            self._boxes[chat] = address
+
+    async def _read(self, chat: Conversation, address: str) -> None:
+        news = self._news[chat]
+
+        async def idle(port: Port) -> bool:
+            news.clear()
+            left = await asyncio.to_thread(port.backlog, address=address)
+            if news.is_set():
+                return True
+            if not any(_holds(box) for box in left["inboxes"]):
+                # Nothing waits: the next event starts a new reader.
+                self._tasks.pop(chat, None)
+                self._news.pop(chat, None)
+                self._boxes.pop(chat, None)
+                self._told.pop(chat, None)
+                return False
+            # One waits that no claim gets now: a lease somebody lost, or a parked row.
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(news.wait(), _LOOK_SECS)
+            return True
+
+        await inbox_worker.pump(
+            self._orch,
+            f"wake {chat.tab}",
+            f"dashboard:{chat.tab}",
+            address,
+            self._open,
+            functools.partial(self._receive, chat, audited={}),
+            idle,
+            dispatch=wake_batch.Batcher(self, chat).dispatch,
+        )
+
+    async def _receive(
+        self, chat: Conversation, message: Message, *, audited: dict[str, Any]
+    ) -> NotNow | None:
+        state = self._orch.dashboard_state
+        signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
+        # Only an event whose whole text is the setter's own runs as the chat's own turn.
+        # One that carries what a third party wrote stays untrusted whatever its grant
+        # says; its signature still names its turn and skips the outside-inbox policy.
+        crew = signed is True and await asyncio.to_thread(
+            wake_rights.runs_in_chat_mode, chat.inbox, message.event
+        )
+        if signed is not None:
+            # A signed event's id names its turn: a store that hands the same event over
+            # under another delivery id, or after its own window, starts no second one.
+            message = replace(message, delivery_id=str(message.event["id"]))
+        left = await inbox_worker._receive(
+            self._orch,
+            "wake",
+            "",
+            audited,
+            message,
+            # An outside sender's event is shown by the inbox's own formatter, whole.
+            own_text=wake_line(message, crew=crew, now=time.time()) if signed is not None else None,
+            signed=signed is not None,
+            crew=crew,
+            tab=chat.tab,
+            is_for=lambda slot: conversation_of(slot) == chat,
+            admit_also=wake_batch.admits(
+                [wake_batch.Row(message.delivery_id, message.sender, message.event, signed)]
+            ),
+        )
+        if left is None:
+            self._taken(chat, str(message.event.get("id")))
+            return None
+        if left.reason != inbox_worker.NOT_OPEN or state is None:
+            return left
+        due = due_of(message.event, time.time())
+        late = time.time() - due
+        if await asyncio.to_thread(_is_gone, state, chat, late):
+            logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
+            await self._forget(chat, state, late)
+            self._end(str(message.event.get("id")), {"error": "the chat is gone"})
+            return None
+        if self._told.get(chat) != message.delivery_id:
+            self._told[chat] = message.delivery_id
+            state.notify(
+                "agent",
+                "A scheduled wake-up waits for a closed chat",
+                f"It was due {utc(due)}. It comes when you open the chat.",
+                meta={"slot": chat.tab},
+            )
+        return left
+
+    async def _forget(self, chat: Conversation, state: Any, late: float) -> None:
+        """Remove the repeating schedules of *chat* when it is gone for good."""
+        if self.cron is None or await asyncio.to_thread(_is_trashed, chat):
+            return
+        if not await asyncio.to_thread(_is_gone, state, chat, late):
+            return
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        removed: list[str] = []
+        for job in self._jobs_of(chat):
+            if job.schedule.kind == "at":
+                continue
+            try:
+                if await self.cron.remove_job_async(
+                    job.id, actor="scheduler", source="its chat is gone"
+                ):
+                    removed.append(job.id)
+            except Exception:  # noqa: BLE001 - the next event of the job finds the chat gone again
+                logger.warning("chat wakes: could not remove schedule %s of %s", job.id, chat)
+        if removed:
+            await end_removed_runs(self.cron, removed)
+
+    def _taken(self, chat: Conversation, event_id: str) -> None:
+        """The chat took *event_id*: answer its fire once the turn it started has ended."""
+        if event_id not in self._waiters:
+            self._end(event_id, {})
+            return  # No fire waits: one from before a restart, already settled by the engine.
+        state = self._orch.dashboard_state
+        slot = state.get_slot(chat.tab) if state is not None else None
+        turn = slot.task if slot is not None and slot.turn_running else None
+        if turn is None:
+            self._end(event_id, {})
+            return
+
+        async def after() -> None:
+            with contextlib.suppress(BaseException):
+                await asyncio.wait({turn})
+            self._end(event_id, {})
+
+        task = asyncio.create_task(after(), name=f"chat-wakes-end-{chat.tab}")
+        self._ends.add(task)
+        task.add_done_callback(self._ends.discard)
+
+    def _end(self, event_id: str, outcome: dict[str, Any]) -> None:
+        self._done[event_id] = None
+        while len(self._done) > _DONE_MAX:
+            self._done.pop(next(iter(self._done)))
+        # Settled here, whether or not a fire still waits: a late turn retires its job's
+        # pending occurrence and its waiter, so neither outlives it.
+        for job_id in [job for job, pending in self._pending.items() if pending == event_id]:
+            del self._pending[job_id]
+        waiter = self._waiters.pop(event_id, None)
+        if waiter is not None and not waiter.done():
+            waiter.set_result(outcome)
+
+    # ── What the tool calls ──
+
+    def _jobs_of(self, chat: Conversation) -> list[CronJob]:
+        assert self.cron is not None
+        return [
+            job
+            for job in self.cron.list_jobs(include_disabled=True)
+            if job.target_session_key == chat.inbox
+        ]
+
+    async def schedule(
+        self, chat: Conversation, text: str, when: dict[str, Any], *, follows: bool
+    ) -> dict[str, Any]:
+        """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
+        ``every_secs`` or ``cron_expr``, with ``timezone``. Raises ``ValueError`` with words
+        for the model when the schedule is not valid."""
+        import sqlite3  # here: the tool listing imports this module and must not load it
+
+        from kiro_crew import milestones
+        from kiro_crew.cron_service.schedule import compute_next_run_ts
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+        if self._stopping:
+            raise Fault("unavailable")
+        key = await session_key_of(self._orch.dashboard_state, chat)
+        if key is None:
+            raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
+        refused = await asyncio.to_thread(governance_refusal, key)
+        if refused:
+            raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
+        # The store may be a service of somebody else.
+        safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
+        name = _NAME_PREFIX + secrets.token_hex(6)
+        # The chat's inbox exists before the schedule is confirmed, and before a first
+        # schedule starts the engine: a store that is full or cannot be reached refuses it
+        # now, with nothing set and no reader started.
+        try:
+            port = await asyncio.to_thread(self._open)
+            await asyncio.to_thread(port.ensure, key=chat.inbox)
+        except (Fault, OSError, sqlite3.Error) as exc:
+            code = exc.code if isinstance(exc, Fault) else type(exc).__name__
+            logger.warning("chat wakes: the inbox cannot be made: %s", code)
+            raise ValueError(f"the store cannot take it now ({code}). Nothing was set.") from exc
+        if self.cron is None:
+            async with self._lock:
+                if self.cron is None and not self._stopping:
+                    try:
+                        await self._start_engine()
+                    except OSError as exc:
+                        logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
+                        raise ValueError(
+                            "this computer cannot keep schedules now (its data folder "
+                            "cannot be written). Nothing was set."
+                        ) from exc
+                if self._stopping:
+                    # stop() may have run while the engine started, and found nothing to stop.
+                    await self._stop_locked()
+                    raise ValueError("Kiro Crew is stopping. Nothing was set.")
+        cron = self.cron
+        if cron is None:
+            raise Fault("unavailable")
+        async with self._lock:
+            # stop() takes this lock: past this check the engine runs until the job is stored.
+            if self._stopping:
+                raise ValueError("Kiro Crew is stopping. Nothing was set.")
+            if len(self._jobs_of(chat)) >= WAKES_MAX:
+                raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
+            at_ts = when.get("at_ts")
+            # Built, signed and saved in one write, so no runnable job is ever on disk
+            # without its grant (as ``add_job_async`` saves its own fields).
+            job = cron._build_job(
+                name,
+                safe,
+                at_ts=at_ts,
+                every_secs=when.get("every_secs"),
+                cron_expr=when.get("cron_expr"),
+                timezone=when.get("timezone") or "",
+                delete_after_run=at_ts is not None,
+                target_session_key=chat.inbox,
+                hide_in_chat=True,
+                # On its minute: a wake-up names the time it is due, with no jitter.
+                strict_schedule=True,
+            )
+            job.header = await asyncio.to_thread(
+                wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
+            )
+            await asyncio.to_thread(cron._persist_add_locked, job)
+            cron._arm_timer()
+        milestones.record("scheduled-task")  # as ``add_job_async`` records it
+        return {"id": job.id, "next": compute_next_run_ts(job)}
+
+    async def list(self, chat: Conversation) -> list[dict[str, Any]]:
+        """The schedules of *chat*, the next one first."""
+        from kiro_crew.cron_service.schedule import compute_next_run_ts, format_schedule
+
+        if self.cron is None:
+            return []  # Nothing was ever scheduled here.
+        jobs = self._jobs_of(chat)
+
+        def rows() -> list[dict[str, Any]]:
+            # Off the loop: describing a cron line may read a locale file.
+            return [
+                {
+                    "id": job.id,
+                    "next": compute_next_run_ts(job),
+                    "when": format_schedule(job.schedule, job.timezone),
+                    "text": job.message,
+                }
+                for job in jobs
+            ]
+
+        found = await asyncio.to_thread(rows)
+        return sorted(found, key=lambda row: row["next"] or float("inf"))
+
+    async def cancel(self, chat: Conversation, job_id: str) -> bool:
+        """Whether *job_id* was a schedule of *chat*, and is gone now. An event its last fire
+        sent still comes once."""
+        if self.cron is None:
+            return False
+        if job_id not in {job.id for job in self._jobs_of(chat)}:
+            return False
+        return await self.cron.remove_job_async(job_id, actor="agent", source="schedule tool")
+
+    async def stop(self) -> None:
+        self._stopping = True
+        # After a schedule that is being stored: it is kept, and the next start finds it.
+        async with self._lock:
+            await self._stop_locked()
+
+    async def _stop_locked(self) -> None:
+        if self.cron is not None:
+            await self.cron.stop()
+        tasks = [*self._tasks.values(), *self._ends]
+        if self._find is not None:
+            tasks.append(self._find)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
+    """Whether *chat*, with an event *late* seconds past its time, never comes back: another
+    conversation has its transcript's name, or that was deleted. Blocking."""
+    from kiro_crew.history_files import transcript_lock_stems
+
+    log = state.conversation_log
+    if log is None:
+        return False
+    # A Slack thread may be saved under its older name.
+    names = transcript_lock_stems(chat.history)
+    read = [log.get_metadata_status(name) for name in names]
+    found = [meta.get("created_at") for meta, _ in read]
+    if chat.born in found or not all(readable for _, readable in read):
+        return False
+    return any(found) or (late >= _GONE_SECS and all(_was_deleted(state, name) for name in names))
+
+
+def _is_trashed(chat: Conversation) -> bool:
+    """Whether a restorable transcript of *chat* is in Session Storage's trash.
+
+    Any filesystem doubt keeps the schedules: restoring a chat must not restore it without
+    the schedules it had when it was moved to Trash.
+    """
+    from kiro_crew.history_files import transcript_lock_stems
+    from kiro_crew.session_storage import STAGE_CREW_LEAF, trash_root
+
+    try:
+        batches = list(trash_root().iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    for batch in batches:
+        for stem in transcript_lock_stems(chat.history):
+            try:
+                (batch / STAGE_CREW_LEAF / f"{stem}.jsonl").stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                return True
+            else:
+                return True
+    return False
+
+
+def _was_deleted(state: Any, history: str) -> bool:
+    """Whether the transcript *history* is gone for good. Any doubt is a no. Blocking."""
+    from kiro_crew.dashboard import chat_persistence
+
+    log = state.conversation_log
+    if chat_persistence._transcripts_may_be_remote_only():
+        return False
+    try:
+        path = log._path(history)
+        try:
+            path.stat()
+            return False
+        except FileNotFoundError:
+            # With no other transcript beside it, the disk may be the one that is gone.
+            return any(other.is_file() for other in path.parent.glob("*.jsonl"))
+    except OSError:
+        return False
+
+
+def entry_error(entry: object) -> str:
+    """Why this build cannot use ``channel_servers.wakes``, naming no value. "" when it can:
+    then the gateway starts the schedules, and the tools are listed. Never raises: any value
+    a person can type, however broken, only switches schedules off."""
+    from kiro_crew.edition_locks import locked_off
+
+    if locked_off():
+        return "ignored in this build"
+    try:
+        return _entry_problem(entry)
+    except Exception:  # noqa: BLE001 - a setting that cannot be read is a setting that is off
+        return "the setting cannot be read"
+
+
+def _entry_problem(entry: object) -> str:
+    from urllib.parse import urlsplit
+
+    if not isinstance(entry, dict) or set(entry) not in (_LOCAL, _REMOTE):
+        return "needs path and account, or url and token"
+    if not all(isinstance(value, str) and value.strip() for value in entry.values()):
+        return "every value must be text"
+    if "token" in entry and not entry["token"].startswith("secret://"):
+        return "token must be a secret:// reference"
+    if "url" in entry:
+        url = urlsplit(entry["url"])
+        _ = url.port  # raises on a port that is not a number
+        loopback = url.hostname in ("127.0.0.1", "localhost", "::1")
+        if not (url.scheme == "https" or (url.scheme == "http" and loopback)):
+            return "url must be https, or http on this computer"
+        # The same rule the inbox client applies when it opens.
+        if not url.hostname or url.username is not None or url.query or url.fragment:
+            return "url must name a host, with no user, query or fragment"
+    return ""
+
+
+async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = False) -> None:
+    """Start *orch*'s schedules and their readers, and let its chats set them. A setting that
+    is wrong, or a start that fails, switches schedules off and nothing else. *lazy* is for
+    the default local store: nothing starts until something was scheduled."""
+    problem = entry_error(entry)
+    if problem:
+        # The reason only, never the value: it may hold a URL or a secret reference.
+        logger.warning("channel_servers.wakes: %s; schedules are off", problem)
+        return
+    if orch.dashboard_state is None:
+        return
+    try:
+        wakes = ChatWakes(orch, entry)
+    except Exception:  # noqa: BLE001 - one feature must not stop the gateway's start
+        logger.warning("chat wakes: could not start; schedules are off until a restart")
+        return
+    try:
+        await (wakes.start(lazy=True) if lazy else wakes.start())
+    except Exception as exc:  # noqa: BLE001 - one feature must not stop the gateway's start
+        # The kind only: a message may quote the setting.
+        logger.warning(
+            "chat wakes: could not start (%s); schedules are off until a restart",
+            type(exc).__name__,
+        )
+        await wakes.stop()
+        return
+    orch._wakes = wakes
+    orch.dashboard_state._wakes = wakes

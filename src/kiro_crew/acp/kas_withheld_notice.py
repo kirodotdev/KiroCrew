@@ -229,8 +229,9 @@ def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> 
             "⚠ Kiro could not read your organization's MCP settings, so this session "
             "started without Kiro Crew's own servers:\n"
             + "\n".join(f"• {_server_label(n)}" for n in unread)
-            + "\nStart a new session to try again. If it happens again, sign out of Kiro "
-            "and sign in again, or ask your organization's admin to check its MCP settings."
+            + "\nCheck that this machine is online and that your Kiro sign-in or API key "
+            "still works, then start a new session. If it happens again, ask your "
+            "organization's admin to check its MCP settings."
         )
     if dropped and _REGISTRY_MODE_HEAD in shown:
         # *shown* already opens with the mode and ends with the way out of it.

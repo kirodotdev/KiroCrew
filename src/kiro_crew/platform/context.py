@@ -64,6 +64,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ProviderRegistry,
         PublishRegistry,
         RemoteProvisionerProvider,
+        RemoteSignInProvider,
         SandboxPolicy,
         SkillDiscoveryProvider,
         SlackEnterpriseGate,
@@ -376,6 +377,10 @@ class PlatformContext:
     # id colliding with a built-in model fails boot. Read by
     # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
     decision_models: "DecisionModelRegistry"
+    # The bearer the gateway's remote resource holder presents to a remote (url)
+    # MCP server. Read by ``kiro_crew.mcp_gateway.remote_sign_in``. v1 addition
+    # (no CONTRACT_VERSION bump).
+    remote_sign_in: "RemoteSignInProvider"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -663,6 +668,14 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "dashboard/page_summaries.py::_held_state": (
+        "no-context answer is None, compared by identity at the summary send gate: "
+        "a context installed between the session check and the send makes the two "
+        "differ, so the prompt is not sent, the denial direction. With none installed "
+        "at both points the inputs were redacted by the same bare redactor both times. "
+        "The gate runs on the event loop under the transport's write lock, where "
+        "composing a context is not allowed."
+    ),
     "auth/login/endpoints.py::edition_idc_profiles": (
         "no-context answer is no edition sign-in profile: every IAM Identity Center "
         "start URL signs in with the public form, as before the seam existed. The "
@@ -714,6 +727,11 @@ PEEK_CALLERS: "dict[str, str]" = {
         "would re-pay a config load on every transcript write of a "
         "non-standalone host that never booted, or install a process-wide "
         "default context from a write path."
+    ),
+    "staged_start.py::fits": (
+        "no-context answer is 'not a plain start': the gateway then loads everything "
+        "before its listener opens, as every edition start does. It must peek: "
+        "composing a default here would hide that the boot's own composition failed."
     ),
     "speech_providers.py::_installed_speech": (
         "no-context answer is 'no registered speech providers and no edition "
@@ -1194,8 +1212,7 @@ def _scan_verdict(kind: str, raw: bytes, scan: "Callable[[bytes], bool]") -> boo
     # generation and degrade guards already retire. CodeQL's ``py/weak-sensitive-
     # data-hashing`` flow heuristic flags the sink because a scanned buffer can
     # carry credential bytes (that is what these functions exist to FIND); the same
-    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere
-    # (see ``auto_improvement/spine/archive.py``).
+    # false-positive class is suppressed the repo-standard ``lgtm`` way elsewhere.
     digest = hashlib.sha256(  # noqa: S324 -- content key, not a security digest
         raw, usedforsecurity=False
     ).digest()  # lgtm[py/weak-sensitive-data-hashing]
@@ -1390,8 +1407,7 @@ def redact_log_via_context(text: str) -> str:
       ``redact_via_context``'s fail-closed contract exists to forbid. The line's
       TEXT is withheld (:data:`LOG_WITHHELD_PLACEHOLDER`): strictly safer than
       either raising or downgrading, and the caller's own log call still records
-      that a line arrived and why its content is absent. Same shape as
-      ``auto_improvement.backend.mcp_server._redact_result``.
+      that a line arrived and why its content is absent.
     * **No context is installed at all.** Nothing here evidences a companion,
       the full OSS pass still runs, and this is byte-for-byte what the site did
       before it adopted this helper -- so withholding would DESTROY diagnostics

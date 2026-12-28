@@ -91,7 +91,7 @@ class _KasRuntime:
         self._last_activity = time.monotonic()
         self._agent_capabilities: dict = {}
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         assert method == METHOD_PROMPT
         self.prompts.append(params["prompt"])
         self._queue.put_nowait(JsonRpcMessage(id=_REQ_ID, result={"stopReason": "end_turn"}))

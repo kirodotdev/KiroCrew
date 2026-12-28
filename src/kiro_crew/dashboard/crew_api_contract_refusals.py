@@ -1,6 +1,7 @@
-"""One error shape for the two chat ``POST`` routes, whatever layer refuses.
+"""One error shape for the chat ``POST`` routes, whatever layer refuses.
 
-``POST /v1/crew/chats`` and ``POST /v1/crew/chats/{chat_id}/messages``. A middleware can
+``POST /v1/crew/chats`` and, under ``/v1/crew/chats/{chat_id}``, ``POST`` of ``/messages``,
+``/close`` and ``/reopen``. A middleware can
 refuse either before its handler runs, in the dashboard's flat shape or in plain text,
 which a client of the Crew API cannot read. This one rewrites such an answer into the
 contract's error body. Who is refused, the status and the headers stay as they are.
@@ -19,7 +20,14 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 logger = logging.getLogger(__name__)
 
 #: The routes whose ``POST`` is covered, as they are registered.
-_ROUTES: Final = frozenset({"/v1/crew/chats", "/v1/crew/chats/{chat_id}/messages"})
+_ROUTES: Final = frozenset(
+    {
+        "/v1/crew/chats",
+        "/v1/crew/chats/{chat_id}/messages",
+        "/v1/crew/chats/{chat_id}/close",
+        "/v1/crew/chats/{chat_id}/reopen",
+    }
+)
 #: Headers of the first answer that the contract's body replaces.
 _BODY_HEADERS: Final = frozenset({"content-type", "content-length", "content-encoding"})
 

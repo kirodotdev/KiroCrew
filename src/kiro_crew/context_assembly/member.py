@@ -762,8 +762,12 @@ def build_v2_essentials(
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    recalls: bool = True,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``recalls`` says whether the session's agent can call ``memory_recall``; the
+    on-demand memory note names it and is left out otherwise.
 
     ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
     built in place of the stored Soul so the save can be refused when it would
@@ -983,15 +987,16 @@ def build_v2_essentials(
                 body = entry["content"]
             if body.strip() and body.strip() != empty.strip():
                 documents.append((str(path), body))
-        documents.append(
-            (
-                "on-demand memory",
-                "For a specific earlier fact, decision or experience, call memory_recall "
-                "with a precise question. Use only the returned relevant snippets and "
-                "their sources. No search runs automatically; skip recall when the "
-                "current conversation already answers the question.",
+        if recalls:
+            documents.append(
+                (
+                    "on-demand memory",
+                    "For a specific earlier fact, decision or experience, call memory_recall "
+                    "with a precise question. Use only the returned relevant snippets and "
+                    "their sources. No search runs automatically; skip recall when the "
+                    "current conversation already answers the question.",
+                )
             )
-        )
     # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.
@@ -1063,6 +1068,39 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     if ledger:
         block += ledger_rules_block("conductor.patrol")
     return block
+
+
+def operating_mode_part(
+    cfg: Any,
+    *,
+    mode: str,
+    session_key: str | None,
+    dispatch_mounted: bool | None,
+    agent_label: str,
+) -> str:
+    """:func:`operating_mode_block` for a turn that carries it, or ``""``.
+
+    One gate for both turns that do: the session start, and the first turn after a
+    compaction, which drops the block with the rest of the session start. A member's
+    pinned DM slot gets it while its session holds the dispatch tools
+    (``member_gates._member_dispatch_held``).
+
+    A crewmate's chat runs on the shared conductor template, so *agent_label* names
+    that template. The block must name the crewmate, by the same name its
+    ``[MEMBER IDENTITY]`` block uses: the config key, not the slug-like ``member_id``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+    from kiro_crew.members import DM_SLOT_MODE
+
+    if mode != DM_SLOT_MODE:
+        return ""
+    crewmate = crewmate_for_session(cfg, session_key)
+    if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
+        return ""
+    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
+    return operating_mode_block(crewmate or agent_label, ledger=ledger)
 
 
 def ledger_rules_block(key: str) -> str:

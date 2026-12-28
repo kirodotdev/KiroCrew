@@ -892,7 +892,7 @@ Examples:
         default="knowledge",
         help="Lesson category (default: knowledge)",
     )
-    learn_add.add_argument("--negative", help="What NOT to do (optional)")
+    learn_add.add_argument("--negative", help="The thing to avoid, without 'do not' (optional)")
     learn_add.add_argument(
         "--applies",
         choices=list(LESSON_APPLIES_VALUES),
@@ -1541,6 +1541,9 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
         formatter_class=_examples_formatter,
     )

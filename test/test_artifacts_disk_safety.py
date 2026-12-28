@@ -23,7 +23,7 @@ import pytest
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import agent_scratch_trees, artifacts
-from kiro_crew.artifacts import ArtifactError, ArtifactStore
+from kiro_crew.artifacts import ArtifactAlreadyExistsError, ArtifactError, ArtifactStore
 
 
 @pytest.fixture()
@@ -372,6 +372,46 @@ class TestDiskFullFailsClosed:
                 store.update(art.slug, content="<p>doomed</p>")
         said = str(caught.value).lower()
         assert "space" in said or "disk" in said, f"the refusal did not name the disk: {said!r}"
+
+    @pytest.mark.parametrize("failed_step", ["_mkdirs", "_write_text", "_write_meta"])
+    def test_a_failed_create_leaves_no_folder_and_frees_its_slug(
+        self,
+        store: ArtifactStore,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        failed_step: str,
+    ) -> None:
+        full = Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(store, failed_step, full)
+            with pytest.raises(OSError) as caught:
+                store.create(name="Doc", content="<p>one</p>", slug="doc")
+        assert caught.value.errno == errno.ENOSPC
+        full.assert_called_once()
+        assert not (store._root / "doc").exists()
+        assert "could not clean up" not in caplog.text
+
+        store.create(name="Doc", content="<p>two</p>", slug="doc")
+        assert [a.slug for a in store.list()] == ["doc"]
+        # A refused claim is not a failed write: the holder of the slug stays.
+        with pytest.raises(ArtifactAlreadyExistsError):
+            store.create(name="Doc", content="<p>three</p>", slug="doc")
+        assert store.get("doc").content == "<p>two</p>"
+
+    def test_a_failed_cleanup_warns_and_raises_the_write_error(
+        self,
+        store: ArtifactStore,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        full = Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        monkeypatch.setattr(store, "_write_meta", full)
+        monkeypatch.setattr(store, "_rmtree", Mock(side_effect=PermissionError("held open")))
+        with caplog.at_level("WARNING", logger="kiro_crew.artifacts"):
+            with pytest.raises(OSError) as caught:
+                store.create(name="Doc", content="<p>one</p>", slug="doc")
+        assert caught.value.errno == errno.ENOSPC
+        assert "could not clean up partial artifact doc" in caplog.text
 
 
 class TestAFailedWritebackDoesNotPublish:

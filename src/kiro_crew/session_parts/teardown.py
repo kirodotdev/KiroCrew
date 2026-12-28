@@ -153,10 +153,14 @@ async def retire_kiro_identity_sessions(
     *,
     spare_children: bool = False,
     defer_sessions: bool = False,
+    settle_flagged: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
+        fingerprint,
+        spare_children=spare_children,
+        defer_sessions=defer_sessions,
+        settle_flagged=settle_flagged,
     )
 
 
@@ -354,6 +358,11 @@ async def stop_turn(
         on_hard=on_hard,
         ack_budget=ack_budget,
     )
+
+
+def start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a successor or any other start is under way for *key*."""
+    return self._lifecycle_boundary().start_in_flight(key)
 
 
 def stop_generation(self: SessionManager, key: str) -> int:

@@ -124,10 +124,29 @@ def test_short_writes_and_eintr_preserve_whole_utf8_row(path, monkeypatch, manua
     assert calls > 2
 
 
+def _append_on_frozen_clock(path, line, monkeypatch, clock):
+    """Append ``line`` with the write deadline read on ``clock`` after the open.
+
+    The open and the lock run on real time; the frozen deadline is undone when
+    the append returns, so a later append in the same test runs on real time.
+    """
+    original_enter = pla._enter_log_fd
+    with monkeypatch.context() as patch:
+
+        def enter_then_freeze(stack, path, deadline):
+            fd = original_enter(stack, path, deadline)
+            clock.install(patch, pla)
+            return fd
+
+        patch.setattr(pla, "_enter_log_fd", enter_then_freeze)
+        pla.append_line(path, line)
+
+
 @pytest.mark.parametrize("failure", ["zero", "error", "interrupt"])
-def test_failed_partial_row_rolls_back_before_next_append(path, monkeypatch, failure):
+def test_failed_partial_row_rolls_back_before_next_append(path, monkeypatch, manual_clock, failure):
+    """The failed append keeps its real 0.05 s deadline; the two good ones are frozen."""
     original = os.write
-    pla.append_line(path, b'{"keep":1}\n')
+    _append_on_frozen_clock(path, b'{"keep":1}\n', monkeypatch, manual_clock)
     calls = 0
 
     def fail(fd, data):
@@ -146,7 +165,7 @@ def test_failed_partial_row_rolls_back_before_next_append(path, monkeypatch, fai
         patch.setattr(pla, "_APPEND_TIMEOUT_SECONDS", 0.05)
         with pytest.raises(OSError):
             pla.append_line(path, b'{"failed":true}\n')
-    pla.append_line(path, b'{"keep":2}\n')
+    _append_on_frozen_clock(path, b'{"keep":2}\n', monkeypatch, manual_clock)
     assert path.read_bytes() == b'{"keep":1}\n{"keep":2}\n'
 
 

@@ -84,8 +84,8 @@ jobs:
           fi
           echo "VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
 
-      - name: Copy the repository's LICENSE and NOTICE into the package
-        run: cp ../../LICENSE ../../NOTICE .
+      - name: Copy the repository's LICENSE into the package
+        run: cp ../../LICENSE .
 
       - name: Build the sdist and the wheel
         run: |
@@ -101,12 +101,14 @@ jobs:
           [ -f "dist/kirocrew_client-${VERSION}-py3-none-any.whl" ]
           [ -f "dist/kirocrew_client-${VERSION}.tar.gz" ]
           python -m twine check --strict dist/*
-          # Both files must ship byte-identical to the repository's own.
+          # Both files must carry LICENSE and NOTICE unchanged. LICENSE is the
+          # repository's own. NOTICE is this package's own: it names only what
+          # the package holds.
           python - <<'PY'
           # A missing file raises KeyError, which fails the step too.
           import os, pathlib, sys, tarfile, zipfile
           v = os.environ["VERSION"]
-          want = {n: pathlib.Path("../..", n).read_bytes() for n in ("LICENSE", "NOTICE")}
+          want = {p.name: p.read_bytes() for p in (pathlib.Path("../../LICENSE"), pathlib.Path("NOTICE"))}
           with zipfile.ZipFile(f"dist/kirocrew_client-{v}-py3-none-any.whl") as whl:
               got = {n: whl.read(f"kirocrew_client-{v}.dist-info/licenses/{n}") for n in want}
           with tarfile.open(f"dist/kirocrew_client-{v}.tar.gz") as sdist:

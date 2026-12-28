@@ -235,9 +235,11 @@ def _embed_row_paced(
     failed fast paces to nothing on its own — failures need no separate
     branch. Returns ``(vec, delay)``; ``delay`` is always 0.0 when unpaced.
     """
-    started = _time.monotonic()
+    # perf_counter, not monotonic: Windows' monotonic steps 15.6 ms through 3.12,
+    # so a row of a few ms read 0 and got no delay.
+    started = _time.perf_counter()
     vec = embedder.embed_for_item(title, summary, content, priority=priority)
-    delay = bulk_pace_delay(_time.monotonic() - started) if pace else 0.0
+    delay = bulk_pace_delay(_time.perf_counter() - started) if pace else 0.0
     return vec, delay
 
 

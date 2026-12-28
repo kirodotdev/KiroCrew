@@ -32,7 +32,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
-from kiro_crew.dashboard.notification_coordinator import unread_count
+from kiro_crew.dashboard.notification_coordinator import unread_count, unsaved
 from kiro_crew.dashboard.ws_event_scope import notification_source_app
 from kiro_crew.notifications import vapid_keys
 from kiro_crew.notifications.bus import (
@@ -302,8 +302,12 @@ async def api_own_notifications(request: web.Request) -> web.Response:
     app_name = await _own_app(request, request.query.get("app"))
     if isinstance(app_name, web.Response):
         return app_name
+    from kiro_crew.notifications import inbox
+
     notes = [n for n in request.app["state"]._notification_log if _is_own(n, app_name)]
-    return web.json_response({"notifications": notes, "unread": unread_count(notes)})
+    on = inbox.enabled()
+    notes = inbox.as_served(notes, on=on)
+    return web.json_response({"notifications": notes, "unread": unread_count(notes, on=on)})
 
 
 async def api_own_notification_ack(request: web.Request) -> web.Response:
@@ -333,7 +337,11 @@ async def api_own_notification_ack(request: web.Request) -> web.Response:
             {"error": "no such notification", "code": "own_notification_not_found"},
             status=404,
         )
-    await state.ack_notification(ts)
+    if unsaved(state, ts, await state.ack_notification(ts)):
+        return web.json_response(
+            {"error": "Couldn't save the notification change.", "code": "persist_failed"},
+            status=500,
+        )
     return web.json_response({"ok": True})
 
 

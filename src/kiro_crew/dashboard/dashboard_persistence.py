@@ -45,6 +45,52 @@ def _current_slot_saver() -> SlotSaver:
     return _save_slot_to_history
 
 
+def persistent_tabs(owner: Any) -> list[tuple[str, Any]]:
+    """The open tabs a restart brings back, as ``(slot key, slot)``. Any thread."""
+    ready = unlisted_ready_workers(owner)
+    return [
+        (name, slot)
+        for name, slot in list(owner._slots.items())
+        # Incognito, temporary, and future non-persistent modes must never
+        # be resurrected by a later gateway process.
+        if getattr(slot, "memory_mode", "persistent") == "persistent"
+        # A slot still under construction is not yet a session; leaving it
+        # out of the restart-restore set means a crash mid-build does not
+        # resurrect a half-hydrated slot. Its constructor adds it on the
+        # normal flush once construction ends.
+        and name not in getattr(owner, "_slots_under_construction", ())
+        # An untaken ready worker is no tab yet: a restart does not reopen it.
+        and name not in ready
+    ]
+
+
+def _still_restoring(owner: Any) -> bool:
+    """Whether a tab with no slot may still be open: the open-tab restore has not read every
+    one (it runs, it was stopped, or its registry could not be read). Any thread."""
+    return bool(owner.restoring_open_slots) or not getattr(owner, "open_slots_restored", False)
+
+
+def _owes_first_stamp(log: Any, slot: Any) -> bool:
+    """Whether an append found *slot*'s file over the size cap and no save has stamped it.
+
+    Only a full save stamps the file, and a tab that is merely read never owes one, so
+    its file would grow with every append. Taken once: the caller marks the rotation
+    owed, which lasts until a save runs. A tab whose window is not loaded waits, since
+    its save writes only metadata.
+    """
+    stems = getattr(log, "unstamped_tab_files", None)
+    if not stems or not slot.loaded_messages():
+        return False
+    # circular import: state -> dashboard_persistence -> chat_utils_slots -> state
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    stem = log._path(slot_history_key(slot)).stem
+    if stem not in stems:
+        return False
+    stems.discard(stem)
+    return True
+
+
 class DashboardPersistenceCoordinator:
     """Coordinate durable dashboard state while the facade owns its data."""
 
@@ -169,8 +215,20 @@ class DashboardPersistenceCoordinator:
             return True
         # A queued user prompt is persisted by the metadata line, not by a row,
         # so an enqueue does not make the transcript dirty. Save on either
-        # signal: ``_dirty`` for the window, queue drift for the queue.
-        if not slot._dirty and not getattr(slot, "queue_persist_pending", False):
+        # signal: ``_dirty`` for the window, queue drift for the queue. A clean slot
+        # whose file is due for rotation is saved too, once its turn has ended.
+        if _owes_first_stamp(owner.conversation_log, slot):
+            slot._rotation_owed = True
+        rotation_due = (
+            getattr(slot, "_rotation_owed", False)
+            and time.monotonic() >= getattr(slot, "_rotation_retry_at", 0.0)
+            and not (slot.running or slot.linked_turn_running)
+        )
+        if (
+            not slot._dirty
+            and not getattr(slot, "queue_persist_pending", False)
+            and not rotation_due
+        ):
             return True
         # A message-less slot has no window to write, but it can still owe a
         # metadata edit: a newborn from ``session_create`` has a birth line, and
@@ -206,6 +264,7 @@ class DashboardPersistenceCoordinator:
             # metadata rebuild -- it does not request the ``rows_only`` deferral
             # that keeps another holder's folder, title and tag.
             if force:
+                slot._rotation_owed = False  # No window here, so no prefix to move.
                 saved = save_slot_to_history(
                     owner,
                     slot,
@@ -283,6 +342,11 @@ class DashboardPersistenceCoordinator:
             owner, "_persist_open_slots", self._persist_open_slots
         )
         persist_open_slots()
+        # The same tabs' last rows, for a page opened before the next start has
+        # rebuilt them.
+        from kiro_crew.dashboard import short_list
+
+        short_list.save(owner)
         persist_context_snapshots = self._owner_method(
             owner,
             "_persist_context_snapshots",
@@ -369,9 +433,6 @@ class DashboardPersistenceCoordinator:
         that would have repaired the file, so B is gone at the next boot -- a lost
         tab from a cache line, with the file itself never corrupt at any instant.
         """
-        if owner.restoring_open_slots:
-            self._logger_provider().debug("open_slots snapshot skipped: restore in progress")
-            return
         with self._open_slots_lock:
             self._persist_open_slots_locked(owner)
 
@@ -379,43 +440,27 @@ class DashboardPersistenceCoordinator:
         """The body of :meth:`_persist_open_slots`, with its lock already held."""
         try:
             path = self._config_dir_provider() / "open_slots.json"
-            ready = unlisted_ready_workers(owner)
-            # Incognito, temporary, and future non-persistent modes must never
-            # be resurrected by a later gateway process.
-            keys = [
-                name
-                for name, slot in list(owner._slots.items())
-                if getattr(slot, "memory_mode", "persistent") == "persistent"
-                # A slot still under construction is not yet a session; leaving it
-                # out of the restart-restore set means a crash mid-build does not
-                # resurrect a half-hydrated slot. Its constructor adds it on the
-                # normal flush once construction ends.
-                and name not in getattr(owner, "_slots_under_construction", ())
-                # An untaken ready worker is no tab yet: a restart does not reopen it.
-                and name not in ready
-            ]
-            # A transient read failure during restore must not let the next
-            # live-slot snapshot erase the unread key permanently. The restore
-            # guard above also protects iteration from its sole mutator.
-            seen = set(keys)
-            keys.extend(
-                key
-                for key in getattr(owner, "unrestored_slot_keys", frozenset())
-                if key not in seen
+            # Until the startup restore has read the last tab, ``_slots`` is not the
+            # open-tab set: it is empty, or holds the tabs built so far and those
+            # opened since the listener bound. Pruning the file down to it would drop
+            # every tab still to come, so the NEXT restart would place them in "older
+            # sessions". So the write MERGES: the keys on disk stay, and a tab opened
+            # meanwhile joins them, whatever ends this process. Asked BEFORE the live
+            # keys are sampled: a restore that ends in between must not have a sample
+            # taken half-way through it written as the whole set.
+            merging = _still_restoring(owner)
+            # In order, each once. A transient read failure during restore must not
+            # let a live-slot snapshot erase the unread key, so those stay in too.
+            keys = list(
+                dict.fromkeys(
+                    [
+                        *(name for name, _slot in persistent_tabs(owner)),
+                        *tuple(getattr(owner, "unrestored_slot_keys", ())),
+                    ]
+                )
             )
-            # The periodic flush loop is armed BEFORE the startup open-tab
-            # restore runs, so a flush can fire while ``_slots`` has not been
-            # populated yet. In that gap ``_slots`` is not the authoritative
-            # open-tab set: it is empty, or holds only a tab created during boot
-            # (the HTTP listener binds before restore). Pruning the seed down to
-            # it would drop every tab the restore has yet to read, so the NEXT
-            # restart places those sessions in "older sessions". Until the
-            # restore latch flips, MERGE instead of prune: fold the existing
-            # on-disk seed in so a crash in this window keeps both the seeded
-            # tabs and any boot-time tab. After restore has run, _slots is
-            # authoritative and the merge is a no-op (its keys are already live).
             persisted_transcripts: dict[str, str] | None = None
-            if not getattr(owner, "open_slots_restored", False):
+            if merging:
                 seed = self._read_persisted_open_slots(path)
                 if seed is None:
                     # The seed exists but could not be read this instant (a
@@ -428,10 +473,7 @@ class DashboardPersistenceCoordinator:
                     )
                     return
                 seed_keys, persisted_transcripts = seed
-                for key in seed_keys:
-                    if key not in seen:
-                        seen.add(key)
-                        keys.append(key)
+                keys = list(dict.fromkeys([*keys, *seed_keys]))
             transcripts = self._open_slot_transcripts(
                 owner, keys, path, persisted_transcripts=persisted_transcripts
             )
@@ -675,19 +717,11 @@ class DashboardPersistenceCoordinator:
 
     def _persist_context_snapshots(self, owner: Any) -> None:
         """Prune and atomically write the current context-snapshot map."""
-        if owner.restoring_open_slots:
-            self._logger_provider().debug("context snapshot flush skipped: restore in progress")
-            return
-        # Same pre-restore gap as _persist_open_slots: the flush loop is armed
-        # before the open-tab restore, and this write prunes the snapshot map
-        # down to ``set(owner._slots)``. In the gap that set is empty (or holds
-        # only a boot-time tab), so pruning would delete the context readings of
-        # every tab the restore has yet to rebuild. Until the restore latch
-        # flips, write WITHOUT pruning: ``ensure_loaded()`` below folds the disk
-        # snapshots into memory, so the write is the union of disk and live
-        # readings and a crash in this window loses nothing. After restore has
-        # run, _slots is authoritative and the prune resumes.
-        prune = bool(getattr(owner, "open_slots_restored", False))
+        # As in _persist_open_slots: until the restore has read the last tab, pruning
+        # to ``set(owner._slots)`` would delete the reading of every tab still to come.
+        # ``ensure_loaded()`` below folds the disk snapshots into memory, so the write
+        # is then the union of disk and live readings.
+        prune = not _still_restoring(owner)
         with owner._context_snapshots_lock:
             if not owner._context_snapshots_dirty:
                 return
@@ -720,7 +754,8 @@ class DashboardPersistenceCoordinator:
                 with owner._context_snapshots_lock:
                     owner._context_snapshots_dirty = False
                     if prune:
-                        live_keys = set(owner._slots)
+                        # A tab the restore could not read is still open.
+                        live_keys = {*owner._slots, *getattr(owner, "unrestored_slot_keys", ())}
                         for key in [
                             key for key in owner._context_snapshots if key not in live_keys
                         ]:

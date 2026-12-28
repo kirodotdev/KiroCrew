@@ -19,7 +19,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
 ``_remote_session_servers``, ``_remote_workspace_agents``, ``_sandbox_wrapped_by_crew``,
-``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_scratch_dir``, ``_session_label_elements``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
 ``_workflow_sink``, ``_write_remote_token``,
 ``can_release``,
 ``kas_spawn_route``, ``release_session``.
@@ -43,7 +43,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
-from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
@@ -51,6 +51,7 @@ from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
 from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal, retried_over_loopback
+from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.mcp_session_report import (
     active_custom_agent,
     required_managed_servers,
@@ -75,11 +76,11 @@ from kiro_crew.acp.runtime_session_create import (
     _merge_start_phases,
 )
 from kiro_crew.acp.runtime_session_setup import (
+    _as_sent,
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
-    _with_runtime_ipc_pickups,
     registry_record_waits,
 )
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -468,10 +469,8 @@ async def load_session(
         )
     _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
-    if mirror_used:
-        # Once, on the array as it will be sent: the member entries above replace
-        # same-name projected ones, so issuing before them left those unserved.
-        mcp_servers = _with_runtime_ipc_pickups(self, mcp_servers, stub_token)
+    if mirrored is not None:
+        mcp_servers = _as_sent(self, mcp_servers, mirrored)
     # Narrowed by the host for the same reason session/new is, and it matters
     # MORE here: session/load re-initializes the session's servers, so a
     # rejected array does not just fail to add tools -- it takes them away from
@@ -658,9 +657,7 @@ async def load_session(
             # Background jobs, stated on or off on every KAS load: KAS keeps a value
             # it saved when a load states none (see create_session). The queue below
             # follows what the request stated.
-            auto = (
-                await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
-            )
+            auto = moves_long_calls(session_key or "") if kas_jobs else True
             load_params = with_client_meta_settings(
                 load_params, jobs_settings(kas_jobs, auto_move=auto)
             )
@@ -911,6 +908,8 @@ async def load_session(
             await asyncio.shield(self.terminate_session(resume_sid))
             raise
 
+    if mirror_used:
+        await record_stand_ins(report, self._scratch_dir, wire_servers, stub_token)
     # Mirrors create_session: a resumed session gets the same
     # canonical-crew watchdog snapshot, resolved off-loop.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
@@ -991,6 +990,7 @@ async def load_session(
     self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
+    await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
 
     mode_switched = False
@@ -1341,6 +1341,9 @@ async def _wait_managed_mcp(
                         host_auth.signed_out_message(self.acp_backend, route=self.kas_spawn_route),
                         backend=self.acp_backend,
                     ) from exc
+                # The host reads them once per process. One that serves another
+                # session outlives this failed start, and the next would meet it again.
+                exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start
@@ -1406,17 +1409,15 @@ async def _wait_managed_mcp(
         # KAS 0.66.117 and later send the ``model`` select after ``session/new``;
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
-    except BaseException as failure:
+    except BaseException:
         # No handle escapes on failure. A fresh session/new has no history
         # to preserve, so evict it from the host and reap its MCP children.
-        # KAS has no evict-only verb: session/load is therefore unregistered
-        # locally so its existing native history survives for a later resume.
-        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
-            # The load is sent again for the same id, and the engine takes a new
-            # array only for a session it does not hold: close it, keep its record.
+        # A loaded one is closed instead, which frees the same but keeps its
+        # record for a later resume. A SandboxRuleRefusal needs that too: the load
+        # is sent again, and the engine takes a new array only for a session it
+        # does not hold. Shielded, so a second cancel cannot cut the close.
+        if "sessionId" in params:
             await asyncio.shield(self.evict_session(handle.session_id))
-        elif "sessionId" in params:
-            self.unregister_session(handle.session_id)
         else:
             await self.terminate_session(handle.session_id)
         raise
@@ -1523,7 +1524,7 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "restored": True},
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

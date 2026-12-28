@@ -908,6 +908,22 @@ describe('AgentBackendTab standing caveats', () => {
     await waitFor(() => expect(screen.getByText('Run: codex login')).toBeInTheDocument())
   })
 
+  it.each(['missing', 'installed'])('says which account Codex uses above its state, when %s', async installed => {
+    // Outside the closed About fold, so it is read before Codex is installed or picked.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('codex', { installed, ...card() })],
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'codex']))
+    wrap()
+    await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
+    highlight('OpenAI Codex')
+    const line = await screen.findByTestId('agent-harness-description')
+    expect(line).toHaveTextContent(
+      'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
+    )
+    expect(line.closest('details')).toBeNull()
+  })
+
   it('says nothing when the harness does not sign in separately', async () => {
     // A harness authenticating through Crew's own identity store has no separate
     // sign-in to finish.

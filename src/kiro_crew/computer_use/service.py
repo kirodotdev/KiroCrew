@@ -48,6 +48,7 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
@@ -61,6 +62,7 @@ from kiro_crew.computer_use.backend import (
     get_shared_backend,
 )
 from kiro_crew.computer_use.point_click import PointHit
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -258,8 +260,7 @@ class ComputerUseService:
         asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
         desktop session the native driver can use, while the keystone *state* (read here
         when omitted) leaves the private desktop off, that is the offer to start one
-        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
-        driver, it is the backend's own read
+        (``private_desktop.offer_refusal``). Otherwise it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop
@@ -337,10 +338,9 @@ class ComputerUseService:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control the backend's live hit test finds at *point*, or its refusal."""
-        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+        return self.backend.point_target(app, point, origin=origin)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
@@ -473,8 +473,14 @@ class ComputerUseService:
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
-        snap = replace(snap, walk_budget=req)
-        self.index.put(snap, session_key=session_key)
+        snap = render.cleaned(replace(snap, walk_budget=req))
+        turn = active_turn()
+        put = partial(self.index.put, snap, session_key=session_key, turn=turn)
+        if turn:
+            # The model never saw a walk its turn did not live to get: no later index names it.
+            live_source.driving().keep_in_turn(session_key, turn, put)
+        else:
+            put()
         return snap
 
     def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
@@ -485,7 +491,10 @@ class ComputerUseService:
         element indices exist to make impossible.
         """
         return self.index.require(
-            app.window_key, app.bundle_id or app.name, session_key=session_key
+            app.window_key,
+            app.bundle_id or app.name,
+            session_key=session_key,
+            turn=active_turn(),
         )
 
     def element(self, snap: Snapshot, element_index: int) -> ElementRec:
@@ -540,6 +549,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
             now_rec = self.index.resolve(fresh, rec.index)
@@ -569,8 +579,12 @@ class ComputerUseService:
             if rec is None:
                 raise
             now = exc.fact.now
-            described = None if now is None else render.describe_record(now)
-            raise self._drifted(app, rec, described, session_key=session_key) from None
+            # By its role: it was read alone, with nothing around it that would tell a
+            # credential, and the tree under the refusal shows it.
+            seen = None
+            if now is not None:
+                seen = f"another {render.describe_record(replace(now, title=''))}"
+            raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
         self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str
@@ -580,8 +594,9 @@ class ComputerUseService:
         The refusal carries the dropped snapshot's walk budget, so the read of the
         window that follows it (``tools._refusal_with_state``) reproduces that walk.
         """
-        held = self.index.held(app.window_key, session_key=session_key)
-        self.index.invalidate(app.window_key, session_key=session_key)
+        turn = active_turn()
+        held = self.index.held(app.window_key, session_key=session_key, turn=turn)
+        self.index.invalidate(app.window_key, session_key=session_key, turn=turn)
         return snapshot_index.ReadAgain(
             snapshot_index.drift_message(
                 app.bundle_id or app.name,
@@ -742,9 +757,15 @@ class ComputerUseService:
         return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshots (the explicit early release)."""
-        self.index.end_turn(session_key=session_key)
-        live_source.driving().turn_ended(session_key)
+        """Drop THIS session's cached snapshots (the explicit early release).
+
+        Those of the calling turn: each owner compares its number under its own lock, so a
+        call that the next turn overtook takes nothing of that turn.
+        """
+        turn = active_turn()
+        # The turn first: a walk that is still running then stores nothing after the drop.
+        live_source.driving().turn_ended(session_key, turn=turn)
+        self.index.end_turn(session_key=session_key, turn=turn)
 
     # ── the owner's live stream ──
 

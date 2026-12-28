@@ -2,16 +2,17 @@
 // notice under it, and one Review dialog block, with mocked data. `?scene=`
 // picks `page` (card + notice), `review` (one block's launch columns), `value`
 // (a launch whose PATH value changed), `dialog`
-// (the Review dialog) or `row` (two shared, approved Sharing rows: one trusted,
-// one not). `?w=` sets the width.
+// (the Review dialog), `memory` (the sharing card with readings under 1 GB),
+// `row` (two shared, approved Sharing rows: a short name and a long one) or
+// `credentials` (a credential server's open Details). `?w=` sets the width.
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { initI18n } from '../src/i18n/all'
 import { api, type McpManagedServer } from '../src/api/client'
 import McpShareRefusedNotice from '../src/pages/overview/McpShareRefusedNotice'
-import { ApprovalCard, ReviewApprovalsDialog } from '../src/pages/settings/McpManagementHero'
-import { RefusalLaunch, ServerName, ShareAction, TrustChangesChoice } from '../src/pages/settings/McpManagementLaunchReview'
+import { ApprovalCard, ReviewApprovalsDialog, SharingHero } from '../src/pages/settings/McpManagementHero'
+import { RefusalLaunch, ServerDetailsBody, ServerName, ShareAction } from '../src/pages/settings/McpManagementLaunchReview'
 import type { GatewayStatus, LaunchRefusal } from '../src/pages/settings/mcpManagementModel'
 import '../src/index.css'
 
@@ -89,20 +90,26 @@ createRoot(document.getElementById('root')!).render(
             onApprove={async () => null}
             onClose={() => {}}
           />
+        ) : scene === 'memory' ? (
+          <SharingHero
+            on
+            switchDisabled={false}
+            onToggle={() => {}}
+            footprint={{ using_now_bytes: 271 * 1024 ** 2, with_sharing_bytes: 271 * 1024 ** 2, open_chats: 3, stale_chats: [] }}
+            staleCount={0}
+            reloadBusy={false}
+            onReload={() => {}}
+          />
         ) : scene === 'row' ? (
           // The Sharing table's row markup: a two-column grid below md, a table row from md.
           <table className="w-full border-collapse">
             <tbody>
-              {[
-                { name: 'artifactory-mcp', trusted: true },
-                { name: 'company-internal-knowledge-search-mcp', trusted: false },
-              ].map(({ name, trusted }) => {
-                const s = { name, stub: true, can_stub: true, in_allowlist: true, entry_poolable: false, agents: ['a'], transport: 'stdio', denylisted: false, trust_changes: trusted } as McpManagedServer
+              {['artifactory-mcp', 'company-internal-knowledge-search-mcp'].map(name => {
+                const s = { name, stub: true, can_stub: true, in_allowlist: true, entry_poolable: false, agents: ['a'], transport: 'stdio', denylisted: false } as McpManagedServer
                 return (
                   <tr key={name} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 border-t border-[var(--border)] px-3 py-3 md:table-row md:px-0 md:py-0">
                     <td className="col-start-1 row-start-1 min-w-0 p-0 align-top md:table-cell md:px-4 md:py-3">
                       <ServerName id={`n-${name}`} name={name} />
-                      <TrustChangesChoice server={s} approved busy={false} onTrustChange={() => {}} />
                     </td>
                     <td className="col-start-2 row-start-1 p-0 text-right align-top md:table-cell md:px-4 md:py-2.5">
                       <ShareAction server={s} busy={false} reading={false} supported onShare={() => {}} onConfirm={() => {}} onStop={() => {}} />
@@ -112,6 +119,14 @@ createRoot(document.getElementById('root')!).render(
               })}
             </tbody>
           </table>
+        ) : scene === 'credentials' ? (
+          <div className="space-y-2">
+            <ServerName id="n-creds-agent" name="creds-agent" />
+            <ServerDetailsBody
+              server={{ name: 'creds-agent', stub: false, can_stub: false, agents: ['a'], transport: 'stdio', denylisted: true } as McpManagedServer}
+              state="no_stub"
+            />
+          </div>
         ) : scene === 'review' ? (
           <section className="rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-[12px] text-[var(--muted)]">
             <h3 className="m-0 mb-2 font-mono text-[13px] font-semibold text-[var(--text)]">artifactory-mcp</h3>

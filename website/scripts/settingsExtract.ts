@@ -35,7 +35,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
@@ -147,6 +147,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
+  // The two pages of Connections & MCP: it draws their names, where a search for
+  // either page lands (`connections.connections`, `connections.mcp-servers`).
+  'ConnectionsMcpPanel.tsx': 'connections',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
   // origin list. Mapped with it so a control any of them gains stays indexed.
@@ -160,6 +163,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // a Linux gateway with no desktop session; a search for it opens the Computer Use tab.
   'ComputerUseSetupStatus.tsx': 'computer-use',
   'InstancesPanel.tsx': 'instances',
+  'WebhooksPanel.tsx': 'webhooks',
   'SecurityPanel.tsx': 'security',
   // SecurityPanel.tsx's section owners, mapped with it to the Security tab.
   'SecurityPanelPosture.tsx': 'security',
@@ -180,9 +184,11 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // SecurityPanel.tsx mounts as its banner. No extractable primitive; mapped so
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
+  // Same for the card for missing Bots, in the same banner.
+  'SecurityPanelBotsMissing.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
-  // The MCP sign-ins switch SettingsPage mounts under the Connections page.
-  'McpSignInsSection.tsx': 'connections',
+  // The MCP sign-ins switch ConnectionsMcpPanel mounts under the Connections page.
+  'McpSignInsSection.tsx': { tab: 'connections', params: { sub: 'connections' } },
   'SecretsPanel.tsx': 'secrets',
   'NotificationsPanel.tsx': 'notifications',
   'ShortcutsPanel.tsx': 'shortcuts',
@@ -309,6 +315,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // Mounted below RemoteCrewPanel (SettingsPage.tsx); its on/off state is the
   // manual instances.remote-control entry.
   'RemoteControlCard.tsx': 'instances',
+  // The phone card, which PhoneAccessSection mounts from components. Raw markup; mapped
+  // so its hand-written search entry (`instances.phone-access`) stays anchored to its source.
+  'TailnetMobileCard.tsx': 'instances',
   // Mounted from outside pages/settings, so each is also a root in panelRoots:
   // ImportPanel mounts PortabilityTab, FeaturePreviewsSection the gateway-wide
   // automatic-cards switch.
@@ -329,6 +338,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
   // Memory page's Failures tab; `focus` opens that tab.
   'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // The removed-lesson chat notice switch, on Global memory's Settings tab.
+  'LessonSweepNoticeToggle.tsx': { tab: 'memory', params: { focus: 'settings' } },
   // Settings > Agent's Subagent Settings and Pre-started Sessions cards
   // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
   // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
@@ -379,6 +390,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
   'NotificationsDndRow.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
+  // The Smart notification switch at the top of NotificationsPanel's Sources page.
+  'SmartNotificationSetting.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The per-channel "Deliver to" route NotificationsPanel's Sources page mounts on
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
@@ -658,9 +671,11 @@ export interface ExtractRoot { dir: string; file?: string }
 export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
+    { dir: path.join(srcDir, 'components'), file: 'TailnetMobileCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'LessonSweepNoticeToggle.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
@@ -706,7 +721,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
     const base = `${entry.tab}.${toKebab(entry.label)}`
     const count = (idCounts.get(base) ?? 0) + 1
     idCounts.set(base, count)
-    entry.id = count === 1 ? base : `${base}-${count}`
+    const derived = count === 1 ? base : `${base}-${count}`
+    entry.id = KEPT_SETTING_IDS.get(derived) ?? derived
     entry.occurrence = count
   }
 

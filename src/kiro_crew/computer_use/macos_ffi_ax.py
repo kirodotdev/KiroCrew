@@ -58,6 +58,7 @@ from kiro_crew.computer_use.macos_ffi_cf import (
     cf_array_items,
     cf_bool_value,
     cf_is,
+    cf_number_int,
     cf_string,
     cf_string_value,
     cf_true,
@@ -382,6 +383,18 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
         if err != AX_ERR_SUCCESS or value is None:
             return None
         return cf_bool_value(value)
+
+
+def ax_switch_opt(elem: Any, name: str) -> "bool | None":
+    """Whether a switch is on by its attribute *name*: the number 1 or 0, or a boolean.
+
+    ``None`` for anything else: absent, a string, or the 2 of a box that is ticked in part.
+    """
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or value is None:
+            return None
+        said = cf_number_int(value)
+        return {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
 
 
 def ax_is_settable(elem: Any, name: str) -> bool:
@@ -868,6 +881,15 @@ def ax_system_wide() -> Iterator[Any]:
     finally:
         if elem:
             libs.cf.CFRelease(elem)
+
+
+def ax_pid(elem: Any) -> int:
+    """The process of *elem*, or 0. The element holds it, so no app is asked."""
+    owner = c_int32(0)
+    if not elem or elem is AX_NOT_GRANTED:
+        return 0
+    err = int(_frameworks().ax.AXUIElementGetPid(elem, ctypes.byref(owner)))
+    return int(owner.value) if err == AX_ERR_SUCCESS else 0
 
 
 def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | None":

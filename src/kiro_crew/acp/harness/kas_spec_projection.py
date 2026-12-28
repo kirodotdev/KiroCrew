@@ -385,6 +385,8 @@ def _skill_scope(
     notices: list[str] | None = None,
     *,
     session_dir: str | Path | None = None,
+    kas_subagent: bool = False,
+    took_out: list[str] | None = None,
 ) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
     """The ``skill`` deny rules and the extra ``skill://`` resources that give this
     KAS session its kiro-cli skill set.
@@ -398,8 +400,12 @@ def _skill_scope(
     copies already made, the error is logged, and *notices* gets one line.
     *session_dir* is the session's own ``cwd``, whose workspace skills KAS loads
     (``skill_scope_rules``); the scope itself is still read against *work_dir*.
+    *kas_subagent* is an agent KAS runs inside its parent's session, which keeps the
+    skills only the user may start (``session_reach``). *took_out* gains *agent* when its
+    rules or copies leave such a skill out.
     """
     from kiro_crew.acp import kas_skill_scope
+    from kiro_crew.acp.kas_user_only_skills import session_reach
 
     def _failed(copy_names: list[str]) -> tuple[dict[str, Any], ...]:
         logger.warning(
@@ -422,11 +428,19 @@ def _skill_scope(
 
     try:
         globs = kas_skill_scope.scope_globs(agent, spec, agents_dir=spec_dir, work_dir=work_dir)
+        reach = session_reach(
+            agent,
+            spec,
+            agents_dir=spec_dir,
+            work_dir=work_dir,
+            session_dir=session_dir,
+            kas_subagent=kas_subagent,
+        )
     except Exception:  # see the docstring: no scope, so no copies and no skill
         return _failed([]), ()
     try:
         copies = kas_skill_scope.refused_skill_copies(
-            agent, spec, globs, agents_dir=spec_dir, work_dir=work_dir
+            agent, spec, globs, agents_dir=spec_dir, work_dir=work_dir, reach=reach
         )
     except Exception:  # see the docstring: the session runs without the copies
         logger.warning("KAS skill copies for %r failed", agent, exc_info=True)
@@ -437,9 +451,12 @@ def _skill_scope(
             work_dir=work_dir,
             also_allowed=frozenset(c.name for c in copies),
             session_dir=session_dir,
+            reach=reach,
         )
     except Exception:  # see the docstring: only the copies stay usable
         return _failed([c.name for c in copies]), tuple(c.uri for c in copies)
+    if took_out is not None and reach.took_any:
+        took_out.append(agent)
     return tuple(rules), tuple(c.uri for c in copies)
 
 

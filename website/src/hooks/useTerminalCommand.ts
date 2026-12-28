@@ -152,7 +152,7 @@ export function useTerminalCommand(options: Options) {
           if (settled) return
           const sent = ownsDock() && sendToTerminalSession(sessionId, code, { preserveTrailingWhitespace: true })
           finish(sent)
-          // The chat hears what the command printed once it ends (its next turn).
+          // The chat hears what the command printed once it ends.
           if (sent && snapshot.slotId) {
             noteTerminalRun(snapshot.slotId, { command: code, outcome: 'ran', source: 'composer', sessionId })
           }

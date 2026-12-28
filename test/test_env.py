@@ -1396,11 +1396,11 @@ class TestGitBuildInfo:
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
 
         def _run(argv, **kwargs):  # noqa: ANN001 - test shim
-            out = "beta-braveheart\n" if "--abbrev-ref" in argv else "abc1234\n"
+            out = "abc1234567890def1234567890abc12345678901\nbeta-braveheart\n"
             return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
         monkeypatch.setattr("kiro_crew.env.subprocess.run", _run)
-        assert env.git_build_info() == ("beta-braveheart", "abc1234")
+        assert env.git_build_info() == ("beta-braveheart", "abc123456789")
         env.git_build_info.cache_clear()
 
     def test_reads_in_git_worktree(self, tmp_path, monkeypatch) -> None:
@@ -1413,11 +1413,11 @@ class TestGitBuildInfo:
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
 
         def _run(argv, **kwargs):  # noqa: ANN001 - test shim
-            out = "wt-branch\n" if "--abbrev-ref" in argv else "def5678\n"
+            out = "def5678901234567890def5678901234567890de\nwt-branch\n"
             return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
         monkeypatch.setattr("kiro_crew.env.subprocess.run", _run)
-        assert env.git_build_info() == ("wt-branch", "def5678")
+        assert env.git_build_info() == ("wt-branch", "def567890123")
         env.git_build_info.cache_clear()
 
     def test_fails_open_on_nonzero_exit(self, tmp_path, monkeypatch) -> None:

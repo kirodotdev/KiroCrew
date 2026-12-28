@@ -15,13 +15,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.manager import AppResult
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
     _HOOKS_NEUTRALIZER_ARGV,
     _rmtree_force_settled,
+    _trusted_git,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.manifests import _contained_join
@@ -110,7 +114,8 @@ async def _unpoison_rejected_checkout(
     async def _run_git(argv: list[str]) -> int:
         # The overrides go right after the executable, before the subcommand, as
         # in the checkout runner.
-        argv = [argv[0], *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(git_url), *argv[1:]]
+        git_bin = await asyncio.to_thread(_trusted_git) or argv[0]
+        argv = [git_bin, *_HOOKS_NEUTRALIZER_ARGV, *_lfs_endpoint_pin_argv(git_url), *argv[1:]]
         cmd, _cleanup = await wrap_argv_async(
             argv,
             mode="standard",
@@ -380,6 +385,28 @@ def _set_aside_new_layout_files(
                 f"{_STALE_CHECKOUT_RETENTION_DAYS} days"
             )
     return messages
+
+
+def _register_and_check(register: Callable[[], AppResult], record: Path) -> tuple[AppResult, bool]:
+    """Run *register*; return its result and whether its write of *record* stands.
+
+    A registration can fail after its record is written (the enable marker or the app
+    secret cannot be stored). The record decides which checkout stays, not the result,
+    and the registration says which it is (``AppResult.record_written``).
+    """
+    name = record.parent.name
+    try:
+        try:
+            # Asked first: opening a FIFO would wait for a writer, under the record lock.
+            if not stat.S_ISREG(os.stat(record).st_mode):
+                raise OSError(f"{record} is not a regular file")
+        except FileNotFoundError:
+            pass
+        result = register()
+    except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
+        logger.exception("Registering %s failed", name)
+        result = AppResult(ok=False, name=name, error=str(exc))
+    return result, result.ok or result.record_written
 
 
 async def _roll_back_post_script_refusal(

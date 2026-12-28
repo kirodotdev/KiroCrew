@@ -13,10 +13,11 @@ must not choose:
   SDK opens is stamped with the app's name (``slot._app``), which the chat runner
   hands the tool gate, so ``POLICY ∩ PROFILE`` resolves with this app's profile.
   Every method that acts on a slot first checks that the slot carries THIS app's
-  name and key prefix and raises :class:`ChatSlotRefused` otherwise, so an app
-  cannot drive, stop or archive a person's chat, a core session, or another app's
-  slot that happens to share a key. An unscoped slot under the app's key (a chat a
-  person opened with that name) is someone else's and is refused too. A former
+  name and key prefix and raises :class:`ChatSlotRefused` otherwise (``start_now``
+  answers the route's ``slot_not_found`` body instead), so an app cannot drive, stop,
+  start early or archive a person's chat, a core session, or another app's slot that
+  happens to share a key. An unscoped slot under the app's key (a chat a person opened
+  with that name) is someone else's and is refused too. A former
   built-in whose pin row froze a legacy prefix may spell a key under it too, and
   that key reaches only a slot already stamped with its name.
 * **Admission.** A turn runs through the gateway's own chat runner, bounded by the
@@ -179,8 +180,10 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
     ``chat_delivery.normalize_send_id``, read when called: the shape (the id
     alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
-    A refused id is removed, never rewritten, as every dashboard send treats it.
+    A refused id is removed, never rewritten, as every dashboard send treats it. An id
+    of the Crew API's own form is removed too (``crew_api_chat_stream``).
     """
+    meta = _host("kiro_crew.dashboard.crew_api_chat_stream", "without_message_ids")(meta) or None
     if not isinstance(meta, dict) or "sendId" not in meta:
         return meta
     normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
@@ -448,7 +451,10 @@ class ChatSlotSDK:
         returned; :meth:`send` refuses one that has not. A legacy key
         (:meth:`is_legacy_key`, seam level 24) opens only a slot this app already
         holds, live or saved under its name; with neither it raises
-        :class:`ChatSlotRefused` and creates nothing.
+        :class:`ChatSlotRefused` and creates nothing. Right after a gateway restart a
+        saved chat of this app's may still be coming back: the call waits for it, and
+        raises ``owed_tabs.ChatStillLoading`` (a ``ValueError``) when it takes too long,
+        so the caller asks again.
 
         *hidden* creates the slot under this app's own mode, which keeps it out of
         the session lists (``apps/hidden_sessions.py``), the mode
@@ -515,6 +521,8 @@ class ChatSlotSDK:
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
+            # Its saved chat may be on its way back after a restart: the restore builds it.
+            await _host("kiro_crew.dashboard.owed_tabs", "until_not_owed")(state, key)
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):
@@ -1051,6 +1059,25 @@ class ChatSlotSDK:
             await _await_cancelled(task, "stopping a turn")
         return True
 
+    async def start_now(self, state: Any, slot: Any) -> dict[str, Any]:
+        """Start the turn queued for admission on this app's *slot* now (seam level 116).
+
+        Shared Crew's Start now (``chat_slot_start_now``): the turn leaves the fair queue
+        and takes a slot over the limit that held it, within the host-wide cap, of which
+        all apps together hold at most one. Answers the route's JSON body: 200's
+        ``started`` body, also for a turn already admitted, or ``{"error", "code"}`` with
+        ``not_queued``, ``start_now_limit``, ``memory_floor`` or ``runtime_error``. A slot
+        that is not this app's live slot answers ``code: slot_not_found``, as the route
+        does for one an app may not act on.
+        """
+        try:
+            own: Any = self._require_live(state, slot)
+        except ChatSlotRefused:
+            own = None
+        run = _host("kiro_crew.apps.chat_slot_start_now", "start_now_for_app")
+        result: dict[str, Any] = await run(self._app, own)
+        return result
+
     async def archive(self, state: Any, slot: Any) -> bool:
         """Remove this app's *slot*, ending its turn, and save its transcript as closed.
 
@@ -1138,9 +1165,16 @@ class ChatSlotSDK:
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
 
         def _read() -> list[Any]:
+            # Asked unlocked first, so a key this app has no claim on makes no lock file.
             if self._saved_owner(state, key) != self._app:
                 return []
-            return self._app_rows(log.read_messages(history_key) or [])
+            # Asked again under the hold the read runs in: a delete and recreate
+            # between them would hand over another owner's rows.
+            with log._locked(history_key):
+                if self._saved_owner(state, key) != self._app:
+                    return []
+                # The rows a size rotation moved to the archive come first, as on screen.
+                return self._app_rows(log._read_messages_with_rotated_head(history_key) or [])
 
         return await asyncio.to_thread(_read)
 

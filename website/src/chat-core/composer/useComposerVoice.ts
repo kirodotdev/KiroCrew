@@ -40,6 +40,7 @@ import {
   joinTranscript, mapSelectionThroughWrite, spliceDictationText,
 } from '../../lib/dictationText'
 import type { DictationSplice, TranscriptParts } from '../../lib/dictationText'
+import { useDuplexListens } from '../../lib/duplexVoice'
 import {
   initialDictationSpanState,
   step as stepDictationSpan,
@@ -279,11 +280,15 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const isComposerFor = useCallback((target: string | null) =>
     isComposerForRef.current ? isComposerForRef.current(target) : target === sessionIdRef.current, [])
 
-  const { data: sttCfg, refetch: refetchSttCfg } = useQuery({
+  const { data: sttCfg, isError: sttCfgFailed, refetch: refetchSttCfg } = useQuery({
     queryKey: ['sttConfig'],
     queryFn: () => api.sttConfig() as Promise<SttConfig>,
   })
-  const sttStreaming = sttCanStream(sttCfg)
+  // The desktop agent panel's duplex provider listens in speech-to-text's place, so a
+  // session over it needs neither that recognizer nor its streaming; true nowhere else.
+  // The provider `off` is no missing recognizer: it turns voice input off.
+  const duplexListens = useDuplexListens() && sttCfg?.provider !== 'off'
+  const sttStreaming = sttCanStream(sttCfg) || duplexListens
   const sttEnabled = !!sttCfg?.enabled
   // Whether a finished transcript is handed to a fast model for punctuation and
   // spacing. Read here rather than inside the replacement so the request is never
@@ -334,7 +339,7 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   // The backend probes for the provider's binary and reports `available`.
   // Default true so a not-yet-loaded config doesn't flash the modal; the
   // separate sttConfigLoaded guard already covers the pre-load case.
-  const sttAvailable = sttCfg?.available !== false
+  const sttAvailable = sttCfg?.available !== false || duplexListens
   // The LOCALISED provider name, not the wire id: the modal puts it in a
   // sentence, and a bare id reads as a typo there ("local is not installed").
   const sttProvider = providerLabel(sttCfg?.provider || '')
@@ -1190,9 +1195,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     voiceClearError()
   }, [voiceClearError])
 
+  /** Whether a release waits for its transcript, to send it. */
+  const sendWaits = useCallback(() => releaseSubmitRef.current !== null, [])
+
   return {
     voice,
     voiceOwned,
+    sendWaits,
     /** A cleanup pass that failed, merged into the capture's error at the boundary. */
     polishError,
     clearVoiceError,
@@ -1219,6 +1228,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     pttBinding,
     /** STT is loaded, on and able to run, so a press of the mic would record. */
     sttReady,
+    /** The speech settings were read, or could not be. */
+    sttKnown: sttConfigLoaded || sttCfgFailed,
     /** `VoiceDisabledModal` state; the host renders the modal and routes its settings link. */
     setup: {
       open: voiceSetupOpen,

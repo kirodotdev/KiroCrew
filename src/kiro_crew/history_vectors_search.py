@@ -31,6 +31,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Container, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.search_fold import letter_start
 from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added, shown_text
 
 if TYPE_CHECKING:
@@ -476,6 +477,8 @@ def chunk_snippet(
         centre = (start + end) // 2
         start = max(start, centre - width // 2)
         end = min(end, start + width)
+    # A chunk is cut by length, so its own ends can part a letter from its marks too.
+    start, end = letter_start(text, start), letter_start(text, end)
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""

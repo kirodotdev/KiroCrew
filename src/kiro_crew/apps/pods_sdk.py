@@ -64,6 +64,16 @@ Kit level 79):
   internal caller and a missing request are each refused. The token is returned for that
   one response and is never logged or kept.
 
+* runs the pod CLI in the gateway on :meth:`AppPodsSDK.cli` (level 107), only where pods
+  are detached processes with no service manager (``pods_cli.required``), so the app's
+  sandboxed spawn can neither start a pod outside the sandbox nor read a pod's identity.
+  Only the calls ``pods_cli.admission`` admits run, and only while the owner's approval
+  holds the family's lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``, which an approval
+  from before level 107 does not); ``restart`` first compares the pin with
+  ``expected_checkout``. Each writes one ``pod.cli`` row, and both output streams
+  take the app credential pass. ``apps/pods_cli.py`` says what that runs outside the
+  sandbox.
+
 It is gateway-only: the sandboxed backend has no context, so nothing in the backend SDK
 names it, and a pod still refuses a mint from a caller outside its gateway's namespaces
 (``member_owner_token_refused``). It adds no route and no MCP tool.
@@ -132,6 +142,11 @@ NOT_OWNER = "not_owner"
 OWNERSHIP_UNPROVEN = "ownership_unproven"
 #: Failed: the pod could not be reached or answered with no usable reply.
 POD_FAILED = "pod_failed"
+#: Refused by :meth:`AppPodsSDK.cli`: pods here are service-manager units, which the
+#: app's sandboxed spawn reaches (``pods_cli.NOT_REQUIRED``).
+CLI_NOT_REQUIRED = "not_required"
+#: Refused by :meth:`AppPodsSDK.cli`: a call ``pods_cli.admission`` does not admit.
+CLI_NOT_ADMITTED = "not_admitted"
 
 #: The reads :meth:`AppPodsSDK.api` sends, both as ``GET``, with no body.
 READ_METHODS = ("GET", "HEAD")
@@ -153,6 +168,7 @@ MAX_POD_WORKERS = 4
 
 _OP_API = "pod.api"
 _OP_TOKEN = "pod.token"
+_OP_CLI = "pod.cli"
 
 
 class AppPodRefused(PermissionError):
@@ -179,7 +195,11 @@ class PodApiAnswer(NamedTuple):
 
 
 class PodSignIn(NamedTuple):
-    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's URL."""
+    """What :meth:`AppPodsSDK.mint_token` hands the owner: the token and the pod's link.
+
+    *base_url* is the pod's own browser origin (``pod.link.browser_origin``),
+    never the dashboard's host, so the browser sends the pod no dashboard cookie.
+    """
 
     token: str
     base_url: str
@@ -217,6 +237,43 @@ def grant_refusal(app_name: str) -> str:
     from kiro_crew.apps.pods_grant import PODS
 
     return PODS.refusal(app_name)
+
+
+def lifecycle_refusal(app_name: str) -> str:
+    """Why *app_name* may not use :meth:`AppPodsSDK.cli` now, or ``""``. Blocking; fails closed.
+
+    The ``pods`` family's lifecycle entry (``pods_grant.LIFECYCLE_ENTRY``): an approval
+    stored before level 107 does not hold it, so it refuses as ``not_approved`` until the
+    owner approves it on the app's page.
+    """
+    from kiro_crew.apps.pods_grant import PODS_LIFECYCLE
+
+    return PODS_LIFECYCLE.refusal(app_name)
+
+
+async def host_owner_refusal(request: Any, operation: str) -> str:
+    """Why *request* is not the machine owner's own dashboard session, or ``""``.
+
+    The pod-token rule ``ctx.pods.mint_token`` and ``ctx.hosts.pod_open`` share:
+    :data:`NO_REQUEST` without a request, :data:`APP_TOKEN` for an app's token, and
+    :data:`NOT_OWNER` for anyone but the host owner. *operation* names the owner gate's
+    own denial row.
+    """
+    if request is None or not callable(getattr(request, "get", None)):
+        return NO_REQUEST
+    if request.get("app"):
+        return APP_TOKEN
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    # The gate every owner-only route runs, which audits its own refusal. It admits a
+    # Shared Crew teammate too, so the host owner alone is asked next.
+    try:
+        refused = await require_owner_dashboard_request(request, operation)
+        owner = refused is None and is_host_owner_dashboard_request(request)
+    except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
+        owner = False
+    return "" if owner else NOT_OWNER
 
 
 def _redacted(text: str) -> str:
@@ -548,6 +605,72 @@ class AppPodsSDK:
         finally:
             _audit(self._app_name, row)
 
+    # ── the pod CLI, where the sandbox cannot reach pods (level 107) ──
+
+    def cli_required(self) -> bool:
+        """Whether this host's pod CLI calls must go through :meth:`cli`.
+
+        True only where pods are detached processes (no ``systemd --user``): there a
+        sandboxed CLI can neither start a pod outside the sandbox nor read a pod's
+        process identity. Elsewhere the app keeps its sandboxed spawn.
+        """
+        from kiro_crew.apps import pods_cli
+
+        return pods_cli.required()
+
+    async def cli(
+        self, args: list[str], *, timeout: int, expected_checkout: str | None = None
+    ) -> tuple[int, str, str]:
+        """Run ``kirocrew pod <args>`` in the gateway: ``(returncode, stdout, stderr)``.
+
+        Only where :meth:`cli_required` is True, and only for a call
+        ``pods_cli.admission`` admits (``ls``, ``status``, ``logs``, ``down`` with
+        ``--expect-checkout``, ``up`` with ``--checkout`` and ``--no-token``,
+        ``restart`` with *expected_checkout*, which must be the pod's pin). Both
+        streams take the app credential pass. *timeout* is 1 to
+        ``pods_cli.MAX_TIMEOUT_SECS`` seconds; a call that runs out answers ``-1``.
+        Raises :class:`AppPodRefused` with nothing run.
+        """
+        return await _on_pod_pool(self._cli, args, timeout, expected_checkout)
+
+    def _cli(self, args: Any, timeout: Any, expected_checkout: Any) -> tuple[int, str, str]:
+        from kiro_crew.apps import pods_cli
+        from kiro_crew.apps.app_redaction import redacted_for_app
+
+        verb = args[0] if isinstance(args, list) and args and isinstance(args[0], str) else ""
+        name = args[1] if verb != "ls" and isinstance(args, list) and len(args) > 1 else ""
+        shown = f"verb={verb[:16] or '<invalid>'} name={str(name)[:64] or '-'}"
+        row = _Row(_OP_CLI, shown)
+        try:
+            if not pods_cli.required():
+                raise _refuse(row, CLI_NOT_REQUIRED, "this host's service manager runs pods")
+            refusal = lifecycle_refusal(self._app_name)
+            if refusal:
+                raise _refuse(row, refusal)
+            if type(timeout) is not int or not 1 <= timeout <= pods_cli.MAX_TIMEOUT_SECS:
+                raise _refuse(row, INVALID_ARGUMENT, "timeout is not 1 to 600 seconds")
+            why = pods_cli.admission(args, expected_checkout)
+            if why:
+                raise _refuse(row, CLI_NOT_ADMITTED, why)
+            argv = list(args)
+            if verb == "restart":
+                reason = pods_cli.pin_refusal(args[1], str(expected_checkout))
+                if reason:
+                    raise _refuse(row, CHECKOUT_MISMATCH, reason)
+                # Compared again by the child under the pod's lock, before it stops anything.
+                argv += ["--expect-checkout", str(expected_checkout)]
+            rc, stdout, stderr = pods_cli._spawn_cli(argv, timeout)
+            row.resources = f"{shown} rc={rc}"
+            row.outcome, row.error = ("allowed", "") if rc == 0 else ("failure", f"rc={rc}")
+            return rc, redacted_for_app(stdout), redacted_for_app(stderr)
+        except AppPodRefused:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unforeseen failure is still one row
+            row.outcome, row.error = "failure", type(exc).__name__
+            raise AppPodFailed(f"pod cli failed ({type(exc).__name__})") from None
+        finally:
+            _audit(self._app_name, row)
+
     # ── the owner's sign-in token ──
 
     async def mint_token(self, name: str, *, expected_checkout: str, request: Any) -> PodSignIn:
@@ -558,7 +681,7 @@ class AppPodsSDK:
         pinned to *expected_checkout*, compared under the pod's lock in the hold the mint
         runs in, and the pod must answer the mint within :data:`HOLD_BUDGET_SECS` of the
         lock being taken. Return the token, for that one response only, with the pod's
-        base URL.
+        link (:class:`PodSignIn`).
         Raises :class:`AppPodRefused` with no token minted, or :class:`AppPodFailed`.
         """
         row = _Row(_OP_TOKEN, "name=<invalid>")
@@ -589,29 +712,15 @@ class AppPodsSDK:
 
     async def _require_host_owner(self, request: Any, row: _Row) -> None:
         """Refuse unless *request* is the machine owner's own dashboard session."""
-        if request is None or not callable(getattr(request, "get", None)):
-            raise _refuse(row, NO_REQUEST)
-        if request.get("app"):
-            raise _refuse(row, APP_TOKEN)
-        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-        from kiro_crew.dashboard.handlers.source_providers import (
-            is_host_owner_dashboard_request,
-        )
-
-        # The gate every owner-only route runs, which audits its own refusal. It admits a
-        # Shared Crew teammate too, so the host owner alone is asked next.
-        try:
-            refused = await require_owner_dashboard_request(request, f"{self._app_name}.pod_token")
-            owner = refused is None and is_host_owner_dashboard_request(request)
-        except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
-            owner = False
-        if not owner:
-            raise _refuse(row, NOT_OWNER)
+        code = await host_owner_refusal(request, f"{self._app_name}.pod_token")
+        if code:
+            raise _refuse(row, code)
 
     def _mint(self, pod: str, expected: str, row: _Row) -> PodSignIn:
         from kiro_crew.pod import read_json
         from kiro_crew.pod import runtime as rt
         from kiro_crew.pod.config import PodConfig
+        from kiro_crew.pod.link import browser_origin
 
         deadline: float | None = None
         try:
@@ -623,8 +732,14 @@ class AppPodsSDK:
                 if refusal:
                     raise _refuse(row, refusal)
                 _pinned(read_json, cfg, pod, expected, row)
+                # The link the owner's browser opens, never the dashboard's host. Asked
+                # first, so a refused link mints nothing, and again after the mint, so
+                # the gateway generation that minted the token is the one that holds
+                # every family the link reaches.
+                port = rt.derive_port(cfg, pod)
+                browser_origin(cfg, pod, port)
                 token = rt.mint_token(cfg, pod, TOKEN_TTL, deadline=deadline)
-                base_url = read_json.url(pod, rt.derive_port(cfg, pod))["base_url"]
+                base_url = browser_origin(cfg, pod, port)
             row.outcome, row.error = "allowed", ""
             return PodSignIn(token, base_url)
         except AppPodRefused:
@@ -649,6 +764,8 @@ class AppPodsSDK:
 __all__ = [
     "APP_TOKEN",
     "CHECKOUT_MISMATCH",
+    "CLI_NOT_ADMITTED",
+    "CLI_NOT_REQUIRED",
     "CREDENTIAL_ROUTE",
     "HOLD_BUDGET_SECS",
     "INVALID_ARGUMENT",
@@ -668,4 +785,6 @@ __all__ = [
     "PodApiAnswer",
     "PodSignIn",
     "grant_refusal",
+    "lifecycle_refusal",
+    "host_owner_refusal",
 ]

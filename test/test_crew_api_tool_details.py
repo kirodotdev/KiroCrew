@@ -111,8 +111,8 @@ class _Turn:
         opened, added, ended = stream.open_turn, stream._Turn.add, stream._Turn.end
         turn = self
 
-        def _open(state: Any, slot: Any, number: int, mid: str = "") -> None:
-            opened(state, slot, number, mid)
+        def _open(state: Any, slot: Any, number: int, *rest: Any) -> None:
+            opened(state, slot, number, *rest)
             turn.record = stream.running(state, slot.key)
             turn.builder = stream._Builder(turn.record, "chat_" + "a" * 32)
             turn.live += turn.builder.start()
@@ -347,8 +347,8 @@ async def test_each_end_of_a_call_reads_the_same_everywhere(name: str, turn: _Tu
     (live,) = _calls(_ended(turn.live))
     assert live["crew"] == want
     assert (live["status"], live["error"]) == (own_status, None)
-    assert _response(turn.live)["crew"] == {"stop_reason": stop}
-    assert turn.live[0]["response"]["crew"] == {"stop_reason": None}
+    assert _response(turn.live)["crew"] == {"stop_reason": stop, "message_ids": []}
+    assert turn.live[0]["response"]["crew"] == {"stop_reason": None, "message_ids": []}
     for event in turn.live:
         _checked("ResponseStreamEvent", event)
     # A reader that joins late, or resumes, gets the same events, numbers included.

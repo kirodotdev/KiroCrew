@@ -43,10 +43,11 @@ function sessionCookie(response) {
 /** The run states a stop tried again later may still stop. */
 const GOING = Object.freeze(["running", "paused"]);
 
-/** Whether `body` is a `State` whose run is known not to be going. Pure. */
+/** Whether `body` is a `State` whose run is known not to be going. A stopped one with
+ *  `helpers` is still being ended: the gateway takes no request until it has. Pure. */
 function runNotGoing(body) {
   const run = body && typeof body === "object" ? body.run : null;
-  return Boolean(run) && typeof run === "object" && NOT_GOING.includes(run.state);
+  return Boolean(run) && typeof run === "object" && NOT_GOING.includes(run.state) && run.helpers !== true;
 }
 
 /**
@@ -149,7 +150,16 @@ function createRunStopper({
     return runNotGoing(await call("GET", STATE_PATH));
   }
 
+  /** Whether the gateway says that the open *openId* may show now: the run that asked is
+   *  going, and the session is the same one and listed. No answer is no. Never rejects. */
+  async function mayOpen(openId) {
+    if (typeof openId !== "string" || !openId) return false;
+    const body = await call("GET", `${STATE_PATH}?open=${encodeURIComponent(openId)}`);
+    return Boolean(body && body.open === true);
+  }
+
   return {
+    mayOpen,
     stop,
     previewOn,
     /** Forget the preview read's session: this app does not run that gateway now. */

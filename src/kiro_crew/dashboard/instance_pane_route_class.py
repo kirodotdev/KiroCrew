@@ -140,6 +140,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret, and the exchange answers an access token.
         ("POST", "/v1/crew/owner/grants"),
         ("POST", "/v1/crew/token"),
+        # Inbound webhooks (crew_api_inbound_webhooks), as /api/webhooks/tokens below.
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"),
+        ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"),
         # The embed page (crew_api_embed): sign-in answers a one-time code and the
         # session exchange answers the embed credential.
         ("POST", "/embed/sign-in"),
@@ -245,6 +249,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # OAuth client registration (returns/holds a client secret).
         ("PUT", "/api/connections/oauth-clients/{slug}"),
         ("DELETE", "/api/connections/oauth-clients/{slug}"),
+        # A personal access token a card connects with (takes a token, returns none).
+        ("POST", "/api/connections/{slug}/access-token"),
+        ("DELETE", "/api/connections/{slug}/access-token"),
         # OAuth grant relays.
         ("POST", "/api/mcp/oauth/relay"),
         ("POST", "/api/wakatime/oauth/authorize"),
@@ -258,10 +265,25 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret store, clearing one removes it.
         ("POST", "/api/mcp/client-secret"),
         ("POST", "/api/mcp/client-secret/clear"),
+        # The MCP store's sources: a write takes the source's key and decides where
+        # installable servers come from, and the list names an organization's hosts.
+        ("GET", "/api/mcp/sources"),
+        ("POST", "/api/mcp/sources"),
+        ("PATCH", "/api/mcp/sources/{id}"),
+        ("DELETE", "/api/mcp/sources/{id}"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
+        # Event watches: one can hold a command the instance's gateway runs, and a tool
+        # call to a server it holds the credentials of.
+        ("GET", "/api/watches"),
+        ("POST", "/api/watches"),
+        ("GET", "/api/watches/tools"),
+        ("POST", "/api/watches/test"),
+        ("PATCH", "/api/watches/{watch_id}"),
+        ("DELETE", "/api/watches/{watch_id}"),
         # Shared-crew SSM / Tailscale invites and credentials.
         ("POST", "/api/shared-crew/ssm/invites"),
         ("DELETE", "/api/shared-crew/ssm/invites/{invite_id}"),
@@ -328,6 +350,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/relay-viewer/crews"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        ("POST", "/api/relay-viewer/redact"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.
@@ -560,6 +583,7 @@ OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/webex/config"),
         ("GET", "/api/wecom/config"),
         ("GET", "/api/feishu/config"),
+        ("GET", "/api/webhooks"),
         ("GET", "/api/cards/pending"),
         ("GET", "/api/mcp-gateway/servers/launch"),
         ("GET", "/api/mcp-gateway/status"),

@@ -36,6 +36,9 @@ this spec states the target and that one states the present.
 | Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge |
 | Delivery | `implemented` | session directive keyed by the call's input digest, shared by both arming paths |
 
+[Event watches](event-watch.md) are a second driver, for a subject that belongs to no
+session: a timer in the gateway, with its own store and message delivery.
+
 The dashboard's `autonudge_state` lifecycle frame carries the loop's public
 `created_ts` runtime-budget clock alongside cadence, counters, deadline and stop
 state. The dashboard caches that frame over its REST seed, so omitting this clock
@@ -846,6 +849,15 @@ Rules:
 - Every error is classified before it leaves this layer. An unclassified failure
   is `unknown` and counts as not passing.
 
+#### When a subject ended, beside the facts
+
+`PullRequestProbeResult.ended_at` and `GitHubWorkflowRunProbeResult.completed_at`
+carry the provider's own merged, closed or completed time (`provider_timestamp`
+rewrites it in UTC ISO 8601 through `agent_sdk.background_tasks.iso_time`, its
+fraction kept; "" while open or when the provider gives none, as Bitbucket does). They are not in `canonical`, so no fingerprint and no
+running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
+event's `timestamp` ([mcp](../../architecture/mcp.md)).
+
 ### 3. Observation
 
 An observation is a named entry, and the kernel type is now the one this layer
@@ -1210,8 +1222,18 @@ Four things the shape decides, each for a reason worth keeping:
   nothing about it** -- a `NO_CHANGE`. `PENDING` is the domain's not-concluded
   class -- `checks_incomplete`, `checks_pending`, `review_threads_incomplete` and
   the rest -- so a pending tick never counts and a watch is never retired for
-  being early. `PROVIDER_ERROR` never counts either, being no evidence about the
-  subject and already carrying its own budget. **Every other tick zeroes the
+  being early. An `ACTIONABLE` tick whose observation is `in_flight` counts as
+  not concluded too. The pull-request builder sets the flag on any `ACTIONABLE`
+  tick while a check is pending, for every provider, since all of them go
+  through it. A failed check beside running ones is the common case:
+  `checks_failed` outranks `checks_pending`, the fingerprint leaves the pending
+  checks out, and a later result can still fail and wake. Once no check is
+  pending the tick counts as before, so a red board that finished still
+  retires. The price is that a pending check that never finishes (a GitHub
+  `EXPECTED` status nobody posts, a GitLab manual job) holds such a watch until
+  its runtime budget, as a permanent draft is held. `PROVIDER_ERROR` never
+  counts either, being no evidence about the subject and already carrying its
+  own budget. **Every other tick zeroes the
   streak**, because it means the watch was working: a wake acted, a `RECORD_ONLY`
   held a change inside the coalescing floor, a `RETRY_PROVIDER` waited on
   incomplete evidence, a stop already ended it. Counting a deferral is the same
@@ -1690,9 +1712,17 @@ The limits a registrant must design for:
   applies no host backstop. The built-in `_parts()` checks (pinned host, no
   port, query or fragment) do not run for a contributed parser, so it must pin
   its own host or the core will probe whatever address it returns.
-- Owner credentials follow the built-in rule: never from a channel-created
-  monitor, and from a dashboard one only through the recorded grant. The shadow
-  path, which has no such gate, is refused to a contributed kind.
+- Owner credentials follow the fail-closed built-in rule by default: never from
+  a channel-created monitor, and from a dashboard one only through the recorded
+  grant. A registration may set `channel_owner_credentials=True` to take the
+  GitHub/GitLab rule instead (owner credentials on every creation surface); the
+  controller reads it from the registered plugin on each probe. A registrant may
+  set it only when the provider's reads use the owner's own local sign-in, never a
+  token or service identity held for anyone else. A kind that sets it must have
+  a `parse_target` that pins its own host, as the GitHub and GitLab parsers do:
+  that pin is what keeps a chat-armed watch from probing an arbitrary host with
+  the owner's sign-in. The shadow path, which has no
+  owner-credential gate, is refused to a contributed kind either way.
 - The dashboard prefers the gateway's runtime kind vocabulary over the
   checked-in contract snapshot. `monitor_frontend_contract()` lists the live
   kinds -- built-ins plus every contributed one -- and the gateway serves it at

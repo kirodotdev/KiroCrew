@@ -379,6 +379,16 @@ def _confirm_up(*, user: bool) -> tuple[str, str] | None:
         time.sleep(_RESTART_POLL_SECS)
 
 
+def confirm_installed_unit() -> ScopeRestart:
+    """Whether the system unit :func:`install` just started stayed up (:func:`_confirm_up`)."""
+    outcome = _confirm_up(user=False)
+    if outcome is None:
+        return ScopeRestart("system", True)
+    kind, reason = outcome
+    hint = _journal_hint(user=False) if kind == RESTART_NOT_UP else "kirocrew service status"
+    return ScopeRestart("system", False, reason=reason, kind=kind, hint=hint)
+
+
 def _restart_scope(*, user: bool) -> ScopeRestart:
     """``systemctl restart`` the unit in one scope and confirm it came back up.
 
@@ -608,8 +618,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROBE_CWD,
         _env_file_is_untouched_seed,
         _install_file_via_sudo,
+        _running_gateway_refusal,
         _seed_env_file,
         _sudo_capture,
+        _sudo_install_stdin,
         _sudo_run_checked,
         _user_scope_remedy,
         _write_unit_via_sudo,
@@ -690,11 +702,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import logging  # noqa: F401
     import os  # noqa: F401
+    import re  # noqa: F401
     import shlex  # noqa: F401
     import shutil  # noqa: F401
     import subprocess  # noqa: F401
     import sys  # noqa: F401
-    import tempfile  # noqa: F401
     from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401
@@ -708,6 +720,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.service import (  # noqa: F401
         apparmor,
+        running_gateway,
         selinux,
     )
     from kiro_crew.service.common import (  # noqa: F401

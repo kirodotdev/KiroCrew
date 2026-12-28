@@ -71,6 +71,7 @@ import hmac
 import itertools
 import json
 import logging
+import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
@@ -78,6 +79,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -239,14 +242,28 @@ class PipeUpstream:
             pass
 
 
+def fd_at_or_above(fd: int, floor: int) -> int:
+    """Return an fd for the same file at or above *floor*; *fd* itself is closed.
+
+    ``F_DUPFD`` picks the lowest free fd at or above *floor* in one call. A loop of
+    ``os.dup`` cannot: with two free slots below *floor* it bounces between them.
+    POSIX only; the pipe launcher is its one caller.
+    """
+    if fd >= floor:
+        os.set_inheritable(fd, True)
+        return fd
+    higher = platform_compat.dup_fd_at_or_above(fd, floor)
+    os.close(fd)
+    os.set_inheritable(higher, True)
+    return higher
+
+
 async def pipe_upstream_from_fds(read_fd: int, write_fd: int) -> PipeUpstream:
     """Wrap the gateway's ends of the two debugging pipes (POSIX only).
 
     *read_fd* is where the browser's fd 4 writes; *write_fd* feeds the browser's
     fd 3. Both are owned by the returned upstream from here on.
     """
-    import os
-
     # Wrapped before the first await, so each fd has exactly one owner from here:
     # its file object, then the transport that adopts that same object. Closing the
     # objects on failure is idempotent and never closes a reused fd number.
@@ -369,6 +386,8 @@ class CdpRelay:
         self._open_tags: dict[str, str] = {}
         #: Session key -> the browser context its tabs open in (per-chat isolation).
         self._session_contexts: dict[str, str] = {}
+        #: How many per-chat contexts Chrome has been asked for and not yet named.
+        self._contexts_opening = 0
 
         #: Popup target -> the agent target that opened it (see the module doc).
         self._openers: dict[str, str] = {}
@@ -630,6 +649,10 @@ class CdpRelay:
         """Every open per-chat context on this connection."""
         return list(self._session_contexts.values())
 
+    def opening(self) -> bool:
+        """Whether a chat's context or tab is being made: neither is listed yet."""
+        return bool(self._contexts_opening or self._naming)
+
     async def ensure_session_context(self, key: str) -> tuple[str, bool]:
         """The browser context *key*'s tabs open in; and whether it was created just now.
 
@@ -639,7 +662,11 @@ class CdpRelay:
         existing = self._session_contexts.get(key)
         if existing:
             return existing, False
-        created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        self._contexts_opening += 1
+        try:
+            created = await self.send("Target.createBrowserContext", {"disposeOnDetach": True})
+        finally:
+            self._contexts_opening -= 1
         context = str(created.get("browserContextId") or "")
         if not context:
             raise RuntimeError("the browser created no context for this session")

@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import time
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
@@ -14,6 +13,7 @@ from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
+    as_it_came,
     client_accepts_deny_waivers,
     override_offer_scoped,
     slot_deny_waivers,
@@ -30,6 +30,7 @@ from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.hooks import (
+    GOVERNANCE_UNEVALUATED,
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_ALLOW,
     TOOL_AUTO_APPROVE,
@@ -41,6 +42,7 @@ from kiro_crew.hooks import (
     identity_grant_covers_child,
     reads_unfamiliar_share,
     unattended_turn,
+    uncounted_gate,
 )
 from kiro_crew.name_grant import log_decline, shell_command_for_event, should_log_decline
 
@@ -96,9 +98,14 @@ if TYPE_CHECKING:
         _note_held_kinds,
         _override_waivers,
     )
+    from kiro_crew.dashboard.chat_turn.own_child_lineage import (
+        _conductor_own_child_verbs_enabled,
+        _vouched_creator_of,
+    )
     from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
         _lesson_triggers_advise,
         _pre_tool_hooks_refused,
+        _steer_pre_tool_hook_notes,
     )
     from kiro_crew.dashboard.chat_turn.tool_rows import _tcid_identity_key, _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -332,29 +339,6 @@ _CONDUCTOR_OWN_CHILD_VERBS = frozenset({"session_send", "session_close"})
 _CONDUCTOR_OWN_CHILD_AGENTS = frozenset({"kirocrew-conductor", "kirocrew-team-lead"})
 
 
-def _vouched_creator_of(target: str, slots: Mapping[str, Any]) -> str:
-    """The slot that created live slot *target*, by gateway-vouched lineage only, or ``""``.
-
-    The settled session tree's parent edge first (the crew log's own record, which
-    an adoption moves and a ``session_release`` clears); with no settled tree, the
-    birth stamp ``_created_by`` ONLY when ``_lineage_minted`` says THIS process
-    stamped it at ``session_create`` time. Never the saved ``created_by`` a restore
-    reads back from transcript metadata: that file is editable by an agent's file
-    tools, and the slot list's display stamp (``crew_mode.live_stamps``) falls back
-    to it, so a display rule cannot be the proof an approval exemption rests on.
-    """
-    from kiro_crew import crew_mode
-
-    if crew_mode.lineage_is_settled():
-        tracked = crew_mode.persisted_tree_slots()
-        if tracked is not None and target in tracked:
-            return crew_mode.persisted_parents().get(target, "")
-    child = slots.get(target)
-    if child is None or not bool(getattr(child, "_lineage_minted", False)):
-        return ""
-    return str(getattr(child, "_created_by", "") or "")
-
-
 def _crew_root_own_worker_call(state: Any, slot: Any, event: Any) -> bool:
     """A Crew Mode conductor's OWN read of one of ITS crew members.
 
@@ -403,23 +387,6 @@ def _targets_own_child(state: Any, slot: Any, event: Any, verbs: frozenset[str])
     if not isinstance(target, str) or target == slot.key or target not in slots:
         return False
     return _vouched_creator_of(target, slots) == slot.key
-
-
-def _conductor_own_child_verbs_enabled() -> bool:
-    """``agent.conductor_own_child_verbs``, failing CLOSED (prompt) when config
-    cannot be read or the ``agent`` section was discarded, as
-    ``member_dispatch_enabled`` does for its own default-on switch."""
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("conductor_own_child_verbs: config read failed — prompting", exc_info=True)
-        return False
-    if cfg.degraded_sections & {DEGRADED_WHOLE_CONFIG, "agent"}:
-        return False
-    return bool(cfg.agent.conductor_own_child_verbs)
 
 
 def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
@@ -678,12 +645,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
     turn._pre_tool_hooks_fired = False
+    turn._pre_tool_hook_notes = []
     # A call an earlier sub-agent activity event named is a native child's, on any
     # transport (the set the directive refusal reads), so Approve for me does not
     # answer its override card for it (``grant_answers.override_answered_by``).
     _tc = getattr(event, "tool_call_id", "") or ""
     if _tc and _tc in (getattr(turn, "_native_child_tc", None) or ()):
         event.native_child_call = True
+    turn._pre_tool_hook_note_child = bool(getattr(event, "sub_session_id", "")) or (
+        getattr(event, "native_child_call", False) is True
+    )
     # The mode that answers this turn's calls (YOLO, Trust or none), read before the
     # holds below; the unconditional rung at the end reads it again.
     turn._grant = turn_grant(state, slot, turn)
@@ -848,41 +819,79 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # dispatch) and an App's Crew API turn that may run a listed tool run
         # with nobody watching: a governance check that cannot be evaluated
         # refuses the call. Every request here can reach the approval card.
-        with unattended_turn(await gate_fails_closed(turn)), approver_present():
-            tool_result = await run_in_tool_gate_pool(
-                state.context_builder.hooks.on_tool_call,
-                event.title,
-                on_queue_timeout=hook_gate_busy,
-                session_key=session_key,
-                agent=slot.agent or "",
-                app=slot._app or "",
-                **hook_gate_kwargs(event),
-                # The RESOLVED agent (what actually served the turn), not
-                # slot.agent — that is an alias resolve_agent_bindings
-                # maps to a concrete kiro agent, so it must never decide
-                # which builtin app an agent belongs to.
-                resolved_agent=read_effective_agent(client),
-                # The slot's Reads approval mode, so the gate's read-only
-                # tier may prove one of Kiro Crew's OWN read-only MCP
-                # tools by its trusted identity (``@kirocrew-core/
-                # memory_recall`` and its siblings). A surface fact, like
-                # ``classifier_only``: it unlocks that one proof and
-                # nothing else, and the auto-approve it yields walks the
-                # same hook branch below. Never in a Bot's job wake (no grant).
-                trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
-                # The hook branch below fires the PreToolUse hooks on an
-                # auto-approve too, so the gate may answer a grant a hook held.
-                pre_tool_hooks_fire=True,
-                # The rules a person overrode for this session on the deny card,
-                # passed only when there are any (``deny_override``).
-                **_deny_waiver_kwargs(turn),
+        _gate_hooks = state.context_builder.hooks
+
+        async def _run_gate(closed: bool) -> Any:
+            """The hook gate on this call; *closed* refuses a governance check that
+            cannot be evaluated."""
+            with unattended_turn(closed), approver_present():
+                return await run_in_tool_gate_pool(
+                    _gate_hooks.on_tool_call,
+                    event.title,
+                    on_queue_timeout=hook_gate_busy,
+                    session_key=session_key,
+                    agent=slot.agent or "",
+                    app=slot._app or "",
+                    **hook_gate_kwargs(event),
+                    # The RESOLVED agent (what actually served the turn), not
+                    # slot.agent — that is an alias resolve_agent_bindings
+                    # maps to a concrete kiro agent, so it must never decide
+                    # which builtin app an agent belongs to.
+                    resolved_agent=read_effective_agent(client),
+                    # The slot's Reads approval mode, so the gate's read-only
+                    # tier may prove one of Kiro Crew's OWN read-only MCP
+                    # tools by its trusted identity (``@kirocrew-core/
+                    # memory_recall`` and its siblings). A surface fact, like
+                    # ``classifier_only``: it unlocks that one proof and
+                    # nothing else, and the auto-approve it yields walks the
+                    # same hook branch below. Never in a Bot's job wake (no grant).
+                    trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
+                    # The hook branch below fires the PreToolUse hooks on an
+                    # auto-approve too, so the gate may answer a grant a hook held.
+                    pre_tool_hooks_fire=True,
+                    # The rules a person overrode for this session on the deny card,
+                    # passed only when there are any (``deny_override``).
+                    **_deny_waiver_kwargs(turn),
+                )
+
+        tool_result = await _run_gate(await gate_fails_closed(turn))
+        # A text reply where the turn's channel message came from may go without asking
+        # (``reply_grant``): asked of the facade this client mounted, then the operator's
+        # ``confirm_tools`` off the loop, then the gate once more with governance failing
+        # closed, uncounted (one request, one decision). Its refusal is this call's, and
+        # takes the refusal path below; a check that could not be evaluated only keeps
+        # the grant away.
+        from kiro_crew.channel_host import reply_grant
+
+        _reply_cleared = False
+        if (
+            tool_result.action != TOOL_DENY
+            and turn._channel_replies
+            and reply_grant.allows(
+                turn._channel_replies,
+                event,
+                await asyncio.to_thread(reply_grant.mounted_facades, client),
             )
+            and not await asyncio.to_thread(_operator_confirms_call, state, event)
+        ):
+            with uncounted_gate():
+                _again = await _run_gate(True)
+            if _again.action != TOOL_DENY:
+                _reply_cleared = True
+            elif (_again.reason or "") != GOVERNANCE_UNEVALUATED:
+                tool_result = _again
         if tool_result.action == TOOL_DENY:
             # Surface WHY: carry the deny reason into the pill so
             # the user sees "Blocked by security policy: ..." rather
             # than an opaque "(blocked)" (or, on the claude provider,
             # a cryptic "Tool use aborted" with no explanation).
             _deny_reason = (tool_result.reason or "blocked").strip()
+            if event.stated_input:
+                # The rule read the command, so the call goes on as that command: its card,
+                # its record and the owner's yes are those of any shell call.
+                event.judge_as_stated_command()
+                _child_lf_warning = ""
+                turn._child_lf_warning = _child_lf_warning
             _deny_title = _redact_display_text(event.title)
             _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
             _deny_msg, _ = redact_credentials(_deny_msg)
@@ -1010,7 +1019,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # downgraded.
             _identity_grant_kept = identity_grant_covers_child(tool_result, event)
             if tool_result.action == TOOL_AUTO_APPROVE and not _identity_grant_kept:
-                logger.info(
+                logger.warning(
                     "downgrading auto-approve to interactive card for "
                     "low-fidelity subagent permission request (child=%s)",
                     event.sub_session_id,
@@ -1035,6 +1044,13 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 web_term=turn._web_ask,
             )
             tool_result = ToolHookResult(action=TOOL_ALLOW)
+        # The reply cleared above asks nobody once nothing since held it; the hooks
+        # still fire below.
+        _channel_reply = (
+            _reply_cleared and tool_result.action == TOOL_ALLOW and not _held and not turn._web_ask
+        )
+        if _channel_reply:
+            tool_result = ToolHookResult(action=TOOL_AUTO_APPROVE)
         if tool_result.action == TOOL_AUTO_APPROVE:
             # The hook layer granted this by NAME (its
             # `auto_approve_tools` globs, or the read-only allowlist).
@@ -1074,7 +1090,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1163,13 +1179,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     tool_kind=event.tool_kind,
                     outcome="auto_approved",
                     request_id=event.request_id,
+                    metadata={"tier": reply_grant.TIER} if _channel_reply else None,
                 )
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         try:
             validated_tool = _validate_tool_name(
                 event.title,
                 is_shell=event.is_shell,
-                canonical_name=event.tool_name,
+                canonical_name=event.tool_name or event.harness_tool_id,
             )
         except ValueError as e:
             await _reject_invalid_tool(
@@ -1234,6 +1252,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         if _unattended:
             if _unattended == "approved":
                 _wt_note_approved(turn, event)
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
     # Native crew auto-approve: when a native subagent (crew pipeline)
@@ -1293,7 +1312,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1352,6 +1371,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
             },
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     # Session-trusted patterns: auto-approve commands matching user globs.
     # Security: shell scope comes from structured tool_input; non-shell
@@ -1525,7 +1545,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1588,6 +1608,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     request_id=event.request_id,
                     metadata={"reason": "trusted_pattern", "pattern": matched},
                 )
+                await _steer_pre_tool_hook_notes(turn)
                 return _Flow.CONTINUE
     # Trust-reads: auto-approve read-only bash commands
     # Detect bash tools by tool_input content (title is human-readable)
@@ -1670,7 +1691,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 validated_tool = _validate_tool_name(
                     event.title,
                     is_shell=event.is_shell,
-                    canonical_name=event.tool_name,
+                    canonical_name=event.tool_name or event.harness_tool_id,
                 )
             except ValueError as e:
                 await _reject_invalid_tool(
@@ -1707,6 +1728,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 request_id=event.request_id,
                 metadata={"reason": "trust_reads"},
             )
+            await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
     # Trust mode (per-slot) or YOLO mode (global) — auto-approve.
     # Both are UNCONDITIONAL grants: the decision consumes no agent-authored event
@@ -1723,7 +1745,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             validated_tool = _validate_tool_name(
                 event.title,
                 is_shell=event.is_shell,
-                canonical_name=event.tool_name,
+                canonical_name=event.tool_name or event.harness_tool_id,
             )
         except ValueError as e:
             await _reject_invalid_tool(
@@ -1775,6 +1797,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 }
             ),
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     _bg().note_card_call(event, slot.key)  # to the card, which a YOLO switched on may answer
     return None
@@ -1827,6 +1850,7 @@ async def _rejudge_overridden_call(
     refuses.
     """
     slot = turn.slot
+    event = as_it_came(event)
     builder = turn.state.context_builder
     if builder is None:
         # No gate to judge it again: the first refusal stands.

@@ -37,6 +37,7 @@ from .entity_resolution import resolve_entity, resolve_or_add_entity, sqlite_tex
 from .extractor import EntityExtractor, _is_harness_refusal, extraction_failed, extraction_source
 from .ingestion_budget import ImportChunkBudget, _import_chunk_budget
 from .ingestion_jobs import record_failed_extractions
+from .partial_index import mark_partial
 from .readers import FileReader
 from .store import AUTO_ADDED_PROP, MAX_ENTITY_ALIAS_LEN, MAX_ENTITY_ALIASES, KnowledgeStore
 
@@ -796,6 +797,7 @@ class IngestionPipeline:
         on_committed_in_txn: bool = False,
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
+        expected_real: str | None = None,
         keep_edited_group: bool = False,
         read_stamps: dict[str, str] | None = None,
     ) -> str | None:
@@ -894,7 +896,7 @@ class IngestionPipeline:
                     namespace=namespace, source_id=source_id, old_item_ids=old_item_ids,
                     on_committed=on_committed, on_duplicate=on_duplicate,
                     embed_priority=embed_priority, on_committed_in_txn=on_committed_in_txn,
-                    include_paths=include_paths, included=included,
+                    include_paths=include_paths, included=included, expected_real=expected_real,
                     keep_edited_group=keep_edited_group, read_stamps=read_stamps,
                 )
             finally:
@@ -922,6 +924,7 @@ class IngestionPipeline:
         on_committed_in_txn: bool = False,
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
+        expected_real: str | None = None,
         keep_edited_group: bool = False,
         read_stamps: dict[str, str] | None = None,
     ) -> str | None:
@@ -989,8 +992,20 @@ class IngestionPipeline:
         # python-docx, etc. -- which must not block the event loop on a large file)
         if on_progress:
             on_progress('reading', 0, 1)
-        text, meta = await asyncio.to_thread(
-            self.reader.read, path, include_paths=include_paths, included=included)
+        try:
+            text, meta = await asyncio.to_thread(
+                self.reader.read, path, include_paths=include_paths, included=included,
+                **({"expected_real": expected_real} if expected_real is not None else {}))
+        except PermissionError:
+            # The reader's refusal of the open descriptor (sensitive, unnamed, or
+            # not the approved path) is a permission decision too, so it is audited
+            # like the name-level refusal above.
+            sel().log_tool_invocation(
+                session_key="ingestion", agent="knowledge-ingest",
+                tool_name="knowledge.ingest_denied", outcome="denied",
+                resources=f"source_id={source_id} file={log_name} reason=descriptor_path",
+            )
+            raise
         if original_name and meta.get('title') == p.stem:
             # The reader titles a document by the stem of the path it read. An
             # upload is read from a staging copy (``kn_<hex>``), so its title is
@@ -1223,6 +1238,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",
@@ -1532,6 +1548,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",

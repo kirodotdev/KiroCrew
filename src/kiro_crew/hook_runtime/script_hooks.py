@@ -138,14 +138,14 @@ def _hook_path(inherited: str) -> str:
     gateway has a PATH: an unset one stays unset, as on main, so the shell uses
     its own default. A set but empty PATH is kept: the shell reads it as the cwd.
     """
-    from kiro_crew.env import augmented_path, dedup_path
+    from kiro_crew.env import augmented_path, dedup_path, fit_child_path
 
     # The inherited value is kept verbatim (an empty entry still means the cwd);
     # only the appended dirs are deduplicated against it.
     added = dedup_path(inherited + os.pathsep + augmented_path(""))
     seen = set(dedup_path(inherited).split(os.pathsep))
     extra = [d for d in added.split(os.pathsep) if d and d not in seen]
-    return os.pathsep.join([inherited, *extra])
+    return fit_child_path(os.pathsep.join([inherited, *extra]), inherited)
 
 
 def _hook_subprocess_env(
@@ -289,6 +289,14 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
+    from kiro_crew.hook_event_governance import (
+        HookDecision,
+        event_refusal,
+        hook_agent,
+        hook_origin,
+        hook_refusal,
+        task_decided,
+    )
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
@@ -301,26 +309,36 @@ async def run_script_hook(
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
     # Offloaded: resolving the governance scope can walk the profile store, which
     # must not run on the gateway's shared event loop.
-    capability_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
-    gov_denied = capability_denied
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import event_refusal
-
-        # The policy's ``events`` list names the trigger events a hook may fire on.
-        gov_denied = await timing.hop("gov_event", event_refusal, sk, firing_event)
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import hook_refusal
-
-        # The policy's ``hooks`` list names the hooks that may run, and its
-        # ``commands`` list the commands; judged on the command read above.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
+    # The checks are one decision: each hop reads the profile snapshot the first took.
+    decision = HookDecision()
+    gov_denied = capability_denied = None
+    # A folded copy (``joined``) runs as this hook, so a task profile of its own agent can
+    # refuse it; the agent comes from the hook, as a sub-agent's is judged on its parent's key.
+    copies = (hook, *getattr(hook, "joined", ()))
+    if len(copies) > 1 and not await timing.hop("gov_joined", decision.ask, task_decided, copies):
+        copies = (hook,)  # the surface alone decides, as it did the one hook it ran
+    for each in copies:
+        agent = hook_agent(each)
+        origin = await timing.hop("gov_origin", hook_origin, each)
+        capability_denied = await timing.hop(
+            "gov_capability", decision.ask, _script_hooks_capability_denied, sk, agent, origin
+        )
+        # The ``events``, ``hooks`` and ``commands`` lists, on the command read above.
+        gov_denied = capability_denied or await timing.hop(
+            "gov_event", decision.ask, event_refusal, sk, firing_event, agent, origin
+        )
+        gov_denied = gov_denied or await timing.hop(
+            "gov_hook", decision.ask, hook_refusal, sk, each, command, agent, origin
+        )
+        if gov_denied:
+            break
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
         hook.last_error = f"Blocked by governance: {gov_denied}"
         hook.run_count += 1
         _audit_governance_hook_decision(
-            sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied
+            sk, f"run_script_hook:{each.name or each.id}", "denied", gov_denied, agent
         )
         refusal = f"Blocked by governance policy: {gov_denied}"
         if capability_denied:
@@ -331,7 +349,7 @@ async def run_script_hook(
             tools = "" if firing_event == HOOK_EVENT_PRE_TOOL_USE else "; tools are not affected"
             refusal = (
                 f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
-                f"{hook_policy_name(hook)!r}, so it was not run{tools} ({gov_denied})"
+                f"{hook_policy_name(each)!r}, so it was not run{tools} ({gov_denied})"
             )
         return ScriptHookResult(
             hook_id=hook.id,
@@ -538,6 +556,7 @@ async def run_script_hook(
 
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
+        from kiro_crew.channel_host.mcp_stdio import _spawn_tier
         from kiro_crew.sandbox import (
             create_subprocess_limited,
             sandboxed_spawn_argv,
@@ -568,6 +587,7 @@ async def run_script_hook(
                 cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
+
         # Route argv and the strict hook allowlist through the shared spawn
         # funnel. Besides filesystem isolation and cgroup limits, this lets an
         # outer systemd-run wrapper receive its user-bus locators while inserting
@@ -577,13 +597,28 @@ async def run_script_hook(
         # hook could run.
         # The prepare reads the caller's platform scope and governed sandbox
         # floor, so its own pool runs it in a copy of this task's context.
+        def _prepare_at_hook_tier(
+            argv: list[str], **kwargs: Any
+        ) -> tuple[list[str], dict[str, str], str | None]:
+            # The operator's ``agent.sandbox`` with the governance floor, never looser
+            # than ``standard``, as a channel server gets it: ``strict`` and ``cc`` hide
+            # from a hook what they hide from the agent, since a hook often runs a linter
+            # or test over the agent's folder and so loads files the agent wrote. Read
+            # here, on the prepare pool, because it reads the config.
+            tier = _spawn_tier()
+            # ``standard`` is the chokepoint's own default, so only a stricter tier is
+            # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            if tier != "standard":
+                kwargs["mode"] = tier
+            return sandboxed_spawn_argv(argv, **kwargs)
+
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
             argv,
             env=env,
             executor=hook_prepare_executor(),
             _prepare=functools.partial(
-                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+                copy_context().run, prepare_phase.worker(_prepare_at_hook_tier)
             ),
         )
         timing.end(prepare_phase)
@@ -1430,7 +1465,9 @@ class ScriptHookStore:
                             for name in (tool_match_names or (tool_name,))
                         ):
                             continue
-                    elif context:
+                    else:
+                        # An empty text (a Stop turn ending on a tool call) is still
+                        # matched, so only a matcher that meets "" (``*``) runs on it.
                         # Offload to a thread: regex mode spawns a bounded subprocess
                         # (_bounded_pattern_search), which must not block the event loop.
                         matched = await timing.hop(
@@ -1455,26 +1492,40 @@ class ScriptHookStore:
                     # The same governance gates as a command hook, so omitting the command
                     # cannot bypass a disabled capabilities.script_hooks.
                     sk = parent_session_key or session_key or ""
+                    import kiro_crew.hook_event_governance as heg
+
+                    owner = heg.hook_agent(hook)
+                    orig = await timing.hop("gov_origin", heg.hook_origin, hook)
                     # Off the event loop, as in run_script_hook: the scope lookup can walk
-                    # the governance profile store.
+                    # the governance profile store. One snapshot for all three checks.
+                    decision = heg.HookDecision()
                     gov_denied = await timing.hop(
-                        "gov_capability", _script_hooks_capability_denied, sk
+                        "gov_capability",
+                        decision.ask,
+                        _script_hooks_capability_denied,
+                        sk,
+                        owner,
+                        orig,
                     )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import event_refusal
-
-                        gov_denied = await timing.hop("gov_event", event_refusal, sk, event)
+                        gov_denied = await timing.hop(
+                            "gov_event", decision.ask, heg.event_refusal, sk, event, owner, orig
+                        )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import hook_refusal
-
-                        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+                        gov_denied = await timing.hop(
+                            "gov_hook", decision.ask, heg.hook_refusal, sk, hook, None, owner, orig
+                        )
                     if gov_denied:
                         hook.last_run = time.time()
                         hook.last_status = "blocked"
                         hook.last_error = f"Blocked by governance: {gov_denied}"
                         hook.run_count += 1
                         _audit_governance_hook_decision(
-                            sk, f"skills_only_hook:{hook.name or hook.id}", "denied", gov_denied
+                            sk,
+                            f"skills_only_hook:{hook.name or hook.id}",
+                            "denied",
+                            gov_denied,
+                            owner,
                         )
                         logger.info(
                             "Hook %s (%s): skills-only blocked by governance: %s",
@@ -1491,6 +1542,7 @@ class ScriptHookStore:
                         f"skills_only_hook:{hook.name or hook.id}",
                         "allowed",
                         "skills-only hook permitted",
+                        owner,
                     )
                     from kiro_crew.skill_package_key import split_package_key
 

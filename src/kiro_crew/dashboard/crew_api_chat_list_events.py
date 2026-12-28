@@ -50,7 +50,9 @@ created, so no turn event names a chat the stream has not opened.
 
 Every line is written off the event loop in the order the gateway observed it, after
 the line queued before it, on the chain ``chat.turn.completed`` uses, so the lines of
-one chat read in the order its frames were sent.
+one chat read in the order its frames were sent. The lines of turns and those of the
+questions (``crew_api_question_index``) are bounded by :class:`Lines`: 64 of each kind
+wait at most.
 
 The book holds each chat's row with its title as a digest, never the text. The
 gateway's shutdown step writes it to ``chat-list-book.json`` beside the instance
@@ -98,6 +100,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     CHAT_TURN_STARTED,
     CHAT_UPDATED,
 )
+from kiro_crew.dashboard.crew_api_stream_pool import stream_write
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -118,7 +121,11 @@ _QUIET_WHILE_RUNNING: Final = frozenset({"last_activity_at"})
 _TITLE: Final = "title"
 #: The file the shutdown step keeps the book in, beside ``instance/``.
 BOOK_FILE: Final = "chat-list-book.json"
-#: Maximum lists waiting for comparison per state, excluding a comparison already running.
+#: Chats one list opens that are written together. The write lock is held for each group,
+#: so it is some tens of milliseconds on a slow disk, not the whole first list.
+_OPENED_TOGETHER: Final = 100
+#: Maximum lists waiting for comparison per state, excluding a comparison already running,
+#: and maximum lines of one kind waiting on the chain (:class:`Lines`).
 QUEUE_MAX: Final = 64
 
 
@@ -213,16 +220,75 @@ async def _after(before: asyncio.Task[None] | None, make: Any, *, on_loop: bool 
         if on_loop:
             await make()
         else:
-            await asyncio.to_thread(make)
+            await stream_write(make)
     except Exception as exc:  # noqa: BLE001 - a list event never fails its caller
         logger.warning("Crew API chat list event not written: %s", type(exc).__name__)
         # A line that may be missing: every reader resyncs, as for a turn's end.
         from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
         try:
-            await asyncio.to_thread(turn_events._lose_unwritten)
+            await stream_write(turn_events._lose_unwritten)
         except Exception as loss_exc:  # noqa: BLE001
             logger.warning("Crew API chat list loss not recorded: %s", type(loss_exc).__name__)
+
+
+@dataclass
+class Lines:
+    """The lines of one kind waiting on a state's chain, ``QUEUE_MAX`` at most. Past that
+    lines are dropped until none waits. The mark that makes the readers resync comes after
+    every waiting line, so after the last drop too. Touched only on the loop."""
+
+    #: What the lines are, for the log.
+    what: str
+    #: Marks lost the streams a dropped line belongs to. Blocks.
+    lose: Callable[[], None]
+    queued: int = 0
+    #: How many were dropped since *queued* was last zero.
+    dropped: int = 0
+
+    def full(self, state: Any) -> bool:
+        """Whether the next line has no place. It is then counted as dropped, and the
+        first one dropped queues the mark."""
+        if not self.dropped and self.queued < QUEUE_MAX:
+            return False
+        if not self.dropped:
+            logger.warning("Crew API %s queue overflow: events are dropped", self.what)
+            _chain(state, self.lose)
+        self.dropped += 1
+        return True
+
+    def hold(self, task: asyncio.Task[None]) -> None:
+        """Count *task*, a line on the chain, until it is done."""
+        self.queued += 1
+        task.add_done_callback(self._done)
+
+    def _done(self, _task: asyncio.Task[None]) -> None:
+        self.queued -= 1
+        if self.queued == 0 and self.dropped:
+            logger.warning("Crew API %ss dropped: %d", self.what, self.dropped)
+            self.dropped = 0
+
+    def put(self, state: Any, make: Any, *, on_loop: bool = False) -> asyncio.Task[None] | None:
+        """Queue one line as :func:`_chain` does, or drop it when there is no place."""
+        if self.full(state):
+            return None
+        task = _chain(state, make, on_loop=on_loop)
+        if task is not None:
+            self.hold(task)
+        return task
+
+
+_TURN_LINES: weakref.WeakKeyDictionary[Any, Lines] = weakref.WeakKeyDictionary()
+
+
+def turn_lines(state: Any) -> Lines:
+    """The waiting lines of *state*'s turns: each one's start, the check that its chat was
+    opened, and its end."""
+    from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+
+    # Looked up as it runs: a test replaces it.
+    lines = Lines("chat turn event", lambda: turn_events._lose_unwritten())
+    return _TURN_LINES.setdefault(state, lines)
 
 
 def observe(state: Any, rows: list[dict[str, Any]]) -> None:
@@ -262,19 +328,24 @@ def observe(state: Any, rows: list[dict[str, Any]]) -> None:
             (batch, lambda: _compare(book, owner_id, rows, slots, partial=partial))
         )
         if new_drain:
-            waiting.task = _chain(state, lambda: _drain(waiting, batch), on_loop=True)
+            waiting.task = _chain(state, lambda: _drain(state, waiting, batch), on_loop=True)
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
         logger.warning("Crew API chat list not compared: %s", type(exc).__name__)
 
 
-async def _drain(waiting: _Waiting, batch: object) -> None:
+async def _drain(state: Any, waiting: _Waiting, batch: object) -> None:
     """Compare this chain segment's lists; all queue operations stay on the loop.
+
+    During a start it is held (``tab_restore.until_jobs_may_start``): the first comparison
+    reads every agent spec.
 
     An overflow episode ends before its end marker is written, so a list observed
     while the marker is written joins this batch, is not dropped, and is compared
     after the marker."""
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
+    from kiro_crew.dashboard import tab_restore
 
+    await tab_restore.until_jobs_may_start(state)
     while True:
         while waiting.items and waiting.items[0][0] is batch:
             _batch, compare = waiting.items.popleft()
@@ -336,7 +407,7 @@ def _queue_turn(state: Any, slot: Any, turn: int | None) -> None:
         row = state.serialize_slot(slot)
         owner_id = str(getattr(state, "owner_id", "") or "")
         book = _book(state)
-        _chain(state, lambda: _turn(book, owner_id, row, slot, turn))
+        turn_lines(state).put(state, lambda: _turn(book, owner_id, row, slot, turn))
     except Exception as exc:  # noqa: BLE001 - the turn never fails for it
         logger.warning("Crew API chat turn start not queued: %s", type(exc).__name__)
 
@@ -378,9 +449,15 @@ def _readers() -> _Readers:
     return _Readers(keys=keys, untitled=frozenset(untitled))
 
 
-def _write(kind: str, keys: tuple[str, ...], **data: Any) -> None:
+def _write(kind: str, keys: tuple[str, ...], /, **data: Any) -> None:
     """One line to each stream in *keys* whose grant still works, unless shutdown
     closed the log. Blocks."""
+    _write_all([(kind, data)], keys)
+
+
+def _write_all(lines: list[tuple[str, dict[str, Any]]], keys: tuple[str, ...]) -> None:
+    """:func:`_write` for several lines, ``(kind, data)`` each: the grants are judged once
+    and the lines go in with one sync, all under one hold of the lock. Blocks."""
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
     from kiro_crew.dashboard import crew_api_instance_events as instance_events
     from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
@@ -394,7 +471,7 @@ def _write(kind: str, keys: tuple[str, ...], **data: Any) -> None:
             for key in keys:
                 log.lost(key)
             return
-        log.announce(kind, None, keys=keys, **data)
+        log.announce_all(lines, None, keys)
 
 
 def _context(owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
@@ -495,22 +572,40 @@ def _compare(
         from kiro_crew.dashboard import crew_api_chat_events
 
         crew_api_chat_events.closed(chat)
+    opened: dict[str, dict[str, Any]] = {}
     for chat, row in built.items():
         old = before.get(chat)
         if old is None or chat in book.held:
-            readers = readers or _readers()
-            _write(CHAT_CREATED, readers.keys, chat=chat, status=row["status"])
-            before[chat] = row
-            book.held.discard(chat)
+            opened[chat] = row
+            if len(opened) >= _OPENED_TOGETHER:
+                readers = readers or _readers()
+                _write_opened(book, readers, opened)
             continue
         changed = changed_fields(old, row)
         if not changed:
             continue
         readers = readers or _readers()
+        _write_opened(book, readers, opened)
         _write_updated(readers, chat, changed, row["status"])
         before[chat] = row
+    if opened:
+        _write_opened(book, readers or _readers(), opened)
     if not partial:
         book.held.clear()
+
+
+def _write_opened(book: _Book, readers: _Readers, opened: dict[str, dict[str, Any]]) -> None:
+    """Report the *opened* chats created, in this order and with one sync, put them in
+    the book and empty *opened*. The first list after a start opens every open chat."""
+    if not opened or book.rows is None:
+        return
+    lines = [
+        (CHAT_CREATED, {"chat": chat, "status": row["status"]}) for chat, row in opened.items()
+    ]
+    _write_all(lines, readers.keys)
+    book.rows.update(opened)
+    book.held.difference_update(opened)
+    opened.clear()
 
 
 def _write_updated(readers: _Readers, chat: str, changed: list[str], status: str) -> None:

@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -5,6 +6,7 @@ import { FileCode2, MessageSquare, UserPlus, Copy, Trash2, Lock, Plus, X, MoreHo
 import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
 import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
@@ -373,7 +375,7 @@ export default function AgentTemplatesTab() {
 
   const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
-    queryFn: () => api.agentTemplates(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.agentTemplates()),
     // Templates are files another window, a package install or an editor can
     // change underneath us; nothing pushes an invalidation for those.
     staleTime: 0,
@@ -496,6 +498,7 @@ export default function AgentTemplatesTab() {
     },
     onError: (e: unknown, f) => setNotice({ kind: 'err', text: writeErrorText(e, f.name.trim()) }),
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const remove = useMutation({
     mutationFn: (name: string) => api.agentTemplateDelete(name),
     onSuccess: (_r, name) => {
@@ -994,7 +997,7 @@ export default function AgentTemplatesTab() {
                             <Copy className="lucide-inline shrink-0 text-muted" aria-hidden />
                             <span>{editable ? i18nT('pages.overview.agentTemplatesTab.duplicate') : i18nT('pages.overview.agentTemplatesTab.duplicate_to_edit')}</span>
                           </DropdownMenuItem>
-                          {editable && (
+                          {editable && !deleteHeld && (
                             <DropdownMenuItem disabled={remove.isPending} className="text-danger focus:text-danger" onSelect={() => {
                               // The confirm says "nothing points at it any more"; when the row
                               // already shows holders that claim is false and the server would

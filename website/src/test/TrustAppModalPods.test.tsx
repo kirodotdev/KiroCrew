@@ -2,8 +2,9 @@
  * The trust gate names `permissions.pods` before the owner says yes.
  *
  * An app that declares it reads a running pod's API and hands the owner a pod's
- * sign-in link, each only for a pod running the checkout it names (App Kit seam
- * level 79). The prompt says so in its own box. Every entry point builds the gate's
+ * sign-in link (App Kit seam level 79) and, on a Linux host without systemd, starts,
+ * restarts and deletes pods (level 107), each only for a pod running the checkout it
+ * names. The prompt says so in its own box. Every entry point builds the gate's
  * target through `trustGrants`, which reads only the manifest's literal `true`. An
  * install approves what the prompt showed; an update that adds it waits on the app's
  * page with the other held-back grants.
@@ -21,6 +22,7 @@ import { trustGrants } from '../components/appstore/trustGrants'
 import { PodsStaged } from '../pages/AppDetailGrantBoxes'
 import { stagedGrantsOf } from '../pages/appDetailPageStagedGrants'
 import type { AppInfo } from '../pages/appDetailPageTypes'
+import enManual from '../i18n/locales/en.manual.json'
 
 const K = 'components.appstore.trustAppModal'
 
@@ -65,7 +67,7 @@ describe('a held-back permissions.pods on the app page', () => {
     expect(staged.hasStagedGrants).toBe(true)
     expect(staged.firstKiroApproval).toBe(false)
     render(<PodsStaged />)
-    expect(screen.getByTestId('pods-staged').textContent).toBe('pages.appDetailPage.grants_reconsent_pods')
+    expect(screen.getByTestId('pods-staged').textContent).toBe(`pages.appDetailPage.grants_reconsent_pods pages.appDetailPage.grants_reconsent_pods_lifecycle ${K}.pods_lifecycle_files`)
   })
 
   it('holds nothing back once approved, or when the manifest does not declare it', () => {
@@ -74,5 +76,34 @@ describe('a held-back permissions.pods on the app page', () => {
       expect(stagedGrantsOf(app).stagedPods).toBe(false)
       expect(stagedGrantsOf(app).hasStagedGrants).toBe(false)
     }
+  })
+})
+
+describe('the pods permission texts name what it allows', () => {
+  it('names start, restart and delete on the trust prompt, the held-back line and its label', () => {
+    const m = enManual as unknown as {
+      components: { appstore: { trustAppModal: Record<string, string> } }
+      pages: { appDetailPage: Record<string, string> }
+    }
+    const desc = m.components.appstore.trustAppModal.pods_lifecycle_desc
+    expect(desc).toContain('On a Linux host without systemd')
+    expect(desc).toContain('start, restart and delete a pod for a checkout it names')
+    expect(desc).toContain('list pods, and read their status and logs')
+    const line = m.pages.appDetailPage.grants_reconsent_pods_lifecycle
+    expect(line).toContain('starting, restarting and deleting a pod for a checkout it names')
+    expect(line).toContain('listing pods, and reading their status and logs')
+    expect(m.components.appstore.trustAppModal.pods_lifecycle_files)
+      .toBe('The pod runs the code in that checkout outside the sandbox, so that code can read and change your files.')
+    expect(m.pages.appDetailPage.grant_label_pods).toBe('Pod reads, starts, restarts and deletes')
+  })
+
+  it('shows the lifecycle sentence and what the code can reach in the trust box and on the held-back line', () => {
+    const dialog = renderModal({ ...BASE, ...trustGrants({ pods: true }) })
+    expect(within(dialog.getByTestId('trust-pods')).getByText(`${K}.pods_lifecycle_desc`)).toBeTruthy()
+    expect(within(dialog.getByTestId('trust-pods')).getByText(`${K}.pods_lifecycle_files`)).toBeTruthy()
+    cleanup()
+    render(<PodsStaged />)
+    expect(screen.getByTestId('pods-staged').textContent).toContain('pages.appDetailPage.grants_reconsent_pods_lifecycle')
+    expect(screen.getByTestId('pods-staged').textContent).toContain(`${K}.pods_lifecycle_files`)
   })
 })

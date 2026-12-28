@@ -66,9 +66,10 @@ interface Props {
 }
 
 /** Lets a host close through the panel's own comment-draft guard, the way
- *  `MarkdownPanelHandle.requestClose` does for a file tab (the side panel's
- *  tab-strip × and middle-click). */
-export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose'>
+ *  `MarkdownPanelHandle` does for a file tab: `requestClose` for the side
+ *  panel's tab-strip × and middle-click, `hasUnsavedComments` and
+ *  `discardComments` for its batch close. */
+export type ArtifactPanelHandle = Pick<MarkdownPanelHandle, 'requestClose' | 'hasUnsavedComments' | 'discardComments'>
 
 const BODY_HEIGHT_STYLE: React.CSSProperties = { height: '100%', minHeight: 0 }
 
@@ -221,13 +222,19 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
   const guardDraft = active.guardCommentDraft
   const enterFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(true)) }, [guardDraft])
   const exitFullscreen = useCallback(() => { void guardDraft(() => setFullscreen(false)) }, [guardDraft])
-  const requestClose = useCallback(() => { void guardDraft(onClose) }, [guardDraft, onClose])
+  // A close drops the artifact, so it asks about every draft stored for it,
+  // not only the open box's: one a chat switch stored would otherwise come
+  // back the next time its passage is selected.
+  const guardClose = active.guardCommentClose
+  const requestClose = useCallback(() => { void guardClose(onClose) }, [guardClose, onClose])
   useImperativeHandle(ref, () => ({
     requestClose: (opts) => {
       beforePromptRef.current = opts?.beforePrompt
-      void guardDraft(onClose).finally(() => { beforePromptRef.current = undefined })
+      void guardClose(onClose).finally(() => { beforePromptRef.current = undefined })
     },
-  }), [guardDraft, onClose])
+    hasUnsavedComments: active.hasUnsavedDraft,
+    discardComments: active.discardDrafts,
+  }), [guardClose, onClose, active.hasUnsavedDraft, active.discardDrafts])
 
   // Selecting text opens the layer's type-first comment composer (see
   // `useFileArtifactComments().selectionComposer`). No row action beside it:
