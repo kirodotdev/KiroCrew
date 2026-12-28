@@ -152,6 +152,72 @@ def test_the_discovery_probe_starts_a_wsl_head_with_exec(
     assert started == [[str(wsl), *_EXEC[1:]]]
 
 
+def test_the_kas_launch_shim_starts_a_wsl_head_with_exec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import kas_env_shim
+
+    spawned: list[Any] = []
+
+    class _Started(Exception):
+        pass
+
+    def fake_popen(spawn: Any, **_kwargs: Any) -> None:
+        spawned.append(spawn)
+        raise _Started
+
+    monkeypatch.setattr(kas_env_shim, "windows_child_resolution", lambda c, e: (_WSL, "given"))
+    monkeypatch.setattr(kas_env_shim, "windows_bind_children_to_self", lambda: None)
+    monkeypatch.setattr(kas_env_shim.subprocess, "Popen", fake_popen)
+
+    with pytest.raises(_Started):
+        kas_env_shim._spawn_child(["wsl.exe", *_GIVEN[1:]], {})
+
+    assert spawned == [_EXEC]
+
+
+def test_the_channel_host_keeps_exec_when_an_env_program_goes_in_front(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    from kiro_crew import sandbox_rlimit, sandbox_spawn
+    from kiro_crew.channel_host import mcp_stdio
+
+    env_exe = r"C:\Git\usr\bin\env.exe"
+    started: list[list[str]] = []
+    which = shutil.which
+
+    async def wrap(argv: Any, **kwargs: Any) -> Any:
+        return list(argv), dict(kwargs["env"]), None
+
+    async def limited(*argv: str, **_kwargs: Any) -> Any:
+        started.append(list(argv))
+        raise OSError("not starting anything in a test")
+
+    def which_env(name: str, *a: Any, **kw: Any) -> str | None:
+        return env_exe if name == "env" else which(name, *a, **kw)
+
+    _as_windows(monkeypatch)
+    # The entry declares a loader key, so an `env` program goes in front of the server.
+    monkeypatch.setattr(
+        mcp_stdio,
+        "_entry_argv_env",
+        lambda entry, _cwd: (list(_GIVEN), {}, {}, {"PYTHONPATH": r"C:\lib"}),
+    )
+    monkeypatch.setattr(mcp_stdio.shutil, "which", which_env)
+    monkeypatch.setattr(sandbox_spawn, "sandboxed_spawn_argv_async", wrap)
+    monkeypatch.setattr(sandbox_rlimit, "create_subprocess_limited", limited)
+
+    async def spawn() -> None:
+        with pytest.raises(OSError):
+            await mcp_stdio.McpStdioClient({"command": _WSL})._spawn()
+
+    asyncio.run(spawn())
+
+    assert started == [[env_exe, r"PYTHONPATH=C:\lib", *_EXEC]]
+
+
 def test_the_channel_host_starts_a_wsl_head_with_exec(monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew import sandbox_rlimit, sandbox_spawn
     from kiro_crew.channel_host import mcp_stdio

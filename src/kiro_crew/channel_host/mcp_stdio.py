@@ -231,8 +231,13 @@ class McpStdioClient:
         from kiro_crew.shell_quoting import WindowsCommandLine
 
         # Off the loop: finding the system cmd.exe can walk PATH. A .cmd or .bat server
-        # must head its cmd.exe line, so no `env` program goes in front of it.
-        batch = isinstance(await asyncio.to_thread(aws_spawn_command, argv), WindowsCommandLine)
+        # must head its cmd.exe line, so no `env` program goes in front of it. Any other
+        # head keeps the argv it returns (a ``wsl.exe`` head's ``-e``), so an `env`
+        # program prepended below does not hide that head from the later call.
+        spawn_as = await asyncio.to_thread(aws_spawn_command, argv)
+        batch = isinstance(spawn_as, WindowsCommandLine)
+        if not isinstance(spawn_as, WindowsCommandLine):
+            argv = spawn_as
         # Off the loop: a PATH search can stall on a slow mount.
         env_tool = await asyncio.to_thread(shutil.which, "env") if inner and not batch else None
         if inner and env_tool:
