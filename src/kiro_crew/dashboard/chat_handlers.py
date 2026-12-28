@@ -163,7 +163,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _send_harness_command,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -280,6 +279,7 @@ from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _committed_if_accepted,
     _composer_locked_answer,
+    _send_harness_command,
     _send_id_of,
     _settle_send_race,
     _wait_over_refusal,

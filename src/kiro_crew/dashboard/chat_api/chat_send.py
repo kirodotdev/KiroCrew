@@ -36,12 +36,10 @@ if TYPE_CHECKING:
         _arm_pending_reset_retry,
         _build_stream_chunk,
         _channel_pin_refusal,
-        _ChatSlot,
         _committed_if_accepted,
         _composer_locked_answer,
         _deny_app_session_settings,
         _emit_agent_assignment,
-        _forwards_harness_command,
         _history_key_for,
         _loading_refusal,
         _maybe_auto_title,
@@ -51,6 +49,7 @@ if TYPE_CHECKING:
         _redact_meta,
         _run_chat,
         _send_binds_agent,
+        _send_harness_command,
         _send_id_of,
         _send_writes_persona,
         _settle_send_race,
@@ -71,7 +70,6 @@ if TYPE_CHECKING:
         effective_session_key,
         fork_title_pending,
         hold_crew_steer,
-        is_claude_code,
         is_registered_agent_name,
         knowledge_meta,
         late_wait_over_refusal,
@@ -115,24 +113,6 @@ if TYPE_CHECKING:
         warn_if_not_durable,
         write_sse_or_abort,
     )
-
-
-async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
-    """The harness slash command *message* opens with, or ``""`` for plain text.
-
-    The same predicate the runner forwards on (``_forwards_harness_command``), so
-    what this refuses is exactly what would reach the harness as a command. The
-    config is read only for a first word that starts with ``/``.
-    """
-    first_word = message.split()[0] if message.strip() else ""
-    if not first_word.startswith("/"):
-        return ""
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    cc_provider = is_claude_code(cfg.agent.provider)
-    forwarded = await _forwards_harness_command(
-        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
-    )
-    return first_word if forwarded else ""
 
 
 async def api_chat(request: web.Request) -> web.StreamResponse:

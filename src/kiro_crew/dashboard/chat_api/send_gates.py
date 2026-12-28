@@ -1,4 +1,5 @@
-"""The gates a ``POST /api/chat`` send passes: whether the wait it answers is still open
+"""The gates a ``POST /api/chat`` send passes: whether its text opens a harness slash
+command (``_send_harness_command``), whether the wait it answers is still open
 (``_wait_over_refusal``, ``steered_answer``, ``retire_answered_card``), and Shared Crew's typing lease (``_composer_locked_answer``),
 send race (``_settle_send_race``) and commit of a claim the send won
 (``_committed_if_accepted``).
@@ -6,6 +7,7 @@ send race (``_settle_send_race``) and commit of a claim the send won
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +16,33 @@ from aiohttp import web
 if TYPE_CHECKING:
     import time
 
-    from kiro_crew.dashboard.chat_handlers import effective_session_key, normalize_send_id
+    from kiro_crew.dashboard.chat_handlers import (
+        DashboardState,
+        KiroCrewConfig,
+        _ChatSlot,
+        _forwards_harness_command,
+        effective_session_key,
+        is_claude_code,
+        normalize_send_id,
+    )
+
+
+async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
+    """The harness slash command *message* opens with, or ``""`` for plain text.
+
+    The same predicate the runner forwards on (``_forwards_harness_command``), so
+    what this refuses is exactly what would reach the harness as a command. The
+    config is read only for a first word that starts with ``/``.
+    """
+    first_word = message.split()[0] if message.strip() else ""
+    if not first_word.startswith("/"):
+        return ""
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    cc_provider = is_claude_code(cfg.agent.provider)
+    forwarded = await _forwards_harness_command(
+        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
+    )
+    return first_word if forwarded else ""
 
 
 def _send_id_of(user_meta: dict | None) -> str:
