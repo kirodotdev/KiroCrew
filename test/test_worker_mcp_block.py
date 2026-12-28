@@ -70,7 +70,8 @@ def _gateway_has(monkeypatch: pytest.MonkeyPatch, *names: str, off: tuple[str, .
     from kiro_crew import mcp_discovery
 
     rows = [SimpleNamespace(name=n, status="ok", tools=[]) for n in names]
-    rows += [SimpleNamespace(name=n, status="disabled", tools=[]) for n in off]
+    # As ``list_servers`` gives it: a switch-off leaves the last probe's status.
+    rows += [SimpleNamespace(name=n, status="ok", disabled=True, tools=[]) for n in off]
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: rows)
 
 
