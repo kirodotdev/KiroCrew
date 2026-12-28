@@ -214,11 +214,20 @@ async def test_the_dropped_sign_in_keeps_connect_where_connect_serves(
 
 
 @pytest.mark.parametrize(
-    ("blocks", "step"),
+    ("blocks", "step", "words"),
     [
-        ({SLUG: "not_owned", "notion": "harness_sign_in"}, "harness_sign_in"),
-        ({SLUG: "not_owned", "notion": "not_owned"}, "not_owned"),
-        ({SLUG: "not_owned", "notion": None}, "connect"),
+        (
+            {SLUG: "not_owned", "notion": "harness_sign_in"},
+            "harness_sign_in",
+            "Apps can't use Notion with OpenCode yet. "
+            "Remove your Atlassian server in MCP Servers, then connect.",
+        ),
+        (
+            {SLUG: "not_owned", "notion": "not_owned"},
+            "not_owned",
+            "Remove your Atlassian and Notion servers in MCP Servers, then connect.",
+        ),
+        ({SLUG: "not_owned", "notion": None}, "connect", None),
     ],
     ids=["mixed-steps", "one-step", "one-connectable"],
 )
@@ -229,6 +238,7 @@ def test_an_update_names_connect_only_where_connect_serves_one(
     monkeypatch: pytest.MonkeyPatch,
     blocks: dict[str, str | None],
     step: str,
+    words: str | None,
 ) -> None:
     _installed(tmp_path)
     held[SLUG] = None
@@ -236,6 +246,7 @@ def test_an_update_names_connect_only_where_connect_serves_one(
     manifest = {"permissions": {"connectionCalls": {SLUG: ["getJiraIssue"], "notion": ["search"]}}}
     widening = {grants.GRANT_FAMILY: [READ, NOTION]}
     assert grants.update_step("jira-board", manifest, widening) == step
+    assert grants.update_blocked_words("jira-board", manifest, widening) == words
 
 
 def test_an_unread_server_list_keeps_connect(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,3 +275,15 @@ def test_removing_the_owners_same_named_server_lets_connect_serve(
     assert grants._owner_block(SLUG) == "not_owned"
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [])
     assert grants._owner_block(SLUG) is None
+
+
+@pytest.mark.parametrize("loaded", [None, ""])
+def test_the_harness_named_is_kas_when_the_config_names_none(
+    monkeypatch: pytest.MonkeyPatch,
+    loaded: str | None,
+) -> None:
+    monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: loaded)
+    assert grants.chat_harness() == "kas"
+    assert grants.connect_blocked_words("harness_sign_in", [SLUG]) == (
+        "Apps can't use Atlassian with Kiro Agent yet."
+    )

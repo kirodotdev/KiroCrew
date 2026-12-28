@@ -110,12 +110,15 @@ def connection_name(slug: str) -> str:
 
 
 def chat_harness() -> str:
-    """The runtime id of the harness ordinary chats run on, ``""`` when unread. Blocking."""
-    from kiro_crew.agent_sdk.backends import backend_from_stored  # noqa: PLC0415
+    """The runtime id of the harness ordinary chats run on. Blocking.
+
+    The loaded config already holds a runtime id (``KiroCrewConfig.load`` resolves no
+    choice to KAS); a config that cannot be read is KAS, the default harness.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS  # noqa: PLC0415
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
 
-    runtime = backend_from_stored(crew_oauth._chat_backend())
-    return runtime if isinstance(runtime, str) else ""
+    return crew_oauth._chat_backend() or ACP_BACKEND_KAS
 
 
 def _names(slugs: list[str]) -> str:
@@ -134,10 +137,11 @@ def connect_blocked_words(block: str, slugs: list[str]) -> str:
         noun = "server" if len(slugs) == 1 else "servers"
         return f"Remove your {_names(slugs)} {noun} in MCP Servers, then connect."
     if block == "harness_sign_in":
-        from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+        from kiro_crew.agent_sdk.backends import backend_to_stored  # noqa: PLC0415
         from kiro_crew.crewmate_harness import harness_label  # noqa: PLC0415
 
-        harness = harness_label(crew_oauth._chat_backend() or "")
+        # The same harness the page names from the row's chatHarness.
+        harness = harness_label(backend_to_stored(chat_harness()))
         return f"Apps can't use {_names(slugs)} with {harness} yet."
     return SIGN_IN_OFF
 
@@ -483,15 +487,11 @@ def connection_calls_waiting(name: str, manifest: Any) -> list[str]:
     return [e for e in row.get("staged", []) if grants.get(e.partition("/")[0]) is not None]
 
 
-def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str | None:
-    """The step an update's *widening* needs before the page can approve it. Blocking.
+def _added_blocks(name: str, manifest: Any, widening: dict[str, list[str]]) -> dict | None:
+    """Each added Connection's :func:`connect_block` answer, ``None`` for none. Blocking.
 
-    A :func:`connect_block` answer when it is the same for every added entry's
-    Connection, ``"connect"`` when each added entry belongs to a Connection that is not
-    connected and Connect serves at least one, else ``None``. Mixed steps name the
-    harness switch.
-    Only Connection tools count: any other new permission is approved on the page now. One
-    whose sign-in cannot be read is not counted: connecting is not known to be what it needs.
+    ``None`` overall when the update adds anything but Connection tools, or a tool of a
+    Connection whose sign-in is held or cannot be read.
     """
     if any(entries for family, entries in widening.items() if family != GRANT_FAMILY):
         return None
@@ -500,20 +500,53 @@ def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str
     grants = row.get("grants", {})
     if not added or not all(grants.get(e.partition("/")[0], "") is None for e in added):
         return None
-    blocks = {
-        "sign_in_off" if row.get("crewSignInOff") else row.get("connectBlocked", {}).get(slug)
-        for slug in {e.partition("/")[0] for e in added}
+    return {
+        slug: (
+            "sign_in_off" if row.get("crewSignInOff") else row.get("connectBlocked", {}).get(slug)
+        )
+        for slug in sorted({e.partition("/")[0] for e in added})
     }
-    if None in blocks:
+
+
+def update_step(name: str, manifest: Any, widening: dict[str, list[str]]) -> str | None:
+    """The step an update's *widening* needs before the page can approve it. Blocking.
+
+    A :func:`connect_block` answer when every added entry's Connection has one (with
+    mixed answers, ``harness_sign_in``; :func:`update_blocked_words` says each),
+    ``"connect"`` when each added entry belongs to a Connection that is not connected and
+    Connect serves at least one, else ``None``.
+    Only Connection tools count: any other new permission is approved on the page now. One
+    whose sign-in cannot be read is not counted: connecting is not known to be what it needs.
+    """
+    blocks = _added_blocks(name, manifest, widening)
+    if blocks is None:
+        return None
+    steps = set(blocks.values())
+    if None in steps:
         return "connect"
-    # Switching the harness can change whether Crew serves the other servers too.
-    return "harness_sign_in" if "harness_sign_in" in blocks else blocks.pop()
+    return "harness_sign_in" if "harness_sign_in" in steps else steps.pop()
+
+
+def update_blocked_words(name: str, manifest: Any, widening: dict[str, list[str]]) -> str | None:
+    """What an update says when Connect serves none of its added Connections. Blocking.
+
+    One sentence per step, each naming only its own Connections; ``None`` when Connect
+    serves one of them or :func:`update_step` names no block.
+    """
+    blocks = _added_blocks(name, manifest, widening)
+    if not blocks or None in blocks.values():
+        return None
+    by_step: dict[str, list[str]] = {}
+    for slug, block in blocks.items():
+        by_step.setdefault(block, []).append(slug)
+    return " ".join(connect_blocked_words(block, slugs) for block, slugs in sorted(by_step.items()))
 
 
 __all__ = [
     "CONNECT_BLOCKED",
     "connect_blocked_words",
     "connection_name",
+    "update_blocked_words",
     "CONSENT_REFUSAL_STATUS",
     "ConnectionConsentRefused",
     "GRANT_FAMILY",

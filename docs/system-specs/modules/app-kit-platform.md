@@ -20594,13 +20594,14 @@ the Connection is never listed as `refused`: while the
 preview is off the row carries `crewSignInOff: true` and the card links to that switch with
 `CrewSignInSettingLink`; while the agent harness keeps its own sign-ins (`crew_oauth.manages`
 false) `connectBlocked` maps the slug to `harness_sign_in`, the row carries `chatHarness`
-(the id of the harness chats run on) and the card says "Apps can't use Slack with OpenCode
+(the id of the harness chats run on, KAS when chats make no choice) and the card says "Apps can't use Slack with OpenCode
 yet." with no link, since Crew asks no one to switch harness; while the owner's configured
 server of that name keeps its own sign-in (`owns` false) it maps to `not_owned` and the card
 says "Remove your Slack server in MCP Servers, then connect." with a link to MCP Servers:
 with that server gone `configured_entry_routed` finds no entry, so `owns` is true and
 Connect serves the slug. An update that adds such tools says the same
-step (`update_step`), and Approve sends `connectionCallGrants` back
+step (`update_step`), one sentence per step naming only that step's Connections
+(`update_blocked_words`), and Approve sends `connectionCallGrants` back
 (`connection_call_grants.connection_consent_bindings`, checked in full before anything is
 written: 409 `connection_not_connected`, 409 `connection_sign_in_off`,
 `connection_harness_sign_in` or `connection_not_owned` with that step's words, 409

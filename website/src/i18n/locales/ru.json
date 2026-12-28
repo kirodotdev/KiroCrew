@@ -9030,7 +9030,7 @@
       "connection_calls_card_heading": "Инструменты подключений, которые это приложение может вызывать от твоего имени",
       "connection_calls_harness_sign_in": "Приложения пока не могут использовать {{name}} с {{harness}}.",
       "connection_calls_not_connected": "<connect>Подключи {{name}}</connect>, затем одобри эти инструменты здесь.",
-      "connection_calls_not_owned": "Удали свой сервер {{name}} в разделе <mcpLink>MCP-серверы</mcpLink>, затем подключись.",
+      "connection_calls_not_owned": "Удали свой сервер {{name}} в разделе <mcpLink>MCP-серверы</mcpLink>, затем нажми «Подключить».",
       "connection_calls_refused": "{{name}} больше не принимает этот вход. <connect>Переподключи {{name}}</connect>, затем одобри эти инструменты здесь.",
       "connection_calls_sign_in_off": "«Вход в MCP через {{productName}}» выключен. Включи его, затем подключи {{names}} и одобри эти инструменты здесь.",
       "connection_tools_pick_hint": "Отметь инструменты, которые хочешь одобрить. Остальные остаются выключенными.",
