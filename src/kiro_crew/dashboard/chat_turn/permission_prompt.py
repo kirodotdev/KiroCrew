@@ -34,6 +34,7 @@ from kiro_crew.dashboard.slack_reconnect_wait import (
     slack_reply_client,
     wait_for_slack_reconnect,
 )
+from kiro_crew.dashboard.steer_supersedes_approval import SUPERSEDED_REJECTION_REASON
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -1192,6 +1193,8 @@ async def _on_permission_prompt(
                 and not _host_deny_cause
                 and not _host_cancelled
                 and not _host_stopped
+                and not _swept_by_mode
+                and _rejection_reason != SUPERSEDED_REJECTION_REASON
             ),
         )
         return _Flow.CONTINUE

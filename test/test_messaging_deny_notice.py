@@ -1001,3 +1001,16 @@ def test_the_local_helpers_delegate_to_the_shared_one():
         assert inspect.signature(fn).parameters["cause"].default is inspect.Parameter.empty
     for fn in (h._steer_host_deny, driver_mod.TurnDriver._steer_host_deny):
         assert inspect.signature(fn).parameters["audited"].default is inspect.Parameter.empty
+
+
+def test_build_refusal_steer_notice_for_rejected_override_card():
+    out = build_refusal_steer_notice(
+        "Running: chmod 777 ./shared",
+        "Blocked by security policy: local-destructive-chmod-777",
+        card_rejected=True,
+    )
+    assert "An override card was shown for this rule and was rejected." in out
+    assert "local-destructive-chmod-777" in out
+    assert "NOT a user action" not in out
+    assert "Do not apologise" not in out
+    assert "wrong about who denied it" not in out

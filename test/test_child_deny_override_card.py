@@ -409,6 +409,7 @@ def _setup(
         request_id=7,
         event=SimpleNamespace(title="chmod", tool_input='{"command": "chmod 777 ./b"}'),
         deny_waived_by_person=False,
+        deny_card_rejected=False,
         deny_answered_by=set(),
         deny_waiver_scope="once",
         deny_kinds=frozenset(),
@@ -553,9 +554,47 @@ async def test_a_rejected_card_keeps_the_refusal(monkeypatch):
         == frozenset()
     )
     assert ask.deny_waived_by_person is False
+    assert ask.deny_card_rejected is True
     assert ask.deny_commit is None
     assert len(fake.cards) == 1
     assert watch.events == ["opened", ("closed", "token", "rejected", "", "")]
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_child_card_steers_card_rejected_notice(monkeypatch):
+    from kiro_crew.constants import DENY_CAUSE_POLICY
+    from kiro_crew.tool_permission import AcpWire, Notice
+
+    _fake, _slot, ask = _setup(monkeypatch, (False, ""))
+    assert (
+        await child_deny_override.spawned_child_override(
+            "dashboard:chat-1", ask, "deny-rules", "denied: rule-1"
+        )
+        == frozenset()
+    )
+    assert ask.deny_card_rejected is True
+
+    steered: list[str] = []
+    rejected: list[str] = []
+
+    class _Client:
+        supports_refusal_steer = True
+
+        async def steer(self, notice: str, **_kwargs) -> bool:
+            steered.append(notice)
+            return True
+
+        async def reject_tool(self, request_id: str) -> None:
+            rejected.append(request_id)
+
+    wire = AcpWire(_Client())
+    await wire.refuse(
+        ask, Notice(DENY_CAUSE_POLICY, "denied: rule-1", card_rejected=ask.deny_card_rejected)
+    )
+    assert rejected == [ask.request_id]
+    assert len(steered) == 1
+    assert "An override card was shown for this rule and was rejected." in steered[0]
+    assert "NOT a user action" not in steered[0]
 
 
 @pytest.mark.asyncio

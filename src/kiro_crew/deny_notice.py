@@ -400,9 +400,13 @@ def build_refusal_steer_notice(
         'denied it — on kiro-cli it reads "User denied tool execution".'
     )
     if card_rejected and cause == DENY_CAUSE_POLICY:
-        actor_line = (
-            f"An override card was shown for this rule and was rejected. {result_note}"
-        )
+        card_note = RESULT_CARRIES_REASON_NOTE
+        if not reason_sent:
+            card_note = (
+                "The tool result you were handed for it reads "
+                '"User denied tool execution" on kiro-cli.'
+            )
+        actor_line = f"An override card was shown for this rule and was rejected. {card_note}"
         closing = f"Decide and continue in this same turn: {guidance}{tail}"
     else:
         actor_line = (
