@@ -649,10 +649,15 @@ def test_an_off_session_reads_no_config_for_its_placement(monkeypatch) -> None:
 def _broker_orch(started: set[str], configured: list[str]):
     from unittest.mock import AsyncMock, MagicMock
 
+    from kiro_crew.config.integration_sections import McpResourceSubscriptionsConfig
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=list(configured)))
+    orch._cfg = SimpleNamespace(
+        mcp_gateway=SimpleNamespace(
+            stub_servers=list(configured), resource_subscriptions=McpResourceSubscriptionsConfig()
+        )
+    )
     orch._mcp_gateway_manager = SimpleNamespace(socket_path="/nonexistent/gateway.sock")
     orch._mcp_gateway_pending = None
     orch._mcp_stub_servers_started = frozenset(started)
