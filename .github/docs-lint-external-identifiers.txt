@@ -96,6 +96,7 @@ canUsePermissionFallback
 createMcpElicitationContext
 dangerFullAccess
 externalSandbox
+listFiles
 requestUserInput
 sessionIndex
 thread_history_1
@@ -307,6 +308,13 @@ terminal_exit
 # @anthropic-ai/claude-agent-sdk (claude-code-provider.md)
 supportedModels
 
+# claude-agent-acp client capability for sub-agent sessions (claude-code-provider.md)
+endsTurnsWithLiveSubagents
+
+# Kiro CLI's MCP client handler for tools/list_changed
+# (mcp-gateway-backend-replacement.md)
+on_tool_list_changed
+
 # mimo fork permission routing (harness-onboarding.md)
 decideAskRouting
 
@@ -368,6 +376,20 @@ n_head_kv
 # PowerShell execution-policy scopes (guides/windows-install.md)
 MachinePolicy
 UserPolicy
+
+# PowerShell NetSecurity and service cmdlets and their parameters (security-model.md)
+NetFirewallRule
+RemotePort
+StartupType
+
+# polkit's active-session authorization and systemd's PAM module
+# (architecture/resource-protection.md, dashboard-token-auth.md)
+allow_active
+pam_systemd
+
+# Chromium accessibility mode flag and AppKit activation API (computer-use.md)
+activateFromApplication
+kExtendedProperties
 
 # macOS PPPC configuration-profile keys and service names (computer-use.md)
 AllowStandardUserToSetSystemService

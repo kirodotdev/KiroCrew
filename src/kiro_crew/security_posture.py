@@ -743,6 +743,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
@@ -1043,6 +1046,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:

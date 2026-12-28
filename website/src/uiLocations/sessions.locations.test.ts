@@ -87,6 +87,19 @@ const EXPECTED: Record<string, Expect> = {
   'sessions.create-menu.temporary': {
     kind: 'menu-item', labelKey: 'pages.chatSidebar.new_temporary_chat', placements: menuPair('sessions.create-menu'),
   },
+  // The favorites flyout is a desktop sub-trigger; at phone width its last row
+  // is listed inline in the create menu.
+  'sessions.create-menu.favorites': {
+    kind: 'menu-item', labelKey: 'pages.chatSidebar.new_chat_with_favorite',
+    placements: [[['page.chat', 'sessions.create-menu'], 'menu', [...DESKTOP, cond('has_session_favorites')]]],
+  },
+  'sessions.create-menu.manage-favorites': {
+    kind: 'menu-item', labelKey: 'pages.chatSidebar.manage_favorites',
+    placements: [
+      [['page.chat', 'sessions.create-menu', 'sessions.create-menu.favorites'], 'menu', [...DESKTOP, cond('has_session_favorites')]],
+      [['page.chat', 'sessions.create-menu'], 'menu', [...MOBILE, cond('has_session_favorites')]],
+    ],
+  },
   // The open session's row menu: reached by opening the session, not by a
   // pointer on its row.
   'sessions.row-menu': {

@@ -124,6 +124,8 @@ SELECTION_SHARE = 6_000
 ROW_SHARE = 4_000
 #: The most characters a cached text keeps, before the mark that it was cut.
 _KEPT = MAX_TEXT_LIMIT
+#: Stands for the value of a field, to learn whether its label is a credential's.
+_ANY_VALUE = "Kx7Kx7Kx7Kx7"
 #: The most characters of a role or subrole.
 ROLE_LIMIT = 60
 #: Ends a tree that no share could fit.
@@ -193,6 +195,12 @@ PAGE_ELSEWHERE_NOTE = (
     'did not work. Click in the page with click_method "sky_click"; typing works'
 )
 
+#: Follows an app that has windows on another desktop which it does not hand out from this one.
+MORE_AWAY_NOTE = " ({count} more window(s) on another desktop, with a name once the user is there)"
+
+#: Follows an app that has more windows than are read of one, or did not list them all.
+WINDOWS_CUT_NOTE = " (not all of its windows could be looked at, so some may have no name here)"
+
 
 def where_mark(app: AppRef) -> str:
     """What says that the person does not see *app*'s window, or ``""``."""
@@ -209,11 +217,16 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     if not apps:
         return policy.redact_result(NO_APPS_NOTE)
     kind = "open" if any(where_mark(app) for app in apps) else "on-screen"
-    lines = [f"{len(apps)} application(s) with {kind} windows:"]
+    count = sum(1 for app in apps if not app.named)
+    lines = [f"{count} application(s) with {kind} windows:"]
     texts = credential_fields.clean_rows(
-        [(app.name, app.bundle_id, app.window_title) for app in apps]
+        [(app.named or app.name, app.bundle_id, app.window_title) for app in apps]
     )
     for app, (name, bundle_id, title) in zip(apps, texts):
+        if app.named:
+            # Never clipped: the end of the name says which window it is.
+            lines.append(f'  - app="{name}": "{_clip(title, _APP_FIELD_LIMIT)}"{where_mark(app)}')
+            continue
         app = replace(app, name=name, bundle_id=bundle_id, window_title=title)
         # Flattened for the same reason as the tree header: the name, bundle id and
         # window title all come from the target process and are one-per-line here,
@@ -225,7 +238,12 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
             line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
-        lines.append(line + where_mark(app))
+        line += where_mark(app)
+        if app.more_away:
+            line += MORE_AWAY_NOTE.format(count=app.more_away)
+        if app.windows_cut:
+            line += WINDOWS_CUT_NOTE
+        lines.append(line)
     ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
     keep = len(apps)
     while True:
@@ -335,6 +353,26 @@ def cleaned(snap: Snapshot) -> Snapshot:
     if shown.heading is not None and _lost(snap.window_title, given, left):
         shown = replace(shown, heading=(*shown.heading[:2], credential_fields.WITHHELD))
     return shown
+
+
+def clean_selection(selected: str, around: str, names: str = "") -> str:
+    """*selected*, which lies in the text *around* of the field that *names* name, as
+    :func:`cleaned` has a window's: with no credential in it, and withheld when it is a part of
+    one or its field is one for a credential. Its lines stay as they are."""
+    # A name is a credential's when a value written behind one to four words of it that stand
+    # together is taken out, as in "Enter your API key".
+    labels = set()
+    for row in names.splitlines():
+        words = [
+            word.strip(":*()[]\"'") for word in row.replace("-", " ").replace("_", " ").split()
+        ]
+        runs = [words[at : at + n] for at in range(len(words)) for n in range(1, 5)]
+        labels |= {mark.join(run) for run in runs for mark in " _"}
+    labelled = "\n".join(f"{label}: {_ANY_VALUE}" for label in sorted(labels))
+    if credential_fields.clean(labelled) != labelled:
+        return credential_fields.WITHHELD
+    (left,), (kept,) = credential_fields.clean_rows([(around,), (selected,)])
+    return credential_fields.WITHHELD if _lost(selected, [(around,)], [(left,)]) else kept
 
 
 def _as_a_reply_shows(snap: Snapshot) -> Snapshot:

@@ -1955,8 +1955,7 @@ class TestConsumedCronSteerIsNotAPersonSteer:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cron", [True, False])
     async def test_only_a_persons_consumed_steer_marks_the_turn(self, tmp_path, cron):
-        from types import SimpleNamespace
-
+        from kiro_crew.acp.types import EVENT_STEER_CONSUMED, AcpEvent
         from kiro_crew.dashboard.chat_turn import steer_queue
         from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
 
@@ -1974,7 +1973,8 @@ class TestConsumedCronSteerIsNotAPersonSteer:
             slot_._pending_steers.clear()
 
         with patch.object(steer_queue, "_settle_consumed_steers", _settle):
-            await steer_queue._on_steer_consumed(turn, SimpleNamespace(text=text))
+            event = AcpEvent(kind=EVENT_STEER_CONSUMED, text=text)
+            await steer_queue._on_steer_consumed(turn, event)
 
         # A cron's steer must not veto a stall or compaction replay of the user's prompt.
         assert turn._person_steered_turn is (not cron)

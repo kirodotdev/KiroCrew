@@ -6359,7 +6359,12 @@ owns Apply), in user vocabulary with the three counts kept apart:
 `pending_vectors` is memory entries still waiting for a vector,
 `pending_invalidation` is open STORES still holding old vectors, and
 `deferred_stores` is closed or unavailable stores whose own file does not show
-this rebuild done, rebuilt when next opened. They
+this rebuild done, rebuilt when next opened. `deferred_names` lists them for each
+caller that passes `is_owner_dashboard_request`: the owner, a Shared Crew teammate, and
+an app that asks on the owner's session (`ctx.pods.api`). The page's store list shows
+all of them the same names. Any other caller gets the count alone. While the rebuild is
+`deferred` or `failed`, the card gives each waiting store but the shared one, whose view
+it stands on, an `Open <name>` button, one in a row, in a box that scrolls. The counts
 are never summed, and a state where only the invalidation count is non-zero is
 still shown as pending. Only the non-zero units are named: the sentence
 (`repair_pending`) takes one `{{items}}` slot filled by the surviving clauses
@@ -7542,8 +7547,10 @@ page switch instead of drawing its own control.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through
-`sections.resolve_pinned_memory`, for `dashboard:` chats only), and a bot's member
-section one sentence (`conductor.pinned_memory_item`). Both ride the agent prompt and
+`sections.resolve_pinned_memory`), and a bot's member section one sentence
+(`conductor.pinned_memory_item`). Both are for a chat that may pin only
+(`pinned_memory.is_told`): a channel's session, a scheduled run and a turn an app woke
+get neither. Both ride the agent prompt and
 member section, so every harness gets them on the one path those take: at session start
 and after each compaction. A chat whose prompt was built before the switch went on, or
 by an earlier gateway process, gets the line once on its next turn instead

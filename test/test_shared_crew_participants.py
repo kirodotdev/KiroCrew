@@ -217,7 +217,8 @@ def test_participants_survive_a_full_save_and_restart(state):
     path = state.conversation_log._path(slot_history_key(slot))
     with open(path, encoding="utf-8") as f:
         line = json.loads(f.readline())
-    assert [e["principal"]["id"] for e in line["participants"]["entries"]] == [ALICE.id, BOB.id]
+    stored = [e["principal"]["id"] for e in line["participants"]["entries"]]
+    assert stored == sorted([ALICE.id, BOB.id])
     assert line["participants"]["dropped_ids"] == []
     assert line["participants"]["dropped_more"] == 0
 

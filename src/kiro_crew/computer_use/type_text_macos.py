@@ -111,8 +111,9 @@ _ERR_ONE_PIECE: Final = (
 ERR_KEYS_ELSEWHERE: Final = (
     "nothing was sent: it is not confirmed that the keys of '{app}' go to the window this call "
     "names. Another window or a dialog can have them, or its title can be one that computer use "
-    "may not drive. Name an element_index of the window you mean, from a new "
-    "computer_get_state. If that is refused too, ask the user to click in that window first"
+    "may not drive. To put text in a field of that window, use computer_set_value, which needs "
+    "no keys. For other keys, name an element_index of it from a new computer_get_state. If that "
+    "is refused too, ask the user to click in that window first"
 )
 _KEYS_NOT_CONFIRMED: Final = (
     "it is not confirmed that the keys still go to the window this call names"
@@ -499,7 +500,7 @@ def _read_window(app: AppRef, budget: "SnapshotRequest | None", typed: str) -> "
     req = replace(budget or SnapshotRequest(), want_image=False)
     with macos_ffi.ax_read_scope() as scope, macos_ffi.ax_application(app.pid) as app_elem:
         window, _err = snapshot_macos._frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is None:
             return None if scope.timed_out else _GONE

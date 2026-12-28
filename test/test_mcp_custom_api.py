@@ -1012,6 +1012,36 @@ class TestMalformedConfigNeverClobbered:
         finally:
             await client.close()
 
+    @pytest.mark.parametrize("edit", [False, True], ids=["add", "edit"])
+    async def test_a_store_that_cannot_be_written_is_named_with_the_cause(
+        self, sandbox, fake_sel, monkeypatch, edit
+    ):
+        text = json.dumps({"mcpServers": {"weather": dict(_STDIO)}} if edit else {})
+        sandbox.kirocrew_json.write_text(text, encoding="utf-8")
+
+        def read_only(path, *args, **kwargs):
+            raise OSError(30, "Read-only file system", f"{path}.tmp")
+
+        monkeypatch.setattr(sandbox.mcp_mod, "atomic_write", read_only)
+        client = await _client()
+        try:
+            if edit:
+                resp = await client.put("/api/mcp/custom/weather", json={"spec": dict(_REMOTE)})
+            else:
+                resp = await client.post(
+                    "/api/mcp/custom", json={"servers": {"weather": dict(_STDIO)}}
+                )
+            assert (resp.status, await resp.json()) == (
+                500,
+                {
+                    "error": "could not write ~/kirocrew.mcp.json (Read-only file system)",
+                    "code": "config_write_failed",
+                },
+            )
+            assert sandbox.kirocrew_json.read_text(encoding="utf-8") == text
+        finally:
+            await client.close()
+
     async def test_add_refuses_non_object_mcpservers(self, sandbox, fake_sel):
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": ["broken"]}))
         client = await _client()

@@ -28,7 +28,7 @@ import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
 import { codePassagePosition, codeQuoteRange, shadowSelectionRange, watchText } from '../utils/pierreShadow'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn } from './MarkdownPanelHeader'
+import { FileHeaderBreadcrumb, OverflowMenu, FileArtifactActionButton, KnowledgeToggleIconButton, barIconBtn, lineNumsApply } from './MarkdownPanelHeader'
 import { printPreview } from './markdownPanelPrint'
 import { useFileKnowledgeState, useFileArtifactState, type ReportError } from './useMarkdownPanelFileState'
 import { useCommentHint } from './useCommentHint'
@@ -689,7 +689,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // The image box being commented on (see `useImageBoxComments`), declared
   // here because the draft guards discard it.
   const imageBox = useImageBoxDraft(filePath, readOnly, commentsKey)
-  const { hasText: hasImageDraftText, discard: discardImageDraft } = imageBox
+  const { hasText: hasImageDraftText, hasKeptText: hasKeptImageDraftText, discard: discardImageDraft } = imageBox
   const hasCommentDraft = useCallback(() => composerDraftRef.current || hasImageDraftText(), [hasImageDraftText])
   const handleComposerDraftChange = useCallback((hasDraft: boolean, passage: { anchor: string; start: number } | null) => {
     composerDraftRef.current = hasDraft
@@ -706,7 +706,8 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // draft a teardown (a chat switch) stored for this file with no box open,
   // which comes back the next time its passage is selected; a draft a post in
   // flight holds is that flight's to settle. (A stored image
-  // box comes back on mount and guards through `hasImageDraftText`.) A
+  // box comes back on mount and guards a close through
+  // `hasKeptImageDraftText`, placed or not.) A
   // read-only panel shares the store with the file's own tab and leaves it to
   // that tab.
   const snapshotCloseDrafts = useCallback(
@@ -717,9 +718,12 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   const discardCloseDrafts = useCallback((snapshot: ComposerDraftSnapshot) => {
     if (!readOnly) composerDraftStore.clearAll(snapshot)
     // The snapshot clears text conditionally. This still resets the open-box
-    // bookkeeping and discards an image-box draft exactly as the old close did.
+    // bookkeeping. An image box the close asked about goes too, placed or not,
+    // so a confirmed discard does not come back on reopen. One it did not ask
+    // about (drawn here, its image edited away) stays stored, as on main.
     clearActiveDraftSlot(false)
-  }, [clearActiveDraftSlot, readOnly, composerDraftStore])
+    if (hasKeptImageDraftText()) discardImageDraft()
+  }, [clearActiveDraftSlot, hasKeptImageDraftText, discardImageDraft, readOnly, composerDraftStore])
   /** Run `proceed` unless an unsaved comment draft would be lost, in which case
    *  ask first — in the draft's own words, since "unsaved changes" would read as
    *  file edits at risk. */
@@ -1274,7 +1278,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       }))) return
     }
     const closeDraftSnapshot = snapshotCloseDrafts()
-    const commentDraftAtStake = hasCommentDraft() || Object.keys(closeDraftSnapshot).length > 0
+    const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
     // Added comments are safe to close over only once stored: a full
     // localStorage leaves them in this panel alone.
     const commentAsked = commentDraftAtStake || (!readOnly && commentsSaveFailed(commentsKey))
@@ -1291,7 +1295,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if ((await onClose(commentAsked)) === false) return
     discardCloseDrafts(closeDraftSnapshot)
     if (!readOnly) forgetCommentsSaveFailure(commentsKey)
-  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, readOnly, commentsKey])
+  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
   // after its own await.
   const lastCopyRef = useRef(lastCopy)
@@ -1346,14 +1350,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     hasUnsavedComments: () => {
       const snapshot = snapshotCloseDrafts()
       batchCloseDraftSnapshotRef.current = snapshot
-      return hasCommentDraft() || Object.keys(snapshot).length > 0 || (!readOnly && commentsSaveFailed(commentsKey))
+      return hasCommentDraft() || hasKeptImageDraftText() || Object.keys(snapshot).length > 0 || (!readOnly && commentsSaveFailed(commentsKey))
     },
     discardComments: () => {
       discardCloseDrafts(batchCloseDraftSnapshotRef.current)
       batchCloseDraftSnapshotRef.current = {}
       if (!readOnly) forgetCommentsSaveFailure(commentsKey)
     },
-  }), [guardedClose, guardedNavigate, snapshotCloseDrafts, hasCommentDraft, discardCloseDrafts, readOnly, commentsKey])
+  }), [guardedClose, guardedNavigate, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, discardCloseDrafts, readOnly, commentsKey])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -1560,7 +1564,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               onPopout={onPopout} popoutDisabled={dirty}
               onSnapshot={artifactState.existing && !undecodedBytes ? handleSnapshot : undefined} snapshotting={artifactState.snapshotting}
               wordWrap={wordWrap} onToggleWordWrap={() => setWordWrap(!wordWrap)}
-              lineNums={lineNums} onToggleLineNums={() => setLineNums(!lineNums)}
+              {...(lineNumsApply({ diffShown: diffViewShown && !showBinaryCard && !zeroDiff && !diffUnavailable, previewShown, showsEditor, isRichType, isMarkdown, truncated: partial === 'truncated', fileType }) ? { lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})}
               collapseUnchanged={collapseUnchanged} onToggleCollapseUnchanged={() => setCollapseUnchanged(!collapseUnchanged)}
               diffSplit={diffSplit} onToggleDiffSplit={diffMode ? () => setDiffSplit(!diffSplit) : undefined}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}
