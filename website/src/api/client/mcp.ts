@@ -9,8 +9,10 @@ import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
- *  server the code that refuses its grants ('' when they may be given). */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string }
+ *  server the code that refuses its grants ('' when they may be given), the tool
+ *  patterns the default agent runs without asking ('*' is every tool), and the code
+ *  that keeps those from being set to Ask. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askRefusal?: string }
 
 /** One machine-readable ground for a sharing verdict.
  *
