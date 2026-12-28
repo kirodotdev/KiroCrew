@@ -106,11 +106,12 @@ def _char_tokens(ch: str) -> float:
     return 0.0 if ch.isspace() else 0.25
 
 
-def _word_count(text: str) -> int:
-    """Approximate token count: 1 word ≈ 1.3 tokens, with unspaced runs counted.
+def _cost(text: str) -> tuple[int, float]:
+    """The plain-word count and the unspaced-run cost ``_word_count`` prices.
 
-    Only a run holding unspaced script is priced per character (other characters
-    in it at about 4 per token); every other run is one word, however long.
+    Both sum over whitespace-separated runs, so the cost of two texts joined by
+    whitespace is the sum of their costs: a caller growing a text piece by piece
+    keeps running totals instead of re-reading all of it each time.
     """
     words = 0
     extra = 0.0
@@ -120,7 +121,20 @@ def _word_count(text: str) -> int:
             extra += unspaced + (len(run) - unspaced) / 4
         else:
             words += 1
+    return words, extra
+
+
+def _price(words: int, extra: float) -> int:
     return int(words * 1.3 + extra)
+
+
+def _word_count(text: str) -> int:
+    """Approximate token count: 1 word ≈ 1.3 tokens, with unspaced runs counted.
+
+    Only a run holding unspaced script is priced per character (other characters
+    in it at about 4 per token); every other run is one word, however long.
+    """
+    return _price(*_cost(text))
 
 
 def _tail_within(text: str, budget: int) -> str:
@@ -299,25 +313,38 @@ class HeadingAwareChunker:
         remaining_seps = separators[1:]
         pieces = text.split(sep)
 
-        # Merge small pieces, split large ones
+        # Merge small pieces, split large ones. Every separator is whitespace,
+        # so the merged text's cost is the running sum of its pieces' costs and
+        # its parts are joined only when it is flushed: a run of empty pieces
+        # adds no cost and stays linear instead of re-reading the whole text.
         chunks = []
-        current = ""
+        parts: list[str] = []
+        length = 0
+        cur_words, cur_extra = 0, 0.0
+
+        def flush() -> None:
+            current = "".join(parts).strip()
+            if current:
+                chunks.append(current)
+
         for piece in pieces:
-            candidate = (current + sep + piece) if current else piece
-            if _word_count(candidate) <= self.target_size:
-                current = candidate
+            piece_words, piece_extra = _cost(piece)
+            if _price(cur_words + piece_words, cur_extra + piece_extra) <= self.target_size:
+                if length:
+                    parts.append(sep)
+                    length += len(sep)
+                parts.append(piece)
+                length += len(piece)
+                cur_words, cur_extra = cur_words + piece_words, cur_extra + piece_extra
+                continue
+            flush()
+            # If this single piece exceeds target, recurse with finer separator
+            if _price(piece_words, piece_extra) > self.target_size:
+                chunks.extend(self._recursive_split(piece, remaining_seps))
+                parts, length, cur_words, cur_extra = [], 0, 0, 0.0
             else:
-                if current.strip():
-                    chunks.append(current.strip())
-                # If this single piece exceeds target, recurse with finer separator
-                if _word_count(piece) > self.target_size:
-                    chunks.extend(self._recursive_split(piece, remaining_seps))
-                else:
-                    current = piece
-                    continue
-                current = ""
-        if current.strip():
-            chunks.append(current.strip())
+                parts, length, cur_words, cur_extra = [piece], len(piece), piece_words, piece_extra
+        flush()
         return chunks
 
     def _cut_run(self, run: str) -> list[str]:
@@ -365,24 +392,37 @@ class HeadingAwareChunker:
             blocks.append((current_start, current))
 
         # Merge small blocks, split oversized ones
+        # Lines are joined with newlines, so a block's cost is the sum of its
+        # lines' costs (see _cost); running totals keep a run of blank lines
+        # linear instead of re-joining and re-counting the block per line.
         merged: list[tuple[int, list[str]]] = []
+        last_cost = (0, 0.0)
         for start, block in blocks:
-            wc = _word_count("\n".join(block))
-            if merged and _word_count("\n".join(merged[-1][1])) + wc <= self.target_size:
-                merged[-1] = (merged[-1][0], merged[-1][1] + block)
+            block_cost = _cost("\n".join(block))
+            wc = _price(*block_cost)
+            if merged and _price(*last_cost) + wc <= self.target_size:
+                merged[-1][1].extend(block)
+                last_cost = (last_cost[0] + block_cost[0], last_cost[1] + block_cost[1])
             elif wc <= self.target_size * 2:
                 merged.append((start, block))
+                last_cost = block_cost
             else:
                 chunk_lines: list[str] = []
                 chunk_start = start
+                words, extra = 0, 0.0
                 for line in block:
                     chunk_lines.append(line)
-                    if _word_count("\n".join(chunk_lines)) >= self.target_size:
+                    line_words, line_extra = _cost(line)
+                    words, extra = words + line_words, extra + line_extra
+                    if _price(words, extra) >= self.target_size:
                         merged.append((chunk_start, chunk_lines))
                         chunk_start = chunk_start + len(chunk_lines)
                         chunk_lines = []
+                        last_cost = (words, extra)
+                        words, extra = 0, 0.0
                 if chunk_lines:
                     merged.append((chunk_start, chunk_lines))
+                    last_cost = (words, extra)
 
         results = [
             {
