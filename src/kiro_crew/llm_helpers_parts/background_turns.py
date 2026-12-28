@@ -1171,6 +1171,11 @@ async def background_turn(
     create_kwargs: dict[str, Any] = {} if agent is None else {"agent": agent}
     if spawn_override is not None:
         create_kwargs["backend_override"] = spawn_override
+    if runtime_fabric_on():
+        from kiro_crew.consolidation_gate import lane_folder  # noqa: PLC0415 -- on only
+
+        if folder := await asyncio.to_thread(lane_folder, key):
+            create_kwargs["cwd"] = folder
     try:
         if agent == BACKGROUND_AGENT:
             model = await asyncio.to_thread(background_session_model)

@@ -662,7 +662,9 @@ duplicate trigger for it stays a no-op. The gate is released first in the pass's
 `finally`. Each model turn takes a free lane key (`consolidation_lane`, one of
 `CONSOLIDATE_KEYS`: `_consolidate`, `_consolidate-2` .. `_consolidate-8`, each a
 stateless background key) on a fresh conversation, so passes run side by side
-instead of queueing on one session. The lanes, and a Bot's
+instead of queueing on one session. Every lane starts in the first lane's folder
+(`lane_folder`), since macOS and Windows share an engine only between sessions of one
+folder. The lanes, and a Bot's
 `memory-consolidation:<store>:<call>` session, are shareable origins of the
 gateway's one pool (`SHAREABLE_ORIGINS`), so they run on the shared KAS process and idle out
 with it like any other session. Without the bound, each idle or ending session would

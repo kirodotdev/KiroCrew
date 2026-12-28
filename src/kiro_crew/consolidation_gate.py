@@ -48,6 +48,21 @@ def keys() -> tuple[str, ...]:
     return CONSOLIDATE_KEYS[:1]
 
 
+def lane_folder(key: str) -> str:
+    """The folder a lane past the first starts its session in, the first lane's; ``""``
+    for every other key.
+
+    macOS and Windows share an engine only between sessions of one folder, so lanes in
+    folders of their own held an engine each, up to :data:`CONSOLIDATION_LANES` where
+    main holds one. The background agent has no tool, so no lane writes there.
+    """
+    if key not in keys()[1:]:
+        return ""
+    from kiro_crew.config.loader import _session_work_dir  # noqa: PLC0415 -- circular import
+
+    return str(_session_work_dir(CONSOLIDATE_KEYS[0]))
+
+
 def _gate_state() -> tuple[asyncio.Semaphore, list[str]]:
     global _GATE
     loop = asyncio.get_running_loop()
