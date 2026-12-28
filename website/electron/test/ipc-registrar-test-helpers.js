@@ -18,10 +18,6 @@ const ROOT = path.join(__dirname, "..");
 const MODULE_PATH = path.join(ROOT, "ipc-registrar.js");
 const SOURCE = readSource(MODULE_PATH, "utf8");
 const MAIN_SOURCE = readSource(path.join(ROOT, "main.js"), "utf8");
-const GATEWAY_SOURCE = readSource(
-  path.join(ROOT, "gateway-supervisor.js"),
-  "utf8",
-);
 
 // The channels the preload scripts call, read from their source: every
 // `ipcRenderer.invoke("x")` needs an `ipcMain.handle("x")` and every
@@ -46,8 +42,8 @@ function preloadChannels() {
 
 // Channels the main process registers outside the registrar, read from source:
 // `ipcMain.on("x")` / `webContents.ipc.on("x")` literals in every other
-// electron module and every runtime owner (gateway-owned `boot-complete`,
-// `navigate-ready`, the desktop agent's `desktop-agent:*`, ...).
+// electron module and every runtime owner (`navigate-ready`, the desktop agent's
+// `desktop-agent:*`, ...).
 function channelsRegisteredOutsideRegistrar() {
   const owned = new Set();
   const files = fs.readdirSync(ROOT)
@@ -209,6 +205,7 @@ function harness({
   downloadExpectations = undefined,
   internalSecret = "",
   getRequiredChannel = undefined,
+  whenGatewayServes = undefined,
   relayCrewOpenerOverride = null,
   // The gateway credential chain main.js wires in, and Electron's net.fetch.
   fetchGatewayAuth = null,
@@ -446,6 +443,7 @@ function harness({
     ...(externalTerminal ? { externalTerminal } : {}),
     ...(downloadExpectations ? { downloadExpectations } : {}),
     ...(getRequiredChannel ? { getRequiredChannel } : {}),
+    ...(whenGatewayServes ? { whenGatewayServes } : {}),
     relayCrewOpenerOverride,
     fetchGatewayAuth,
     cookieHeader,
@@ -622,7 +620,6 @@ module.exports = {
   MODULE_PATH,
   SOURCE,
   MAIN_SOURCE,
-  GATEWAY_SOURCE,
   PRELOAD_FILES,
   SHELL_HANDLES,
   SHELL_LISTENERS,

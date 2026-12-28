@@ -3,7 +3,12 @@ import { useId } from 'react'
 import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { i18nT } from '../../i18n/t'
 
-export type PressurePosture = 'tight' | 'critical'
+/** `/api/system`'s `memory_pill`: which pill to draw, decided by the gateway. */
+export type MemoryPill =
+  | { level: 'critical'; available_gb: number }
+  /** `available_gb` is the figure the level was judged on; null when the macOS
+   *  kernel's own pressure level decided, which that figure can contradict. */
+  | { level: 'tight'; available_gb: number | null }
 
 /**
  * The capsule's "Tight · cap: N" chip, shown while host memory is short.
@@ -14,15 +19,14 @@ export type PressurePosture = 'tight' | 'critical'
  * nothing (`openOnTap`). The capsule is desktop-only, so the chip never
  * renders on a phone.
  *
- * The tip says what the posture means and, when the gateway reports one, what
+ * The tip says what the level means and, when the gateway reports one, what
  * the cap is: how many subagents may run at once right now. The same text is
  * the button's description through a `hidden` span, which stays in the DOM
  * while the bubble is closed. No `title`, so the native tooltip never shows a
  * second copy.
  */
-export function ResourcePostureChip({ posture, availableGb, subagentCap, seg }: {
-  posture: PressurePosture
-  availableGb?: number | null
+export function ResourcePostureChip({ pill, subagentCap, seg }: {
+  pill: MemoryPill
   subagentCap?: number | null
   /** The capsule's shared segment classes. */
   seg: string
@@ -32,12 +36,13 @@ export function ResourcePostureChip({ posture, availableGb, subagentCap, seg }: 
   // The bubble's id is replaced by the always-present description below.
   const { 'aria-describedby': _bubbleId, ...handlers } = tipHandlers
   void _bubbleId
-  const critical = posture === 'critical'
-  const gb = availableGb?.toFixed(1) ?? '?'
+  const critical = pill.level === 'critical'
   const label = critical ? i18nT('app.resource_critical') : i18nT('app.resource_tight')
-  const summary = critical
-    ? i18nT('app.resource_posture_tooltip_critical', { gb })
-    : i18nT('app.resource_posture_tooltip_tight', { gb })
+  const summary = pill.level === 'critical'
+    ? i18nT('app.resource_posture_tooltip_critical', { gb: pill.available_gb.toFixed(1) })
+    : pill.available_gb === null
+      ? i18nT('app.resource_posture_tooltip_tight_no_figure')
+      : i18nT('app.resource_posture_tooltip_tight', { gb: pill.available_gb.toFixed(1) })
   const capLine = subagentCap != null
     ? i18nT('app.subagent_cap_explained', { count: subagentCap })
     : null

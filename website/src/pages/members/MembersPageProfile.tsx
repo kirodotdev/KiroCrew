@@ -500,7 +500,7 @@ function CrewPatrolRow({ loop, slotKey, nowTs, onBusyChange }: {
   const boardInterval = usePollRule(`crew-board:${slotKey}`, CREW_BOARD_POLL_MS, true, crewBoardQueryKey(slotKey))
   const boardQuery = useQuery({
     queryKey: crewBoardQueryKey(slotKey),
-    queryFn: () => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey)),
+    queryFn: ({ signal }) => timedPoll(`crew-board:${slotKey}`, () => api.crewBoard(slotKey, signal)),
     enabled: !!slotKey,
     // Items close while the tab is open; the count follows at the board's cadence.
     refetchInterval: boardInterval,

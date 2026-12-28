@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 from kiro_crew.dashboard.handlers.workflows import (
     _audit_authorization,
@@ -290,6 +291,9 @@ async def recover_runs_on_boot(
     await sleep(router_mod.OWNER_ABANDON_SECS + router_mod.BOOT_RECOVERY_SLACK_SECS)
     if not boot_recovery_enabled(await asyncio.to_thread(reader)):
         return []
+    if state is not None and not await owed_tabs.wait_for_all(state, None):
+        # The gateway stops: its chats are neither here nor closed.
+        return []
     router = router_mod.get_router()
 
     def chat_exists(slot_key: str) -> bool:
@@ -320,7 +324,32 @@ async def recover_runs_on_boot(
                 logger.debug("boot reconnect turn for %s did not settle", slot_key)
         return True
 
-    return await router.recover_on_boot(chat_exists, reconnect, folders=_open_chat_folders(state))
+    return await router.recover_on_boot(
+        chat_exists,
+        reconnect,
+        folders=_open_chat_folders(state),
+        channel_tabs=_bound_channel_tabs(state),
+    )
+
+
+def _bound_channel_tabs(state: Any) -> dict[str, str]:
+    """Each open tab bound to a channel session, by that session's key.
+
+    Only a tab that IS the channel's conversation counts: a slot that merely carries
+    a channel-shaped name, bound to nothing or elsewhere, is not
+    (:func:`~kiro_crew.dashboard.channel_slots.linked_channel_slot`).
+    """
+    from kiro_crew.dashboard.channel_slots import linked_channel_slot
+
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return {}
+    tabs: dict[str, str] = {}
+    for slot in list(slots.values()):
+        linked = getattr(slot, "linked_session_key", "") or ""
+        if linked and linked_channel_slot(state, linked) is slot:
+            tabs[linked] = slot.key
+    return tabs
 
 
 def _open_chat_folders(state: Any) -> list[str]:
@@ -1159,6 +1188,10 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         return _error("a JSON object body is required", "invalid_body", 400)
     slot_key = body.get("slot")
     state = request.app.get("state")
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    if (held := await hold_for_chats(request, slot_key)) is not None:
+        return held
     slot = state.get_slot(slot_key) if state is not None and isinstance(slot_key, str) else None
     if slot is None:
         return _error("slot must name an open chat", "invalid_slot", 400)

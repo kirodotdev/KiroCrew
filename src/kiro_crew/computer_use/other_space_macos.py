@@ -54,6 +54,8 @@ MAX_AX_WINDOWS = 16
 ELIDED = "…"
 _AX_SHEET = "AXSheet"
 _AX_PARENT = "AXParent"
+#: What an app answers for an attribute that is not there.
+_HAS_NONE = (macos_ffi.AX_ERR_NO_VALUE, macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED)
 
 
 def windows(*, titles: bool = True) -> "tuple[macos_ffi.WindowInfo, ...]":
@@ -188,12 +190,87 @@ def _windows_of(app_elem: Any) -> "Generator[Any, None, None]":
 
 
 def title_now(window: Any) -> "str | None":
-    """The title *window* has at this moment: ``""`` without one, ``None`` when not read.
+    """The title *window* has at this moment: ``""`` without one, ``None`` when not known.
+
+    A window without a title of its own is part of another one. A sheet has the title of the
+    window it is on, unless its own is a refused one. For any other see :func:`_refused_beside`.
+    In a read scope of its own: a timeout earlier in the call would leave it unasked.
+    """
+    with macos_ffi.ax_read_scope():
+        # The title last: a read after it can wait, and the title be another one by then.
+        role, own = _text_now(window, AX_ROLE), _text_now(window, AX_TITLE)
+        if own is None or role is None:
+            return None
+        if role != _AX_SHEET:
+            return own or _refused_beside(window)
+        if _allowed(own) is not True:
+            return own
+        with _window_of(window, _AX_PARENT) as parent:
+            under = None if parent is None else title_now(parent)
+        return under if under is None else under or own
+
+
+def _refused_beside(window: Any) -> "str | None":
+    """For *window* without a title: the refused title of another window of its app, or ``""``.
+
+    An alert or a panel does not say which document it belongs to. So it counts as part of the
+    refused one when there is one. ``None`` when that is not known: a title that could not be
+    read, which ends the look at once, or a list of the app's windows that failed or is longer
+    than :data:`MAX_AX_WINDOWS`.
+    """
+    pid, seen = macos_ffi.ax_pid(window), set[int]()
+    if not pid:
+        return None
+    with macos_ffi.ax_application(pid) as app_elem:
+        if not app_elem:
+            return None
+        for name in (AX_FOCUSED_WINDOW, AX_MAIN_WINDOW, AX_WINDOWS):
+            with macos_ffi.ax_owned_attr(app_elem, name) as (value, err):
+                if err in _HAS_NONE:
+                    continue
+                if err != macos_ffi.AX_ERR_SUCCESS:
+                    return None
+                several = name == AX_WINDOWS
+                found = macos_ffi.cf_array_items(value, limit=MAX_AX_WINDOWS + 1)
+                if len(found) > MAX_AX_WINDOWS:
+                    return None
+                for one in found if several else [value]:
+                    if not macos_ffi.cf_is(one, macos_ffi.type_ids().ax_element):
+                        continue
+                    title = _text_now(macos_ffi.ax_bound(one), AX_TITLE)
+                    if _allowed(title) is not True:
+                        return title
+                    seen.add(macos_ffi.ax_window_id(one))
+    return _refused_in_the_list(pid, seen)
+
+
+def _refused_in_the_list(pid: int, seen: "set[int]") -> "str | None":
+    """:func:`_refused_beside` for the windows of *pid* that accessibility did not name, by the
+    window list. Many apps leave out those on another Space."""
+    try:
+        listed = [*macos_ffi.window_list(), *windows()]
+        # Without the Screen Recording grant the list has no titles of other apps.
+        titled = macos_ffi.preflight_screen_capture() and any(info.title for info in listed)
+    except Exception:
+        logger.debug("the windows of pid %s could not be listed", pid, exc_info=True)
+        return None
+    for info in listed:
+        if info.pid != pid or info.window_id in seen or not _is_app_window(info):
+            continue
+        if _allowed(info.title) is not True:
+            return info.title
+        if ELIDED in info.title or not (info.title or titled):
+            return None  # its title is not in the list, or not all of it
+    return ""
+
+
+def _text_now(window: Any, name: str) -> "str | None":
+    """The text attribute *name* of *window*: ``""`` without one, ``None`` when not read.
 
     In a read scope of its own: a timeout earlier in the call would leave it unasked.
     """
-    with macos_ffi.ax_read_scope(), macos_ffi.ax_owned_attr(window, AX_TITLE) as (value, err):
-        if err in (macos_ffi.AX_ERR_NO_VALUE, macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED):
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_owned_attr(window, name) as (value, err):
+        if err in _HAS_NONE:
             return ""
         if err != macos_ffi.AX_ERR_SUCCESS:
             return None
@@ -248,9 +325,11 @@ def owner_may_be_read(element: Any, app: AppRef) -> bool:
 def has_keys(app: AppRef) -> bool:
     """Do *app*'s keys go to the window of the call, and may it be driven? Asked right now.
 
-    Keys go to the process, which gives them to its focused window, or to a sheet on it, whose
-    own title counts too. Only ``AXFocusedWindow`` says which that is: the main window can stand
-    behind a panel that has the keys. No answer is a no. It takes about 0.3 ms.
+    Keys go to the process, which gives them to its focused window, or to a sheet on it. Only
+    ``AXFocusedWindow`` says which that is: the main window can stand behind a panel that has the
+    keys. For a sheet, the window it is on is matched first and then judged itself. The focused
+    window is asked for once more at the end, since the titles take a moment. No answer is a no.
+    It takes about 0.4 ms.
     """
     with (
         macos_ffi.ax_read_scope(),
@@ -259,18 +338,24 @@ def has_keys(app: AppRef) -> bool:
     ):
         if window is None or not app.window_id:
             return False
-        if may_drive(window) is not True:
-            return False
         if macos_ffi.ax_window_id(window) == app.window_id:
-            return True
-        if macos_ffi.ax_str(window, AX_ROLE) != _AX_SHEET:
+            may = may_drive(window)
+        elif macos_ffi.ax_str(window, AX_ROLE) == _AX_SHEET:
+            may = _allowed(_text_now(window, AX_TITLE)) and _is_on(window, app)
+        else:
             return False
-        with _window_of(window, _AX_PARENT) as parent:
-            return (
-                parent is not None
-                and macos_ffi.ax_window_id(parent) == app.window_id
-                and may_drive(parent) is True
-            )
+        if may is not True:
+            return False
+        with _window_of(app_elem, AX_FOCUSED_WINDOW) as now:
+            return now is not None and macos_ffi.same_element(now, window)
+
+
+def _is_on(sheet: Any, app: AppRef) -> "bool | None":
+    """Is *sheet* on *app*'s window, and may that very window be driven?"""
+    with _window_of(sheet, _AX_PARENT) as parent:
+        if parent is None or macos_ffi.ax_window_id(parent) != app.window_id:
+            return False
+        return may_drive(parent)
 
 
 def placed(snap: Snapshot, before: "bool | None") -> Snapshot:

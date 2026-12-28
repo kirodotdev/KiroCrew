@@ -77,6 +77,11 @@ from kiro_crew.computer_use.types import (
 if TYPE_CHECKING:
     from kiro_crew.computer_use.point_click import PointHit
 
+    # ``DriverResult.windows`` carries this record over the seam, and ``types`` only
+    # re-exports it. The seam's test (``test_computer_use_seam_data_only.py``) reads the
+    # modules this file imports a record from, so the record's own module is named here.
+    from kiro_crew.computer_use.types_tools import WindowRef  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 # Reasons the non-macOS backends report. Concrete rather than "not supported":

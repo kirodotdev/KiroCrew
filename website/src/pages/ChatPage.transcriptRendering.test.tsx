@@ -50,7 +50,7 @@ function props(over: Partial<Props> = {}): Props {
     setProject: vi.fn(async () => undefined), openProjectPickerFromError: fn(), projectLocked: false,
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
     renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
-    renderedDisplayItems: [], stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
+    renderedDisplayItems: [], rowsShown: true, stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
     handleJumpToQuote: fn(), handleTogglePinForMessage: fn(), handleSteerAction: fn(),
     steerActionPending: {}, steerActionRefusals: {}, steerActionRequestFailures: {},
     ...over,

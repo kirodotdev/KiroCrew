@@ -301,10 +301,14 @@ class TestRestartExitedBackend:
             lifecycle="app",
         )
         manifest = SimpleNamespace(version="2.0.0", backend=SimpleNamespace(entryPoint="server.py"))
-        monkeypatch.setattr(bmod, "_app_activation_denied", lambda _name, **_kwargs: None)
-        monkeypatch.setattr(bmod, "_read_installed", lambda _name: stored)
+        monkeypatch.setattr(
+            "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
+        )
+        monkeypatch.setattr("kiro_crew.apps.manager._read_installed", lambda _name: stored)
         monkeypatch.setattr(bmod, "get_app_manifest", lambda _name: manifest)
-        monkeypatch.setattr(bmod, "app_admission_denied", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            "kiro_crew.apps.admission.app_admission_denied", lambda *_args, **_kwargs: None
+        )
         monkeypatch.setattr(
             manager,
             "_write_installed",
@@ -325,15 +329,14 @@ class TestRestartExitedBackend:
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
         monkeypatch.setattr(bmod, "sel", lambda: audit)
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied", lambda _name, **_kwargs: None
+            "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
         )
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._read_installed",
+            "kiro_crew.apps.manager._read_installed",
             lambda _name: SimpleNamespace(origin="registry"),
         )
         monkeypatch.setattr(
-            bmod,
-            "app_admission_denied",
+            "kiro_crew.apps.admission.app_admission_denied",
             lambda _name, **_kwargs: "signature required",
         )
         monkeypatch.setattr(
@@ -374,15 +377,18 @@ class TestRestartExitedBackend:
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
         monkeypatch.setattr(bmod, "sel", lambda: audit)
-        monkeypatch.setattr(bmod, "_app_activation_denied", lambda _name, **_kwargs: None)
         monkeypatch.setattr(
-            bmod, "_read_installed", lambda _name: SimpleNamespace(origin="registry")
+            "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.manager._read_installed",
+            lambda _name: SimpleNamespace(origin="registry"),
         )
 
         def _raise_admission(_name: str, **_kwargs: Any) -> str:
             raise RuntimeError("signature store unreadable")
 
-        monkeypatch.setattr(bmod, "app_admission_denied", _raise_admission)
+        monkeypatch.setattr("kiro_crew.apps.admission.app_admission_denied", _raise_admission)
         monkeypatch.setattr(
             bmod,
             "_start_app_backend",
@@ -411,7 +417,7 @@ class TestRestartExitedBackend:
         def _raise_composition(_name: str, **_kwargs: Any) -> str:
             raise bmod.PlatformCompositionError("governance composition failed")
 
-        monkeypatch.setattr(bmod, "_app_activation_denied", _raise_composition)
+        monkeypatch.setattr("kiro_crew.apps.manager._app_activation_denied", _raise_composition)
         monkeypatch.setattr(
             bmod,
             "_start_app_backend",
@@ -464,7 +470,8 @@ class TestRestartExitedBackend:
             _evaluate,
         )
         monkeypatch.setattr(
-            bmod, "_read_installed", lambda _name: SimpleNamespace(origin="builtin")
+            "kiro_crew.apps.manager._read_installed",
+            lambda _name: SimpleNamespace(origin="builtin"),
         )
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
@@ -512,15 +519,14 @@ class TestRestartExitedBackend:
         )
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied", lambda _name, **_kwargs: None
+            "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
         )
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._read_installed",
+            "kiro_crew.apps.manager._read_installed",
             lambda _name: SimpleNamespace(origin="builtin"),
         )
         monkeypatch.setattr(
-            bmod,
-            "app_admission_denied",
+            "kiro_crew.apps.admission.app_admission_denied",
             lambda _name, **_kwargs: pytest.fail("builtin restart reached signature admission"),
         )
 
@@ -548,11 +554,16 @@ class TestRestartExitedBackend:
         monkeypatch.setattr(bmod, "sel", lambda: audit)
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
-        monkeypatch.setattr(bmod, "_app_activation_denied", lambda _name, **_kwargs: None)
         monkeypatch.setattr(
-            bmod, "_read_installed", lambda _name: SimpleNamespace(origin="registry")
+            "kiro_crew.apps.manager._app_activation_denied", lambda _name, **_kwargs: None
         )
-        monkeypatch.setattr(bmod, "app_admission_denied", lambda _name, **_kwargs: None)
+        monkeypatch.setattr(
+            "kiro_crew.apps.manager._read_installed",
+            lambda _name: SimpleNamespace(origin="registry"),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.apps.admission.app_admission_denied", lambda _name, **_kwargs: None
+        )
 
         def _start(name: str) -> AppProcess:
             events.append("spawn")
@@ -578,11 +589,11 @@ class TestRestartExitedBackend:
         monkeypatch.setattr(bmod, "_app_enabled_state", lambda _name: True)
         monkeypatch.setattr(bmod, "_forget_app_pid_if", lambda *_args: None)
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._app_activation_denied",
+            "kiro_crew.apps.manager._app_activation_denied",
             lambda _name, **_kwargs: "not in apps allowlist",
         )
         monkeypatch.setattr(
-            "kiro_crew.apps.backend._read_installed",
+            "kiro_crew.apps.manager._read_installed",
             lambda _name: SimpleNamespace(origin="builtin"),
         )
         monkeypatch.setattr(

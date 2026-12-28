@@ -1242,7 +1242,7 @@ export function useDesktopAgentPanel() {
 
   // By the stream's code: the message is text in the language it failed in.
   const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
-  const voiceNeedsSettings = voiceModelMissing || voice.voice.errorCode === CODE_PROVIDER_UNAVAILABLE
+  const voiceNeedsSettings = voiceModelMissing || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
 
   return {
     state,
