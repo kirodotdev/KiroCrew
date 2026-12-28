@@ -291,10 +291,10 @@ def test_a_refused_private_tmpfs_warns_on_its_own_line_and_falls_back(
 def test_a_refused_dumpable_flag_warns_once_naming_the_mask_and_still_hides_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A refused ``PR_SET_DUMPABLE`` leaves no private stage, and says so (#60810).
+    """A refused ``PR_SET_DUMPABLE`` leaves no private stage, and says so.
 
     The key falls back to the ordinary empty mask, so its bytes stay hidden, but a copy
-    through it no longer fails; the operator is told which mask lost that property.
+    through it reads zero bytes instead of failing; the warning names that mask.
     """
     libc, key, netrc, src_dir = _hide(tmp_path, "strict", refuse_dumpable=True)
 
