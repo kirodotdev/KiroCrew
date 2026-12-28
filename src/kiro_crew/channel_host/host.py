@@ -631,7 +631,8 @@ class ServerProcess:
         """Tell the server which of its bots the policy lets post now.
 
         Asked per bot, for its own session: its ``capabilities.messaging`` grant and
-        its ``channels`` member. The server refuses a bot's tool calls until told
+        its ``channels`` member (Kiro bot messaging asks neither, only that the bot
+        has a session: ``bot_messaging_boot.bot_posts_permitted``). The server refuses a bot's tool calls until told
         yes, so a bot that calls it without the facade is held to the same answer.
         A bot's answer is sent under its own lock and only for the key it was asked
         for, so none is sent once :meth:`remove_bot` says no. One this gave up on (a

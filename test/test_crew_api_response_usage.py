@@ -35,6 +35,7 @@ from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import crew_api_responses as responses
+from kiro_crew.dashboard.chat_turn.queue_cycle import _TurnExit
 from kiro_crew.dashboard.chat_turn.turn_stats import _note_turn_billed
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
 from kiro_crew.dashboard.handlers import usage as usage_mod
@@ -51,7 +52,9 @@ CREDITS = TurnUsage(credits=1.5)
 
 def _bill(slot: Any, usage: TurnUsage | None) -> None:
     if usage is not None:
-        _note_turn_billed(SimpleNamespace(slot=slot, _turn_usage_noted=False), usage)
+        _note_turn_billed(
+            SimpleNamespace(slot=slot, _turn_usage_noted=False, turn_exit=_TurnExit()), usage
+        )
 
 
 class _Billed(_Turn):

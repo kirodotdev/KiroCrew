@@ -1309,6 +1309,7 @@ class TestBootWiring:
             *,
             trusted: bool,
             hold_under_grants: bool,
+            replies_to: frozenset = frozenset(),
             row_meta: Any = None,
             on_turn: Any = None,
         ) -> bool:
@@ -1613,7 +1614,10 @@ class TestUntrustedPeerTurn:
         )
         await asyncio.wait_for(slot.started, 30)
         assert outcome == session_deliver.DELIVERED_TURN
-        assert runs == [{"_sound_automation": True, "_card_origin": True}]
+        # No channel conversation named, so the turn may reply nowhere without asking.
+        assert runs == [
+            {"_sound_automation": True, "_card_origin": True, "_channel_replies": frozenset()}
+        ]
         assert metas[0][CARD_ORIGIN_META_KEY] is True
 
 

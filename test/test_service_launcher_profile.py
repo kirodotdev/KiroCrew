@@ -7,9 +7,11 @@ stay fail-soft and honest.
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from service_helpers import (  # noqa: F401 -- fixtures are found by name
@@ -817,6 +819,56 @@ class TestLauncherStatusTellsTheTruth:
         assert "/old/place/kirocrew.AppImage" in detail
         assert "does not apply" in detail
         assert "re-point" in detail
+
+    @pytest.mark.parametrize(
+        "left",
+        [
+            "nothing",
+            pytest.param("a link", marks=posix_only),
+            pytest.param("a link to itself", marks=posix_only),
+            "the app",
+        ],
+    )
+    def test_a_terminal_checks_the_attached_file(self, monkeypatch, durable_dir, left):
+        """No $APPIMAGE and no --path: a renamed app is still reported as not covered."""
+        from kiro_crew.service import apparmor as aa
+
+        attached, app = (durable_dir.resolve() / f"{name}.AppImage" for name in ("old", "new"))
+        app.write_text("#!/bin/sh\n")
+        if left == "a link":
+            attached.symlink_to(app)
+        elif left == "a link to itself":
+            attached.symlink_to(attached)
+        elif left == "the app":
+            attached.write_text("#!/bin/sh\n")
+        self._restricted(monkeypatch, aa)
+        monkeypatch.setattr(aa, "installed_attachment", lambda: str(attached))
+        monkeypatch.setattr(aa, "default_exec_path", lambda: None)
+
+        ok, detail = aa.launcher_status(None)
+
+        assert ok is (left == "the app")
+        assert str(attached) in detail
+        assert (f"{aa.bundled_cli()} sandbox install-profile --path" in detail) is not ok
+
+    @pytest.mark.parametrize("name", ["unreadable", "damaged\0"], ids=["no rights", "a NUL byte"])
+    def test_an_attached_path_that_cannot_be_looked_at_stays_a_yes(
+        self, monkeypatch, durable_dir, name
+    ):
+        from kiro_crew.service import apparmor as aa
+
+        def realpath(path, *, strict=False):
+            if path.endswith("unreadable"):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return os.path.realpath(path, strict=strict)
+
+        own_path = SimpleNamespace(**{**vars(os.path), "realpath": realpath})
+        monkeypatch.setattr(aa, "os", SimpleNamespace(**{**vars(os), "path": own_path}))
+        self._restricted(monkeypatch, aa)
+        monkeypatch.setattr(aa, "installed_attachment", lambda: str(durable_dir.resolve() / name))
+        monkeypatch.setattr(aa, "default_exec_path", lambda: None)
+
+        assert aa.launcher_status(None)[0] is True
 
     def test_a_matching_attachment_is_reported_as_covered(self, monkeypatch, durable_dir):
         from kiro_crew.service import apparmor as aa

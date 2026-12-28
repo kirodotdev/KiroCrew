@@ -23,6 +23,7 @@ from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.computer_use.live_source import TurnRecord
     from kiro_crew.dashboard import desktop_run
     from kiro_crew.dashboard.chat_runner import (
@@ -786,8 +787,10 @@ class _TurnExit:
     __slots__ = (
         "actor",
         "bell_settled",
+        "billed",
         "depth",
         "ended",
+        "engine_ended",
         "failed",
         "handed_off",
         "landed",
@@ -795,6 +798,7 @@ class _TurnExit:
         "local_command",
         "monitor_wake",
         "outcome",
+        "ran_on",
         "reached_provider",
         "responsive_owner",
         "runner",
@@ -812,10 +816,14 @@ class _TurnExit:
         # The turn rang its own dead-turn note, or a person stopped it: its time
         # limit rings none (``_notify_turn_limit``).
         self.bell_settled = False
+        # What the engine billed the turn (``turn_stats._note_turn_billed``); None for nothing.
+        self.billed: TurnUsage | None = None
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
         self.ended: str | None = None
+        # The engine itself ended the prompt (``turn_end_event.note_turn_closed``).
+        self.engine_ended = False
         # An exception escaped the turn; a missing result must not imply cancellation.
         self.failed = False
         self.handed_off = False
@@ -829,6 +837,8 @@ class _TurnExit:
         # watch's one turn, yet the outermost frame on its slot.
         self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
+        # The model, engine and engine version that served it (``turn_end_event.served_by``).
+        self.ran_on: dict[str, str] = {}
         self.reached_provider = False
         self.responsive_owner: Any = None
         # The slot's session as the turn started; a channel rebind moves the slot's own.
@@ -877,7 +887,14 @@ def _note_owner_wake_end(
         from kiro_crew.dashboard import crew_api_owner_bot_wake
 
         crew_api_owner_bot_wake.note_turn_end(
-            state, slot, result, actor=turn_exit.actor, turn_id=turn_exit.turn_id
+            state,
+            slot,
+            result,
+            actor=turn_exit.actor,
+            turn_id=turn_exit.turn_id,
+            # A prompt the engine did not end can still be billed more than was read.
+            billed=turn_exit.billed if turn_exit.engine_ended else None,
+            ran_on=turn_exit.ran_on,
         )
     except Exception:  # noqa: BLE001 - a wake's event never fails the turn's hand-off
         logger.warning("owner wake turn end not noted", exc_info=True)

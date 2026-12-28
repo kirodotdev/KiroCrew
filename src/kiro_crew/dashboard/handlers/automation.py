@@ -17,6 +17,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -148,26 +149,40 @@ async def _conversation(state: Any, slot: Any, op: object) -> Conversation | Non
     return conversation_of(slot)
 
 
-def _calling_slot(state: Any, session_key: str) -> Any:
-    """The tab whose running turn is the caller's. None with no such turn, and with two:
-    tabs can share a session, and neither may lend the other its rights."""
+def _running_slots(state: Any, session_key: str) -> list[Any]:
+    """The tabs that run a turn on *session_key* now: tabs can share a session."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    running = [
+    return [
         slot
         for slot in list(state._slots.values())
         if slot.turn_running and effective_session_key(slot) == session_key
     ]
+
+
+def _calling_slot(state: Any, session_key: str) -> Any:
+    """The tab whose running turn is the caller's. None with no such turn, and with two:
+    tabs can share a session, and neither may lend the other its rights."""
+    running = _running_slots(state, session_key)
     return running[0] if len(running) == 1 else None
 
 
-async def _is_its_call(state: Any, session_key: str, tool: str, args: dict[str, Any]) -> bool:
+async def _is_its_call(
+    state: Any,
+    session_key: str,
+    tool: str,
+    args: dict[str, Any],
+    alive: Callable[[], bool] = lambda: True,
+) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
-    after the call is here."""
+    after the call is here. *alive* is asked before each look: once it says no, the frame
+    a later look would find is not this turn's."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
+        if not alive():
+            return False
         if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)

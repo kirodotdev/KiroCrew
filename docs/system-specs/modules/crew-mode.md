@@ -7625,7 +7625,8 @@ skips the hook auto-approve rung, asks the caller's approver inside `held_call` 
 surface has no approver, a READ_ONLY turn (a Side Chat) included. The other approval ladders do the same: the native Slack
 ladder (`slack/handler_runtime/permission_ladder.py`), the channel transports'
 `messaging.driver.TurnDriver` (which asks its decider inside `held_call`), agent channels (`channel.py`), the shared ladder
-`tool_permission.settle` (sub-agents, the task runner) and the background approver
+`tool_permission.settle` (sub-agents, the task runner; each names the agent its run started, so the Bot
+that name resolves to is found for a run whose record carries no member id) and the background approver
 (`slack/gateway_runtime/turn_approvals._interactive_approval`) skip every
 auto-approve rung but YOLO for a held call and ask a person, or refuse with no one to ask.
 A held `subagent` limit also makes Crew's own spawns ask, at spawn admission: every
@@ -8579,8 +8580,8 @@ One text says when a crew agent stops for a person. It lives in
   request can take, a clearly best option, a ruling already made, a done
   report even when the next step is the person's), and the safety
   holds (another spelling of a blocked effect is the same block; the reroute
-  path must not hit (a)-(e) itself; no bypassing an approval or review, no ask
-  to loosen a rule, sandbox or approval mode).
+  path must not hit (a)-(e) itself). The rules name no approval mode and no
+  bypass of an approval: the gateway enforces approvals from outside.
 - `CONDUCTOR_ASK_TAIL`: a worker's ask is a claim the conductor checks against
   (a)-(e).
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;

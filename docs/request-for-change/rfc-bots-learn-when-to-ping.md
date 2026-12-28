@@ -20,8 +20,13 @@ superseded-by: []
   teach (sections 3.4 and 3.5), Slack answers also wait for the
   `bridge_approvals` preview (3.8), phase 1 keys on the channel and leaves job
   notes out (6), the digest keeps one daily time and rules are listed in
-  Settings only (3.5 and 3.6), the new rule file is sealed (3.4 and 8), and
-  `doc-pr` names #51278. Section 9 records his answers. Nothing built on main.
+  Settings only (3.5 and 3.6), the new rule file is to be sealed (withdrawn, see the
+  amendment below), and `doc-pr` names #51278. Section 9 records his answers.
+  Nothing built on main.
+- Amended 2026-12-27 (maintainer decision,
+  [on #54503](https://github.com/kirodotdev/KiroCrew/pull/54503#issuecomment-8141876002)):
+  condition 5 of the acceptance is withdrawn. `notification_bot_rules.json` is
+  not sealed. Section 8 states the accepted risk.
 - It amends two non-goals of
   [rfc-notification-bridge-actions.md](rfc-notification-bridge-actions.md) in
   its own document (section 4), so that document is not edited. The maintainer
@@ -208,7 +213,7 @@ it, as it owns `ChannelSettings` and `DoNotDisturb`, and
 `NotificationCoordinator.deliver` reads it on the delivery path. It keeps
 `notification_bot_rules.json` under the data home, beside
 `notification_settings.json` and `notification_dnd.json`. Only the gateway
-writes it, and the agent sandbox mounts it read-only (section 8):
+writes it by design. The file is not sealed (section 8):
 
 ```json
 {
@@ -224,10 +229,8 @@ writes it, and the agent sandbox mounts it read-only (section 8):
 
 It holds slugs, channel ids, answers and times, never note text. It keeps at most
 two answers per pair. The store rewrites the file in place
-(`atomic_write.rewrite_in_place`), as `yolo_ack.py` writes `yolo_ack.json`,
-because a rename over a sealed file detaches the seal in a running sandbox. For
-the same reason a damaged file is copied aside, not renamed, before the next
-write. A damaged or torn file reads as empty with a warning, and `{}` reads as no
+(`atomic_write.rewrite_in_place`), as `yolo_ack.py` writes `yolo_ack.json`. A
+damaged file is copied aside before the next write. A damaged or torn file reads as empty with a warning, and `{}` reads as no
 rules and no answers. So a bad file means no rules, never a lost note.
 
 Routes, beside the channel settings routes in
@@ -434,14 +437,6 @@ Each phase is one PR, after acceptance, with the module specs
 [messaging](../system-specs/modules/messaging.md) where a phase touches channels)
 and user docs updated in the same PR.
 
-The seal of section 8 is one commit. It changes Sensitive Change Review paths
-(`src/kiro_crew/sandbox*.py` and `src/kiro_crew/security/*`), which a PR from a
-fork cannot pass, so a maintainer lands it from a branch of this repository.
-Phase 1 merges after it, so the rule file is never written unsealed. Exit
-criteria: `TestKeystonesAreSealedInEveryMode` and `TestTheReconciliationIsComplete`
-pass with the new leaf, and on a fresh install the launcher seals a pre-created
-`{}`.
-
 1. **Answers and rules in the bell.** `BotNoteRules`, the attribution of section
    3.1, the `learn_bot` stamp, the rules in `deliver`, the three routes, the bell
    buttons, the rule line and tag, the Settings switch and list. Later lands a note
@@ -498,8 +493,8 @@ shows how people answer, and each needs its own review:
 
 Compatible. The switch is new and off, and while off `deliver` changes no note.
 The new note keys (`learn_bot`, `feedback`, `learned_rule`, `held`) are ignored by
-a build that does not know them. The two new files are new, and the seal covers
-only the new rule file, so no existing reader or writer changes. `deliver_when`
+a build that does not know them. The two new files are new, so no existing
+reader or writer changes. `deliver_when`
 is new and optional, and a build without it rewrites a channel's settings entry
 as it is, so the field survives a downgrade. A downgraded gateway delivers a
 routed note at once, as main does.
@@ -509,37 +504,26 @@ routed note at once, as main does.
 - **Authority.** An answer changes only how later notes from one Bot and one
   source are delivered. It runs nothing, approves nothing and changes no route.
   The exemptions of section 3.2 are code in `deliver`, not data in the rule file,
-  so no file edit can quiet an approval or a critical note.
-- **The rule file is sealed.** A prompt-injected Bot that could write a Don't
-  tell me rule for itself would hide its own notes from the owner. That is a
-  quieter failure than a channel mute, which the person can see on the Sources
-  page. So only the gateway writes `notification_bot_rules.json`, and the agent
-  sandbox mounts it read-only. The seal is the maintainer's decision on a new
-  leaf, made in his review. AGENTS.md leaves the sandbox's scope to the operator,
-  so this RFC seals nothing else: `notification_settings.json` and
-  `notification_dnd.json` stay as they are. One commit adds the leaf to:
-  - `_CREW_READONLY_LEAVES` in `sandbox_leaves.py`, its sandbox disposition;
-  - `_CREW_PRECREATE_READONLY_FILE_LEAVES` in `sandbox_precreate.py`, so a fresh
-    install has a file to seal: the pre-created `{}` reads as no rules, and only
-    the gateway reads the file, outside the sandbox;
-  - `_CREW_CHILD_READABLE_LEAVES` in `sandbox_leaves.py`, as
-    `chat_steering_off.json` is: the file holds no credential, and the risk is a
-    write;
-  - `_CREW_SECRET_LEAVES` in `security/paths_lists.py`, which
-    `security.sensitive_home_dirs()` returns, so the file tools refuse to read or
-    write it;
-  - `KEYSTONES` in `TestKeystonesAreSealedInEveryMode`
-    (`test/test_sandbox_governance_mask.py`), beside the pin
-    `TestTheReconciliationIsComplete`, which fails when a crew-home entry of
-    `security.sensitive_home_dirs()` has no sandbox disposition; and a row in
-    `test/security_line_budget/`.
+  so no rule in the file can quiet an approval or a critical note.
+- **The rule file is not sealed. This risk is accepted.** An agent that can
+  write `notification_bot_rules.json` could silence its own notes: it writes a
+  Don't tell me rule for itself, or a digest rule. The same write can change
+  another Bot's rules. This is a quieter failure than a channel mute, which the
+  person can see on the Sources page. The rule is still listed in Settings with
+  Undo, and a silenced note stays in the bell. The exemptions of section 3.2
+  still hold. Condition 5 of
+  [the acceptance review](https://github.com/kirodotdev/KiroCrew/pull/51278#issuecomment-7786022038)
+  asked for a read-only seal. The maintainer
+  [withdrew it](https://github.com/kirodotdev/KiroCrew/pull/54503#issuecomment-8141876002) on
+  2026-12-27. So this RFC changes no sandbox or sensitive-path list.
 - **What a Bot can already do.** A Bot can send its own note as `critical`
   through `send_notification`, as on main, and no rule changes that. The switch
   lives in `config.json`, which a Bot cannot write.
-- **Forgery.** `member` and `learn_bot` are set only by the gateway. An answer and
-  an Undo need the machine owner's dashboard session (section 3.4). A chat-app
-  answer needs B4's owner check, a live, single-use binding and the
-  `bridge_approvals` preview.
+- **Forgery.** `member` and `learn_bot` are set only by the gateway. Through the
+  routes, an answer and an Undo need the machine owner's dashboard session
+  (section 3.4). A chat-app answer needs B4's owner check, a live, single-use binding and the
+  `bridge_approvals` preview. A direct file write passes none of these checks
+  (the accepted risk above).
 - **Presence.** The input frame carries no content and no key, and it is accepted
   only from a dashboard-user socket. The time is kept in memory, per principal, is
   never persisted or logged, and is never sent to another socket. It decides only

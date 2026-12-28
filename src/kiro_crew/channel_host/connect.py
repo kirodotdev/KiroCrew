@@ -7,8 +7,8 @@
 It reads the bot's action key from the host's owner-only key file and relays
 the session's MCP traffic to the channel server with
 :class:`kiro_crew.kas_http_bridge.Bridge`, which keeps the header local and
-follows no redirect (``facade_bridge.ChannelBridge`` also asks the ``channels``
-policy and scrubs each tool call's text first). The key never sits in the spec, the session's environment
+follows no redirect (``facade_bridge.ChannelBridge`` also asks the governance gates,
+for every server but Kiro bot messaging, and scrubs each tool call's text first). The key never sits in the spec, the session's environment
 or its arguments, and the chat app's own credential never leaves the server.
 
 A bot the server entry does not name gets no key, so the facade exits with a
@@ -90,11 +90,16 @@ def _serve(
     def refusal() -> str | None:
         # The same two gates the core send_message tool asks, for the BOT's own
         # session: its capabilities.messaging grant, then the channels member.
-        # Kiro bot messaging (*builtin*) is a built-in feature, not a chat app, so
-        # no channels rule applies to it, and as its only check an error evaluating
-        # the grant refuses. The first refusal's own reason is given.
-        why = _vet_messaging_governance(session, "channel_server", fail_closed=builtin)
-        if why is not None or builtin:
+        # The first refusal's own reason is given. Kiro bot messaging (*builtin*, the
+        # server whose key file is in the host's own folder, never a name) is the
+        # core of the Bot chat, so neither rule applies to it: only a Bot with no
+        # chat session, an identity nobody can name, is refused.
+        if builtin:
+            from kiro_crew.channel_host.bot_messaging_boot import bot_messaging_refusal
+
+            return bot_messaging_refusal(session, member)
+        why = _vet_messaging_governance(session, "channel_server")
+        if why is not None:
             return why
         return _vet_channel_governance(session, member, "channel_server")
 

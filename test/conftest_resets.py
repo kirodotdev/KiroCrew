@@ -1352,7 +1352,13 @@ def _reset_waiting_sends():
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
         # getattr: prove.py runs the tests on a tree with these maps reverted away.
-        for name in "_WAITING_SENDS _WAITING_CHANNEL_TURNS _PENDING_SLOTS _RUNNING_SLOTS".split():
+        for name in (
+            "_WAITING_SENDS",
+            "_WAITING_CHANNEL_TURNS",
+            "_PENDING_SLOTS",
+            "_PENDING_QUEUE_IDS",
+            "_RUNNING_SLOTS",
+        ):
             getattr(module, name, {}).clear()
 
     clear()
