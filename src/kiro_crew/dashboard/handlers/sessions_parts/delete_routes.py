@@ -17,7 +17,6 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.channel_transcript_migration import _orphan_target_stem
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
@@ -54,7 +53,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.history_reads import (
 )
 from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import _remove_slot_for_history_key
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.history import transcript_stem, transcript_stems
+from kiro_crew.history import transcript_stems
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -295,9 +294,10 @@ async def _session_map_saved(state: DashboardState, *keys: str) -> bool:
     except Exception:
         logger.warning("History delete: the session map was not saved", exc_info=True)
         stems = {stem for key in keys for stem in transcript_stems(key)}
-        owed = {transcript_stem(row) for row in state.sessions.pending_history_deletes()}
-        # A channel chat's link can be owed under its older ``dashboard:`` spelling.
-        return stems.isdisjoint(owed | {_orphan_target_stem(stem) for stem in owed})
+        return all(
+            stems.isdisjoint(transcript_stems(row))
+            for row in state.sessions.pending_history_deletes()
+        )
     return True
 
 

@@ -32,6 +32,7 @@ from kiro_crew.history import (
     transcript_stems,
 )
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.session_map_store import when_map_available
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -394,17 +395,13 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
 class _ChannelLinkClaim(NamedTuple):
     """One channel link a deleted chat holds, as it stood before the unlink."""
 
-    #: The session-map row that stores the link.
+    #: The session-map row that stores the link, which is also its session's key.
     row_key: str
-    #: The session the row belongs to, and its generation: one that moved other than by
-    #: this delete's own teardown means a later session took the key, and its link, over.
-    owner: str
+    #: That session's generation: one that moved means a later session took the key, and
+    #: its link, over, or this delete's own teardown already removed the row.
     generation: int
     #: The stored binding (``SessionMap.mirror_rows``). Only this one is cleared.
     binding: dict[str, Any]
-    #: The other transcript whose chat could own the row, or ``""``: the link stays while
-    #: that transcript exists (:func:`_read_channel_links`).
-    other_transcript: str
 
 
 @dataclass(frozen=True)
@@ -534,67 +531,43 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
     )
 
 
-def _read_channel_links(
-    state: DashboardState, key: str, session_key: str | None
-) -> list[tuple[str, str, dict[str, Any], str]]:
-    """``(row key, owning session key, binding, other transcript)`` per link of *key*.
-
-    Blocking (the map lock): call it off the event loop, before the unlink. Rows are
-    matched on the filename stem of the row's own key, never on the transcript's
-    metadata, which an agent can write.
-
-    ``dashboard:telegram_…`` is either the legacy spelling of a channel chat's row
-    (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
-    name, and nothing stored tells them apart. So its link goes with the last of the two
-    transcripts: a link kept too long can be unlinked by hand, one taken from a surviving
-    chat stops its messages. The release looks for the other transcript after the unlink,
-    so of two overlapping deletes the later one still frees the conversation.
-    """
-    stems = set(transcript_stems(key))
-    links = []
-    for row_key, binding in state.sessions.mirror_rows().items():
-        row_stem = transcript_stem(row_key)
-        channel_stem = _orphan_target_stem(row_stem)
-        if stems.isdisjoint({row_stem, channel_stem}):
-            continue
-        owner, other = row_key, channel_stem or ""
-        if channel_stem in stems:
-            other = row_stem
-            # The claim's own session first: reading its id can prune the channel row.
-            if session_key and transcript_stem(session_key) == channel_stem:
-                owner = session_key
-            else:
-                owner = state.sessions.channel_key_for_stem(channel_stem) or row_key
-        links.append((row_key, owner, binding, other))
-    return links
-
-
 async def _claim_channel_links(
     state: DashboardState, key: str, claim: _HistoryDeleteClaim
 ) -> _HistoryDeleteClaim:
-    """Claim the stored links before unlinking, including after a failed startup read.
+    """Claim the stored links of *key* before the unlink, also after a failed startup read.
 
     The first async flush can recover the file. A second failed read must refuse the
     delete, since an empty in-memory map then says nothing about the links on disk.
-    Only the loop reads session generations.
+
+    Rows are matched on the filename stems of the row's own key, never on the transcript's
+    metadata, which an agent can write. A Slack thread's row matches its pre-migration bare
+    file too.
+
+    A ``dashboard:telegram_…`` row is left alone: it is either the legacy spelling of a
+    channel chat's row (``SessionMap._mirror_key``) or the row of a dashboard chat given
+    such a name, and nothing stored tells them apart. A link kept too long can be unlinked
+    by hand; one taken from a surviving chat stops its messages.
     """
     if state.sessions is None:
         return claim
+    stems = set(transcript_stems(key))
+
+    def read() -> tuple[_ChannelLinkClaim, ...]:
+        # In one step under the map lock: neither half can be a later session's.
+        return tuple(
+            _ChannelLinkClaim(row_key, state.sessions.session_generation(row_key), binding)
+            for row_key, binding in state.sessions.mirror_rows().items()
+            if not stems.isdisjoint(transcript_stems(row_key))
+            and not _orphan_target_stem(transcript_stem(row_key))
+        )
+
     try:
         try:
-            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+            links = await when_map_available(read)
         except OSError:
             await state.sessions.aflush()
-            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
-        return replace(
-            claim,
-            channel_links=tuple(
-                _ChannelLinkClaim(
-                    row, owner, state.sessions.session_generation(owner), binding, other
-                )
-                for row, owner, binding, other in links
-            ),
-        )
+            links = await when_map_available(read)
+        return replace(claim, channel_links=links)
     except Exception as exc:
         logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
         raise OSError("channel links unreadable") from exc

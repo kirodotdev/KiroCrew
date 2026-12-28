@@ -158,9 +158,7 @@ async def _remove_slot_for_history_key(
                 target_session_key,
                 exc_info=True,
             )
-    await _release_channel_links(
-        state, key, claim, destroyed=target_session_key if session_destroyed else None
-    )
+    await _release_channel_links(state, key, claim)
     if not session_destroyed:
         proven -= torn_down
     await kas_record_retirement.retire_deleted_chat(
@@ -331,7 +329,7 @@ async def _remove_slot_for_history_key(
 
 
 async def _release_channel_links(
-    state: DashboardState, key: str, claim: _HistoryDeleteClaim, *, destroyed: str | None
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim
 ) -> None:
     """Drop the channel links a deleted chat's session-map rows still hold. Never raises.
 
@@ -343,43 +341,32 @@ async def _release_channel_links(
     A closed channel chat's session outlives its tab, so a session existing under the key
     proves nothing. The link is kept when a slot owns the key, when a turn is running or
     starting on it, when its generation moved after the claim, or when the row holds another
-    binding than the claim read: a successor holds it then. It is also kept while the other
-    transcript whose chat could own the row exists. *destroyed* is the session this delete
-    tore down, whose generation that teardown advanced once. The checks and the clear have
-    no ``await`` between them. Only the link goes; the row's settings stay.
+    binding than the claim read: a successor holds it then. It is also kept while the row's
+    session still has a transcript, as a Slack thread with both a canonical and a bare file
+    does after one of them went. A session this delete tore down took its row, link
+    included, along, so a link on that key is a successor's. The ownership checks and the
+    clear have no ``await`` between them. Only the link goes; the row's settings stay.
 
     The map waits for competing writers off-loop, then checks ownership on the loop
     under the same lock as the clear. The routes await the deferred save.
     """
     # Call-time, as in ``_remove_slot_for_history_key``.
     from kiro_crew.dashboard.session_owners import slot_owns_session
-    from kiro_crew.messaging.link import UNBIND_REASON_SESSION_DESTROYED, canonical_key
+    from kiro_crew.messaging.link import UNBIND_REASON_SESSION_DESTROYED
 
-    # A legacy ``dashboard:`` row first, as ``clear_mirror_link`` does: a lock-free read
-    # between two clears then never answers the binding the channel row superseded.
-    for link in sorted(
-        claim.channel_links, key=lambda link: not link.row_key.startswith("dashboard:")
-    ):
-        own_teardown = destroyed is not None and canonical_key(destroyed) == canonical_key(
-            link.owner
-        )
+    for link in claim.channel_links:
 
         def still_owned() -> bool:
             return (
-                state.sessions.session_generation(link.owner) == link.generation + own_teardown
-                and not state.sessions.is_busy(link.owner)
-                and not state.sessions._has_allocation_reservation(link.owner)
-                and not any(
-                    slot_owns_session(state, held, key) for held in {link.owner, link.row_key}
-                )
+                state.sessions.session_generation(link.row_key) == link.generation
+                and not state.sessions.is_busy(link.row_key)
+                and not state.sessions._has_allocation_reservation(link.row_key)
+                and not slot_owns_session(state, link.row_key, key)
             )
 
         try:
-            if (
-                link.other_transcript
-                and state.conversation_log is not None
-                and await asyncio.to_thread(state.conversation_log.has_log, link.other_transcript)
-            ):
+            log = state.conversation_log
+            if log is not None and await asyncio.to_thread(log.has_log, link.row_key):
                 continue
             if await state.sessions.clear_mirror_row_if(
                 link.row_key,

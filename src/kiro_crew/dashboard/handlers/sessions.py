@@ -187,7 +187,6 @@ if TYPE_CHECKING:
         _live_slot_sid,
         _owner_keys_after_unlink,
         _owner_keys_bound_to_transcript,
-        _read_channel_links,
         _release_cron_ownership,
         _resolve_history_delete_claim,
         _rollback_ledger_exclusion,
@@ -397,6 +396,7 @@ if TYPE_CHECKING:
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.session_map_store import when_map_available  # noqa: F401
     from kiro_crew.validation import sanitize_string  # noqa: F401
     from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX  # noqa: F401
     from kiro_crew import usage_limit_pause  # noqa: F401
