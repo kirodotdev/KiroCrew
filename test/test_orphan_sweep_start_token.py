@@ -12,7 +12,7 @@ import pytest
 from own_thread_patch_helpers import patch_on_this_thread
 
 import kiro_crew.session_pid as sp
-from kiro_crew.platform_compat import ProcStat
+from kiro_crew.platform_compat import SIGKILL, ProcStat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sweep: killpg and SIGKILL")
 
@@ -96,7 +96,7 @@ def _sweep_work_orphan(
         mock_sys.platform = "linux"
         killed = sp.kill_orphan_mcps([root])
     assert unpinned == []
-    assert {sig for _pid, sig in pinned} <= {signal.SIGKILL}
+    assert {sig for _pid, sig in pinned} <= {SIGKILL}
     return killed, [pid for pid, _sig in pinned]
 
 
@@ -361,7 +361,7 @@ class TestGatewaydArm:
             assert sp._kill_orphan_gatewayd(901, cmdline, "r") == 1
         assert recorded == [
             ("pinned", 901, signal.SIGTERM),
-            ("pinned", 901, signal.SIGKILL),
+            ("pinned", 901, SIGKILL),
         ]
 
     def _escalate(
@@ -401,9 +401,9 @@ class TestGatewaydArm:
         assert self._escalate(tmp_path, monkeypatch, tokens, _group([901, 905, 906])) == 1
         assert recorded == [
             ("pinned", 901, signal.SIGTERM),
-            ("pinned", 901, signal.SIGKILL),
-            ("pinned", 905, signal.SIGKILL),
-            ("pinned", 906, signal.SIGKILL),
+            ("pinned", 901, SIGKILL),
+            ("pinned", 905, SIGKILL),
+            ("pinned", 906, SIGKILL),
         ]
 
     def test_a_member_recycled_after_the_group_read_gets_no_signal(
@@ -417,8 +417,8 @@ class TestGatewaydArm:
         assert self._escalate(tmp_path, monkeypatch, tokens, lambda _pgid: read_with_the_group) == 1
         assert recorded == [
             ("pinned", 901, signal.SIGTERM),
-            ("pinned", 901, signal.SIGKILL),
-            ("pinned", 906, signal.SIGKILL),
+            ("pinned", 901, SIGKILL),
+            ("pinned", 906, SIGKILL),
         ]
 
     def test_a_group_read_without_the_leader_sends_no_sigkill(
@@ -436,7 +436,7 @@ class TestGatewaydArm:
         [
             (
                 ProcStat(state="Z", pgrp=901, start_ticks=50),
-                [("pinned", 905, signal.SIGKILL)],
+                [("pinned", 905, SIGKILL)],
                 "sigterm+sigkill",
             ),
             (ProcStat(state="Z", pgrp=901, start_ticks=51), [], "sigterm"),
@@ -521,7 +521,7 @@ class TestGatewaydArm:
             return list(group_read)
 
         def pinned(pid: int, token: str, sig: int) -> bool | None:
-            if sig == signal.SIGKILL and pid in refused:
+            if sig == SIGKILL and pid in refused:
                 return False
             if tokens[pid] != token:
                 return None
@@ -620,7 +620,7 @@ def test_the_sweep_token_the_group_read_and_the_pinned_signal_agree_on_a_live_pr
         assert sp.platform_compat.signal_pid_pinned(child.pid, token, 0) is True
     finally:
         try:
-            os.killpg(child.pid, signal.SIGKILL)
+            os.killpg(child.pid, SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
         child.wait(timeout=30)
