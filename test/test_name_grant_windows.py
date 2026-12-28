@@ -578,6 +578,66 @@ class TestEnvironment:
         assert name_grant.name_grant_refusal("find /c x nul") is None
 
 
+class TestEmptySearchPathEntry:
+    """The ``;`` that ends a default Windows ``PATH`` does not switch every grant off."""
+
+    @pytest.mark.parametrize("empty_at", ["lead", "middle", "end"])
+    def test_an_empty_entry_never_reaches_a_windows_child(self, monkeypatch, tmp_path, empty_at):
+        # A default Windows user PATH ends with `;`. The child gets no empty entry, so
+        # nothing it starts can read one as the current directory, and the check
+        # searches the same PATH.
+        one, two = str(tmp_path / "one"), str(tmp_path / "two")
+        entries = {"lead": ["", one, two], "middle": [one, "", two], "end": [one, two, ""]}
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("PATH", os.pathsep.join(entries[empty_at]))
+        child = name_grant.augmented_path(os.environ["PATH"]).split(os.pathsep)
+        assert "" not in child
+        assert child.index(one) < child.index(two)
+        assert name_grant._path_is_ambiguous() is False
+
+    @pytest.mark.parametrize("entry", [".", "bin", " "])
+    def test_a_relative_entry_still_refuses_on_windows(self, monkeypatch, tmp_path, entry):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), entry]))
+        assert entry in name_grant.augmented_path(os.environ["PATH"]).split(os.pathsep)
+        assert name_grant._path_is_ambiguous() is True
+
+
+class TestGrantNeverHolds:
+    """The approval card asks this before it offers a grant by name."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "Add-Content a.txt x",
+            "Set-Content",
+            "cmd /c dir",
+            "Invoke-Expression $x",
+            "$tool run",
+            # An approval pins `ping`, but none makes the later cmdlet hold.
+            "ping localhost; Remove-Item a.txt",
+        ],
+    )
+    def test_a_command_refused_by_its_own_text(self, win, command):
+        assert name_grant.name_grant_refusal(command) is not None
+        assert name_grant.grant_never_holds(command) is True
+
+    def test_a_program_that_only_waits_for_an_approval_is_still_offered(self, win):
+        system_dir, user_dir, _ = win
+        _file(system_dir, "ping.exe")
+        _file(user_dir, "gh.exe")
+        assert name_grant.name_grant_refusal("gh pr list").code == name_grant.UNWITNESSED
+        for command in ("ping localhost", "ping", "gh pr list", "Get-Content a.txt"):
+            assert name_grant.grant_never_holds(command) is False, command
+
+    def test_a_failed_check_leaves_the_offer(self, win, monkeypatch):
+        def _broken(_command):
+            raise OSError("lookup failed")
+
+        monkeypatch.setattr(name_grant, "program_names", _broken)
+        assert name_grant.grant_never_holds("ping") is False
+
+
 class TestResolutionOrder:
     """Directory-major, `.ps1` first, then PATHEXT -- as measured on 5.1."""
 

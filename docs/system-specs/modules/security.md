@@ -9435,6 +9435,11 @@ When the dashboard presents a tool approval prompt, users can now choose from th
 | `trust_base` | Session-scoped | Base command glob (e.g., `ls *` — trusts `ls` with any arguments; a write redirect is not an argument, see below) |
 | `yolo` | Global | All tools across all slots (existing behavior, now time-limited) |
 
+The card offers the first two for a shell command only when the grant can take effect.
+A command whose own text the name check refuses every time (`name_grant.grant_never_holds`:
+a dispatcher such as `cmd /c`, a cmdlet such as `Add-Content`, a computed program name)
+offers neither, because the click would be saved and the same command would ask again.
+
 Trust patterns are stored per-slot as session-scoped fnmatch globs
 (`slot._trusted_patterns`). For shell tools, both halves of the decision use the
 ACTUAL command from `tool_input`: the runner derives the pending grant scope

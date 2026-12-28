@@ -487,6 +487,9 @@ def _path_is_ambiguous() -> bool:
     has the entry, runs a planted ``./head`` from its own directory. Since
     neither keeping nor dropping the entry can answer the question, a ``PATH``
     carrying one refuses every name-based auto-approve outright.
+
+    On Windows :func:`env.augmented_path` leaves the empty entry out of the child's
+    ``PATH`` too, so the ``;`` that ends a default user ``PATH`` never reaches this check.
     """
 
     raw = augmented_path(os.environ.get("PATH", ""))
@@ -1269,6 +1272,32 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
         if refusal is not None:
             return refusal
     return None
+
+
+#: Refusals the command's own text decides: the same command is refused every time,
+#: whoever approves it. The others depend on the host's files or on an approval.
+_DECIDED_BY_TEXT = frozenset(
+    {BUILTIN_SHADOWS, DISPATCHER, EXPANDED, RELATIVE_PATH, UNENUMERABLE, UNTOKENIZABLE}
+)
+
+
+def grant_never_holds(command: str) -> bool:
+    """Whether a grant naming *command* is refused every time, so no card should offer it.
+
+    Every program name is judged: a name that only waits for an approval must not hide
+    a later one no approval helps. False when the question cannot be answered, which
+    leaves the offer as it was. CALL THIS OFF THE EVENT LOOP, as :func:`name_grant_refusal`.
+    """
+
+    try:
+        names = program_names(command)
+        if names is None or any(construct in command for construct in _UNENUMERABLE):
+            return True
+        refusals = (_program_refusal(name) for name in names)
+        return any(r is not None and r.code in _DECIDED_BY_TEXT for r in refusals)
+    except Exception:
+        logger.debug("could not judge whether a grant can hold", exc_info=True)
+        return False
 
 
 def shell_command_for_event(event: object) -> str | None:

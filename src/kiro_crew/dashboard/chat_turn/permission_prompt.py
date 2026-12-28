@@ -398,6 +398,9 @@ async def _on_permission_prompt(
         and not event.tool_input_redacted
         and not refuses(_full, _shown)
     )
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.name_grant import grant_never_holds
+
     if _command_grantable:
         perm_meta["full_command"] = _safe_full
         # Authorization authority stays distinct from the
@@ -405,7 +408,10 @@ async def _on_permission_prompt(
         # both contain ``__``; the internal key component-encodes
         # them so two different pairs cannot share a durable grant.
         perm_meta["trust_command_key"] = _trust_key
-        perm_meta["trust_command_grantable"] = "1"
+        # A shell grant the name check refuses every time is not offered: the click
+        # would be recorded and the same command would ask again.
+        if not (event.is_shell and await asyncio.to_thread(grant_never_holds, _full)):
+            perm_meta["trust_command_grantable"] = "1"
         if browser_host_trust.is_host_key(_trust_key):
             # The card words the row as a site grant, read or act, not a command.
             perm_meta["browser_trust_class"] = _trust_key.rsplit(":", 1)[1]
@@ -452,7 +458,12 @@ async def _on_permission_prompt(
     _base = _extract_base_command(_trust_key) if event.is_shell else ""
     _safe_base, _ = redact_exfiltration_urls(_base)
     _safe_base, _ = redact_credentials(_safe_base)
-    if _command_grantable and _base and not refuses(_base, _shown):
+    if (
+        _command_grantable
+        and _base
+        and not refuses(_base, _shown)
+        and not await asyncio.to_thread(grant_never_holds, _base)
+    ):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
