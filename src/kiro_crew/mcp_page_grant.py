@@ -34,11 +34,12 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     ``<base>-<n>`` family (either way round): key normalization gives such a key the
     lowest free ``<base>-<n>`` (``mcp_aliases._is_alias_family``), so which mount is
     whose is not recoverable. A slash-free key is never renamed, so ``notes`` beside
-    ``notes-2`` is two rows, each with its own mount. The mount under the alias must
-    then be absent (this enable copies the entry in) or Kiro Crew's own copy of it:
-    stamped :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, carrying no app or
-    provenance stamp, and the same server by the same :func:`_one_launch` test. A
-    ``null`` or any other mount gets nothing.
+    ``notes-2`` is two rows, each with its own mount. No name that Kiro Crew, the
+    edition or a provider global supplies may map to the alias or, holding a ``/``,
+    into that family (:func:`_names_supplied_elsewhere`). The mount under the alias
+    must then be absent (this enable copies the entry in) or the row's own copy of it:
+    no app or provenance stamp, and the same server by the same :func:`_one_launch`
+    test. A ``null`` or any other mount gets nothing.
     """
     from kiro_crew.agent import _is_alias_family  # the materialization's facade
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
@@ -62,17 +63,52 @@ def row_maps_to_one_mount(name: str, mounts: Any, *scopes: Any) -> bool:
     first = own[0]
     if not all(_one_launch(v, first, alias) or _one_launch(first, v, alias) for v in own):
         return False
-    renamed = {mcp_server_alias(k) for k, _ in keyed if "/" in k and mcp_server_alias(k) != alias}
+    elsewhere = _names_supplied_elsewhere()
+    if elsewhere is None or any(mcp_server_alias(n) == alias for n in elsewhere):
+        return False
+    renamed = {
+        mcp_server_alias(k)
+        for k in (*(k for k, _ in keyed), *elsewhere)
+        if "/" in k and mcp_server_alias(k) != alias
+    }
     if any(_is_alias_family(o, alias) or _is_alias_family(alias, o) for o in renamed):
         return False
     if alias not in mounts:
         return True
     mounted = mounts[alias]
-    if not isinstance(mounted, dict):
-        return False
-    if mounted.get(COPIED_KEY) is not True or SOURCE_KEY in mounted or DERIVED_KEY in mounted:
+    if not isinstance(mounted, dict) or SOURCE_KEY in mounted or DERIVED_KEY in mounted:
         return False
     return _one_launch(mounted, first, alias, mount=True)
+
+
+def _names_supplied_elsewhere() -> set[str] | None:
+    """The server names Kiro Crew itself, the edition or an edition's provider global
+    supplies, or ``None`` when such a provider global could not be read.
+
+    The rebuild gives such a name its supplier's launch (``mcp_sources.merge_mcp_sources``),
+    so no mount under it is the row's own copy. With none of them, a mount that is no
+    app's and launches the row's server is the row's own: Kiro Crew's stamped copy, or
+    one a build from before the copy stamp wrote.
+    """
+    import kiro_crew.agent as agent
+    from kiro_crew.agent import mcp_sources
+
+    # Asked of the edition directly: the rebuild's own lookups answer "none" when it
+    # fails, and an unanswered edition must withhold, never pass as one that supplies
+    # nothing.
+    try:
+        tooling = agent.current_context().mcp_tooling
+        edition = tooling.extra_mcp_servers() or {}
+        globals_ = [scope.global_json for scope in tooling.extra_mcp_scopes()]
+    except Exception:  # noqa: BLE001 -- any failure is an unanswered edition
+        return None
+    names = set(agent._MANAGED_MCP_SERVERS) | set(edition)
+    for path in globals_:
+        servers, answered = mcp_sources._load_scope(path)
+        if not answered:
+            return None
+        names.update(k for k in servers if isinstance(k, str))
+    return names
 
 
 #: Keys the rebuild re-renders (resolved path, expanded home, ``emit_env``): these

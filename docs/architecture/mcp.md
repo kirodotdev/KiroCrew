@@ -5255,9 +5255,12 @@ change card, and the server is written to the template's additions record
   installing it declares the same server, no other key holding a `/` maps into
   its `<base>-<n>` family (key normalization renames only such a key, so which
   mount is whose is lost; slash-free `notes` beside `notes-2` are two rows, each
-  granted its own copy), and the mount is either absent (the switch copies the
-  entry in) or Kiro Crew's copy of that entry: stamped `COPIED_KEY`, with no app
-  or provenance stamp, and the same server. "The same server" is default-deny
+  granted its own copy), no name Kiro Crew, the edition or a provider global
+  supplies maps there (`mcp_page_grant._names_supplied_elsewhere`: the rebuild
+  gives such a name its supplier's launch), and the mount is either absent (the
+  switch copies the entry in) or the row's own copy of that entry: no app or
+  provenance stamp, and the same server. A copy a build from before the
+  `COPIED_KEY` stamp wrote counts too. "The same server" is default-deny
   (`mcp_page_grant._one_launch`): every key must match as written. Against a
   mount in the spelling the rebuild writes, the entry's OAuth hints are compared
   after that spelling change; an entry holding both spellings of one hint

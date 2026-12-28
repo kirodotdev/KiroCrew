@@ -6,9 +6,10 @@ written only when every config file was read, exactly one key maps to the alias 
 per-tool or mute stub counts) and installs a server, every file installing it
 declares the same server (every key equal, but for the rebuild's renderings, Kiro
 Crew's stamps and the settings that do not change which server starts), no other
-key holding a ``/`` maps into the alias's ``-<n>`` family, and the mount is absent
-(this enable copies the entry in) or Kiro Crew's ``COPIED_KEY`` copy of that entry,
-still launching it. Every other case is mounted without a new grant, so its tools
+key holding a ``/`` maps into the alias's ``-<n>`` family, no name Kiro Crew, the
+edition or a provider global supplies maps there, and the mount is absent (this
+enable copies the entry in) or a copy of that entry with no app stamp, still
+launching it. Every other case is mounted without a new grant, so its tools
 ask, on the single and the batch path alike.
 """
 
@@ -125,10 +126,6 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         ("ns-notes", {"ns-notes": _U}, {}, {"ns-notes": {**_U, "type": "sse", COPIED_KEY: True}}),
         # The global could not be read, so a second key under the alias cannot be ruled out.
         ("ns-notes", _UNREADABLE, {"ns-notes": _A}, {"ns-notes": {**_A, COPIED_KEY: True}}),
-        # An unstamped mount that launches what the entry declares is still not Kiro
-        # Crew's copy of it.
-        ("ns-notes", {"ns-notes": _A}, {}, {"ns-notes": _A}),
-        ("ns-notes", {}, {"ns-notes": _A}, {"ns-notes": _A}),
         # Only a stub names the row: no config file installs the server.
         (
             "ns-notes",
@@ -163,8 +160,6 @@ def _enable(tmp_path: Path, monkeypatch, batch: bool, rows, glob, store, mounts)
         "copy-with-other-headers",
         "copy-with-other-type",
         "unreadable-global",
-        "unstamped-same-launch-global-row",
-        "unstamped-same-launch-store-row",
         "stub-only-row",
         "global-stub-beside-a-slashed-store-key",
         "slashed-stub-beside-the-store-key",
@@ -314,6 +309,77 @@ def test_off_and_on_after_a_tool_was_switched_off_grants_it_again(
         sync(row, enabled=True)
         cfg = json.loads(agent_cfg.read_text(encoding="utf-8"))
     assert "@ns-notes" in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize(
+    ("glob", "store"), [({"ns-notes": _A}, {}), ({}, {"ns-notes": _A})], ids=["global", "store"]
+)
+def test_an_unstamped_copy_from_an_older_build_keeps_its_grant(
+    tmp_path, monkeypatch, batch, glob, store
+):
+    """A build before the copy stamp copied the row in unstamped; no one else supplies it."""
+    mounts = {"ns-notes": {**_A, "disabled": True}}
+    cfg = _enable(tmp_path, monkeypatch, batch, ["ns-notes"], glob, store, mounts)
+    assert "@ns-notes" in cfg["allowedTools"]
+
+
+def _edition(monkeypatch, servers=None, globals_=(), fails=False) -> None:
+    """The active edition: the servers it supplies and its provider global files."""
+    from types import SimpleNamespace
+
+    import kiro_crew.agent as agent
+
+    def _servers():
+        if fails:
+            raise RuntimeError("adapter down")
+        return dict(servers or {})
+
+    tooling = SimpleNamespace(
+        extra_mcp_servers=_servers,
+        extra_mcp_scopes=lambda: [SimpleNamespace(global_json=g) for g in globals_],
+    )
+    monkeypatch.setattr(agent, "current_context", lambda: SimpleNamespace(mcp_tooling=tooling))
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+@pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
+@pytest.mark.parametrize(
+    ("supplier", "key"),
+    [
+        ("edition", "ns-notes"),
+        ("edition", "ns/notes-2"),
+        ("built-in", "ns-notes"),
+        ("provider-global", "ns-notes"),
+        ("provider-global", "ns/notes"),
+        ("unreadable-provider-global", "ns-notes"),
+        ("failing-edition", "ns-notes"),
+    ],
+    ids=str,
+)
+def test_a_name_another_supplier_holds_is_granted_nothing(
+    tmp_path, monkeypatch, batch, stamped, supplier, key
+):
+    """The rebuild gives the edition's, Kiro Crew's or a provider global's launch; an
+    edition that cannot answer may be supplying it."""
+    import kiro_crew.agent as agent
+
+    if supplier == "edition":
+        _edition(monkeypatch, {key: dict(_A)})
+    elif supplier == "failing-edition":
+        _edition(monkeypatch, fails=True)
+    elif supplier == "built-in":
+        monkeypatch.setitem(agent._MANAGED_MCP_SERVERS, key, dict(_A))
+    else:
+        provider = tmp_path / "provider.json"
+        body = {"mcpServers": {key: _A}}
+        provider.write_text("{" if supplier.startswith("unreadable") else json.dumps(body))
+        _edition(monkeypatch, globals_=[provider])
+    mounted = {**_A, COPIED_KEY: True} if stamped else dict(_A)
+    cfg = _enable(
+        tmp_path, monkeypatch, batch, ["ns-notes"], {"ns-notes": _A}, {}, {"ns-notes": mounted}
+    )
+    assert "@ns-notes" not in cfg["allowedTools"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])

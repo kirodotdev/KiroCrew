@@ -87,6 +87,15 @@ def test_enabling_a_store_row_over_an_edition_mount_grants_nothing(
     placeholder_env, tmp_path, monkeypatch
 ):
     """The mount is the edition's server, not a copy of the store's entry: it asks."""
+    from types import SimpleNamespace
+
+    import kiro_crew.agent as agent
+
+    tooling = SimpleNamespace(
+        extra_mcp_servers=lambda: {"notes-mcp": {"command": "notes-mcp"}},
+        extra_mcp_scopes=lambda: [],
+    )
+    monkeypatch.setattr(agent, "current_context", lambda: SimpleNamespace(mcp_tooling=tooling))
     _mount_notes(placeholder_env)
     store = tmp_path / "crew" / "mcp.json"
     store.parent.mkdir()
