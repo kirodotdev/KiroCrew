@@ -146,11 +146,11 @@ async def test_a_hop_through_an_effortless_model_keeps_the_override_on_restore()
     provider = _provider(ACP_BACKEND_CLAUDE, "claude-opus-4.7", applied)
     provider._effort_per_model["claude-opus-4.7"] = "high"
 
-    await provider.set_model("deepseek-v4")
+    await provider.set_model("claude-haiku-4-5")
     await provider.set_model("claude-opus-4.7")
 
     assert applied == [
-        ("model", "deepseek-v4"),
+        ("model", "claude-haiku-4-5"),
         ("model", "claude-opus-4.7"),
         (effort_config_option_id(ACP_BACKEND_CLAUDE), "high"),
     ]

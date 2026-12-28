@@ -333,9 +333,9 @@ DEFAULT_EFFORT_CONFIG_OPTION_ID = "effort"
 # claude-agent-acp rebuilds its effort options per model from
 # ``supportedEffortLevels`` -- so the registry, which knows which model families
 # take a level, is the right authority for a concrete model id. A claude session
-# on no concrete id (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``) is the one case the
-# registry cannot name, and there the option the adapter built for that model
-# answers instead.
+# on no concrete id (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``), or on an id no
+# registry row or family name knows, is the case the registry cannot name, and
+# there the option the adapter built for that model answers instead.
 #
 # mimocode is NOT a member: membership presumes the effort channel above, which it is
 # outside. Its levels are model ids, so no advertised effort option exists to read.
@@ -357,7 +357,9 @@ ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION = frozenset(
 # control on every such session and drop a configured level at start. The adapter
 # still rebuilds its effort select for the model it actually serves, so for a
 # member on the pseudo-model that select answers whether a level applies
-# (``AcpProvider.supports_effort``); every concrete id keeps the registry answer.
+# (``AcpProvider.supports_effort``). It answers too for a concrete id nothing in
+# Crew knows (``effort.model_effort_known``), such as an operator's own model; a
+# concrete id the registry or a family name knows keeps that answer.
 ACP_BACKENDS_DEFAULT_PSEUDO_MODEL = frozenset({ACP_BACKEND_CLAUDE})
 
 # Backends whose session offers the ``ultracode`` switch to the dashboard: it changes

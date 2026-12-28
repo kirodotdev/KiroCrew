@@ -463,19 +463,31 @@ def _launch_effort_note(backend: str | None, reasoning_effort: str) -> str:
     return f"{backend} → --effort {reasoning_effort}"
 
 
-def _effort_judged_at_session_start(backend: str | None) -> bool:
+def _effort_judged_at_session_start(backend: str | None, model: str = "") -> bool:
     """Whether *backend* advertises its own effort levels, so no verdict is possible here.
 
     Such a harness reports its model ids and effort levels with ``session/new``,
     and the provider validates the level then (``AcpProvider._resolve_effort``);
-    the registry the verdict reads has none of them. Only a per-spawn backend is
-    asked: without one the verdict keeps describing the default, as before.
+    the registry the verdict reads has none of them. So does a
+    ``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL`` harness for a resolved *model* nothing in
+    Crew knows (``model_effort_known``). Only a per-spawn backend is asked: without
+    one the verdict keeps describing the default, as before.
     """
     if backend is None:
         return False
-    from kiro_crew.acp_backends import ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION
+    from kiro_crew.acp_backends import (
+        ACP_BACKENDS_DEFAULT_PSEUDO_MODEL,
+        ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
+    )
+    from kiro_crew.effort import model_effort_known
 
-    return backend in ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION
+    if backend in ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION:
+        return True
+    return (
+        bool(model)
+        and backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL
+        and model_effort_known(model) is None
+    )
 
 
 def effort_drop_reason(
@@ -510,7 +522,7 @@ def effort_drop_reason(
     resolved = _spawn_effective_model(
         model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
     )
-    if not resolved:
+    if not resolved or _effort_judged_at_session_start(backend, resolved):
         return ""
     if not model_supports_effort(resolved):
         return f"model '{resolved}' does not support effort configuration"
@@ -590,7 +602,11 @@ def effort_applied_note(
     resolved = _spawn_effective_model(
         model, agent, crew_agent=crew_agent, backend=backend, task_kind=task_kind
     )
-    if not resolved or not model_supports_effort(resolved):
+    if (
+        not resolved
+        or _effort_judged_at_session_start(backend, resolved)
+        or not model_supports_effort(resolved)
+    ):
         return ""
     channel = _effort_channel(backend)
     if channel == "config_option":

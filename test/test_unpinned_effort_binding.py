@@ -128,7 +128,7 @@ class TestProviderBindsTheLevel:
 
     @pytest.mark.asyncio
     async def test_served_model_without_effort_logs_the_drop_and_pushes_nothing(self, caplog):
-        provider = _provider(ACP_BACKEND_CLAUDE, unbound="high", served="deepseek-3.2")
+        provider = _provider(ACP_BACKEND_CLAUDE, unbound="high", served="claude-haiku-4-5")
         with caplog.at_level(logging.WARNING, logger="kiro_crew.providers.acp"):
             await provider.start()
             await provider.start()
@@ -136,7 +136,7 @@ class TestProviderBindsTheLevel:
         assert provider._effort_per_model == {}
         drops = [r.getMessage() for r in caplog.records if "will not be applied" in r.getMessage()]
         assert len(drops) == 1
-        assert "'high'" in drops[0] and "'deepseek-3.2'" in drops[0]
+        assert "'high'" in drops[0] and "'claude-haiku-4-5'" in drops[0]
 
     @pytest.mark.asyncio
     async def test_no_served_model_logs_the_drop_naming_auto(self, caplog):
@@ -289,7 +289,7 @@ class TestClaudeDefaultPseudoModel:
         )
 
         assert ACP_BACKENDS_DEFAULT_PSEUDO_MODEL == frozenset({ACP_BACKEND_CLAUDE})
-        # The option answers only on the pseudo-model; a concrete id keeps the registry.
+        # The option answers on the pseudo-model; a concrete id the registry knows keeps it.
         assert ACP_BACKEND_CLAUDE not in ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION
 
     @pytest.mark.asyncio
@@ -326,7 +326,7 @@ class TestClaudeDefaultPseudoModel:
     @pytest.mark.asyncio
     async def test_a_concrete_id_without_effort_keeps_the_registry_answer(self):
         # An advertised select does not speak for a concrete id the registry names.
-        provider = _claude_default(served="deepseek-3.2")
+        provider = _claude_default(served="claude-haiku-4-5")
         await provider.start()
         provider._client.set_config_option.assert_not_awaited()
         assert provider.supports_effort() is False
@@ -337,6 +337,92 @@ class TestClaudeDefaultPseudoModel:
         provider._client.available_models = MagicMock(return_value=list(_CLAUDE_ADVERTISED))
         provider._client._resolved_model_id = "default"
         assert provider.supports_effort() is False
+
+
+class TestClaudeModelNoRowOrFamilyNames:
+    """An operator's own model id on claude: the adapter's effort select answers."""
+
+    @pytest.mark.asyncio
+    async def test_the_level_reaches_a_session_serving_the_unknown_id(self):
+        provider = _claude_default(served="my-local-model", unbound="low")
+        await provider.start()
+        provider._client.set_config_option.assert_awaited_once_with("effort", "low")
+        assert provider.supports_effort() is True
+        assert provider._effort_per_model == {"my-local-model": "low"}
+
+    @pytest.mark.asyncio
+    async def test_a_live_change_reaches_a_pinned_unknown_id(self):
+        provider = _claude_default(served="my-local-model", unbound="")
+        provider._client._model = "my-local-model"
+        provider._apply_effort_overlay = MagicMock(return_value=True)
+        assert await provider.change_effort("low") is True
+        provider._client.set_config_option.assert_awaited_once_with("effort", "low")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("levels", [[], ["default"]])
+    async def test_no_effort_option_offering_a_level_drops_it(self, levels):
+        provider = _claude_default(served="my-local-model", levels=levels)
+        await provider.start()
+        provider._client.set_config_option.assert_not_awaited()
+        assert provider.supports_effort() is False
+
+    def test_another_harness_keeps_the_registry_answer(self):
+        provider = _provider(ACP_BACKEND_KIRO, unbound="", served="my-local-model")
+        provider._client._resolved_model_id = "my-local-model"
+        assert provider.supports_effort() is False
+
+    def test_the_factory_keys_the_level_under_the_pinned_unknown_id(self, tmp_path, caplog):
+        cfg = KiroCrewConfig()
+        cfg.agent.provider = "acp"
+        cfg.agent.acp_backend = ACP_BACKEND_CLAUDE
+        with (
+            patch("kiro_crew.providers.acp.AcpProvider") as mock_provider,
+            patch("kiro_crew.members.select_provider_backend", return_value=ACP_BACKEND_CLAUDE),
+            caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
+        ):
+            mock_provider.return_value = MagicMock()
+            factory = cfg.create_provider_factory()
+            factory(
+                cwd=str(tmp_path),
+                session_key="dashboard:1",
+                model_override="my-local-model",
+                reasoning_effort_override="low",
+            )
+        kwargs = mock_provider.call_args.kwargs
+        assert kwargs["model"] == "my-local-model"
+        assert kwargs["effort_per_model"] == {"my-local-model": "low"}
+        assert not [r for r in caplog.records if "will not be applied" in r.getMessage()]
+
+    def test_the_factory_still_drops_a_level_for_an_old_haiku(self, tmp_path):
+        cfg = KiroCrewConfig()
+        cfg.agent.provider = "acp"
+        cfg.agent.acp_backend = ACP_BACKEND_CLAUDE
+        with (
+            patch("kiro_crew.providers.acp.AcpProvider") as mock_provider,
+            patch("kiro_crew.members.select_provider_backend", return_value=ACP_BACKEND_CLAUDE),
+        ):
+            mock_provider.return_value = MagicMock()
+            factory = cfg.create_provider_factory()
+            factory(
+                cwd=str(tmp_path),
+                session_key="dashboard:1",
+                model_override="claude-haiku-4-5",
+                reasoning_effort_override="low",
+            )
+        assert mock_provider.call_args.kwargs["effort_per_model"] == {}
+
+    def test_before_the_session_reports_the_answer_is_unknown(self):
+        from kiro_crew.dashboard.handlers.agents_harness_effort import harness_effort
+
+        assert harness_effort(None, ACP_BACKEND_CLAUDE, "my-local-model") == {
+            "effort_supported": None,
+            "effort_levels": [],
+        }
+        assert (
+            harness_effort(None, ACP_BACKEND_CLAUDE, "claude-haiku-4-5")["effort_supported"]
+            is False
+        )
+        assert harness_effort(None, ACP_BACKEND_KIRO, "my-local-model")["effort_supported"] is False
 
 
 class TestHarnessEffortBeforeTheSessionReports:

@@ -371,7 +371,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(model: 'str', agent: 'str', *, crew_agent: 'str | None' = None, backend: 'str | None' = None, task_kind: 'str | None' = None) -> 'str | None'",
         ),
         ("_effort_channel", "function", "(backend: 'str | None') -> 'str | None'"),
-        ("_effort_judged_at_session_start", "function", "(backend: 'str | None') -> 'bool'"),
+        (
+            "_effort_judged_at_session_start",
+            "function",
+            "(backend: 'str | None', model: 'str' = '') -> 'bool'",
+        ),
         (
             "_launch_effort_note",
             "function",

@@ -62,7 +62,12 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
 )
 from kiro_crew.agent_sdk.drivers.acp import apply_effort_config_option
-from kiro_crew.effort import EFFORT_LEVELS, model_supports_effort, resolve_effort_for_model
+from kiro_crew.effort import (
+    EFFORT_LEVELS,
+    model_effort_known,
+    model_supports_effort,
+    resolve_effort_for_model,
+)
 from kiro_crew.providers.acp_cli_overlay import _clear_cli_overlay_effort
 from kiro_crew.providers.base import LLMProvider
 from kiro_crew.workspace_cli_settings import CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
@@ -315,6 +320,23 @@ def _on_default_pseudo_model(provider: AcpProvider) -> bool:
     return bool(advertised) and model == advertised[0]
 
 
+def _effort_option_answers(provider: AcpProvider) -> bool:
+    """True when the adapter's effort select, not the registry, says whether a level applies.
+
+    That is a ``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL`` session on its pseudo-model, or on
+    a concrete id no registry row, Haiku version or family name knows
+    (:func:`model_effort_known`), such as an operator's own model served through
+    ``ANTHROPIC_BASE_URL``. The adapter rebuilds that select for the model it serves,
+    so it shows Claude Code will send the level, not that the model server uses it.
+    """
+    if _on_default_pseudo_model(provider):
+        return True
+    return (
+        provider._client.backend in ACP_BACKENDS_DEFAULT_PSEUDO_MODEL
+        and model_effort_known(provider._effort_model) is None
+    )
+
+
 def supports_effort(self: AcpProvider) -> bool:
     """True when this session accepts a reasoning-effort level.
 
@@ -337,7 +359,8 @@ def supports_effort(self: AcpProvider) -> bool:
 
     A session serving its pseudo-model (``ACP_BACKENDS_DEFAULT_PSEUDO_MODEL``)
     has no id the registry can name, so the option the adapter built for the model
-    it serves answers there instead; a concrete id keeps the registry answer.
+    it serves answers there instead. So it does for a concrete id nothing in Crew
+    knows; an id the registry or a family name knows keeps that answer.
     """
     if self._client.backend in ACP_BACKENDS_EFFORT_AT_LAUNCH:
         # The CLI takes a level for every model and maps it onto what the model
@@ -348,7 +371,7 @@ def supports_effort(self: AcpProvider) -> bool:
             return False
         advertised = self._client.get_valid_effort_levels()
         return not advertised or any(level != "off" for level in advertised)
-    if _on_default_pseudo_model(self):
+    if _effort_option_answers(self):
         # The select the adapter built for the model it serves answers; its own
         # ``default`` value is "no override", not a level, so an option offering
         # only that -- or no option reported yet -- answers False.
@@ -542,8 +565,8 @@ def _resolve_effort(self: AcpProvider, *, model: str = "") -> str | None:
     # ran first would drop the very level the live push applied.
     advertised = self._advertised_effort_levels()
     levels = advertised
-    if advertised is None and _on_default_pseudo_model(self):
-        # The registry cannot name the pseudo-model, so ``supports_effort`` answers
+    if advertised is None and _effort_option_answers(self):
+        # The registry cannot name the model, so ``supports_effort`` answers
         # whether it takes a level, and Crew's own ladder which levels: the push
         # steps a level the model lacks down onto one it offers.
         levels = list(EFFORT_LEVELS) if self.supports_effort() else []

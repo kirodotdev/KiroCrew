@@ -120,8 +120,18 @@ def model_supports_effort(model: str | None) -> bool:
     "non-Claude means unsupported" denylist — an unverified new family lands as
     unsupported (safe: the slider hides) until confirmed.
     """
+    return bool(model_effort_known(model))
+
+
+def model_effort_known(model: str | None) -> bool | None:
+    """:func:`model_supports_effort`'s answer, or ``None`` when nothing here names *model*.
+
+    ``None`` means no registry row, Haiku version or family name matches, as for an
+    operator's own model id. A harness whose adapter rebuilds its effort option for
+    the model it serves can let that option answer there instead.
+    """
     if not model:
-        return False
+        return None
     m = model.lower()
     # A versioned Haiku is decided by its version alone, a hard rule that must win
     # even over the registry. On the acp path a kiro Haiku id (``claude-haiku-4.5``) has
@@ -140,7 +150,9 @@ def model_supports_effort(model: str | None) -> bool:
             return declared
     except Exception:
         pass  # fall back to the heuristic
-    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m or "ergo" in m
+    if "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m or "ergo" in m:
+        return True
+    return None
 
 
 # kiro-cli persists per-model effort under a family-specific sub-key in
