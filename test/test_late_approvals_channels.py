@@ -627,6 +627,15 @@ async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name, _
     )
     run = turn.start()
     await turn.at_its_end()
+    stream, cards = turn.provider.stream, turn.driver.cards
+
+    async def _once_answered(message: str, **kw: Any):
+        # The agent asks again once no card is open: Trust's yes to r3 closes an open r2.
+        await async_wait_until(lambda: not cards._cards)
+        async for event in stream(message, **kw):
+            yield event
+
+    turn.provider.stream = _once_answered  # type: ignore[method-assign]
     trusted.append(True)
     assert turn.channel.press("r1", True)
     await run

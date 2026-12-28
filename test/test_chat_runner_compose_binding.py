@@ -273,6 +273,7 @@ def test_the_runner_importer_scan_sees_a_by_name_import() -> None:
     assert _imported_from_the_runner(sources) == {"a", "b"}
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_runner_compose_binding")
 def test_every_name_the_runner_imports_is_read() -> None:
     # Only files mentioning "chat_runner" can hold a by-name import from the runner;
     # pre-filtering avoids parsing ~3,900 irrelevant files that would never match.

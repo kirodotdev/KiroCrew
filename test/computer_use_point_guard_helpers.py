@@ -90,6 +90,8 @@ class FakeHitTest:
         self.elements: dict[tuple[float, float], int] = {}
         #: Element handle -> the pid ``AXUIElementGetPid`` reports for it.
         self.pids: dict[int, int] = {}
+        #: The pid of every other element, the app of the snapshot tests. 0 answers an error.
+        self.other_pid = 4242
         #: Element handle -> the id ``_AXUIElementGetWindow`` reports for it.
         self.window_ids: dict[int, int] = {}
         #: ``(display_id, (left, top, width, height))``, searched in order.
@@ -158,8 +160,8 @@ class FakeHitTest:
     def _get_pid(self, elem: Any, out_ref: Any) -> int:
         identity = self._ax.heap.identity(elem)
         self.calls.append(("AXUIElementGetPid", (identity,)))
-        pid = self.pids.get(identity)
-        if pid is None:
+        pid = self.pids.get(identity, self.other_pid)
+        if not pid:
             return AX_ERR_ILLEGAL_ARGUMENT
         _write(out_ref, pid)
         return 0

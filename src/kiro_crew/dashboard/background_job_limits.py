@@ -103,6 +103,10 @@ class RunTimeLimit:
                 "background job %s: the time limit's stop failed", task.id, exc_info=True
             )
             return False
+        if asked and task.stop_reason is None:
+            # Nothing recorded: the macOS swap watch holds the job's stop. A kill that
+            # failed gives it back, so look again after RETRY_SECS.
+            return False
         if asked:
             logger.info(
                 "background job %s of %s: stopping it after %.0f s (%s)",

@@ -332,6 +332,7 @@ _B4_READERS = frozenset(
 _B4_NAMES = ("bridge_actions", "bridge_action_audit")
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_notification_bridge_actions")
 def test_only_the_approval_note_slack_and_telegram_reach_the_registry():
     """Nothing else imports B4, and nothing outside its readers binds a decision."""
     from pathlib import Path

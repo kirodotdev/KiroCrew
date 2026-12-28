@@ -267,19 +267,19 @@ def begin_wake(session_key: str, provider: Any) -> None:
     """The run starts reading a turn its jobs started: the oldest queued wake is it.
 
     Taken off the session's record as a dashboard chat's wake turn takes it
-    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; the job
-    whose end started it is accounted for.
+    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; each job
+    whose end it tells of is accounted for.
     """
     session_id = bt.provider_session(provider)[0]
     if not session_id:
         return
     bt.STORE.take_wake(session_id)
-    task_id = bt.STORE.wake_task_id(session_id)
-    task = bt.STORE.get(session_id, task_id) if task_id else None
     # A turn for a job still running (a check-in) is not its end: that stays to read.
-    if task_id and not (task is not None and task.live):
-        with _LOCK:
-            _SEEN.setdefault(session_key, set()).add(task_id)
+    running = {t.id for t in bt.STORE.tasks(session_id) if t.live}
+    with _LOCK:
+        _SEEN.setdefault(session_key, set()).update(
+            i for i in bt.STORE.wake_ended_ids(session_id) if i not in running
+        )
 
 
 def _all_ended_seen(session_key: str, session_id: str) -> None:

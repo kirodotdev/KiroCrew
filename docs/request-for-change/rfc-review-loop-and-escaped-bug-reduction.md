@@ -89,6 +89,7 @@ rules in [README.md](README.md).
 | D4 | accept | repository owner | 2026-10-20 | None. |
 | D5 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: class sweep every fix round, strategy switch on the 3rd fix of one span, narrow or defer with an issue forced on the 5th, no human stop. |
 | D6 | accept | repository owner | 2026-10-20 | None. |
+| D6 | amend | repository owner | 2026-12-28 | Amended 2026-12-28: the hint moves from 50 to 150 files and the stop level from 80 to 250, keeping the hint at about three fifths of the stop as before, because the maintainer lands one theme as one pull request rather than a chain of small ones that wait on each other. The age level, the shadow switch and the approval rules are unchanged. Decision: [#60997](https://github.com/kirodotdev/KiroCrew/issues/60997). |
 | D7 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: optional and advisory, no `require` mode. |
 | D8 | accept | repository owner | 2026-10-20 | None. |
 
