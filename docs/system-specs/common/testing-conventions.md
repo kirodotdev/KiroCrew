@@ -1004,21 +1004,26 @@ say), and then still pair it with a Windows counterpart.
 
 On Linux and macOS, Python 3.12's non-strict `Path.resolve()` raises
 `RuntimeError` on a symlink loop, and `resolve_refusing_loops` raises it on 3.13+.
-On Windows, 3.12's `resolve()` returns the loop unrefused, so
-`resolve_refusing_loops` returns it there too. The loop first raises at the next
-`stat()` or `iterdir()`, as `OSError [WinError 1921]`. Code that skips a looping
-path still skips it on Windows, but at the read step, with the read step's reason.
+On Windows, a path that is itself the loop (a self-linked `loop`) is refused the
+same way, but a path *under* it (`loop\hooks`) is not: the stat check `resolve()`
+runs gets `WinError 2` (file not found) there, which it ignores, so both
+`resolve()` and `resolve_refusing_loops` return the path. The loop first raises
+when the folder is read: `iterdir()` raises `OSError [WinError 1921]`. A
+`stat()` or `exists()` probe on that path reads it as missing instead.
 
-So a loop test asserts the outcome on every host: the path is skipped or refused,
-the warning is logged, nothing raises. It pins the resolve-time reason only off
-Windows. On Windows it accepts the read-time reason as well, as
-`test_kiro_hooks_autoimport_skips_a_looping_hooks_dir` does.
+So a loop test asserts the caller's own outcome on every host, and pins the
+resolve-time branch only off Windows. On Windows it also accepts the branch the
+caller takes next: the read branch for a caller that reads first, the missing-path
+branch for one that probes first. `_autoimport_kiro_hooks` reads first: it returns
+`{}`, logs a warning and records one audit row, whose reason is
+`cannot resolve hooks_dir` off Windows and may be `cannot read hooks_dir` on
+Windows, as
+`test/test_agent_hooks_autoimport.py::TestKiroHooksAutoimport::test_kiro_hooks_autoimport_skips_a_looping_hooks_dir`
+accepts.
 
-MEASURED: #60688 added that test pinning `cannot resolve hooks_dir` on every host.
-It failed 20 of 20 runs on Windows Server 2025 with Python 3.12.10, and turned the
-Windows shard red on four pull requests until #60826 accepted `cannot read
-hooks_dir` on Windows (20 of 20 passed). Main showed nothing because its Windows
-jobs were skipped.
+MEASURED: on Windows Server 2025 with Python 3.12.10, requiring
+`cannot resolve hooks_dir` on every host (#60688) failed 20 of 20 runs; accepting
+`cannot read hooks_dir` on Windows as well (#60826) passed 20 of 20.
 
 ### Patch the defining module, not a re-export
 
