@@ -59,6 +59,10 @@ logger = logging.getLogger(__name__)
 #: spent limit: the allowance is the account's, not one model's.
 SCOPE: Final[str] = "provider:usage_limit"
 
+#: The usage-limit row's meta key naming the account (:func:`hold_account`) whose usage
+#: gave its reset, set only when the reset was read off usage (a Kiro 402).
+USAGE_ACCOUNT_META: Final[str] = "usage_account"
+
 #: Two resets this close are the same window (one bell, not one per job).
 _SAME_WINDOW_SECS: Final[float] = 60.0
 
@@ -288,6 +292,26 @@ def limit_reset_at(exc: BaseException, now: float | None = None) -> float | None
     if not 0 < at - current <= MAX_RESET_AHEAD_SECS:
         return None
     return float(at)
+
+
+def reset_known(exc: BaseException, now: float | None = None) -> bool:
+    """Whether the spent limit on *exc* names a reset, even one that has passed since.
+
+    For the error's own "resets ..." clause, :func:`limit_reset_at` without its "still
+    ahead" floor: a turn that met the limit just before the reset still met a wait,
+    not a fault. The upper bound stays, so a far reset (a spent monthly window) is no
+    wait. A reset read off usage (a Kiro 402) must still be ahead, since an old reading
+    can name a window that reset long ago. Never raises.
+    """
+    if getattr(exc, "usage_limit", False) is not True:
+        return False
+    if reset_from_usage(exc):
+        return limit_reset_at(exc, now) is not None
+    at = getattr(exc, "usage_limit_reset_at", None)
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+        return False
+    current = time.time() if now is None else now
+    return at - current <= MAX_RESET_AHEAD_SECS
 
 
 def set_usage_refresher(refresher: Callable[[], Awaitable[object]] | None) -> None:

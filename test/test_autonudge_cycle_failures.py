@@ -233,6 +233,50 @@ async def test_one_spent_usage_limit_stands_the_loop_down_before_its_next_cycle(
 
 
 @pytest.mark.asyncio
+async def test_a_known_reset_drops_the_ledger_mark_and_charges_no_streak(svc, _nosleep):
+    """A cycle that met a limit with a known reset read nothing: the person-wait hold
+    must not count its ledger as seen, so the first tick after the reset retries it,
+    but the wait is no fault and charges nothing."""
+    loop = await _armed(svc)
+    svc._loops[loop.id].ledger_seen_fp = "fp-before-the-turn"
+
+    await svc.notify_cycle_failed(
+        loop.slot_key,
+        loop_id=loop.id,
+        expected_generation=svc._loops[loop.id].config_generation,
+        spent_limit=True,
+        known_reset=True,
+    )
+
+    assert svc._loops[loop.id].ledger_seen_fp == ""
+    assert svc._loops[loop.id].consecutive_failed_cycles == 0
+    assert svc._loops[loop.id].active is True
+
+
+@pytest.mark.asyncio
+async def test_a_known_reset_keeps_the_worker_report_retry_owed(svc, _nosleep):
+    """A work-ledger wake whose turn met a limit with a known reset still gets its one
+    fast retry once the hold lifts: the uncharged streak must not refuse it."""
+    from kiro_crew.autonudge_service.gate import _note_ledger_wake, _spend_ledger_wake_retry
+
+    loop = await _armed(svc)
+    live = svc._loops[loop.id]
+    _note_ledger_wake(svc, live, 0)
+
+    await svc.notify_cycle_failed(
+        loop.slot_key,
+        loop_id=loop.id,
+        expected_generation=live.config_generation,
+        spent_limit=True,
+        known_reset=True,
+    )
+
+    assert live.consecutive_failed_cycles == 0
+    assert _spend_ledger_wake_retry(svc, live) is True
+    assert _spend_ledger_wake_retry(svc, live) is False
+
+
+@pytest.mark.asyncio
 async def test_a_spent_usage_limit_never_lowers_a_longer_streak(svc, _nosleep):
     """The charge raises the count to the threshold; it never pulls a streak that
     is already past it back down."""
@@ -470,6 +514,7 @@ class _RecordingSvc:
         loop_id: str,
         expected_generation: int,
         spent_limit: bool = False,
+        known_reset: bool = False,
     ) -> None:
         self.charged.append((slot_key, loop_id, expected_generation))
         self.spent_limits.append(spent_limit)

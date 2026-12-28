@@ -17,7 +17,9 @@ from a small record apart from the wait, so a Cancel that reaches the gateway af
 wait ended still learns the continue went ahead. A message typed meanwhile, a
 closed chat, a turn already running, a conductor mode "Pause all" holding the
 chat, a relay archive or a gateway shutting down makes it do nothing. Nothing is
-armed unless a person presses the button.
+armed unless a person presses the button. An AutoNudge wake starts no turn in a
+chat that ends on such a row until the reset (:func:`holds_unattended_wake`), so it
+neither meets the limit again nor ends the wait.
 
 The wait is a timer in the running gateway. A restart drops it and the row keeps
 ``reset_at``, so the card offers the button again. The wait holds the chat only
@@ -46,6 +48,7 @@ from kiro_crew.dashboard.system_notices import (
     SESSION_SWITCH_KIND,
     is_system_notice,
 )
+from kiro_crew.usage_limit_pause import USAGE_ACCOUNT_META, usage_hold_ends
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -257,6 +260,35 @@ def armed_resume_iso(slot: Any) -> str | None:
         cancel(slot.key)
         return None
     return datetime.fromtimestamp(armed.resume_at, tz=timezone.utc).isoformat()
+
+
+def holds_unattended_wake(slot: Any, now: float | None = None) -> bool:
+    """Whether an AutoNudge wake must not start a turn in *slot* yet.
+
+    True while the chat ends on a usage-limit row whose reset plus the margin is still
+    ahead, and while a wait armed on that row has not queued its continue. A wake turn
+    then would only meet the same limit, and its start ends the person's armed wait
+    (:meth:`_Armed.holds` counts turns). After the reset the wake runs as usual, so
+    the chat resumes with no button pressed too. A reset read off the account's usage
+    (a Kiro 402, whose row names the account in ``usage_account``) holds only while
+    the readings still agree (:func:`usage_limit_pause.usage_hold_ends`): a switch to
+    another account, or a reading that shows the window open, ends it.
+    """
+    messages = getattr(slot, "messages", None)
+    if not isinstance(messages, list):
+        return False
+    armed = _ARMED.get(slot.key)
+    if armed is not None and not armed.queued and armed.holds(slot):
+        return True
+    meta = usage_limit_row(messages)
+    reset_at = None if meta is None else _instant(meta.get("reset_at"))
+    if meta is None or reset_at is None:
+        return False
+    account = meta.get(USAGE_ACCOUNT_META)
+    if isinstance(account, str):
+        reset_at = usage_hold_ends(account, reset_at)
+    current = time.time() if now is None else now
+    return current < reset_at + RESUME_MARGIN_SECS
 
 
 def _may_continue(state: DashboardState, armed: _Armed, slot: Any) -> bool:

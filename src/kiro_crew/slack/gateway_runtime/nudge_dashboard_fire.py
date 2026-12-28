@@ -136,6 +136,13 @@ async def _fire_dashboard_nudge(
         and await stop_loop_if_app_disabled(self.autonudge_svc, loop, slot)
     ):
         return _delivery_result(wake_message, MonitorDispatchResult.UNAVAILABLE)
+    # A chat that ended on a spent usage limit takes no wake until the reset: the turn
+    # would meet the same limit and end the person's "continue after the reset" wait.
+    # Asked after the disabled-app stop, so that stop still retires the loop.
+    from kiro_crew.dashboard.limit_continue import holds_unattended_wake
+
+    if holds_unattended_wake(slot):
+        return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
     # STRUCTURAL-TERMINAL GUARD (message loops only). If the slot's LAST
     # delivered turn ended on a malformed-request rejection, the backend
     # refused the payload's SHAPE, deterministically -- re-injecting the same
@@ -422,10 +429,13 @@ async def _start_dashboard_wake_turn(
     # A turn of the conductor's work-ledger watch (tracing: its patrol turn).
     patrol = self._work_ledger_wake_loop(loop, wake_message)
     # Asked again after the last await before the turn is spawned: a Pause all
-    # that landed during the body's ledger read or the admission check holds it.
-    # From here to the spawn nothing suspends, and a spawned turn is one Pause
-    # all sees running and stops.
-    if crew_pause.holds_slot(slot):
+    # that landed during the body's ledger read or the admission check holds it,
+    # and so does a turn that ended on a spent usage limit meanwhile. From here to
+    # the spawn nothing suspends, and a spawned turn is one Pause all sees running
+    # and stops.
+    from kiro_crew.dashboard.limit_continue import holds_unattended_wake
+
+    if crew_pause.holds_slot(slot) or holds_unattended_wake(slot):
         return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip

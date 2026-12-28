@@ -756,6 +756,7 @@ async def notify_cycle_failed(
     loop_id: str,
     expected_generation: int,
     spent_limit: bool = False,
+    known_reset: bool = False,
 ) -> None:
     """Record that this loop's own delivered cycle in *slot_key* ended in a fault.
 
@@ -767,8 +768,11 @@ async def notify_cycle_failed(
     human turn cannot spend the stand-down budget unless it took the loop's steered
     wake, which makes it that cycle.
 
-    *spent_limit* says the fault was a spent usage limit (``AcpError.usage_limit``).
-    Every cycle before the limit resets fails the same way, so one such fault
+    *known_reset* says the fault was a spent usage limit whose reset is known: a wait,
+    not a fault, since the fire path holds the loop's wakes until it. The turn read
+    nothing, so the person-wait hold's ledger mark is still dropped, but no streak is
+    charged. *spent_limit* with no *known_reset* is a spent usage limit
+    (``AcpError.usage_limit``) whose reset is unknown. Every cycle fails the same way, so one such fault
     charges the whole streak: the count goes to the stand-down threshold, and
     ``_timer`` stands the loop down before its next cycle instead of spending four
     more turns to learn the same thing.
@@ -806,6 +810,15 @@ async def notify_cycle_failed(
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.
         loop.ledger_seen_fp = ""
+        if known_reset:
+            # No streak is charged, so re-stamp a delivered work-ledger wake below the
+            # live streak: its one fast retry (``gate._spend_ledger_wake_retry``) needs
+            # the streak to have grown past the stamp.
+            if loop.id in self._ledger_wake_streak:
+                self._ledger_wake_streak[loop.id] = (
+                    loop.consecutive_start_failures + loop.consecutive_failed_cycles - 1
+                )
+            return
         # Persist BEFORE publishing: the charge is staged on a copy, written under
         # this lock hold, and set on the live loop only once the store took it, so
         # ``_timer`` (which reads the count without the lock) never sees a charge the
