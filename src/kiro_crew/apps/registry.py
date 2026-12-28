@@ -44,7 +44,6 @@ import importlib.metadata
 import importlib.util
 import json
 import logging
-import re
 import shutil
 import sys as _sys
 import tempfile as _tempfile
@@ -53,7 +52,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -154,20 +153,6 @@ def _write_gateway_ranges() -> str:
     return path
 
 
-
-def is_wsl_windows_mount_path(path: str) -> bool:
-    """True when *path* is on a Windows drive mounted into WSL (``/mnt/c/...``).
-
-    WSL appends the Windows PATH, so ``shutil.which("npm")`` can answer with the
-    Windows Node.js launcher, which starts ``node.exe`` outside the Linux sandbox.
-    shortcut: only the default ``/mnt/<letter>`` automount root; upgrade when
-    ``[automount] root`` in wsl.conf must be honoured.
-    """
-    from kiro_crew.sandbox_probe import is_wsl
-
-    return is_wsl() and re.match(r"/mnt/[a-zA-Z]/", path) is not None
-
-
 async def _run_app_build(
     build_dir: Path,
     app_name: str,
@@ -215,15 +200,15 @@ async def _run_app_build(
     """
     build_cmds: list[list[str]] = []
     build_env = minimal_env()
+    # On WSL the appended Windows PATH would run Windows node.exe outside the sandbox.
+    build_env["PATH"] = env_wsl.path_without_windows_drives(build_env.get("PATH", ""))
     constraints = ""
 
     if await asyncio.to_thread((build_dir / "package.json").is_file):
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
-        npm = shutil.which("npm")
-        if npm and is_wsl_windows_mount_path(npm):
-            npm = None  # WSL's appended Windows PATH: Windows npm/node.exe, outside the sandbox
+        npm = shutil.which("npm", path=env_wsl.path_without_windows_drives())
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the

@@ -32,7 +32,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.apps import builtin_host_grants as _host_grants
 from kiro_crew.apps import deps_boot as _deps_boot_module
 from kiro_crew.apps import legacy_state_moves as _legacy_state_moves
@@ -45,7 +45,7 @@ from kiro_crew.apps.gateway_origin import loopback_gateway_origin as _loopback_g
 from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched, resolve_app_python
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
-from kiro_crew.apps.registry import is_wsl_windows_mount_path, minimal_env
+from kiro_crew.apps.registry import minimal_env
 from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
@@ -237,15 +237,16 @@ def _find_node_tool(name: str) -> str | None:
     nvm_path = _resolve_nvm_path(name)
     if nvm_path:
         return nvm_path
-    found = shutil.which(name)
-    if found and not is_wsl_windows_mount_path(found):
+    inherited = env_wsl.path_without_windows_drives()
+    found = shutil.which(name, path=inherited)
+    if found:
         return found
     from kiro_crew import env, soffice_discovery
 
-    for directory in env.augmented_path("").split(os.pathsep):
+    for directory in env_wsl.without_windows_drives(env.augmented_path("").split(os.pathsep)):
         if directory and os.path.isabs(directory):
             hit = soffice_discovery.which_within(os.path.join(directory, name), directory)
-            if hit and not is_wsl_windows_mount_path(hit):
+            if hit:
                 return hit
     return None
 
@@ -265,6 +266,7 @@ def _npm_child_path(node: str, path: str) -> str:
 
     Appended, so a node *path* already holds keeps winning.
     """
+    path = env_wsl.path_without_windows_drives(path)
     return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
 
 
