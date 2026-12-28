@@ -54,7 +54,7 @@ TYPE_CHECKING = False  # ``typing`` is one of the files a start would wait for
 if TYPE_CHECKING:
     import asyncio
 
-__version__ = "0.19.0"
+__version__ = "0.18.0-rc.2"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same

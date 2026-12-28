@@ -2,61 +2,107 @@
 
 All notable changes to KiroCrew are documented in this file.
 
-## [0.18.0] - 2026-12-24
+## [0.18.0] - 2026-12-28
 
-This release gives a long chat a faster way to free its context, and makes a reached Kiro plan limit say what happens next. It also brings back a busy dashboard sooner after a restart, and closes gaps in what an app's browser session and a shell grant can reach.
+The desktop app opens much faster, and the agent can keep working while it waits for your approval. In long Kiro Agent chats, Kiro Crew can now summarize older messages while you keep working. A script on the Kiro Crew computer, or a GitHub change that you watch, can now start work in a chat.
 
-### Long chats
+### Your chats load first
 
-- **Soft compaction**: Settings > Chat > Advanced > Compaction Method (`session.compaction_method`) gains Soft, which frees context at the Auto-Compact Threshold by restarting the agent with the recent turns and no summary call. Native stays the default, and Soft runs in dashboard chats only.
-- **Chats come back sooner**: with thousands of archived chats, the open ones show again after a restart in about half the time.
+The desktop app now loads your chat list and your open chat first. In our test with 2,500 saved chats, the wait from opening the app to a chat you can use fell from 24 to 2 seconds on Windows, 12 to 2 on Linux and 9 to 1 on a Mac. On Windows, later updates are faster too: in our test, the restart took 6 seconds instead of 128.
 
-### Kiro plan limits
+### The agent keeps working while you decide
 
-- **A reached limit says what it means**: when a 5-hour or weekly Kiro limit reaches 100%, the bar in the Kiro account window turns amber and says which bonus or add-on credits are in use. With none left, a notice says when work can continue, with links to upgrade the plan or buy add-on credits where the plan allows it.
+When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. Some requests, such as those from a sub-agent, still expire.
 
-### Comments and the desktop agent
+To wait two minutes in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
 
-- **Submit comments from the keyboard**: Command+Enter on macOS, or Ctrl+Enter elsewhere, submits the pending comments on a file tab or an artifact, the same as the Submit All and Submit buttons. The Keyboard Shortcuts list names it, and the Settings switch that turns shortcuts off turns it off too.
-- **A smaller desktop agent panel**: on a Mac, the desktop agent panel rests as a small round button with the Kiro ghost, and every card grows from it. The menu bar icon shows a check or a triangle for a run you have not seen end.
+### Ask the agent to come back later
 
-### Watching the work
+In a chat, ask "remind me here in 20 minutes" or "check this again here tomorrow at 9 am". At that time, or as soon as the chat is free, the agent continues in the same chat and still knows what you talked about. If you closed the chat, you get a notification, and the agent waits until you open it again.
 
-- **A sub-agent's window, live**: when a sub-agent drives a window with Computer Use, the parent chat shows that window in a card with the sub-agent's name, in the turn that started the run.
-- **Start in Focus Mode**: Settings > General > Start in Focus Mode (`dashboard.focus_mode_default`, off by default) hides the top bar and nav rail until the pointer reaches the window edge.
-- **Fold pending comments**: the side panel's pending comments box folds to its header row and opens again with one click.
+### Fewer pauses in long chats
 
-### Bots
+Kiro Crew can now summarize the older messages of a long Kiro Agent chat in the dashboard while you keep working. The model must be able to read at least 400,000 tokens (pieces of text), and Auto-Compact Threshold must be 50% or more. This is on by default and uses credits, and you can switch off Compact long chats in the background under Settings > Chat > Advanced.
 
-- **10-minute Heartbeat**: the Heartbeat row of a Bot's goals offers Every 10 minutes, and 1 hour stays the default.
-- **Home channel (Preview)**: with Bot messaging on, a Bot's page shows its home channel as its conversation, so the owner and Shared Crew teammates talk to the Bot in one threaded stream.
-- **Edit a file's comment**: a Bot's Slack `upload_file` returns the post's message id, so the Bot can edit the comment it posted with the file.
+### A 2-hour limit for background jobs
 
-### Desktop agent, browser tool and themes
+Kiro Agent can run a long command, such as a test, in the background, and now it does this in Bot chats too. After 2 hours in the background, Kiro Crew now stops the command and tells you in the chat. You cannot turn this limit off, so start anything longer yourself in the Terminal of the side panel.
 
-- **Your sessions from the panel**: on a Mac, the desktop agent panel answers questions about your sessions and opens the session or Kiro Crew page you name.
-- **Page structure**: the browser tool's `read` with `format: "html"` returns a page's tags, ids, classes, roles, link targets and image sources, and leaves out every text and field value.
-- **Theme tiles**: a custom theme recolours the Settings section icon tiles.
+### Answer requests from the bell
 
-### For app builders
+Smart notification is off by default. Turn it on under Settings > Notifications > Sources, and the dashboard alerts you only when something needs you, such as an approval or a question. Press the bell to answer most of these, and look for failed jobs and tasks on the Schedule and Task Runner pages.
 
-- **Chats from other clients**: through the Crew API, the owner sends a message to a dashboard chat, renames it and changes its model.
-- **Steer from a script cron**: `ctx.notify(text, session="origin", steer=True)` gives the text to the running turn of the job's chat now, instead of after the turn ends.
-- **Hosts and pods**: an app with `permissions.hosts` starts and removes its own remote hosts through `ctx.hosts`, and `kirocrew pod` runs pods as detached processes on a Linux host without systemd.
+### In the chat
+
+- **Write during a long command**: when you send a message, Kiro Agent can now move the running command to the background and read your message sooner. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
+- **After your own command**: run a command from the chat with `!` in front of it, or press Run in terminal. On a Mac or Linux, the agent now reads the result and continues by itself. The approval mode of the chat still decides when it asks you first.
+
+### Get your settings back
+
+Kiro Crew now keeps earlier versions of its main settings, your Bots included. If an edit goes wrong, run `kirocrew config restore` in a terminal and choose the version to go back to. Passwords, keys and tokens stored in those settings go back too, so enter again any that you changed since then.
+
+### Connect other services
+
+- **Sign in to a service**: under Settings > Connections & MCP > Connections, press Connect on a service. Kiro Crew opens the sign-in page or shows you the steps.
+- **GitHub with a token**: on the GitHub card, press Use an access token if you see it, or else press Connect. Follow the link to get a personal access token from GitHub, paste it and press Connect. You no longer have to register an app with GitHub.
+- **More tools for your agent**: under Settings > Connections & MCP > MCP Servers, press Add. Choose Find a server to search public catalogs for new tools, or Add your own. You may have to restart open chats.
+
+### Start work from a script or a change
+
+- **From your script**: under Settings > Webhooks, press New connection, enter a name, choose a chat or a Bot, and press Create. Copy the token now, because you see it only once. A script on the Kiro Crew computer uses it as a password to send messages to that chat or Bot.
+- **From a change**: under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, choose which chat or Bot to wake and what it should do, and press Create. For private projects, first run `gh auth login` (GitHub) or `glab auth login` (GitLab) on the Kiro Crew computer.
+- **What a watch does**: the first check only notes what is already there. After that, the agent starts work when something is new or changed. The checks use no credits, but the agent's work does.
+
+### Bots and scheduled jobs
+
+- **Refresh a Bot's Dashboard**: a Bot can add small scripts that update its Dashboard tab without credits. Each new or changed script stays off until you turn it on in Schedule.
+- **Let a Bot look for work more often**: give a Bot a goal, then turn on Heartbeat on its Schedules tab. The Bot looks for work every hour, and you can now choose every 10 minutes. Each time uses credits.
+
+### When you reach your Kiro plan limit
+
+When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now see whether you are using bonus or add-on credits. If none are left, you may see when you can continue and a link to upgrade or buy more.
+
+### Computer Use on a Mac
+
+- **Apps you do not have in view**: first complete Set up Computer Use under Settings > Computer Use. The agent can now work in an app that is hidden, minimized, in full screen or on another desktop, and your pointer stays where it is. For some clicks and typing, a hidden or minimized window shows for a moment.
+- **Clicks in Chrome and Slack**: the agent can now press buttons and links in these apps that did not respond before.
+- **One window of many**: when an app has several windows open, tell the agent which one to use. It works in that window, even while another window of the app is in front.
+
+### Ask Kiro Crew on a Mac (Preview)
+
+- **A small icon**: in the Mac desktop app, turn on Ask Kiro Crew under Settings > Developer > Feature Previews and complete Set up Computer Use under Settings > Computer Use. Then choose Ask Kiro Crew from the Kiro Crew icon in the menu bar. It now shows as a small icon below the menu bar, and opens when you point at it.
+- **Find a button**: ask "show me where to click". Ask Kiro Crew can mark the place on your screen with an arrow or a circle.
+- **Ask about "this"**: select text or open a document, point at the icon and ask "rewrite this" or "what is in this file?". Small labels show whether the text or the document goes with your question. Press the x on a label to leave it out.
+
+### Comments, Focus Mode and remote chats
+
+- **Send comments from the keyboard**: add your comments to a file or an artifact. Then press Command+Enter on a Mac, or Ctrl+Enter elsewhere, to send them all to the chat.
+- **More room on a computer**: turn on Start in Focus Mode under Settings > General. The next time you open Kiro Crew, the top bar and the left buttons are hidden. Point at the top or left edge to see them.
+- **Remote chats without a connection**: if another Crew that you opened inside your dashboard loses its connection, you can still read its open chat and finish your message. Send it when the connection is back.
+
+### For people who write programs and apps
+
+- **Your own chat program**: with the owner's sign-in, your program can now use the Crew API to write to a chat, stop its work, rename it or close it. Your program can also answer the agent's questions.
+- **Other computers**: with your permission, an app can now create computers in your AWS account and delete the ones it created. If Kiro Crew runs on a Mac or Linux, you can also connect another Mac or Linux computer over SSH on the app's page.
 
 ### Security
 
-- **App browser sessions**: a click, hover, scroll, drag, selection or file upload from an app's browser session now goes only to a frame of a page its owner approved, as typed text already did.
-- **Shell grants**: a shell command whose text spells the trust key of a file write or an MCP tool offers Allow once only, so a standing grant made on it cannot approve that write or tool.
-- **Secrets stay out of view**: the page reader leaves out what a secret field holds in every view it gives the agent, and `crash.log` masks secrets in its traceback.
+- **Scheduled jobs and tasks**: an agent in the sandbox can no longer cancel another chat's scheduled run or read its run history. It also cannot stop or inspect that chat's tasks.
+- **Group chats**: when you write to a Webex, Feishu or WhatsApp group from the dashboard, Kiro Crew no longer adds your private memories by itself.
 
 ### Notable fixes
 
-**Setup and service.** `setup.sh` asks before it adds `~/.local/bin` to your path and only appends a line, so it no longer removes lines from `~/.bashrc` or `~/.zshrc`. `kirocrew config edit` prints one line instead of a traceback when the editor cannot start, and the service unit leaves out relative PATH entries.
+**Apps.** If Auto-Improvement or Dev Fleet shows Permissions waiting for approval after you install 0.18.0, open the app's page and approve only if you agree to the list. Until then, the features that need these permissions do not work. If a later update gives an app new permissions that work right after the update, Update on the app's page first lists them and asks you.
 
-**Agents and sandbox.** Codex runs shell commands inside the Kiro Crew sandbox, and an idle background session ends on KAS, Kiro and Codex. A spawn now refuses a sub-agent model pin that the run's agent harness cannot serve.
+**Chat.** When you write after midnight in a chat from the day before, the agent now knows the new date and time. If you close a busy chat, your waiting messages no longer start, and you find them there when you open it again. In our test with a very long chat (50 MB), one message now writes about 1 KB to the disk instead of 207 MB.
 
-**Dashboard and Linux.** The composer moves the caret on Home and End on macOS, and the sub-agent chip header wraps on narrow screens. The default approval mode stays the same in every open window, and Computer Use notices every Linux screen lock.
+**Background jobs.** When several jobs end close together, the chat now shows the agent's replies about the later jobs too. If an update interrupts a job, the waiting chat can now continue and tell you which job stopped.
+
+**Approvals.** When you ask the agent to delete something in AWS, it can now run the command under your approval mode instead of refusing. Wherever you approve a cloud delete in the dashboard, you now see a warning if it cannot be undone. If a restart closes an open approval request, the chat now says so, and the agent knows that the command did not run.
+
+**Schedules.** If Kiro Crew restarts just before a one-time job starts, the job can now still run afterward. A run that you cancel no longer counts as a failure. An hourly job that keeps failing no longer skips every second hour.
+
+**Desktop app.** On Windows, the window no longer grows a little at each restart, and the app no longer hangs on the loading screen after an update. On a Mac, the background service now starts the updated version. If you still get the old version, run `kirocrew service install` once in a terminal.
 
 ## [0.17.0] - 2026-12-17
 
