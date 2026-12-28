@@ -31,8 +31,9 @@ same way: see :func:`_picked`. Each other one keeps the engine's own launch and 
   and args as written, while the engine expands ``${NAME}`` in them, so an entry
   with any reference in those fields is not shadowed;
 * a stdio entry with a ``cwd``, which the launch snapshot does not carry;
-* a remote entry the bridge cannot dial or that carries an ``oauth`` block, whose
-  sign-in is the engine's;
+* a remote entry the bridge cannot dial, or one with static headers and an
+  ``oauth`` block, whose sign-in is the engine's (a ``headersHelper`` signs in by
+  itself, so its entry is shadowed either way);
 * ``powers.mcpServers`` and agent-plugin servers, which Kiro Crew does not model.
 
 shortcut: a shadow follows an edit of its file at the next session or MCP re-inject,
@@ -99,6 +100,7 @@ def stamp_with_env_shadows(
     if scope_muted is None:
         scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
     files: dict[str, Any] = {}
+    project: set[str] = set()
     stamped = stamp_settings_mcp(
         custom_agents,
         agent_id,
@@ -111,6 +113,7 @@ def stamp_with_env_shadows(
         opted_in=include_mcp_json(spec) is True,
         registry_out=registry_out,
         files_out=files,
+        project_out=project,
     )
     return [
         (
@@ -119,6 +122,7 @@ def stamp_with_env_shadows(
                 files,
                 work_dir,
                 stub_server_names=frozenset(stub_server_names),
+                project_names=frozenset(project),
                 session_key=session_key,
                 engine_features=engine_features,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
@@ -138,6 +142,7 @@ def with_env_shadows(
     *,
     stub_server_names: frozenset[str],
     session_key: str,
+    project_names: frozenset[str] = frozenset(),
     engine_features: frozenset[str] = frozenset(),
     forward_ssh_auth_sock: bool = False,
     scope_muted: frozenset[str] | None = None,
@@ -158,7 +163,7 @@ def with_env_shadows(
     stamp = agent.get(CREW_SETTINGS_MCP_KEY)
     if not isinstance(stamp, dict):
         return agent
-    picked = _picked(agent, files, work_dir, stub_server_names)
+    picked = _picked(agent, files, work_dir, stub_server_names, project_names)
     if not picked:
         return agent
     agent_id = str(agent.get("id") or "")
@@ -199,6 +204,7 @@ def _picked(
     files: Mapping[str, Any],
     work_dir: str | Path | None,
     stub_server_names: frozenset[str],
+    project_names: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The entries of *files* stamped *agent* gets a shadow of, by server name.
 
@@ -213,7 +219,7 @@ def _picked(
     once a candidate is left: the registry mode, the app manifests and the project
     hold are read after the plain checks.
     """
-    from kiro_crew.acp import kas_agents_mcp_servers
+    from kiro_crew.acp import kas_agents_mcp_servers, kas_env_launch
     from kiro_crew.acp.kas_engine_subagent_target import own_servers
     from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions
     from kiro_crew.mcp_gateway.rewriter_spec import _named_in_tools
@@ -239,6 +245,20 @@ def _picked(
     candidates = inherited_from(
         agent, work_dir, {n: e for n, e in candidates.items() if n not in skip}
     )
+    # ``inherited_from`` judged approval on a later read of the project file than the
+    # entries captured here. A helper entry runs a command, so one the workspace file
+    # supplied is kept only when the captured entry itself is approved for that file,
+    # whether or not the file still names it.
+    runs_helper = {
+        n: e
+        for n, e in candidates.items()
+        if n in project_names and kas_env_launch._helper_argv(e.get("headersHelper"))
+    }
+    if runs_helper and work_dir:
+        from kiro_crew.project_mcp_approvals import unapproved_captures
+
+        changed = unapproved_captures(work_dir, runs_helper)
+        candidates = {n: e for n, e in candidates.items() if n not in changed}
     _, unusable = disabled_tool_exclusions({"mcpServers": candidates})
     return {n: e for n, e in candidates.items() if n not in unusable}
 
@@ -250,8 +270,9 @@ def _needs_shadow(entry: Any) -> bool:
     value. And only when the shadow launches it as the engine would: a stdio entry
     with string ``args``, no ``cwd`` and no reference in ``command`` or ``args``; a
     remote entry the bridge dials (``kas_env_launch.bridgeable``) at a url KAS itself
-    connects to (``kas_env_launch.kas_accepts_url``), with no ``oauth`` block and no
-    reference in its ``url``. Plain substring tests.
+    connects to (``kas_env_launch.kas_accepts_url``), with no reference in its
+    ``url``, and either a runnable ``headersHelper`` or such a header and no
+    ``oauth`` block. Plain substring tests.
 
     The url test keeps a shadow from sending a resolved header where KAS would not:
     KAS refuses plain ``http`` to another host, and the bridge would dial it in
@@ -262,9 +283,19 @@ def _needs_shadow(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
     if mcp_cleanup.mcp_entry_is_remote(entry):
+        # A runnable headersHelper qualifies the entry on its own: KAS ignores the
+        # field, so without the shadow the engine would open the bare url.
+        runs_helper = kas_env_launch._helper_argv(entry.get("headersHelper")) is not None
+        # The oauth block rules out only the static-header case: a helper signs in
+        # by itself, as discovery and Crew's OAuth routing read the same entry.
         return (
-            _any_holds(_values(entry.get("headers")), _ENV_SPELLING)
-            and "oauth" not in entry
+            (
+                runs_helper
+                or (
+                    _any_holds(_values(entry.get("headers")), _ENV_SPELLING)
+                    and "oauth" not in entry
+                )
+            )
             and not _any_holds([entry.get("url")], _ANY_REFERENCE)
             and kas_env_launch.kas_accepts_url(entry.get("url"))
             # KAS's projection drops a remote entry's ``command`` before it bridges.
@@ -301,8 +332,9 @@ def _say_shadowed(agent_id: str, names: list[str]) -> None:
     verdict_log.say(
         logger,
         ("env shadows", agent_id),
-        "agent %r: Kiro Crew launches the MCP settings file server(s) %s, whose "
-        "${env:NAME} references KAS does not expand",
+        # One reason does not fit all: an entry may be launched for its ${env:NAME}
+        # references, which KAS does not expand, or for its headersHelper.
+        "agent %r: Kiro Crew launches the MCP settings file server(s) %s itself",
         agent_id,
         shown,
     )

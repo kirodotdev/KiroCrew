@@ -70,6 +70,11 @@ def _withhold_credential_fields(
     if projected.get("headers"):
         projected.pop("headers", None)
         withheld.append("headers")
+    # A command whose output is headers is as much a credential as the headers:
+    # it runs on this machine through the bridge (kas_env_launch), never on the wire.
+    if "headersHelper" in projected:
+        projected.pop("headersHelper", None)
+        withheld.append("headersHelper")
 
     env = projected.get("env")
     if not env:
