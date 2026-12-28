@@ -509,3 +509,110 @@ async def test_only_a_record_the_gateway_signed_starts_a_turn(
 def test_a_resumed_sub_agent_hears_that_its_open_card_is_closed() -> None:
     told = subagent_restart_resume.RESUME_TASK
     assert "approval card that was open is closed" in told and "did not run" in told
+
+
+# ── a crash ──
+
+
+async def _kept(state: Any) -> None:
+    """The record of the open cards, once it is on the disk."""
+    approval_news.note_open_cards(state)
+    while tasks := [t for t in state._background_tasks if t.get_name() == "open-cards-record"]:
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
+        await asyncio.sleep(0)
+
+
+async def _start_after_crash(home: Path, *slots: Any) -> Any:
+    state = await _next_start(home, *slots)
+    while tasks := [t for t in state._background_tasks if t.get_name() == "crash-card-rows"]:
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
+        await asyncio.sleep(0)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_crash_with_an_open_card_leaves_a_row_and_a_note(
+    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash runs no stop: what is told was written while the card was open."""
+    _conducted(monkeypatch, "chat-1", "chat-c")
+    slot, plain = _ChatSlot("chat-1"), _ChatSlot("chat-2")
+    state = await _next_start(home, slot, plain, _ChatSlot("chat-c"))
+    _open_card(slot)
+    _open_card(plain)
+    await _kept(state)
+
+    fresh = [_ChatSlot(key) for key in ("chat-1", "chat-2", "chat-c")]
+    await _start_after_crash(home, *fresh)
+    for chat, said in zip(fresh, ("did not run", "Ask again to run it", "in the chat")):
+        [row] = _notices(chat)
+        assert "closed when Kiro Crew restarted" in row and said in row
+        assert len(chat._pending_subagent_failures) == 1
+    assert fresh[0]._pending_subagent_failures == [approval_news.closed_text("make deploy")]
+    assert "chat-1" in fresh[2]._pending_subagent_failures[0]
+    assert prompts == [], "after a crash no chat goes on by itself"
+    again = _ChatSlot("chat-1")
+    await _start_after_crash(home, again)
+    assert not again._pending_subagent_failures and not _notices(again), "told once"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["answered", "stop", "incognito"])
+async def test_a_card_that_is_not_open_is_not_kept_for_a_crash(home: Path, ends: str) -> None:
+    slot = _ChatSlot("chat-1")
+    state = await _next_start(home, slot)
+    entry = _open_card(slot)
+    if ends == "incognito":
+        slot.memory_mode = "incognito"
+    await _kept(state)
+    path = kept_grants.kept_dir() / kept_grants.OPEN_CARDS_RECORD
+    assert path.exists() is (ends != "incognito")
+    if ends == "answered":
+        entry.future.set_result("approved")
+        await _kept(state)
+    elif ends == "stop":
+        await approval_news.record_stop(state, restart=True)
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_late_write_does_not_outlive_the_stop(home: Path) -> None:
+    """The stop's record has the card: kept here too, it would be told twice."""
+    slot = _ChatSlot("chat-1")
+    state = await _next_start(home, slot)
+    _open_card(slot)
+    read = (approval_news._stops(state), approval_news._open_items(state))
+    await approval_news.record_stop(state, restart=True)
+    approval_news._save_open(state, *read)
+    assert not (kept_grants.kept_dir() / kept_grants.OPEN_CARDS_RECORD).exists()
+
+
+@pytest.mark.asyncio
+async def test_the_last_runs_cards_are_read_before_this_ones_are_kept(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    first = await _next_start(home, slot)
+    _open_card(slot)
+    await _kept(first)
+    later = _ChatSlot("chat-2")
+    state = _state(home, later, fresh := _ChatSlot("chat-1"))
+    _open_card(later)
+    await _kept(state)
+    await approval_news.take_after_start(state)
+    assert fresh._pending_subagent_failures and not later._pending_subagent_failures
+    await _kept(state)
+    assert (kept_grants.kept_dir() / kept_grants.OPEN_CARDS_RECORD).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_leaves_its_card_open_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kept when the turn goes on without an answer, and again once the card has ended."""
+    open_then: list[int] = []
+    monkeypatch.setattr(
+        approval_news,
+        "note_open_cards",
+        lambda state: open_then.append(
+            sum(len(slot._deferred_approvals) for slot in state._slots.values())
+        ),
+    )
+    await run_turn(_own_turn(events=[_ask(), _click(approved=False), Wait(1), _DONE]))
+    assert open_then == [1, 0]
