@@ -443,7 +443,7 @@ def test_the_guards_reading_names_each_sessions_engine():
 
 
 def test_an_engine_only_a_subagents_claim_holds_is_one_the_guard_reads():
-    """#60753: the principal's session is gone, so the claim alone names the process."""
+    """With the principal's session gone, the claim alone names the process."""
     from kiro_crew import runtime_ownership as ro
 
     class _Engine:
