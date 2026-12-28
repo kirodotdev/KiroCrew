@@ -37,6 +37,10 @@ async def _on_text_chunk(
     ``released``: a chunk ``_release_held_text`` replays, past the post-terminal drop.
     ``echo_checked``: a chunk ``_settle_echo_hold`` replays, past the placeholder hold.
     """
+    if (event.text or "").strip() and not event.control_notice and turn.leave_quiet_end():
+        # The model answers a job notice it read after its quiet end. Text still held
+        # for a person's steer came before this text, so it goes out first.
+        await _release_held_text(turn, before_tool=True)
     _activity_after_terminal = turn._activity_after_terminal
     _compaction_notice_chunks = turn._compaction_notice_chunks
     _compaction_text_offset = turn._compaction_text_offset

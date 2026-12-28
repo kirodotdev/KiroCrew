@@ -446,6 +446,9 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    # The turn read a background job's notice after its quiet end: the next text or tool
+    # call is about that notice, so it ends the quiet end (``leave_quiet_end``).
+    _job_notice_after_terminal: "bool"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -740,6 +743,20 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> bool:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        Whether it did. With no output after the notice the quiet end stands: the
+        model read the notice and ended quietly again. A later quiet end counts anew.
+        """
+        if not self._job_notice_after_terminal:
+            return False
+        self._job_notice_after_terminal = False
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
+        return True
 
     @property
     def has_assistant_text(self) -> bool:

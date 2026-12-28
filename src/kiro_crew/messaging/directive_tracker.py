@@ -59,6 +59,8 @@ class DirectiveTracker:
         self.consumer = consumer
         self.audit_caller = audit_caller
         self.terminal_applied = False
+        # A background job's notice was read after the terminal directive applied.
+        self._job_notice_after_terminal = False
         # tool_call_id -> canonical directive-tool name, recorded at
         # EVENT_TOOL_CALL from the trusted ``_meta.kiro`` identity and consumed
         # at the matching EVENT_TOOL_RESULT.
@@ -97,6 +99,17 @@ class DirectiveTracker:
         # stamp can change the verdict: a refinement's title may be the
         # command text (opencode retitles a bash call with it).
         self._selector_tools: dict[str, str] = {}
+
+    def note_job_notice(self) -> None:
+        """The turn read a background job's notice: new input for the model."""
+        self._job_notice_after_terminal = self.terminal_applied
+
+    def note_output(self) -> None:
+        """The model wrote text or called a tool. After a job notice that is about the
+        notice, so the terminal directive applied before it does not end the turn."""
+        if self._job_notice_after_terminal:
+            self._job_notice_after_terminal = False
+            self.terminal_applied = False
 
     def record_tool_call(self, event: Any) -> None:
         """Forgery gate: record the directive-tool name ONLY from the trusted
