@@ -209,10 +209,14 @@ async def _reacquire_and_validate(
     try:
         async with self._lock:
             self._refuse_if_ending(key, reservation)
+            from kiro_crew.session_environment import workspace_lost
+
             still_valid = (
                 self._sessions.get(key) is session
                 and not session.retire_on_identity_change
                 and self._deps.provider_effectively_alive(session.provider)
+                # Its remote machine is gone: stale, so the claim starts afresh.
+                and not workspace_lost(session.provider)
                 # After the permit is held, so a running turn finishes first.
                 and not (refuse_looser_tier and self._sandbox_tightened(session.provider))
             )

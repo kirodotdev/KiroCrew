@@ -279,10 +279,15 @@ _RETIRE_RETRY_SECONDS = 1.0
 _WORKSPACE_LOST_ATTR = "remote_workspace_lost"
 
 
+def workspace_lost(provider: object) -> bool:
+    """Whether ``provider``'s remote workspace machine was found gone."""
+    return getattr(provider, _WORKSPACE_LOST_ATTR, False) is True
+
+
 def refuse_if_workspace_lost(provider: object) -> None:
     """Raise :class:`SessionEnvironmentUnavailable` when ``provider``'s remote
     workspace machine was found gone, so a session is never registered on it."""
-    if getattr(provider, _WORKSPACE_LOST_ATTR, False) is True:
+    if workspace_lost(provider):
         raise SessionEnvironmentUnavailable(
             "Its remote workspace machine is gone; the next message starts a new one."
         )

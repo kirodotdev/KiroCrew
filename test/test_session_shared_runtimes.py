@@ -1458,3 +1458,22 @@ class TestReloadDefersABusySession:
             assert fresh is started[1] and mgr.has_session("chat")
         finally:
             await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_queued_behind_a_lost_machine_gets_a_fresh_provider(self, cfg):
+        """A claim waiting on the turn whose machine was found gone does not reuse
+        that provider: it is stale, and the claim starts a new session."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        try:
+            lost, _, _ = await mgr.get_or_create("chat")  # holds the turn semaphore
+            queued = asyncio.create_task(mgr.get_or_create("chat"))
+            session = mgr._sessions["chat"]
+            await async_wait_until(lambda: bool(getattr(session.semaphore, "_waiters", None)))
+            lost.remote_workspace_lost = True  # what the retire records
+            mgr.release("chat")
+            fresh, _, _ = await asyncio.wait_for(queued, timeout=FALLBACK_TIMEOUT_SECS)
+            assert fresh is not lost
+            assert mgr._sessions["chat"].provider is fresh
+            mgr.release("chat")
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)

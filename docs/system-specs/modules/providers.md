@@ -1357,7 +1357,9 @@ the pop's lock hold when a provider was adopted in place meanwhile. The retire
 also records the loss on that provider, and a session still starting is
 refused when it registers (`session_environment.refuse_if_workspace_lost`,
 checked in `get_or_create`'s registration lock hold): its start fails with
-`SessionEnvironmentUnavailable` and its runtime is stopped. Another provider
+`SessionEnvironmentUnavailable` and its runtime is stopped. A turn already
+queued on the session treats that provider as stale when it gets the turn
+(`_reacquire_and_validate`), so it starts a new session instead. Another provider
 under the key is not affected. A reset that finds no session yet is asked
 again every second for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
 replaced there (`created`), and the conversation resumes and says the workspace
