@@ -152,10 +152,14 @@ def test_an_edit_that_keeps_the_size_is_seen_by_its_time(tree, serve) -> None:
 
 def test_a_module_that_became_a_package_resolves_to_the_package(tree, serve) -> None:
     """A folder that changed is looked up again: a package wins over a module file."""
+    folder = tree.root / "pkg_img/sub"
+    # Both stamps are set here, two seconds apart: the least a volume that stores
+    # two-second stamps keeps apart.
+    before = 1_700_000_000 * 10**9
+    os.utime(folder, ns=(before, before))
     tree.build()
-    before = (tree.root / "pkg_img/sub").stat().st_mtime_ns
     tree.write("pkg_img/sub/leaf/__init__.py", "VALUE = 'package'\n")
-    os.utime(tree.root / "pkg_img/sub", ns=(before + 10**9, before + 10**9))
+    os.utime(folder, ns=(before + 2 * 10**9, before + 2 * 10**9))
     serve()
     assert importlib.import_module("pkg_img.sub.leaf").VALUE == "package"
 
