@@ -264,13 +264,10 @@ class ChatWakes:
         self.idle: idle_timing.IdleRows | None = None
 
     def idle_every(self, job_id: str | None) -> int | None:
-        """The quiet time of *job_id* when it is a quiet-time schedule, else None: an
-        ``every`` job is one, as no other form of ``schedule`` makes one."""
+        """The quiet time of the stored job *job_id* (:func:`quiet_every`), else None, also
+        once the job is gone."""
         job = self.cron.get_job(job_id) if job_id and self.cron is not None else None
-        sched = job.schedule if job is not None else None
-        if sched is None or sched.kind != "every" or not sched.every_secs:
-            return None
-        return int(sched.every_secs)
+        return quiet_every(job) if job is not None else None
 
     def _open(self) -> Port:
         """The inbox store. A file is opened once: two first opens of a new file at the
@@ -366,6 +363,9 @@ class ChatWakes:
         run lifecycle stays the same."""
         from kiro_crew.cron_service.execution import effective_wake_budget
 
+        # Read once, from the job this fire holds, before any wait: a cancel during the fire
+        # leaves it a quiet-time fire, whose event the reader then drops.
+        every = quiet_every(job)
         chat = conversation_in(job.target_session_key)
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
@@ -382,7 +382,6 @@ class ChatWakes:
             job.clear_carried_result()
             job.last_status, job.last_error, job.fire_time_denied = "error", refused, True
             return None
-        every = self.idle_every(job.id)
         if (
             every is not None
             and self.idle is not None
@@ -419,7 +418,7 @@ class ChatWakes:
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
         stop_at = time.monotonic() + budget
         try:
-            await self._send_retried(chat, event, job.id if every is not None else None, stop_at)
+            await self._send_retried(chat, event, job.id, every, stop_at)
         except Fault:
             # Maybe not stored: the fire never started, so a one-shot stays due and is tried
             # again. The store may have taken it all the same, so the next fire tries this
@@ -446,18 +445,22 @@ class ChatWakes:
         return None
 
     async def _send_retried(
-        self, chat: Conversation, event: dict[str, Any], job_id: str | None, stop_at: float
+        self,
+        chat: Conversation,
+        event: dict[str, Any],
+        job_id: str,
+        every: int | None,
+        stop_at: float,
     ) -> None:
-        """:meth:`send`; for a quiet-time job (*job_id*) a refusal is tried again after
-        :func:`.idle.backoff`, while the run's time (*stop_at*, monotonic) lasts and the job
-        is still there: a cancel during the wait sends nothing more (NU-A9)."""
+        """:meth:`send`; for a quiet-time job (*every*, read by the fire) a refusal is tried
+        again after :func:`.idle.backoff`, while the run's time (*stop_at*, monotonic) lasts
+        and the job is still there: a cancel during the wait sends nothing more (NU-A9)."""
         tries = 0
         while True:
             try:
                 await self.send(chat, event)
                 return
             except Fault:
-                every = self.idle_every(job_id)
                 delay = idle_timing.backoff(tries, every) if every is not None else 0.0
                 if every is None or self._stopping or time.monotonic() + delay >= stop_at:
                     raise
@@ -746,7 +749,7 @@ class ChatWakes:
         if cron is None or cron._load_failed:
             return "unknown"
         job = cron.get_job(job_id)
-        if job is None or job.target_session_key != chat.inbox or self.idle_every(job_id) is None:
+        if job is None or job.target_session_key != chat.inbox or quiet_every(job) is None:
             return "gone"
         return "live"
 
@@ -907,7 +910,7 @@ class ChatWakes:
     def _next_of(self, job: CronJob, engine_next: float | None) -> float | None:
         """When *job* wakes its chat next: for a quiet-time job, its deadline (:mod:`.idle`),
         which is never before the engine's own next run."""
-        every = self.idle_every(job.id)
+        every = quiet_every(job)
         if every is None or engine_next is None or self.idle is None:
             return engine_next
         return max(engine_next, idle_timing.deadline(self.idle.end(job.id), every, engine_next))
@@ -927,6 +930,15 @@ class ChatWakes:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def quiet_every(job: CronJob) -> int | None:
+    """The quiet time of *job* when it is a quiet-time schedule, else None: an ``every`` job
+    is one, as no other form of ``schedule`` makes one."""
+    sched = job.schedule
+    if sched.kind != "every" or not sched.every_secs:
+        return None
+    return int(sched.every_secs)
 
 
 def _when_of(job: CronJob, said: str) -> str:

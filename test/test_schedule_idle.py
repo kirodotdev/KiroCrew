@@ -422,7 +422,7 @@ async def test_a_refused_send_is_tried_again_with_backoff(
 
     monkeypatch.setattr(idle, "backoff", backoff)
     far = chat_wakes.time.monotonic() + 60
-    await wakes._send_retried(CHAT, {"id": "e"}, "j1", far)
+    await wakes._send_retried(CHAT, {"id": "e"}, "j1", EVERY, far)
     assert tries == [0, 1] and len(sent) == 3
 
 
@@ -440,7 +440,7 @@ async def test_a_refused_send_of_another_schedule_is_not_tried_again(
 
     monkeypatch.setattr(wakes, "send", send)
     with pytest.raises(Fault):
-        await wakes._send_retried(CHAT, {"id": "e"}, None, chat_wakes.time.monotonic() + 60)
+        await wakes._send_retried(CHAT, {"id": "e"}, "j2", None, chat_wakes.time.monotonic() + 60)
     assert calls == [1]
 
 
@@ -455,7 +455,7 @@ async def test_tries_stop_when_the_runs_time_is_up(
 
     monkeypatch.setattr(wakes, "send", send)
     with pytest.raises(Fault):
-        await wakes._send_retried(CHAT, {"id": "e"}, "j1", chat_wakes.time.monotonic() + 1)
+        await wakes._send_retried(CHAT, {"id": "e"}, "j1", EVERY, chat_wakes.time.monotonic() + 1)
 
 
 @pytest.mark.asyncio
@@ -555,7 +555,7 @@ async def test_a_cancel_during_the_backoff_sends_nothing_more(
     monkeypatch.setattr(wakes, "send", send)
     monkeypatch.setattr(idle, "backoff", backoff)
     with pytest.raises(Fault):
-        await wakes._send_retried(CHAT, {"id": "e"}, "j1", chat_wakes.time.monotonic() + 60)
+        await wakes._send_retried(CHAT, {"id": "e"}, "j1", EVERY, chat_wakes.time.monotonic() + 60)
     assert sent == [1]
 
 
@@ -682,6 +682,38 @@ async def test_a_stored_wake_whose_answer_was_lost_does_not_come_after_the_loop_
         ((store, address),) = kept
         handed = Handed()
         await wake_batch.Batcher(wakes, CHAT).dispatch(store, address, handed)
+        assert handed.ids == [] and _left(store, address) == (0, 0)
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_fire_checks_policy_starts_no_turn(
+    key: None, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fire read its job before the wait: its event is a quiet-time one, so the reader
+    drops it once the cancel removed the job."""
+    wakes, job, cron = await _engine(home, monkeypatch)
+    try:
+        loop = asyncio.get_running_loop()
+
+        def cancel_meanwhile(*_a: Any) -> None:
+            asyncio.run_coroutine_threadsafe(wakes.cancel(CHAT, job.id), loop).result()
+
+        monkeypatch.setattr(chat_wakes, "governance_refusal", cancel_meanwhile)
+        sent: list[tuple[str, Any, str]] = []
+
+        async def store_it(_chat: Any, event: dict[str, Any]) -> None:
+            sent.append((event["id"], *_stored(home, event["id"])))
+
+        monkeypatch.setattr(wakes, "send", store_it)
+        fire = asyncio.create_task(wakes._fire(job))
+        await async_wait_until(lambda: bool(sent))
+        ((event_id, store, address),) = sent
+        assert event_id.startswith(idle.ID_PREFIX) and cron.get_job(job.id) is None
+        handed = Handed()
+        await wake_batch.Batcher(wakes, CHAT).dispatch(store, address, handed)
+        await fire
         assert handed.ids == [] and _left(store, address) == (0, 0)
     finally:
         await wakes.stop()
