@@ -75,8 +75,8 @@ computer_launch_app(app="Paint")
 
 Give the app's NAME as the OS knows it — the name in the Start menu or the
 Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else: launch the app, then
-open the file from inside it with the tools below.
+refused**: it opens apps only. On macOS open a document or web page
+with the shell's `open -g`, else inside the app.
 
 It returns the new window's element tree, so act without a `computer_get_state`:
 
@@ -342,8 +342,8 @@ the path to render. Use `screenshot=false` only for unwatched, structure-only wo
 A user message after a `[Desktop agent request]` context entry is from the panel the
 person opened over a Mac app. The entry is Kiro Crew's, not the person's.
 
-- **Act on its `Front app:`** unless the person names another; the window list
-  outranks the entry.
+- **"This"** is its `Selected text`, `Document` or `Page`, else `Front app:`; the
+  window list outranks the entry.
 - **Kiro Crew's sessions**: `sessions_overview`, `sessions_find`, `open_in_app`,
   not `computer_*`; `search_chat_history` for a closed chat.
 - **You can draw on the screen**: `screen_draw` writes and draws over every app when the

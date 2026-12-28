@@ -1774,6 +1774,19 @@
         "built_in": "組み込み",
         "kirocrew_registry": "{{productName}} レジストリ"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} は新しい権限を求めています",
+        "lead": "このバージョンの新しい権限",
+        "confirm": "許可して更新",
+        "spawn": "バックグラウンドで作業するサブエージェントを開始できます。",
+        "jobs": "時間のかかるジョブをバックグラウンドで実行できます。",
+        "agent_turns": "エージェントにバックグラウンドで作業させることができます。",
+        "propose_crewmate": "新しい Bot を提案できます。",
+        "expose_to_apps": "自分のチャットとサブエージェントを次のアプリに見せます: {{apps}}。",
+        "mcp_tools_all": "このアプリのエージェントは、指定されたものだけでなく {{productName}} のすべてのツールを使えます。",
+        "opens_by_itself": "アプリがオンの間、ウィンドウが自動で開きます。",
+        "skipped_in_batch": "{{name}} は更新されませんでした。新しいバージョンが新しい権限を求めています。詳細を開いて確認してください。"
+      },
       "trustAppModal": {
         "title": "「{{app}}」に独自のコードの実行を許可しますか？",
         "on_cancel_granted": "キャンセルしても「{{app}}」は信頼済みのまま、オフの状態で残ります。後からそのページでオンにできます。",
@@ -9740,6 +9753,7 @@
         "announced_no_action_continuing": "宣言のみで未実行 · 継続を自動送信しました",
         "approval_answered_no": "拒否済み",
         "approval_answered_yes": "承認済み",
+        "approval_card_closed": "承認カードが閉じられました",
         "backend_error_continuing": "バックエンドエラー・継続を自動送信しました",
         "cancelled_continuing": "停止したツール呼び出しをキャンセルしました・継続を自動送信しました",
         "command_finished": "コマンドが終了しました",
@@ -14153,7 +14167,7 @@
         "share_refused_other": "共有に設定した {{count}} 個のサーバーが共有されていません: {{names}}。チャットごとに MCP サーバーを個別に起動します。",
         "share_refused_review": "共有を開く",
         "share_status_failed": "共有に設定したサーバーが承認済みか確認できませんでした。",
-        "unreadable_file": "{{productName}} は {{file}} を読み込めませんでした（理由: {{reason}}）。このファイルの MCP サーバーは一覧に表示されません。",
+        "unreadable_file": "{{productName}} は {{file}} を読み込めませんでした（理由: {{reason}}）。このファイルの MCP サーバーは、この一覧に表示されないことがあります。",
         "unreadable_files_failed": "スキップされた MCP 設定ファイルを確認できませんでした。",
         "apply": "適用",
         "applying": "適用中…",
@@ -23065,7 +23079,12 @@
       "live_voice_stopped": "ライブ会話が停止しました。聞き取りをもう一度始めると、「設定 → 音声」の音声テキスト変換を使います。",
       "listening_ended": "聞き取りを停止しました",
       "status_speaking": "読み上げ中",
-      "voice_failed": "音声入力に失敗しました"
+      "voice_failed": "音声入力に失敗しました",
+      "context": "リクエストに添付",
+      "context_selection": "選択したテキスト",
+      "context_selection_cut": "選択したテキストの先頭",
+      "context_selection_too_long": "テキストが多く、選択は含めません",
+      "context_leave_out": "{{name}} を含めない"
     },
     "step": {
       "an_app": "アプリ",
@@ -23079,7 +23098,20 @@
       "press_a_key": "{{app}} でキーを押す",
       "set_value": "{{app}} で項目に入力",
       "scroll": "{{app}} でスクロール",
-      "perform_action": "{{app}} でコントロールを操作"
+      "perform_action": "{{app}} でコントロールを操作",
+      "read_file": "ファイルを読む",
+      "edit_file": "ファイルを変更",
+      "run_command": "コマンドを実行",
+      "search_web": "ウェブを検索",
+      "read_page": "ウェブページを読む",
+      "browser": "ブラウザーを使用",
+      "helper": "ヘルパーと作業",
+      "reminder": "リマインダーを使用",
+      "memory": "メモリーを使用",
+      "draw": "画面に描画",
+      "own": "{{productName}} を使用",
+      "connector": "{{app}} を使用",
+      "tool": "ツールを使用"
     },
     "shortcut": {
       "error_reserved": "このショートカットは別の操作で使われています",

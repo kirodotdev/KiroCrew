@@ -532,6 +532,7 @@ async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
 
 async def _on_tool_call(turn: _ChatTurn, event) -> None:
     """A tool call the stream announces: count it, row it and open its card."""
+    turn.leave_quiet_end()
     _activity_after_terminal = turn._activity_after_terminal
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no

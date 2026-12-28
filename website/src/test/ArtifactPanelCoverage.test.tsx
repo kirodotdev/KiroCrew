@@ -98,6 +98,17 @@ vi.mock('../components/FileArtifactComments', async () => {
       }
       proceed()
     }
+    // The close also asks about the host's own unsent text (`other`) in the
+    // same prompt, as the real hook does.
+    const closeGuard = async (proceed: () => void, other?: { unsaved: () => boolean; discard: () => void }) => {
+      guardCalls += 1
+      if (stubHasDraft || other?.unsaved()) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        if (stubHasDraft) draftSlotClears.push(which)
+        other?.discard()
+      }
+      proceed()
+    }
     return {
       overlay: null,
       popovers: <div data-testid={`popovers-${which}`} />,
@@ -109,7 +120,7 @@ vi.mock('../components/FileArtifactComments', async () => {
       // that layer's slot. The close variant does the same over every stored
       // draft, which the stub reports through the same flag.
       guardCommentDraft: guard,
-      guardCommentClose: guard,
+      guardCommentClose: closeGuard,
       hasUnsavedDraft: () => stubHasDraft,
       discardDrafts: () => { draftSlotClears.push(`${which}:all`) },
       iframeSelection: stubIframeSelection,
@@ -943,6 +954,42 @@ describe('ArtifactPanel', () => {
       renderPanel()
       await screen.findByText(NAME)
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+    })
+
+    it('a tab close asks before it drops a typed overall instruction, and a discard clears it', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      const { onClose } = renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.requestClose() })
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('Overall instruction')).toHaveValue('keep it short')
+
+      act(() => { ref.current!.requestClose() })
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+    })
+
+    it('a batch close discards a typed overall instruction when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
     })
 
     it('hands no sent-id set to the comment layers without a submit channel', async () => {

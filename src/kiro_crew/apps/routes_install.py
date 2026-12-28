@@ -140,6 +140,7 @@ async def _update_app(request: web.Request) -> web.Response:
             trust_repository=body.get("trustRepository"),
             trust_caller=request.get("user", "dashboard"),
             reach_sessions=_reach_open_chats,
+            permissions_consent=body.get("permissionsConsent"),
         )
     finally:
         # A committed update can revoke its grant by dropping its last scope, and one
@@ -176,6 +177,7 @@ async def apply_app_update(
     trust_repository: Any = None,
     trust_caller: str = "dashboard",
     reach_sessions: Callable[[], Awaitable[None]] | None = None,
+    permissions_consent: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     """Update the installed app *name* and answer ``(http status, body)``.
 
@@ -194,6 +196,11 @@ async def apply_app_update(
     *refuse_permission_widening*, an update whose new version declares a
     permission the installed one does not is refused with
     ``app_update_needs_consent`` before any file moves.
+
+    Without it, an update whose new version gains something the moment it lands is
+    refused with 409 ``app_update_adds_permissions``, what is new (``added``) and its
+    digest (``consent``), before the app is stopped. *permissions_consent* is the
+    request's ``permissionsConsent``, that digest sent back (:mod:`kiro_crew.apps.update_ask`).
 
     *still_idle*, when given, is awaited under the lifecycle lock before anything
     changes, and for a registry app again as the take-down starts, after the clone
@@ -236,9 +243,8 @@ async def apply_app_update(
             "code": "app_lifecycle_self_managed",
         }
 
-    # Local: these three would otherwise become names the routes facade serves.
-    from contextlib import nullcontext
-
+    # Local: these two would otherwise become names the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.apps.update_consent import refusing_permission_widening
 
     recorded = info.get("source", "")
@@ -275,7 +281,11 @@ async def apply_app_update(
         )
         return 400, {"ok": False, "name": name, "error": error, "code": "app_update_market_source"}
 
-    scope = refusing_permission_widening() if refuse_permission_widening else nullcontext()
+    scope = (
+        refusing_permission_widening()
+        if refuse_permission_widening
+        else update_ask.asking(permissions_consent)
+    )
     with scope:
         if is_registry_source(source):
             status, body = await _update_from_registry(
@@ -376,6 +386,9 @@ async def _update_from_registry(
     *still_idle* runs at the preflight and again as the take-down starts, since
     the clone and build in between can take minutes.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
+
     registry_name = registry_name_from_source(source)
     async with app_lifecycle_lock(name):
         # Preflight so a retryable refusal leaves app state untouched
@@ -479,8 +492,8 @@ async def _update_from_registry(
                 restart_refused = await _start_backend_after_install(name)
                 if restart_refused and not reg_install.get("backend_refused"):
                     reg_install["backend_refused"] = restart_refused
-        if reg_install.get("code") == "app_busy":
-            # Put off at the take-down: nothing was taken down or replaced.
+        if reg_install.get("code") in ("app_busy", update_ask.ASK_CODE):
+            # Put off at the take-down, or waiting for a yes: nothing was replaced.
             return 409, reg_install
         if not reg_install.get("ok"):
             sel().log_api_access(
@@ -537,6 +550,11 @@ async def _update_from_path(
         refusal = await _locked_preflight(name, still_idle)
         if refusal is not None:
             return refusal
+        from kiro_crew.apps import update_ask
+
+        asks = await asyncio.to_thread(update_ask.folder_question, name, source)
+        if asks is not None:
+            return 409, update_ask.refusal(name, asks)
 
         # Stop the backend, then deregister old resources — same order as uninstall and
         # the disable rollback. Stopping pops the tracking record, so the health watch
@@ -574,7 +592,7 @@ async def _update_from_path(
             failed_body = up_result.to_dict()
             if restore_refused:
                 failed_body["backend_refused"] = restore_refused
-            return 400, failed_body
+            return 409 if up_result.error_code == update_ask.ASK_CODE else 400, failed_body
 
         # Re-register with the new manifest only if the app is STILL enabled.
         # ``update_app`` drops ``enabled`` when the new version adds

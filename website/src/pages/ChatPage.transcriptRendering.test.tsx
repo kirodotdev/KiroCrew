@@ -17,11 +17,17 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+vi.mock('./chat/shared-crew/queuedAdmissionRow', async importOriginal => {
+  const real = await importOriginal<typeof import('./chat/shared-crew/queuedAdmissionRow')>()
+  return { ...real, queuedLabelRow: vi.fn(real.queuedLabelRow) }
+})
+
 import { api, type KasLoginStatus } from '../api/client'
+import { queuedLabelRow } from './chat/shared-crew/queuedAdmissionRow'
 import { ApiError } from '../api/apiError'
 import { loadChatConfig } from './chat/ChatSettings'
 import type { DisplayItem, TurnItem } from './chat/types'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, ChatSlot } from '../types'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { UserMessage, AssistantMessage } from './chat'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../components/KiroSignInNotice'
@@ -535,5 +541,22 @@ describe('Mark as unread on a reply row (#52805)', () => {
     expect(mount({ toggleUnreadReply: undefined }).row(0, first).props.onToggleUnread).toBeUndefined()
     // The control for the four cases above: the same row is offered it otherwise.
     expect(mount().row(0, first).props.onToggleUnread).toBeTypeOf('function')
+  })
+})
+
+describe('the queued line on a slot-list push', () => {
+  it('keeps its row when a push resends the same admission_queue_ids', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const messages = [msg('user', 'drained', 't1', { queuedEntryId: 'q-1' })]
+    const slot = (ids: string[]) => ({ key: 'slot-a', admission_queued: true, admission_work_id: 'w-1', admission_queue_ids: ids }) as unknown as ChatSlot
+    const { rerender } = renderHook((p: Props) => useTranscriptRendering(p), {
+      wrapper, initialProps: props({ messages, filteredSlots: [slot(['q-1'])] }),
+    })
+    vi.mocked(queuedLabelRow).mockClear()
+    rerender(props({ messages, filteredSlots: [slot(['q-1'])] }))
+    expect(queuedLabelRow).not.toHaveBeenCalled()
+    rerender(props({ messages, filteredSlots: [slot(['q-1', 'q-2'])] }))
+    expect(queuedLabelRow).toHaveBeenCalledTimes(1)
   })
 })

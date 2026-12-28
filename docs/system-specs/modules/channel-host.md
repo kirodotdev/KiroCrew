@@ -438,7 +438,13 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
   256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
   not answer. A reaction that is already so (a retried call, a Bot reacting twice)
-  writes no event (`Store.react`), so no second turn starts. A message id or
+  writes no event (`Store.react`), so no second turn starts. A Bot posts at most
+  20 messages an hour (`common.BOT_POST_LIMIT`), counted from the store in the post's
+  own transaction, so a server restart does not reset it; the next `send_message` is
+  refused with the seconds to wait and writes nothing. A person's post is not counted.
+  A Bot's first post after a person posted in that channel answers them: it always
+  goes through and is not counted (`send_message` is the only way a Bot answers),
+  so one question woken in two Bots gets both answers, however long ago it was asked. A message id or
   cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
   is the Crew API's: the host mints one per server and holds it
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
@@ -1624,6 +1630,11 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself" and
+  "remind me here" in a dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
+  because `schedule` starts the session's next turn in that chat, while an agent job's
+  results go to the bell or its own tab. The gateway's own
+  name check of the cron tools (`_list_tool_names`) skips the config read this needs.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1698,6 +1709,9 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  An older build may have saved the chat with `dashboard_` once or twice more in the file name.
+  While such a file holds this conversation, or cannot be read, the chat is not gone.
+  Its wake-up comes once the tab is opened from that file.
   When the chat is gone, its repeating schedules are removed too, but one-shots are kept; if
   Session Storage has the transcript in Trash, only the event is dropped.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
@@ -1744,11 +1758,42 @@ that was busy through many changes of one resource gets one wake, the newest.
 A turn of several events carries all their ids on its user row, as a list, so
 its rows, handed over again after a crash, start no second turn.
 
+**A Bot's address.** A Bot has one address, `bot:<slug>`, named after its lasting id
+(`members.member_slug`) and nothing else, so it outlives a new chat, a restart and a rename
+(`channel_host/bot_inbox.py`). Only an MCP event subscription can send to it:
+`subscribe(…, to="bot")`, with `list(kind=subscriptions, to="bot")` and `cancel` beside it.
+The gateway takes the address from the calling tab it proved, never from an argument, and only
+when that tab is the Bot's own thread (a `member` slot whose live DM binding names its agent);
+any other chat, a worker of the Bot included, is refused `not_your_address`. The Event service
+stores and sends to the address as to a chat's, and never reads it. The chat wakes' one
+store, find, watch and idle path reads Bot inboxes too: the Bot handler (`BotInbox`)
+registers the `bot:` prefix (`ChatWakes.add_reader`) and supplies only what differs. Chats and
+each reader kind are held to `CHATS_MAX` readers apart, so Bot readers never starve chat
+readers or the other way round; both share the one inbox store and its account-wide inbox
+limit, where a Bot holds one inbox and a gone Bot's is removed. With MCP event subscriptions
+off no kind registers, so a `bot:` inbox on disk is never read, as a chat or at all, and
+`reclaim` leaves it alone. The handler decides what a Bot's event means, in one place
+(`_decide`). For now it wakes the Bot's own thread: once a row signed for that address
+waits (a row that is not is dropped first, before anything opens), it opens the thread when it
+is closed, as a check-in does, waits while a crew pause holds it, and then hands over through the chat
+reader's rules above (`wake_batch.Batcher`): after the running turn, one turn for what waited,
+a repeat starting none. Every MCP event's wake is untrusted, as in a chat. A row this gateway
+did not sign for that address is dropped with no turn. A Bot gone for good (every config layer
+reads whole and no crewmate has its id: the roster decides, never a DM binding alone) has what
+waits dropped, parked rows included, and its inbox removed; while a lease still holds a row the
+inbox stays and is tried again. Its rows end through the source's `gone` check. A Bot's
+subscribe that names a server its own chat does not have is refused naming it: its kit's and its
+workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
+has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
+while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
+by the session that made them; after a memory-store generation change the older rows still
+wake the Bot.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, and on a real gateway with a
+Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals

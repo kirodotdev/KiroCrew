@@ -2928,6 +2928,30 @@ duplicated row is worse than a missing one, because the model would address two
 indices believing they are two different rows. `MAX_CHILDREN_PER_NODE` bounds the
 **merged** list, so three collections cannot together exceed what one was allowed to.
 
+**The list of notes in Apple Notes is read in view only when it is slow** (`item_list_macos.py`).
+Notes builds a list row when it is read: hidden, a row out of view took 560 ms and one in view
+6 ms, so a walk of every row spent all of `MAX_WALK_SECS` on the list and never reached the open
+note. `ITEM_LISTS` names the lists that this holds for, by bundle id and role, and has this one.
+A list belongs there when each row is an item of its own, so that what tells that a text of it is
+a credential stands in the same row, and when its rows out of view were measured to be slow. Rows
+that are lines of one text are not. Every other list, in any app, is read whole, with no read more
+than before. So is a table that is part of a note: the list has to be right in a scroll area, with
+no text area above it.
+
+The rows in view are read alone when the list says which those are, as one unbroken part of it
+(`AXVisibleRows`), and two of three others took more than `SLOW_SECS` and at least `SLOW_TIMES`
+times as long as one in view, each read to its end (`_is_slow`). The row right beside the view is
+not looked at, since Notes builds it ahead. The rows are listed and searched for credentials as
+any other. The tree ends with how many are not shown and that they can be scrolled to
+(`walk_stop.ROWS_NOTE`), and counts as truncated, so there is no screenshot.
+
+The first read decides, and later walks follow it: two walks that decided on their own could
+differ, since the app is quick by then or the list was scrolled. The service keeps the rows on
+`walk_budget` (`ListRows`: a digest of the list's role, title and `AXIdentifier`, which rows, and
+how many there were). The lookup for an action and the two readings that typing compares read the
+same rows and measure nothing. With a row more or less, or another list, the index names nothing
+and the action is refused as for any index that is not there. A fresh read decides anew.
+
 **A container's later children keep rows** (`SIBLING_ROWS_HELD`). The macOS walk is
 depth-first, so a window whose first child is a deep subtree (a long sidebar, a table)
 would spend the whole `max_tree_nodes` budget on it, leaving the toolbar buttons and
@@ -3758,7 +3782,8 @@ what lifts the cut first: a full node budget (`nodes`); the walk's `MAX_WALK_SEC
 time limit before the budget was full (`time`, with `Snapshot.walk_pending`, the
 branches of the tree it had not read: macOS stack entries, or Windows elements whose
 children it had not read); a child list at `MAX_CHILDREN_PER_NODE` (`children`); on
-Windows, a provider that did not list an element's children (`unread`); and on
+Windows, a provider that did not list an element's children (`unread`); on macOS, a list
+whose rows were read in view only (`rows`, whose own note stands after that of any other cut); and on
 Windows the depth limit alone (`depth`, which `DEPTH_NOTE` already explains, so no
 truncation line is added). A full budget comes first because the rows shown end there
 even when the macOS walk's secure-field scan past it then runs out of time. A Windows
@@ -9264,8 +9289,8 @@ ONLY one, and the consequences should be stated rather than discovered:
   its title). The failure directions are not symmetric. Refusing an unrelated
   window is visible and recoverable (the refusal names the target); failing to refuse
   our own dashboard silently hands the agent its own security settings. A title is
-  also the only signal available: the driver reads no page URL, and `AXURL` is not
-  bound anywhere in the package;
+  also the only signal available: the driver reads no page URL. `AXURL` is read only for
+  what a desktop agent's request names (Safari's page, below), never by this rule;
 * an agent that can write `~/.kiro/agents/*.json` can stop kiro-cli sending
   permission requests, so the interactive prompt is not a guarantee either. That is
   a gap affecting every capability, not hardened here;
@@ -9539,12 +9564,14 @@ ordinary turn, which starts no run. So with the run over that turn has no deskto
 under that run's Stop and pause like any turn of the chat. The send ids tell a request
 (`desktop-`) from every other message. Whether Computer Use and the preview are on, and whether screenshots
 reach the agent, is read then and not taken from the ask; from the ask comes only which app
-was in front, which says what the words are about and permits nothing. In one step the run
+was in front and what "this" can mean there, which say what the words are about and permit nothing. In one step the run
 starts and one pending-context entry is seated, source
 `desktop agent`, ephemeral, ten minutes old at most, that starts with
-`[Desktop agent request]` and names the front app from the newest summon, its window
+`[Desktop agent request]`, says the shortest route to take (`DESKTOP_AGENT_ROUTES`) and
+names the front app from the newest summon, its window
 title (redacted, one line, 120 characters at most, dropped when the credential screen
-refuses it) and `Screen: on-screen text only` or `Screen: screenshots on`. A stop or a pause that came
+refuses it), what "this" can mean there (below) and `Screen: on-screen text only` or
+`Screen: screenshots on`. A stop or a pause that came
 since the ask arrived wins (`RunState.stops`, bumped by every Stop and by Computer Use turned off, and `pauses`,
 against the counts the ask read before its first await): the ask answers 409
 `desktop_agent_stopped`, or, once it was answered, the words' turn ends with a line that says
@@ -9597,6 +9624,74 @@ A chat whose session is still starting as New is used keeps the ordinary timeout
 `computer_*` tools and the five tools only this chat is given out of Tool Search's deferral
 (`DESKTOP_CHAT_TOOLS`, [mcp](../../architecture/mcp.md)), so no model turn goes to loading
 them. kiro-cli exempts whole servers only, so there they stay behind its loader.
+
+**"This".** Once a summon has the front app, and only for an app the target policy lets
+through, it also reads the text selected in the app's focused element and the
+`AXDocument` of its front window (`snapshot_macos.selection_and_document`: a handful of
+reads, no walk). It waits `CONTEXT_READ_SECS` (0.25 s) for both; a later answer is
+dropped. A secure element, or one whose role does not read, gives no selection. The
+selection is cleaned as a window's is (`render.clean_selection`, with the text it lies in, so a part of
+a credential is withheld too, and with what names its field (`_names_of`: its title or the label linked to it, its description,
+tooltip and placeholder, and its `id` on a web page): when one to four words of that stand for a credential, as in "Enter
+your API key", nothing of it goes), then cut at 2,000 characters. A web page gives no text around a
+selection, so nothing tells that a word there stands beside a label such as "Password": one with
+no phrase in it stays out there. A phrase is a line of two words, or eight letters in a row of a
+script written without spaces (`_is_phrase`). A passphrase of several words selected on a page
+does go along, as the person sees by its chip. A document is a file's or folder's
+path, or an `http(s)` address without its user, query and fragment (Safari's windows have
+no `AXDocument`, so there it is the `AXURL` of the web area around the focus); one that is too
+long, does not print or holds what the redaction takes out is dropped. The gateway holds
+them in memory (`FrontContext`, whose `repr` leaves both texts out). Text whose
+element is not in the window found is not taken, and a window whose title is not known
+(`other_space_macos.title_now`: a sheet's is that of the window it is on), or too long to read,
+gives nothing and is not named. A title too long to read in the list of windows does the same for
+the whole summon (`TextLimit.over`, read once in `read_front_app`), since the window it belongs to
+can be one whose title excludes its app. The summon then answers `front_app: null`, and the entry
+has the refusal (`REFUSED_FRONT`). The next summon
+drops them, and so does the ask, sent along or not: what goes along is from then on the ask's
+(`slot._desktop_ask`), which only the turn of its own words takes, so no other message carries
+it. What that turn did not hand to the agent goes at its end (`drop_request`). The
+panel also has them dropped (`{"forget": read}` on the summon route, by the number of the read,
+so a late one drops no newer read) once it is closed with
+no words for 5 s (`FORGET_AFTER_MS`): nobody attends to it, nothing is typed, and it neither
+listens nor reads aloud; an open panel does so after 9 minutes, and the gateway by itself after
+10 (`CONTEXT_MAX_AGE_SECS`), also when it waits on an ask whose words never came. A request that was not sent reads the app again, so its retry has
+the chips back. A read belongs to one draft. While the person has taken no chip out, a new read
+replaces the chips and starts their time anew. Once they took one out, the draft is settled:
+nothing new comes into it until it is sent, cleared or replaced by New, and what is left goes with
+it. With no chip left the app is still read, for its name alone. A settled draft whose request was not sent, or whose time is over, goes with nothing, and so do
+words a reload brought back. The target policy judges the window once more after
+the read, by its title then and the settings then. One function
+stands between the summon and every model (`prompt_front`: the entry, a fast run, the ask of an
+older panel and the question whether an utterance was meant for the agent). It judges the app and
+its title by the settings of that moment, redacts the whole name and the whole title, only then
+cuts the title, and gives a `PromptFront`, or the refusal: then the app is not named, nothing of it
+goes along, no fast run starts, and the entry has the agent say so. The entry takes no other type.
+Every text
+of the read is measured before it is decoded (`macos_ffi.TextLimit`): 4,096 characters, and more
+only for the selection and the text it lies in. A selection longer
+than 50,000 characters, or in a text of more than 200,000, does not go along: the panel and the entry say that the text is too large. Pointing at the icon while it listens reads the app
+again, so the chips are what goes with the next words. A selection that goes along keeps the ask from a fast run, which does not
+read it; a document or a page alone does not, and stays for the agent a fast run hands over to.
+Measured on macOS 26.7: TextEdit, Preview and Chrome give both; VS Code gives the path, and the selection
+in one run and not in two later ones, where its text area was empty for accessibility; Word and Excel
+give the path but no selection, so the agent reads the saved file; Safari gives no
+selection and Finder neither. Safari names its page only while the focus is in it, and one
+try in three named none; the text a browser's address field selects by itself does not count, in any browser of `BROWSER_BUNDLE_IDS` and any app whose window has a web address.
+Finder's selected items answer `AXURL`, but as a file reference (`file:///.file/id=…`) and
+not a path, nothing names the folder, and the focus can be in another window than the one
+listed, so it is left out. Safari's selection is not read on purpose: only its text
+markers answer, and they answer for a password field too.
+The summon answers `front_app.context`: an `id` of what was found, the number of the `read`, whether text is selected, and the
+document's name, never the text or the path. The panel shows one chip for each under its field
+(`ContextChips`), each with a cross that leaves it out; a panel at rest shows none. The
+ask names what stood there, `{"context": {"id", "selection", "document"}}`, and the entry
+carries that and no more: a body without it, or with another id, carries nothing. The panel
+names them only once the chips were painted on a face on screen (`noteContextSeen`), and an ask without the id of its words carries none: a voice request
+over the resting icon goes without them, and the agent looks at the window its title names.
+Where the chat has no room for the entry, the run does not start and the words' turn says so. A send often reads the app again first; when that read finds the same text and document it keeps
+the id, and otherwise what it found stays out, since nobody saw it. A panel that gets
+the keys back with no run live summons again, so its chips are of the app the person came from.
 
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
@@ -10426,7 +10521,12 @@ reads `Working`, and the run keeps its Stop in the panel, the tray and the short
 
 The step feed is the request the person sent last: what follows the newest user row
 that is not a steer (`meta.steer`), since a steer guides the running turn and starts
-no request; a steer the gateway took as a new turn starts one. Its step feed shows a check
+no request; a steer the gateway took as a new turn starts one. Every tool call is a step.
+A Computer Use step names its verb and app. Any other says only the kind of work
+(`StepFamily`: a file read or changed, a command, a web search, a web page, the browser, a
+helper, reminders, memory, a drawing, Kiro Crew itself), or the name of the MCP server
+for a connector (`Use Jira`), never an argument, a path or a title; `computer_end_turn`,
+`ask_question` and `nothing_to_do` are none. Its step feed shows a check
 only for a call whose row the gateway marked done and that did what it asked; the
 step running now has a spinner and a call that did not return an open circle. A call
 that was not done has a cross with the word `Not done` for a screen reader, whatever
@@ -10434,7 +10534,8 @@ that was not done has a cross with the word `Not done` for a screen reader, what
 sibling row (a denial or a refusal before the call ran), a permission row resolved
 as a rejection or `expired`, a tool-log entry marked rejected, or an answer that
 starts with `Error: ` (`ERROR_PREFIX`, the hold's refusals and every failed call), in
-the row's `meta.output` or the live tool log. The last step of a paused run has a
+the row's `meta.output` or the live tool log, for a Computer Use call alone: another
+tool's answer is content, so for such a call the check says that it returned. The last step of a paused run has a
 pause glyph and of a stopped run a stop glyph, each with its word (`Paused`,
 `Stopped`) for a screen reader. Consecutive steps that read the same (the same tool,
 app and key, and the same mark) are one row with a count such as `×6`
@@ -10781,9 +10882,18 @@ at the gate, or that started under an open menu, keeps its panel.
 **When the panel goes away.** When the panel's document goes away during a run (its
 renderer died, it closed, or its main frame navigated), or the app quits, the
 Electron shell stops the run itself (`runtime/desktop-agent/run-stop.js`) with `POST
-/api/computer-use/desktop-agent/stop`, signed in with a freshly minted local token,
-and reads `GET /api/computer-use/desktop-agent` when that does not return a stopped
-run. The tray keeps Stop until one of those answers says the run is `idle` or
+/api/computer-use/desktop-agent/stop`, and reads `GET /api/computer-use/desktop-agent`
+when that does not return a stopped run. The shortcut and the tray's Stop take the same
+way. The stop is signed in with the session that the shell keeps for its read of the
+preview (`preview` in the `State`). Before each request with it the shell makes sure of
+what a mint makes sure of: the gateway it started still runs and is what listens on the
+port (`ownsLocalListener`), and holds every loopback family the URL can reach. Without
+that proof or a session, or when the gateway refuses it (401 or 403), a freshly minted local
+token signs the stop in: each such request mints its own, which on a new connection waits for
+the gateway to look up the process (`GET /api/token/local`). Only a refused stop is sent
+again. One with no answer, or with any other, is not: a second stop counts as the person's
+second press and ends a turn the hard way (`desktop_run_end.RunStop.press_again`), so the
+shell only reads the state. The tray keeps Stop until one of those answers says the run is `idle` or
 `stopped`; any other answer, a failure or no token keeps it. The tray's Stop always
 reaches the stop route itself, and stays while a run is live even with the agent
 turned off.
@@ -12362,6 +12472,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
 | `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |

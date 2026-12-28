@@ -4347,6 +4347,7 @@
         "announced_no_action_continuing": "announced but not done · continuation sent automatically",
         "approval_answered_no": "Rejected",
         "approval_answered_yes": "Approved",
+        "approval_card_closed": "Approval card closed",
         "backend_error_continuing": "backend error · continuation sent automatically",
         "cancelled_continuing": "stalled tool call cancelled · continuation sent automatically",
         "command_finished": "Command finished",
@@ -10269,7 +10270,12 @@
       "live_voice_stopped": "Live conversation stopped. Start listening again to use the speech-to-text in Settings → Voice.",
       "listening_ended": "Listening stopped",
       "status_speaking": "Reading aloud",
-      "voice_failed": "Voice failed"
+      "voice_failed": "Voice failed",
+      "context": "Goes with your request",
+      "context_selection": "Selected text",
+      "context_selection_cut": "Start of selected text",
+      "context_selection_too_long": "Selection left out: text too large",
+      "context_leave_out": "Leave out {{name}}"
     },
     "step": {
       "an_app": "an app",
@@ -10283,7 +10289,20 @@
       "press_a_key": "Press a key in {{app}}",
       "set_value": "Fill in a field in {{app}}",
       "scroll": "Scroll in {{app}}",
-      "perform_action": "Use a control in {{app}}"
+      "perform_action": "Use a control in {{app}}",
+      "read_file": "Read a file",
+      "edit_file": "Change a file",
+      "run_command": "Run a command",
+      "search_web": "Search the web",
+      "read_page": "Read a web page",
+      "browser": "Use the browser",
+      "helper": "Work with a helper",
+      "reminder": "Use reminders",
+      "memory": "Use memory",
+      "draw": "Draw on the screen",
+      "own": "Use {{productName}}",
+      "connector": "Use {{app}}",
+      "tool": "Use a tool"
     },
     "shortcut": {
       "error_reserved": "Another shortcut already uses this",

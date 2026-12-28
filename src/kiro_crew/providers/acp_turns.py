@@ -198,6 +198,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # continuation and leaves the request unanswered.
         synthesized=e.synthesized,
         control_notice=e.control_notice,
+        job_notice=e.job_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
         runtime_global=e.runtime_global,

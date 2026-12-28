@@ -65,6 +65,7 @@ class _ChatSlot:
         "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
+        "_handed_over_ids",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -660,6 +661,7 @@ class _ChatSlot:
     _queue_repository: SlotQueueRepository
     _closing: int
     _close_recorded: bool
+    _handed_over_ids: frozenset[str] | None
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object

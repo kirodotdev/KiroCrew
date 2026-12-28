@@ -1915,6 +1915,19 @@
         "built_in": "Integrado",
         "kirocrew_registry": "Registro do {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} quer novas permissões",
+        "lead": "Novo nesta versão",
+        "confirm": "Permitir e atualizar",
+        "spawn": "Ele pode iniciar subagentes que trabalham em segundo plano.",
+        "jobs": "Ele pode executar tarefas longas em segundo plano.",
+        "agent_turns": "Ele pode fazer um agente trabalhar para ele em segundo plano.",
+        "propose_crewmate": "Ele pode sugerir um novo Bot para você.",
+        "expose_to_apps": "Ele mostra os chats e subagentes dele a estes apps: {{apps}}.",
+        "mcp_tools_all": "Os agentes dele podem usar todas as ferramentas do {{productName}}, não só algumas.",
+        "opens_by_itself": "Uma janela se abre sozinha enquanto o app está ativado.",
+        "skipped_in_batch": "{{name}} não foi atualizado: a nova versão quer novas permissões. Abra os detalhes para conferir."
+      },
       "trustAppModal": {
         "title": "Confiar no “{{app}}” para executar o próprio código?",
         "on_cancel_granted": "“Cancelar” deixa o “{{app}}” confiável e desligado; você pode ligá-lo depois na página dele.",
@@ -10128,6 +10141,7 @@
         "announced_no_action_continuing": "anunciado mas não realizado · continuação enviada automaticamente",
         "approval_answered_no": "Rejeitado",
         "approval_answered_yes": "Aprovado",
+        "approval_card_closed": "Cartão de aprovação fechado",
         "backend_error_continuing": "erro de backend · continuação enviada automaticamente",
         "cancelled_continuing": "chamada de ferramenta paralisada cancelada · continuação enviada automaticamente",
         "command_finished": "Comando concluído",
@@ -14883,7 +14897,7 @@
         "share_refused_other": "{{count}} servidores que você quer compartilhar não estão compartilhados: {{names}}. Cada chat inicia o próprio servidor MCP.",
         "share_refused_review": "Abrir Compartilhamento",
         "share_status_failed": "Não foi possível verificar se os servidores que você quer compartilhar estão aprovados.",
-        "unreadable_file": "{{productName}} não conseguiu ler {{file}} porque {{reason}}. Os servidores MCP desse arquivo não aparecem na lista.",
+        "unreadable_file": "{{productName}} não conseguiu ler {{file}} porque {{reason}}. Os servidores MCP desse arquivo podem não aparecer nesta lista.",
         "unreadable_files_failed": "Não foi possível verificar quais arquivos de configuração MCP foram ignorados.",
         "apply": "Aplicar",
         "applying": "Aplicando…",
@@ -24125,7 +24139,12 @@
       "live_voice_stopped": "A conversa ao vivo parou. Comece a ouvir de novo para usar a fala para texto de Configurações → Voz.",
       "listening_ended": "Parou de ouvir",
       "status_speaking": "Lendo em voz alta",
-      "voice_failed": "Falha na entrada de voz"
+      "voice_failed": "Falha na entrada de voz",
+      "context": "Vai com seu pedido",
+      "context_selection": "Texto selecionado",
+      "context_selection_cut": "Início do texto selecionado",
+      "context_selection_too_long": "Seleção omitida: texto demais",
+      "context_leave_out": "Não incluir {{name}}"
     },
     "step": {
       "an_app": "um app",
@@ -24139,7 +24158,20 @@
       "press_a_key": "Pressionar uma tecla em {{app}}",
       "set_value": "Preencher um campo em {{app}}",
       "scroll": "Rolar em {{app}}",
-      "perform_action": "Usar um controle em {{app}}"
+      "perform_action": "Usar um controle em {{app}}",
+      "read_file": "Ler um arquivo",
+      "edit_file": "Alterar um arquivo",
+      "run_command": "Executar um comando",
+      "search_web": "Pesquisar na web",
+      "read_page": "Ler uma página da web",
+      "browser": "Usar o navegador",
+      "helper": "Trabalhar com um ajudante",
+      "reminder": "Usar lembretes",
+      "memory": "Usar a memória",
+      "draw": "Desenhar na tela",
+      "own": "Usar {{productName}}",
+      "connector": "Usar {{app}}",
+      "tool": "Usar uma ferramenta"
     },
     "shortcut": {
       "error_reserved": "Outro atalho já usa esta combinação",

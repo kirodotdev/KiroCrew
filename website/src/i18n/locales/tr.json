@@ -1590,6 +1590,19 @@
         "manage_app_sources": "Uygulama kaynaklarını yönet",
         "path_to_app_directory": "/path/to/app-directory"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} yeni izinler istiyor",
+        "lead": "Bu sürümdeki yenilikler",
+        "confirm": "İzin ver ve güncelle",
+        "spawn": "Arka planda çalışan alt ajanlar başlatabilir.",
+        "jobs": "Arka planda uzun işler çalıştırabilir.",
+        "agent_turns": "Bir ajanı arka planda kendisi için çalıştırabilir.",
+        "propose_crewmate": "Sana yeni bir Bot önerebilir.",
+        "expose_to_apps": "Sohbetlerini ve alt ajanlarını şu uygulamalara gösterir: {{apps}}.",
+        "mcp_tools_all": "Ajanları yalnızca belirli araçları değil, tüm {{productName}} araçlarını kullanabilir.",
+        "opens_by_itself": "Uygulama açıkken bir pencere kendiliğinden açılır.",
+        "skipped_in_batch": "{{name}} güncellenmedi: yeni sürüm yeni izinler istiyor. İncelemek için ayrıntılarını aç."
+      },
       "trustAppModal": {
         "agent_tools_heading": "Ajanlarınız için araçlar",
         "agent_tools_note": "Ajanlar bunları sormadan çağırır. Bunları değiştiren bir güncelleme yeniden sorar.",
@@ -11469,6 +11482,7 @@
         "announced_no_action_continuing": "duyuruldu ama yapılmadı · devam mesajı otomatik gönderildi",
         "approval_answered_no": "Reddedildi",
         "approval_answered_yes": "Onaylandı",
+        "approval_card_closed": "Onay kartı kapandı",
         "backend_error_continuing": "arka uç hatası · devam mesajı otomatik gönderildi",
         "cancelled_continuing": "takılan araç çağrısı iptal edildi · devam mesajı otomatik gönderildi",
         "command_finished": "Komut tamamlandı",
@@ -16395,7 +16409,7 @@
         "temp_refusal_sealed": "Bildirilen {{key}}={{path}} yok sayıldı çünkü salt okunur çalışma zamanı klasörünün içinde. Yoklama bunun yerine yönetilen geçici klasörü kullandı.",
         "temp_refusal_unclassifiable": "Bildirilen {{key}}={{path}} yok sayıldı çünkü gerçek konumu doğrulanamadı. Yoklama bunun yerine yönetilen geçici klasörü kullandı.",
         "uninstall_disabled_in_config_help": "Bu sunucuyu, devre dışı bırakıldığı paylaşılan yapılandırma dahil tüm MCP yapılandırmalarından kaldırır.",
-        "unreadable_file": "{{productName}}, {{file}} dosyasını okuyamadı çünkü {{reason}}. Bu dosyadaki MCP sunucuları listelenmiyor.",
+        "unreadable_file": "{{productName}}, {{file}} dosyasını okuyamadı çünkü {{reason}}. Bu dosyadaki MCP sunucuları bu listede eksik olabilir.",
         "unreadable_files_failed": "Hangi MCP yapılandırma dosyalarının atlandığı denetlenemedi."
       },
       "memoryBackupsCard": {
@@ -23595,7 +23609,12 @@
       "live_voice_stopped": "Canlı konuşma durdu. Ayarlar → Ses bölümündeki konuşmadan metne özelliğini kullanmak için dinlemeyi yeniden başlatın.",
       "listening_ended": "Dinleme durdu",
       "status_speaking": "Sesli okunuyor",
-      "voice_failed": "Sesli giriş başarısız oldu"
+      "voice_failed": "Sesli giriş başarısız oldu",
+      "context": "İsteğinle birlikte gider",
+      "context_selection": "Seçili metin",
+      "context_selection_cut": "Seçili metnin başı",
+      "context_selection_too_long": "Seçim eklenmedi: metin çok büyük",
+      "context_leave_out": "{{name}} eklenmesin"
     },
     "step": {
       "an_app": "bir uygulama",
@@ -23609,7 +23628,20 @@
       "press_a_key": "{{app}}: bir tuşa bas",
       "set_value": "{{app}}: bir alanı doldur",
       "scroll": "{{app}}: kaydır",
-      "perform_action": "{{app}}: bir denetimi kullan"
+      "perform_action": "{{app}}: bir denetimi kullan",
+      "read_file": "Bir dosya oku",
+      "edit_file": "Bir dosyayı değiştir",
+      "run_command": "Bir komut çalıştır",
+      "search_web": "Web’de ara",
+      "read_page": "Bir web sayfası oku",
+      "browser": "Tarayıcıyı kullan",
+      "helper": "Bir yardımcıyla çalış",
+      "reminder": "Anımsatıcıları kullan",
+      "memory": "Belleği kullan",
+      "draw": "Ekrana çiz",
+      "own": "{{productName}} kullan",
+      "connector": "{{app}} kullan",
+      "tool": "Bir araç kullan"
     },
     "shortcut": {
       "error_reserved": "Bu kısayolu başka bir kısayol zaten kullanıyor",

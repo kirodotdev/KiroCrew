@@ -1876,6 +1876,19 @@
         "built_in": "Integriert",
         "kirocrew_registry": "{{productName}}-Registry"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} möchte neue Berechtigungen",
+        "lead": "Neu in dieser Version",
+        "confirm": "Erlauben und aktualisieren",
+        "spawn": "Die App kann Sub-Agenten starten, die im Hintergrund arbeiten.",
+        "jobs": "Die App kann lange Aufgaben im Hintergrund ausführen.",
+        "agent_turns": "Die App kann einen Agenten im Hintergrund für sich arbeiten lassen.",
+        "propose_crewmate": "Die App kann dir einen neuen Bot vorschlagen.",
+        "expose_to_apps": "Die App zeigt ihre Chats und Sub-Agenten diesen Apps: {{apps}}.",
+        "mcp_tools_all": "Die Agenten der App können jedes Tool von {{productName}} nutzen, nicht nur bestimmte.",
+        "opens_by_itself": "Ein Fenster öffnet sich von selbst, solange die App eingeschaltet ist.",
+        "skipped_in_batch": "{{name}} wurde nicht aktualisiert: Die neue Version möchte neue Berechtigungen. Öffne die Details, um sie zu prüfen."
+      },
       "trustAppModal": {
         "title": "„{{app}}“ vertrauen und eigenen Code ausführen lassen?",
         "on_cancel_granted": "„Abbrechen“ behält das Vertrauen in „{{app}}“ bei und lässt sie ausgeschaltet; du kannst sie später auf ihrer Seite einschalten.",
@@ -9934,6 +9947,7 @@
         "announced_no_action_continuing": "angekündigt, aber nicht ausgeführt · Fortsetzung automatisch gesendet",
         "approval_answered_no": "Abgelehnt",
         "approval_answered_yes": "Genehmigt",
+        "approval_card_closed": "Freigabekarte geschlossen",
         "backend_error_continuing": "Backend-Fehler · Fortsetzung automatisch gesendet",
         "cancelled_continuing": "Festgefahrener Tool-Aufruf abgebrochen · Fortsetzung automatisch gesendet",
         "command_finished": "Befehl beendet",
@@ -14518,7 +14532,7 @@
         "share_refused_other": "{{count}} Server, die du teilen willst, werden nicht geteilt: {{names}}. Jeder Chat startet seinen eigenen MCP-Server.",
         "share_refused_review": "Freigabe öffnen",
         "share_status_failed": "Konnte nicht prüfen, ob die Server, die du teilen willst, freigegeben sind.",
-        "unreadable_file": "{{productName}} konnte {{file}} nicht lesen, weil {{reason}}. Die MCP-Server darin werden nicht aufgeführt.",
+        "unreadable_file": "{{productName}} konnte {{file}} nicht lesen, weil {{reason}}. Die MCP-Server darin fehlen möglicherweise in dieser Liste.",
         "unreadable_files_failed": "Konnte nicht prüfen, welche MCP-Konfigurationsdateien übersprungen wurden.",
         "apply": "Anwenden",
         "applying": "Wird angewendet…",
@@ -23595,7 +23609,12 @@
       "live_voice_stopped": "Live-Gespräch beendet. Starte das Zuhören neu, um die Spracherkennung aus Einstellungen → Sprache zu nutzen.",
       "listening_ended": "Zuhören beendet",
       "status_speaking": "Wird vorgelesen",
-      "voice_failed": "Spracheingabe fehlgeschlagen"
+      "voice_failed": "Spracheingabe fehlgeschlagen",
+      "context": "Geht mit deiner Anfrage mit",
+      "context_selection": "Markierter Text",
+      "context_selection_cut": "Anfang des markierten Texts",
+      "context_selection_too_long": "Auswahl ausgelassen: zu viel Text",
+      "context_leave_out": "{{name}} weglassen"
     },
     "step": {
       "an_app": "einer App",
@@ -23609,7 +23628,20 @@
       "press_a_key": "Eine Taste in {{app}} drücken",
       "set_value": "Ein Feld in {{app}} ausfüllen",
       "scroll": "In {{app}} scrollen",
-      "perform_action": "Ein Steuerelement in {{app}} verwenden"
+      "perform_action": "Ein Steuerelement in {{app}} verwenden",
+      "read_file": "Eine Datei lesen",
+      "edit_file": "Eine Datei ändern",
+      "run_command": "Einen Befehl ausführen",
+      "search_web": "Im Web suchen",
+      "read_page": "Eine Webseite lesen",
+      "browser": "Den Browser verwenden",
+      "helper": "Mit einem Helfer arbeiten",
+      "reminder": "Erinnerungen verwenden",
+      "memory": "Das Gedächtnis verwenden",
+      "draw": "Auf den Bildschirm zeichnen",
+      "own": "{{productName}} verwenden",
+      "connector": "{{app}} verwenden",
+      "tool": "Ein Tool verwenden"
     },
     "shortcut": {
       "error_reserved": "Ein anderes Tastenkürzel nutzt diese Kombination schon",
