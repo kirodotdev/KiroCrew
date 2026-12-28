@@ -8612,7 +8612,10 @@ disabled and marked busy with its ordinary description: the policy line is not s
 the policy has answered. A read that fails, or a policy answer that is not a boolean, keeps
 the switch disabled with the card's load notice and a retry. Under a policy that forbids
 sync (`false`) the switch is off and disabled with the policy line. A refused or failed
-save shows the card's save notice and leaves the switch at the saved value.
+save shows the card's save notice and leaves the switch at the saved value. The key is
+the Crew owner's (`data_sharing.consent`): a Shared Crew teammate reads the saved value
+under the owner-only notice, on a switch that cannot be pressed
+(`useOwnerOnlyAction`), and sends no write.
 Settings → Advanced lists the key with a link to this switch, not a second control.
 
 **What is sent** (`kinds.py`). The kinds of item are defined once, and a kind is sent only
@@ -8799,7 +8802,12 @@ in that account as an instance with no memory, which its owner can delete in Kir
 record with an owner, a record that names no sign-in, and a record beside a namespace's sync
 state (an item pass ran) are never replaced. A restored home
 has a new instance ID. Its first upload verifies the source's owner before registering
-the destination and confirms the destination's proof before sending items.
+the destination and confirms the destination's proof before sending items. That check is
+the proof a restored home has, so any sign-in the service confirms as the source's owner
+may register the destination: when the first registry write never reached the service and
+the owner signs in again, the next round creates the record (expected revision zero) and
+reads it back for its owner. Another account does not pass the source check, and a record
+that was created and then deleted in the account is not created again.
 
 A change listing retains at most 200,000 validated Crew record IDs across writes and removals, with at most 1,000 entries per page. An invalid or oversized page leaves the saved cursor unchanged.
 
@@ -8829,12 +8837,17 @@ sign-in, so no credential and no memory crosses the connection between the two m
 
 | Step | Where | What it does |
 |---|---|---|
-| the browser | `RemoteCrewPanelRemoveMemory.tsx` (`eraseCrewMemory`) | repeats the hub request while the answer is `more`; stops when a step leaves no fewer records than the one before, or after `MAX_ERASE_STEPS` |
+| the browser | `RemoteCrewPanelRemoveMemory.tsx` (`eraseCrewMemory`) | repeats the hub request while the answer is `more`; stops when such a step deleted nothing, or after `MAX_ERASE_STEPS` (4,000 steps, 200,000 records) |
 | the hub | `POST /api/instances/{id}/memory-erase` (`dashboard/instance_memory_erase.py`) | asks the Crew for one step over the existing connection (`SshTunnelManager.proxy_request`, an empty JSON body); reads only `state`, `deleted`, `remaining` and a known `reason` from the reply |
 | the Crew | `POST /api/memory/cloud-sync/erase` (`handlers/memory_cloud_erase.py`) | runs `erase.erase_step` and audits the outcome |
 
-`erase_step` holds the lock rounds hold (`service.store_lock`), pages through live
-records with `ListMemories`, and deletes at most 50 in one step. A step that stops
+`erase_step` holds the lock rounds hold (`service.store_lock`), lists live records with
+`ListMemories` only until it holds more than it deletes or the listing ends, and deletes
+at most 50 in one step. A step therefore costs the same for a namespace of any size, and
+`remaining` counts the records that step listed and did not delete, not the account's
+total. A page the transport cannot read (a reply over 8 MiB) is asked for again at the
+same cursor with half as many records, down to one (`cloud.memory_pages`, which the
+restore's live comparison uses too). A step that stops
 partway (a `stopped` answer such as a 429, a killed step, a caller that does not ask
 again) leaves the records it had not deleted in the account; running the erase again
 deletes them. A home whose instance record
@@ -8850,6 +8863,7 @@ reach the Crew's route. On the Crew:
 | Check | Outcome when it fails |
 |---|---|
 | `control.policy_forbids`, before anything is read and before each request | `stopped: sync_forbidden`, written to the security event log as `memory_cloud_erase` |
+| this is still a personal Crew (`service._shared_crew`, the check a round makes), before anything is read and before each request | `stopped: shared_crew`. A Crew that became a Shared Crew keeps its owner's sign-in and registration; it deletes nothing from that account |
 | a Kiro sign-in in the vault | `stopped: sign_in` |
 | the registration of this home's instance, read with the pinned sign-in, carries the owner binding this home recorded | `stopped: account_unverified`. Every account has a namespace of the same name, so another account's is never listed or emptied |
 | the same sign-in identity for every request of the step | `stopped: account_unverified` |
@@ -8860,7 +8874,9 @@ holds. The erase session sends `GetMemory`, `ListMemories` and `DeleteMemory` an
 refuses `PutMemory`. A home that never finished a registration sent no memory, so its
 answer is `done`.
 
-**What the owner sees.** While the Crew deletes, the row shows a pending line and the choice
+**What the owner sees.** Deleting is the Crew owner's (`account_memory.manage`): a Shared
+Crew teammate sees the choice held at keeping with the owner-only line, and no erase is
+asked for. While the Crew deletes, the row shows a pending line and the choice
 is locked. A step that stops, a Crew that does not answer (`unreachable`) and one whose
 version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
 what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice goes back to keeping, and Remove takes the Crew
@@ -8901,8 +8917,10 @@ or alternate-origin option.
 
 The loader verifies UTF-8 JSONL, the v1 header, source ID, UUIDv7 version, count, active status,
 cloud/local IDs, stores, metadata, and local projections. A duplicate, malformed or unsupported
-row rejects the **whole** copy; the loader never skips it. Limits: 20,000 rows, 128 member
-stores, 200 listing pages. It builds native databases and minimal config in private, same-filesystem
+row rejects the **whole** copy; the loader never skips it. Limits: Files' 64 MiB download
+cap, 200,000 rows (about what that cap admits of the smallest rows; the live comparison
+lists one slot per row) and 128 member stores. Upload has no cap of its own, so an
+instance whose snapshot is larger than Files serves cannot be restored. It builds native databases and minimal config in private, same-filesystem
 staging. The default points to Global V1. Each private member ID represented by a memory record gets its own V2 database and
 minimal roster entry. Empty members and the source default are not in the snapshot; no display-name matching or local-store merges. Before publishing, the
 loader compares the source's current owner binding, every live ID and revision, and asks
@@ -8940,7 +8958,12 @@ sign-in can start with the latest memory snapshot from a Crew on the same accoun
 lists sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the
 launching Crew if registered. Launch sends only the optional source ID
 (`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
-submit a restore to the launching Crew.
+submit a restore to the launching Crew. A source whose name another source has (two homes on
+one machine register the same host name) is listed with the start of its instance ID after
+the name (`sourceLabels`). Naming a source is the Crew owner's
+(`account_memory.launch_source`, refused in `handlers_cloud.py`); a launch without one stays
+open to a teammate. A job with an import step that a gateway restart interrupts is failed
+with no step left active and no sign-in code kept (`LaunchJobStore.reap_orphans`).
 
 The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
 
@@ -8948,7 +8971,7 @@ The parent rechecks the selection and resolves its registered owner. After sign-
 
 | Step | Asks |
 |---|---|
-| the wizard's source list and the launch's recheck, on the launching Crew | the launching Crew's own setting and policy (`control.refusal`). With the setting off the list is empty with reason `sync_off`, and the wizard says sync is off for this Crew |
+| the wizard's source list and the launch's recheck, on the launching Crew | the launching Crew's own setting and policy (`control.refusal`). With the setting off the list is empty with reason `sync_off`, and the wizard says sync is off for this Crew; under a policy that forbids it the reason is `sync_forbidden`, and the wizard shows the policy line with nothing to retry |
 | the one load, on the new Crew | the security policy only (`launch_sources._destination_refusal`, `RestoreRemote.chosen_load`). The selection reaches the worker from the launch over the root-owned SSM pipe, and that choice is the owner's opt-in for this load. The new home's own setting is off, is not asked and is not changed |
 | afterwards, on the new Crew | its own setting, as any Crew. It stays off, so the new Crew registers nothing and sends nothing until its owner turns sync on there |
 | `kirocrew setup --restore-memory` | the setting and the policy of the home that runs it; it is refused while the setting is off |
