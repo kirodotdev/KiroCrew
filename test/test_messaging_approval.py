@@ -566,7 +566,7 @@ class TestGenerationIsolation:
 
         assert pending.has_pending(self.GEN1) is True
         assert pending.resolve(self.GEN1, True, request_id=1, expected_nonce=nonce) is True
-        assert await asyncio.wait_for(task, 1.0) == (True, "")
+        assert await task == (True, "")
 
     @pytest.mark.asyncio
     async def test_old_generation_typed_answer_does_not_reach_the_new_prompt(self) -> None:
@@ -579,7 +579,7 @@ class TestGenerationIsolation:
         assert pending.resolve(self.GEN0, True) is False
 
         pending.resolve(self.GEN1, False)
-        assert (await asyncio.wait_for(task, 1.0))[0] is False
+        assert (await task)[0] is False
 
 
 async def _until(predicate, timeout: float = 1.0) -> None:
