@@ -1235,11 +1235,16 @@ _GREP_RG_OVERSIZE = "\0oversize"
 #: the reader blocks on a full queue, so a fast rg cannot buffer ahead of the
 #: deadline check.
 _GREP_RG_QUEUE_LINES = 64
-#: Largest ``rg --json`` record the reader queues. ``--max-count 1`` bounds
+#: An ``rg --json`` record over this is read after everything else, the documents
+#: too. A row is redacted whole before it is cut, so a few long ones can use up
+#: ``_GREP_TIME_BUDGET_SECS``, and no other row may go missing for them. Those that
+#: wait hold 32 times the largest size at most; one more is skipped.
+_GREP_RG_READ_LAST_BYTES = 64 * 1024
+#: Largest ``rg --json`` record that is read at all. ``--max-count 1`` bounds
 #: records per FILE and ``--max-filesize`` bounds the file, but a matching line
 #: in a minified blob is one multi-megabyte record, and a queue of those is
 #: hundreds of MB. A record past this is skipped and marks the answer short.
-_GREP_RG_MAX_RECORD_BYTES = 64 * 1024
+_GREP_RG_MAX_RECORD_BYTES = 256 * 1024
 
 #: Header ``doc_parser._extract_pptx`` writes before each slide's text.
 _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
