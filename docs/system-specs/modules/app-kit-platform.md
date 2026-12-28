@@ -13787,9 +13787,10 @@ refuses a manifest with a bad entry, `signing_payload` covers a non-empty declar
 built-in snapshot (`discovery._manifest_to_builtin_dict`) keep it.
 
 **Where it is read.** Per spawn, cached on each manifest's device, inode, size and mtime.
-A namespace spawn reads it once: `wrap_argv` opens `credential_masks.read_once_per_spawn`
-around the spawn, so every pre-spawn pass and the plan judge the same reading, a recorded
-install, update or uninstall retires it at once, and the next spawn reads again. A reading
+A namespace or `sandbox-exec` spawn reads it once: `wrap_argv` opens
+`credential_masks.read_once_per_spawn` around the spawn, so every pre-spawn pass and the
+plan judge the same reading, a recorded install, update or uninstall retires it at once,
+and the next spawn reads again. A reading
 that a failed read was part of is not kept, so the next pass reads again, as it would
 outside a spawn. The files
 read are every shipped package's `apps/builtins/<package>/app.json` whose `name` is the package
