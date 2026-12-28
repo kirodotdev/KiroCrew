@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import logging
+import os
 import sys
 import time as _time
 from datetime import datetime
@@ -43,6 +44,7 @@ from kiro_crew.memory_stores import (
     require_memory_store,
     resolve_declared_store,
 )
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 from kiro_crew.security import scan_memory
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE, safe_terminal_line
 from kiro_crew.vector_memory import VectorMemoryStore, _lesson_display_text, declared_store
@@ -1506,7 +1508,17 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         # A missing parent folder is created, as `perf` and
                         # `manifest` do for their own output path.
                         Path(out_file).parent.mkdir(parents=True, exist_ok=True)
-                        Path(out_file).write_text(output, encoding="utf-8")
+                        # The payload is the raw memory store, so a new file is
+                        # created 0600 from its first byte. Otherwise this is
+                        # `write_text`'s own open, in place: an existing file keeps
+                        # its mode and inode, and a link at the name is followed.
+                        with open(
+                            out_file,
+                            "w",
+                            encoding="utf-8",
+                            opener=lambda name, flags: os.open(name, flags, OWNER_ONLY_FILE_MODE),
+                        ) as handle:
+                            handle.write(output)
                     except OSError as exc:
                         # A directory at the path, a file where a folder should be
                         # or a read-only target: one line, not a traceback.
