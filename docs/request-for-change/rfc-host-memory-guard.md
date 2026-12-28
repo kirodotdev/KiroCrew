@@ -396,8 +396,9 @@ nothing: on this host about 360 of them would be needed to exhaust memory.
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
 than its own `memory.high` (`memory.current` over it, which Crew sets at 99%
-of the scope's `MemoryMax`) are chosen from first, by the same tier order,
-size and cool-down among themselves; when none of them is at the floor, every
+of the scope's `MemoryMax`, so only for a scope about to reach its hard limit)
+are chosen from first, by the same tier order, size and cool-down among
+themselves; when none of them is at the floor, every
 runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
 memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
