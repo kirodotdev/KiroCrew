@@ -71,7 +71,6 @@ if TYPE_CHECKING:
         settle_consumed_steers,
     )
     from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERED_WAKE_KEY
-    from kiro_crew.dashboard.chat_turn.stream_chunks import _answer_job_notice
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -1139,11 +1138,8 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
-    if event.job_notice:
-        # Text held since an earlier notice answers that one: it is settled first.
-        await _answer_job_notice(turn, settle=True)
-        if turn._terminal_directive_applied:
-            turn._held_after_job_notice = []
+    if event.job_notice and turn._terminal_directive_applied:
+        turn._held_after_job_notice = []
     if _consumed or (event.text and not event.runtime_global):
         # The text so far answers what came before the steer, whoever sent it: a person,
         # a hook's note, a job's notice. _on_text_chunk cuts it off at the next text,

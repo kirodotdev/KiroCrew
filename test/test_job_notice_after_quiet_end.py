@@ -147,6 +147,15 @@ async def test_a_second_notice_keeps_the_reply_to_the_first(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_person_s_steer_keeps_the_reply_to_the_notice(tmp_path, monkeypatch):
+    steer = "are you there?"
+    echo = AcpEvent(kind=EVENT_STEER_CONSUMED, text=steer)
+    events = [*_quiet(), _notice(), _text("("), None, echo, _text("Yes."), _END]
+    replies, _queued = await _run(tmp_path, monkeypatch, events, steer=steer)
+    assert replies == ["(", "Yes."]
+
+
+@pytest.mark.asyncio
 async def test_work_on_the_notice_with_no_reply_is_recovered(tmp_path, monkeypatch):
     events = [*_quiet(), _notice(), _core_call("read", "r1"), _result("body", "r1"), _END]
     replies, queued = await _run(tmp_path, monkeypatch, events)

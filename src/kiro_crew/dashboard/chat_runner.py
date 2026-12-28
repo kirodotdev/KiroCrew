@@ -353,6 +353,7 @@ from kiro_crew.dashboard.chat_turn.stop_recovery import (
     _turn_stop_recovery,
 )
 from kiro_crew.dashboard.chat_turn.stream_chunks import (
+    _answer_job_notice,
     _on_text_chunk,
     _on_thinking_chunk,
     _release_held_text,
@@ -1631,6 +1632,8 @@ async def _run_chat(
                 await _on_elicitation_request(turn, event)
                 continue
             elif event.kind == EVENT_STEER_CONSUMED:
+                # Text held since an earlier job notice came before this steer.
+                await _answer_job_notice(turn, settle=True)
                 await _on_steer_consumed(turn, event)
                 await _release_held_text(turn)
             elif event.kind == EVENT_STEER_DROPPED:
