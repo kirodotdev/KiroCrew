@@ -831,16 +831,25 @@ async def hand_over_thread(state: Any, thread_key: str) -> bool:
     A delete that closed no worker (the CLI's) leaves the deleted Bot's reports held
     here and in the kept record, and its workers running. So the reports held for the
     key go, the kept ones too once the writer reads the record (``_merge_loaded``),
-    and the open sessions it created, and those that sent the reports held or out for
-    delivery, are fenced: what they report later is never held. A scheduled run's
-    session is not fenced: the schedule outlives the delete under the same member id,
-    so its later runs are the adopting Bot's. Returns whether the record has dropped
-    them, so the adopt is refused rather than leaving them for the next start.
+    and the open sessions it created, including those a restore holds until the
+    session tree confirms the thread as their creator, and those that sent the reports
+    held or out for delivery, are fenced: what they report later is never held. Called
+    once the thread is closed, so it starts no worker after the fence is built. A
+    scheduled run's session is not fenced: the schedule outlives the delete under the
+    same member id, so its later runs are the adopting Bot's. Returns whether the
+    record has dropped them, so the adopt is refused rather than leaving them for the
+    next start.
     """
+    from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
+
     fenced = [
         key
-        for key, slot in list(getattr(state, "_slots", {}).items())
-        if getattr(slot, "_created_by", "") == thread_key
+        for key, slot in [
+            *list(getattr(state, "_slots", {}).items()),
+            *slots_with_a_close_in_flight(state),
+        ]
+        if thread_key
+        in (getattr(slot, "_created_by", ""), getattr(slot, "_unconfirmed_creator", ""))
     ]
     # A batch out for delivery comes back through ``return_from_delivery`` when its
     # turn is refused; its sessions are fenced so it is not put back for the new Bot.
