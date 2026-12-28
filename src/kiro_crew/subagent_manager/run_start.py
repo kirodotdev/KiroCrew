@@ -130,7 +130,49 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
     ):
         info._placement_reason = "a codex parent process a sub-agent has left"
         return False
+    if self._masked_host_cannot_write_cwd(info, host):
+        info._placement_reason = "a cwd the parent's masked Windows process cannot write"
+        return False
     return eligible
+
+
+def _masked_host_cannot_write_cwd(self: RunEventCoordinator, info: SubagentInfo, host: Any) -> bool:
+    """True when the Windows harness mask keeps the shared host out of *info*'s cwd.
+
+    The mask labels only the folders the host process was spawned with writable
+    for its Low-integrity child (``launch.wrap_harness_session``), once, at spawn.
+    A session opened later on that process with another cwd cannot write there.
+    Such a run takes a process of its own, whose spawn labels its cwd. An
+    ``isolate`` run always does: admission prices it before its worktree exists,
+    so deciding it by the worktree's place would price one process and start
+    another. With no host started yet the run would open a companion, whose spawn
+    folder is the data home's ``bg-runtime``, so it takes its own process too.
+    Lexical: no filesystem read, so safe on the event loop.
+    """
+    from kiro_crew.context_assembly.tool_names import windows_write_limit
+    from kiro_crew.messaging.outbound_files import lexically_within
+
+    if host is None:
+        provider = self._manager._sessions.get_provider(info.parent_session_key)
+        client = getattr(provider, "client", None) or getattr(provider, "_client", None)
+        backend = getattr(client, "backend", None)
+        return isinstance(backend, str) and windows_write_limit(backend)
+    backend = getattr(host, "acp_backend", None)
+    if not isinstance(backend, str) or not windows_write_limit(backend):
+        return False
+    if getattr(host, "_sandbox_wrapped_by_crew", False) is not True:
+        return False
+    if info.isolate:
+        return True
+    cwd = info.cwd or str(getattr(self._manager._sessions, "_pool_cwd", "") or "")
+    writable = getattr(host, "_spawn_write_dirs", ())
+    if not cwd:
+        return False
+    if not isinstance(writable, tuple):
+        return True
+    return not any(
+        lexically_within(cwd, root) for root in writable if isinstance(root, str) and root
+    )
 
 
 #: Most sub-agents of one parent placed on its KAS process at once; the next one

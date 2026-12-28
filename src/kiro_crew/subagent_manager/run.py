@@ -332,6 +332,7 @@ class RunEventCoordinator(ManagerComponent):
     _sharing_plan_impl = _run_start._sharing_plan_impl
     _aws_profile_split_possible = _run_start._aws_profile_split_possible
     _aws_profile_rules_out_sharing = _run_start._aws_profile_rules_out_sharing
+    _masked_host_cannot_write_cwd = _run_start._masked_host_cannot_write_cwd
     _kas_shared_slot_taken = _run_start._kas_shared_slot_taken
     _kas_shared_places_left = _run_start._kas_shared_places_left
     _resolve_child_aws_profile = _run_start._resolve_child_aws_profile
