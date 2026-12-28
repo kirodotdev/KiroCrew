@@ -1644,8 +1644,8 @@ it keeps; the time lives in cron instead of the inbox store.
   once the chat has been quiet N seconds, with the timing rules of a `monitor_start` loop
   (`scheduling/idle.py`; behaviour rows NU-A1, A2, A7, A8, A9, A17, A19, A31, A33). It is an
   `every` job of the second engine, the only form that makes one. Its event waits in the inbox
-  until its deadline: N after the end of the last turn it started (kept in
-  `scheduling-store/idle.json` with its wake count, written only after a first wake), or the
+  until its deadline: N after the end of the last turn it started (kept with
+  its wake count in a file beside the schedules' store, written only after a first wake), or the
   engine's due time before the first. Any turn of the chat, a person's above all, holds it; a
   deadline still ahead when that turn ends comes at its time, one that passed during it comes
   10 s after that turn ends, and no wait is longer than N from now. The reader sets it aside
