@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.chat_fork import (
     _FORK_DIRECTION_HEAD,
     ForkResult,
@@ -174,6 +175,8 @@ async def fork_session(
     # eligible creator before anything else is read -- see the note on
     # `_refuse_ineligible_creator` for why this set mirrors `authorize_target`'s.
     _refuse_ineligible_creator(state, caller_slot, operation="fork")
+    # Read before any await: whose ask this fork is (``yolo_lineage``).
+    yolo_asked = yolo_lineage.lends_to_created(state, caller_slot, caller_session_key)
     # A fork opens a session too, so a paused crew may not fork one either. The
     # stored pause is read (off the loop) first, so a fork right after a restart
     # still sees it.
@@ -233,10 +236,7 @@ async def fork_session(
         if not await state.read_folders(_exists):
             raise SessionControlError("folder not found", code="folder_not_found")
         # A mate's home takes sessions only from that mate, as in `create_session`.
-        from kiro_crew.dashboard.mate_folders import (
-            MateHomeLockedError,
-            refuse_foreign_home_filing,
-        )
+        from kiro_crew.dashboard.mate_folders import MateHomeLockedError, refuse_foreign_home_filing
 
         try:
             await refuse_foreign_home_filing(state, slot_history_key(caller_slot), folder_id)
@@ -484,6 +484,7 @@ async def fork_session(
     # ``fork_slot`` has already un-hidden a ``folder_id`` named here, before
     # its own push.
     state.push_slots_update()
+    yolo_lineage.note_created(state, child, live_caller, caller_session_key, asked=yolo_asked)
     lineage_recorded = await _record_spawn(caller_key, child)
     _audit(
         caller_session_key=caller_key,

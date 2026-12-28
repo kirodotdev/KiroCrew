@@ -19,6 +19,11 @@ Bot's and one mirrored to Slack included). It never reaches a cron's own session
 app's or channel-bound slot, and a turn a messaging channel opened or steered keeps
 asking.
 
+It also reaches the chats that chat had its agent create, and theirs
+(:func:`lend`, ``yolo_lineage``). Nothing is copied: a created chat with no grant of
+its own reads its creator's live one on every check, so an end, an expiry or a
+policy deny reaches it at once.
+
 The state (per-chat available, and each live grant with its wall-clock expiry)
 is kept across every exit the user did not choose in the signed
 ``kept_grants.CHAT_YOLO_RECORD``; a stop the user chose clears it, as it clears
@@ -114,6 +119,15 @@ class _Store:
         #: Sessions whose grant ended since the stored session policies were last
         #: re-derived: their stored ``"auto"`` is stale (:func:`ended_unsynced`).
         self.unsynced: set[str] = set()
+        #: ``{created session: the session that created it}``, oldest first
+        #: (:func:`lend`). Kept in the signed record, so only the gateway writes it.
+        self.lent: dict[str, str] = {}
+        #: Whether a created session may take its creator's grant now
+        #: (:func:`set_borrow_reader`); with none installed, none does.
+        self.may_borrow: Callable[[str, str], bool] | None = None
+        #: Sessions a creator's grant has answered since boot: their stored
+        #: ``"auto"`` holds only while one still answers (:func:`refuses_auto`).
+        self.borrowed: set[str] = set()
         #: The policy verdict :func:`sweep` last saw.
         self.permits_seen = True
 
@@ -374,12 +388,73 @@ def _live_grant(session: str) -> ChatGrant | None:
     return None
 
 
+def lend(session: str, creator: str) -> None:
+    """Record that chat *creator* created chat *session*, so its YOLO reaches it.
+
+    The caller (``session_create``, ``session_fork``) vouches that the turn which
+    created it follows the creator's mode. Records it whether or not YOLO is on now:
+    turning it on later reaches the chats already created.
+    """
+    if not session or not creator or session == creator:
+        return
+    if len(session) > _MAX_KEY_LEN or len(creator) > _MAX_KEY_LEN:
+        return
+    with _store.lock:
+        _store.lent.pop(session, None)
+        _store.lent[session] = creator
+        while len(_store.lent) > _MAX_GRANTS:
+            del _store.lent[next(iter(_store.lent))]
+        if _store.available:
+            _changed(off_thread=True)
+
+
+def _covering_grant(session: str) -> ChatGrant | None:
+    """The grant answering *session*: its own, else its nearest creator's. Lock held.
+
+    The walk up stops at the first chat that may not take its creator's
+    (:func:`set_borrow_reader`), so nothing below that chat takes it either.
+    """
+    grant = _live_grant(session)
+    reader = _store.may_borrow
+    if grant is not None or reader is None:
+        return grant
+    child, seen = session, {session}
+    while True:
+        creator = _store.lent.get(child)
+        if not creator or creator in seen:
+            return None
+        try:
+            if reader(child, creator) is not True:
+                return None
+        except Exception:  # an unreadable chat takes nothing (fail closed)
+            logger.debug("Could not read who created a chat", exc_info=True)
+            return None
+        grant = _live_grant(creator)
+        if grant is not None:
+            _store.borrowed.add(session)
+            return grant
+        seen.add(creator)
+        child = creator
+
+
+def borrows_from(session: str, creator: str) -> bool:
+    """Whether *session* takes its YOLO from *creator*'s own grant now."""
+    if not live(session):
+        return False
+    with _store.lock:
+        grant = _covering_grant(session)
+        return grant is not None and grant.session == creator != session
+
+
 def live(session: str) -> bool:
-    """Whether *session* holds a live per-chat YOLO. A memory read; safe on the loop."""
+    """Whether a live per-chat YOLO answers *session*: its own, or its creator's.
+
+    A memory read; safe on the loop.
+    """
     if not session or not _store.available or not _policy_permits():
         return False
     with _store.lock:
-        return _live_grant(session) is not None
+        return _covering_grant(session) is not None
 
 
 def any_live() -> bool:
@@ -394,7 +469,8 @@ def remaining_secs(session: str) -> int:
     """Seconds left on *session*'s grant: -1 until shutdown, 0 when it has none."""
     if not live(session):
         return 0
-    grant = _store.grants.get(session)
+    with _store.lock:
+        grant = _covering_grant(session)
     if grant is None:
         return 0
     deadline = _deadline(grant)
@@ -717,6 +793,7 @@ def _drop_unread_record(*, reason: str = "", session: str = "") -> bool:
                 else None
             )
             available, rows = _parse(body) if body else (False, [])
+            lent = _parse_lent(body) if body else {}
             rewrite = bool(session) and not failed
             left = {g.session: g for g in rows if g.session != session} if rewrite else {}
             removed = [g for g in rows if g.session not in left]
@@ -729,7 +806,7 @@ def _drop_unread_record(*, reason: str = "", session: str = "") -> bool:
                 kept_grants.commit_then_publish(
                     kept_grants.CHAT_YOLO_RECORD,
                     _RECORD_KIND,
-                    lambda: _body(left, available) if available or left else None,
+                    lambda: _body(left, available, lent) if available or left else None,
                     lock=_store.lock,
                     still=lambda: True,
                 )
@@ -782,7 +859,9 @@ def grants() -> list[ChatGrant]:
 
 
 def _body(
-    held: dict[str, ChatGrant] | None = None, available: bool | None = None
+    held: dict[str, ChatGrant] | None = None,
+    available: bool | None = None,
+    lent: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The record body for *held* grants (memory's by default) and *available*."""
     grants_now = _store.grants if held is None else held
@@ -797,6 +876,7 @@ def _body(
             }
             for g in sorted(grants_now.values(), key=lambda g: g.session)
         ],
+        "lent": [list(pair) for pair in (_store.lent if lent is None else lent).items()],
     }
 
 
@@ -922,9 +1002,26 @@ def ended_unsynced(session: str) -> bool:
     """
     if not session:
         return False
-    live(session)
+    live_now = live(session)
     with _store.lock:
-        return session in _store.unsynced
+        if session in _store.unsynced:
+            return True
+        lapsed = session in _store.borrowed and not live_now
+    return lapsed and not _trust_writes_auto(session)
+
+
+def _trust_writes_auto(session: str) -> bool:
+    """Whether the chat's own Trust, permitted now, also writes *session*'s ``"auto"``."""
+    trust_of = _store.trust_of
+    if trust_of is None:
+        return False
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    try:
+        return bool(session_mode_permitted("trust") and trust_of(session))
+    except Exception:  # a reader that fails keeps the refusal (fail closed)
+        logger.debug("Could not read the chat's own Trust", exc_info=True)
+        return False
 
 
 def refuses_auto(session: str) -> bool:
@@ -945,24 +1042,20 @@ def refuses_auto(session: str) -> bool:
     with _store.lock:
         # Read before ``live``: a lapse it finds runs the change callback, whose
         # re-derive may clear ``unsynced`` before the check below.
-        held = session in _store.grants or session in _store.unsynced
+        held = session in _store.grants or session in _store.unsynced or session in _store.borrowed
         if live(session):
             return False
-        refused = held or session in _store.grants or session in _store.unsynced
-        trust_of = _store.trust_of
-    if not refused or trust_of is None:
-        return refused
-    from kiro_crew.approval_mode_policy import session_mode_permitted
-
-    try:
-        return not (session_mode_permitted("trust") and trust_of(session))
-    except Exception:  # a reader that fails keeps the refusal (fail closed)
-        logger.debug("Could not read the chat's own Trust", exc_info=True)
-        return True
+        refused = (
+            held
+            or session in _store.grants
+            or session in _store.unsynced
+            or session in _store.borrowed
+        )
+    return refused and not _trust_writes_auto(session)
 
 
 def held(session: str) -> bool:
-    """:func:`live` without the policy check: *session*'s grant, live or masked.
+    """:func:`live` without the policy check: the grant answering *session*, live or masked.
 
     The stored-policy re-derive's read (``effective_mode.chat_yolo_reaches``): a
     ceiling install's mask is not a withdrawal, so the ``"auto"`` such a grant wrote
@@ -973,7 +1066,7 @@ def held(session: str) -> bool:
     if not session or not _store.available:
         return False
     with _store.lock:
-        return _live_grant(session) is not None
+        return _covering_grant(session) is not None
 
 
 def take_unsynced() -> set[str]:
@@ -1020,6 +1113,19 @@ def _parse(body: dict[str, Any]) -> tuple[bool, list[ChatGrant]]:
             continue
         out.append(ChatGrant(session, slot, float(activated), float(expires)))  # type: ignore[arg-type]
     return available, out
+
+
+def _parse_lent(body: dict[str, Any]) -> dict[str, str]:
+    rows = body.get("lent")
+    if not isinstance(rows, list):
+        return {}
+    return {
+        row[0]: row[1]
+        for row in rows[-_MAX_GRANTS:]
+        if isinstance(row, list)
+        and len(row) == 2
+        and all(isinstance(v, str) and v and len(v) <= _MAX_KEY_LEN for v in row)
+    }
 
 
 def _restored(grant: ChatGrant, now: float, mono_now: float) -> ChatGrant | None:
@@ -1116,6 +1222,7 @@ def _restore_and_arm() -> int:
             else:
                 revoked_during_read = False
                 _store.available = available or _store.available
+                _store.lent = {**_parse_lent(body), **_store.lent}
                 for kept in kept_rows:
                     if _store.ends.get(kept.session, 0):
                         revoked_during_read = True
@@ -1186,6 +1293,15 @@ async def watch() -> None:
 def set_change_callback(callback: Callable[[], None] | None) -> None:
     """Call *callback* after every change (the dashboard pushes its slot list)."""
     _store.on_change = callback
+
+
+def set_borrow_reader(reader: Callable[[str, str], bool] | None) -> None:
+    """Install *reader*: whether a created session may take its creator's grant now.
+
+    The dashboard installs it at boot (``yolo_lineage.may_borrow``). Called under the
+    store lock, so it reads memory only.
+    """
+    _store.may_borrow = reader
 
 
 def set_trust_reader(reader: Callable[[str], bool] | None) -> None:
