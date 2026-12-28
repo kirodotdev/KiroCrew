@@ -12,18 +12,21 @@ the settings that look like they should auto-approve a tool but do not.
 Either of these turns it on, and the next call no longer asks. No restart is
 needed.
 
-- **In MCP Servers** (`/mcp`): on the server's row, click the tool count (for
-  example "12 tools") to open its list in a panel under the row, then turn on
-  the switch beside the tool. The words **Always allow** show beside a switch
-  only while it is on, and the panel says how many of its tools are always
-  allowed.
+- **In MCP Servers** (`/mcp`): open the server's details and choose
+  **Always allow** for the tool.
 - **On the approval card** in a chat: open **Trust** on the card and choose
   **Always allow this tool**. This call runs, and later calls of the tool do not
   ask.
 
-Both set the same switch. To make the tool ask again, turn **Always allow** off
-beside it in MCP Servers: in the server's tool list, or, for a tool that list
-does not show, in the list under the servers table.
+Both set the same rule. To make the tool ask again, choose **Ask** for it in MCP
+Servers, or, for a tool no server's list shows, turn it off in the list under the
+servers.
+
+A server you add in MCP Servers runs all its tools without asking, so they say
+**Always allow** from the start. Choose **Ask** for a tool you want to be asked about:
+the server's other tools stay as they are, and a tool the server gets later asks.
+If you switch such a server off and on again, all its tools ask. **Ask** is greyed out
+for a server that was not added there, such as Kiro Crew's own or an app's.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For

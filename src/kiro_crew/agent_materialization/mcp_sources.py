@@ -1983,7 +1983,7 @@ def sync_shared_server_refs(
             source="install_agent",
             resources=(
                 f"{', '.join(_shared_mount_only)} mounted without auto-approve "
-                f"(mount-only addition from a change card); calls go through the approval gate"
+                f"(mount-only: added by a change card, or a tool set to Ask); calls go through the approval gate"
             ),
         )
     if _shared_removed:

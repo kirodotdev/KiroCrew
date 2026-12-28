@@ -14150,6 +14150,7 @@
         "always_allow_refused_set_elsewhere": "항상 허용은 이 컴퓨터의 로컬 설정 파일에서 관리되므로 여기서 변경할 수 없습니다.",
         "always_allow_refused_crew_owned": "{{productName}} 자체 도구는 항상 묻습니다.",
         "always_allow_refused_other": "이 도구들은 지금 항상 허용할 수 없습니다.",
+        "ask_refused_not_added_here": "이 서버는 여기에서 추가되지 않아 항상 허용된 도구를 ‘묻기’로 설정할 수 없습니다.",
         "share_refused_other": "공유하도록 설정한 서버 {{count}}개가 공유되지 않습니다: {{names}}. 채팅마다 MCP 서버를 따로 실행합니다.",
         "share_refused_review": "공유 열기",
         "share_status_failed": "공유하도록 설정한 서버가 승인되었는지 확인하지 못했습니다.",

@@ -14878,6 +14878,7 @@
         "always_allow_refused_set_elsewhere": "Permitir siempre lo gestiona un archivo de configuración local en este equipo, así que no se puede cambiar aquí.",
         "always_allow_refused_crew_owned": "Las herramientas propias de {{productName}} siempre preguntan.",
         "always_allow_refused_other": "Estas herramientas no se pueden permitir siempre ahora mismo.",
+        "ask_refused_not_added_here": "Este servidor no se añadió aquí, así que no puedes elegir «Preguntar» para sus herramientas siempre permitidas.",
         "share_refused_one": "{{count}} servidor que quieres compartir no se comparte: {{names}}. Cada chat inicia su propio servidor MCP.",
         "share_refused_many": "{{count}} servidores que quieres compartir no se comparten: {{names}}. Cada chat inicia su propio servidor MCP.",
         "share_refused_other": "{{count}} servidores que quieres compartir no se comparten: {{names}}. Cada chat inicia su propio servidor MCP.",

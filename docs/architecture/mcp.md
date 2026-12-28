@@ -5234,6 +5234,21 @@ change card, and the server is written to the template's additions record
   (`mcp_page_grant.row_maps_to_one_mount`).
   Removing the server removes the stamp with it; to approve the whole server, remove it
   and add it again on the MCP page.
+- **The tool lists show the grant a page add writes, and Ask takes it away.**
+  `GET /api/security/tool-grants?server=` answers `agentAllows`, the tool patterns the
+  default agent's `allowedTools` holds for the server (`*` for the bare `@server`), so the
+  MCP Servers and Connections pages show **Always allow** for a tool that runs with no card
+  (`toolGrantState` in `McpToolAlwaysAllow.tsx`, the one reading both use). An entry the
+  governance ceiling withholds, and a server a Connection bridges, are left out. Choosing
+  Ask for one tool (`/remove`, `dashboard/agent_spec_grants.py` `ask_first`) stamps the
+  store entry `x-kirocrew-mount-only`, replaces the bare grant with one `@server/tool`
+  entry for each other tool the last check named, and rebuilds; a tool the server gains
+  later asks. Those entries live in the spec only: switching the server off drops them, so
+  every tool asks after it is switched on again. Where the store does not install the server
+  (Kiro Crew's own, an app's, one from another config file) a rebuild would write the bare
+  grant back, so `askRefusal` is `not_added_here`, Ask is greyed out with that reason, and
+  the route answers 409 and writes nothing. The lists read `allowedTools` only: an entry's
+  own `autoApprove`, and another agent's grants, are not shown there.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

@@ -14150,6 +14150,7 @@
         "always_allow_refused_set_elsewhere": "“始终允许”由这台电脑上的本地设置文件管理，无法在这里更改。",
         "always_allow_refused_crew_owned": "{{productName}} 自己的工具总是会询问。",
         "always_allow_refused_other": "这些工具现在不能设为始终允许。",
+        "ask_refused_not_added_here": "此服务器不是在这里添加的，因此它始终允许的工具不能设为“询问”。",
         "share_refused_other": "{{count}} 个设为共享的服务器未被共享：{{names}}。每个聊天都会启动自己的 MCP 服务器。",
         "share_refused_review": "打开共享",
         "share_status_failed": "无法检查设为共享的服务器是否已获批准。",

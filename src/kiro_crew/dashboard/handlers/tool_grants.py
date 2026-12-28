@@ -6,15 +6,22 @@ tool. It reads, adds and removes the exact ``@server/tool`` entries of
 this tool" writes (``dashboard.always_allow_tool``). A change is applied by the
 config watcher before the response, so the next call of that tool is answered
 under it with no restart.
+
+A server's tools can also run without asking because the default agent's spec grants
+them (a server added on the page does). GET says which, and ``/remove`` takes that
+grant away too (``dashboard.agent_spec_grants``), so Ask means the tool asks.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from aiohttp import web
 
-from kiro_crew.dashboard import always_allow_tool
+from kiro_crew.dashboard import agent_spec_grants, always_allow_tool
+
+logger = logging.getLogger(__name__)
 
 
 def _list_refusal(server: str) -> str:
@@ -27,11 +34,18 @@ def _list_refusal(server: str) -> str:
 
 
 def _snapshot(server: str) -> dict:
-    """The grants in force, and why *server*'s tools cannot be granted (if named)."""
+    """The grants in force and, for a named *server*, what else decides its tools.
+
+    ``refusal`` is why its tools cannot be granted, ``agentAllows`` the tool patterns the
+    default agent runs without asking (``*`` is every tool), and ``askRefusal`` why those
+    cannot be set to Ask.
+    """
     out: dict = {"grants": [{"ref": ref} for ref in always_allow_tool.list_grants()]}
     if server:
         out["server"] = server
         out["refusal"] = _list_refusal(server)
+        out["agentAllows"] = agent_spec_grants.allowed_tools(server)
+        out["askRefusal"] = agent_spec_grants.ask_refusal(server, out["agentAllows"])
     return out
 
 
@@ -42,8 +56,8 @@ async def _grants_response(server: str = "") -> web.Response:
 async def api_tool_grants_list(request: web.Request) -> web.Response:
     """GET /api/security/tool-grants[?server=<name>] -- the per-tool grants (read).
 
-    With ``server``, also ``refusal``: the code that keeps that server's toggles
-    off (``""`` when they may be turned on).
+    With ``server``, also the three answers :func:`_snapshot` names: ``refusal``,
+    ``agentAllows`` and ``askRefusal``.
     """
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 
@@ -112,10 +126,12 @@ async def api_tool_grant_add(request: web.Request) -> web.Response:
 async def api_tool_grant_remove(request: web.Request) -> web.Response:
     """POST /api/security/tool-grants/remove -- body ``{"ref": "@server/tool"}``. Idempotent.
 
-    The owner's and an admitted Shared Crew teammate's, as the add is. Only an exact ``@server/tool`` entry of the grant list is
-    removed: ``hooks.auto_approve_tools`` and wider patterns an operator wrote are
-    not this control's to touch. Refused with 409
-    ``set_elsewhere`` while ``config.local.json`` owns the effective list.
+    The owner's and an admitted Shared Crew teammate's, as the add is. The exact
+    ``@server/tool`` entry of the grant list is removed, and what the default agent's
+    spec grants the tool (``agent_spec_grants.ask_first``). ``hooks.auto_approve_tools``
+    and wider patterns an operator wrote there are not this control's to touch. Refused
+    with 409 ``set_elsewhere`` while ``config.local.json`` owns the effective list, and
+    ``not_added_here`` when the spec's grant would come back on the next rebuild.
     """
     op = "security.tool_grants.remove"
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -126,12 +142,60 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
     ref = await _ref_from_body(request, op)
     if isinstance(ref, web.Response):
         return ref
-    refusal = await asyncio.to_thread(_list_refusal, ref[1:].partition("/")[0])
+    server, _, tool = ref[1:].partition("/")
+    held = await asyncio.to_thread(_snapshot, server)
+    listed = any(grant["ref"].lower() == ref.lower() for grant in held["grants"])
+    by_agent = agent_spec_grants.covers(held["agentAllows"], tool)
+    refusal = held["refusal"] if listed or not by_agent else ""
     if refusal == always_allow_tool.REFUSAL_SET_ELSEWHERE:
         return always_allow_tool.refuse(
             request, op, refusal, "this tool grant is controlled elsewhere", 409, ref=ref
         )
-    refused = await always_allow_tool.save_grant(request, ref, add=False, operation=op)
-    if refused is not None:
-        return refused
-    return await _grants_response(ref[1:].partition("/")[0])
+    if by_agent:
+        refused = await _ask_first(request, op, ref, held["askRefusal"])
+        if refused is not None:
+            return refused
+    if listed or not by_agent:
+        refused = await always_allow_tool.save_grant(request, ref, add=False, operation=op)
+        if refused is not None:
+            return refused
+    return await _grants_response(server)
+
+
+async def _ask_first(request: web.Request, op: str, ref: str, refusal: str) -> web.Response | None:
+    """Take the default agent's own grant of *ref* away; ``None``, or the refusal."""
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+    from kiro_crew.dashboard.handlers import mcp as _mcp
+
+    if refusal:
+        return always_allow_tool.refuse(
+            request,
+            op,
+            refusal,
+            "this server's grant is not the MCP page's to change",
+            409,
+            ref=ref,
+        )
+    server, _, tool = ref[1:].partition("/")
+    not_owned = await asyncio.to_thread(_mcp._agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
+    try:
+        async with _mcp._get_mcp_lock():
+            await _mcp._offload_config_write(
+                agent_spec_grants.ask_first, server, tool, lambda: teammate_still_acting(request)
+            )
+        asks = await asyncio.to_thread(agent_spec_grants.now_asks, server, tool)
+    except always_allow_tool.AccessEnded:
+        return teammate_access_ended()
+    except (OSError, ValueError):
+        logger.warning("could not set %s to ask", ref, exc_info=True)
+        asks = False
+    # Told either way: a write that stopped half way may still have changed the spec.
+    _mcp._mark_live_sessions(request)
+    if not asks:
+        return always_allow_tool.refuse(
+            request, op, "write_failed", "the tool could not be set to ask", 500, ref=ref
+        )
+    always_allow_tool.audit(request, op, "success", resources=ref)
+    return None

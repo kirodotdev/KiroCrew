@@ -336,6 +336,27 @@ describe('the tool rules', () => {
     expect(setGrant).not.toHaveBeenCalled()
   })
 
+  it('says Always allow for a tool the default agent runs unasked, and Ask takes that away', async () => {
+    let agentAllows = ['*']
+    const answer = () => ({ grants: [], server: 'notes', refusal: '', agentAllows, askRefusal: '' })
+    grants.mockImplementation(async () => answer())
+    setGrant.mockImplementation(async () => { agentAllows = ['write_*']; return answer() })
+    wrap(<ToolList tools={['lookup', 'write_note']} />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    choose('lookup', 'ask')
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('ask'))
+    expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
+    expect(ruleOf('write_note')).toHaveValue('always')
+  })
+
+  it('offers no Ask, with the reason, where the default agent\'s grant is not the page\'s to take', async () => {
+    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'crew_owned', agentAllows: ['*'], askRefusal: 'not_added_here' })
+    wrap(<ToolList />)
+    await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
+    expect(optionOf('lookup', 'ask')).toBeDisabled()
+    expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent(/^pages\.overview\.mcpTab\.ask_refused_not_added_here$/)
+  })
+
   it('offers no Always allow, with the readable reason, when the server refuses', async () => {
     grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'asks_every_time' })
     wrap(<ToolList />)

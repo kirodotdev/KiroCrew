@@ -418,6 +418,22 @@ describe('the panel', () => {
     expect(gateway.mcpToolGrantSet.mock.invocationCallOrder[0]).toBeLessThan(gateway.mcpApply.mock.invocationCallOrder[0])
   })
 
+  it('says Always allow for a tool the default agent runs unasked; Off keeps that grant and Ask takes it away', async () => {
+    setServers([row('notion', { tools: ['search'] })])
+    gateway.mcpToolGrants.mockResolvedValue({ grants: [], refusal: '', agentAllows: ['*'], askRefusal: '' })
+    mount()
+    const search = await within(await openPanel('notion')).findByRole('combobox', { name: 'Approval for search' })
+    await waitFor(() => expect(search).toHaveValue('always'))
+
+    fireEvent.change(search, { target: { value: 'off' } })
+    await waitFor(() => expect(gateway.mcpApply).toHaveBeenCalled())
+    expect(gateway.mcpToolGrantSet).not.toHaveBeenCalled()
+
+    await waitFor(() => expect(search).not.toHaveAttribute('aria-busy'))
+    fireEvent.change(search, { target: { value: 'ask' } })
+    await waitFor(() => expect(gateway.mcpToolGrantSet.mock.calls).toEqual([['@notion/search', false]]))
+  })
+
   it.each([
     ['refused', { results: [{ name: 'notion', error: 'invalid name' }] }, 'Try again. search was not changed.'],
     ['saved but not followed by new chats', { results: [{ name: 'notion' }], rebuild: { ok: false } }, 'Saved, but this copy of Kiro Crew could not update the agent config'],
