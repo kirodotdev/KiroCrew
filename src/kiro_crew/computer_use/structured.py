@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NoReturn
 
 from kiro_crew import credential_cut
-from kiro_crew.computer_use import effect, policy, render
+from kiro_crew.computer_use import effect, render
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     AppRef,
@@ -59,7 +59,7 @@ TOO_BIG = "too_big"
 OVER = "over"
 _REFUSALS = {
     OTHER_WINDOW: "another window answers for this app now, so nothing was done",
-    OTHER_CONTROL: "the element at that index is another one now, so nothing was done",
+    OTHER_CONTROL: "the element or what is around it is another one now, so nothing was done",
     PASSWORD: "the window asks for a password now, so nothing was done",
     TOO_BIG: "the window could not be read in full, so nothing was done",
     OVER: "the run had ended, so nothing was done",
@@ -125,6 +125,9 @@ class Only:
     window_id: int = 0
     #: ``Window.title_mark`` when the move was judged: another title can be another document.
     title_mark: "int | None" = None
+    #: ``Window.rows`` when the move was judged, and the places in it that change by themselves.
+    rows: "tuple[Row, ...] | None" = None
+    restless: "frozenset[int]" = frozenset()
 
     def fits(self, target: AppRef) -> bool:
         return (
@@ -250,7 +253,22 @@ def require(target: AppRef) -> None:
         call.refuse(OTHER_WINDOW)
 
 
-def confirm(read: "Callable[[], DriverResult]", rec: "ElementRec | None") -> None:
+def changed(one: "tuple[Row, ...]", other: "tuple[Row, ...]") -> "frozenset[int] | None":
+    """The places where two reads of a window say something else, or ``None`` when they do not
+    have the same rows. Digits and signs do not count: a time runs on and a volume moves while
+    the window shows the same thing."""
+    if [row.what[:2] for row in one] != [row.what[:2] for row in other]:
+        return None
+
+    def says(row: Row) -> "tuple[str, bool | None]":
+        return "".join(filter(str.isalpha, row.words)), row.on
+
+    return frozenset(at for at, (a, b) in enumerate(zip(one, other)) if says(a) != says(b))
+
+
+def confirm(
+    read: "Callable[[], DriverResult]", rec: "ElementRec | None", *, text_limit: int
+) -> None:
     """Read the live window in full before this thread's guarded call changes it.
 
     *read* walks it, *rec* is the element as it was read. What the driver then finds at its
@@ -268,10 +286,14 @@ def confirm(read: "Callable[[], DriverResult]", rec: "ElementRec | None") -> Non
         call.refuse(TOO_BIG)
     if call.only is not None and call.only.title_mark not in (None, hash(now.window_title)):
         call.refuse(OTHER_CONTROL)
+    if call.only is not None and call.only.rows is not None:
+        since = changed(call.only.rows, export(now, text_limit=text_limit).rows)
+        if since is None or since - call.only.restless:
+            # The control is the same, and what it is about can be another song or chat.
+            call.refuse(OTHER_CONTROL)
     if rec is not None:
         # Another one of its kind that goes by the same name, or by none as well.
-        kind = (rec.role, rec.subrole, name_of(rec))
-        if [(one.role, one.subrole, name_of(one)) for one in now.elements].count(kind) != 1:
+        if [_kind(one) for one in now.elements].count(_kind(rec)) != 1:
             call.refuse(OTHER_CONTROL)
 
 
@@ -323,7 +345,13 @@ def gate(*, acts: bool = True) -> None:
 
 def _what(rec: ElementRec) -> "tuple[str, str, str, bool | None]":
     """What a move on *rec* was judged by."""
-    return rec.role, rec.subrole, name_of(rec), rec.on
+    return *_kind(rec), rec.on
+
+
+def _kind(rec: ElementRec) -> "tuple[str, str, str]":
+    """*rec*'s role, and a key of the name the app gave it (:func:`name_of`)."""
+    title, value = render.known_by(rec)
+    return rec.role, rec.subrole, title or ("" if rec.short_role in FIELD_ROLES else value)
 
 
 def may_go_on() -> bool:
@@ -385,9 +413,11 @@ def export(
     snap: Snapshot, shown: "frozenset[int] | None" = None, *, text_limit: int = FIELD_CHARS
 ) -> Window:
     """*snap* as a :class:`Window`, no text of it longer than *text_limit*."""
-    limit = min(text_limit, FIELD_CHARS)
+    snap, limit = render.cleaned(snap), min(text_limit, FIELD_CHARS)
     records = [rec for rec in snap.elements if shown is None or rec.index in shown]
-    texts = [snap.app.name, snap.window_title]
+    assert snap.heading is not None
+    app, _bundle_id, title = snap.heading
+    texts = [app, title]
     texts += [text for rec in records if not rec.secure for text in (rec.title, rec.value)]
     clean = _excerpts(texts, limit)
     app, title, *fields = clean
@@ -409,11 +439,9 @@ def export(
 
 
 def _excerpts(texts: "list[str]", limit: int) -> "list[str]":
-    """The start of each of *texts* with no credential in it, on one line."""
-    cut = [
-        credential_cut.cut_head(policy.redact_result(text[:_FIELD_READ_CHARS]), limit)
-        for text in texts
-    ]
+    """The start of each of *texts*, which ``render.cleaned`` has been over, on one line,
+    with nothing that the gate would take for a credential."""
+    cut = [credential_cut.cut_head(text[:_FIELD_READ_CHARS], limit) for text in texts]
     held = credential_cut.texts_with_keys(cut)
     out = []
     for text in cut:
@@ -438,7 +466,8 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         words=words,
         label=shown.title or ("" if rec.short_role in FIELD_ROLES else shown.value),
         held="" if rec.described else shown.value,
-        name=name if len(name) <= FIELD_CHARS else "",
+        # What is left of a redacted name does not say what a press does.
+        name=name if len(name) <= FIELD_CHARS and "[REDACTED" not in name else "",
         actions=rec.actions,
         enabled=rec.enabled,
         toggles=rec.toggles,

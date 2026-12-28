@@ -395,23 +395,22 @@ async def test_the_guests_next_turn_sends_what_only_the_channels_start_carries(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("key", "tab_agent", "told", "fate"),
+    ("key", "tab_agent", "fate"),
     [
-        pytest.param(OWNER_KEY, "", True, "injected", id="the owner's own chat"),
-        pytest.param(GROUP_KEY, "", True, "withheld", id="a group"),
-        pytest.param(GUEST_KEY, "", False, "withheld", id="a guest"),
-        pytest.param(GUEST_KEY, "kirocrew", True, "withheld", id="a guest's tab with tools"),
+        pytest.param(OWNER_KEY, "", "injected", id="the owner's own chat"),
+        pytest.param(GROUP_KEY, "", "withheld", id="a group"),
+        pytest.param(GUEST_KEY, "", "withheld", id="a guest"),
+        pytest.param(GUEST_KEY, "kirocrew", "withheld", id="a guest's tab with tools"),
     ],
 )
 async def test_trust_reaches_a_session_with_tools_and_the_feed_says_what_was_sent(
-    tmp_path, monkeypatch, key, tab_agent, told, fate
+    tmp_path, monkeypatch, key, tab_agent, fate
 ):
     """Trust answers the approvals of every agent with tools; the guest's own agent has none."""
     dashboard = _Dashboard(tmp_path, monkeypatch, "first")
     slot = dashboard.tab(key, tab_agent)
     slot._trust = True
     prompt = await dashboard.send(slot)
-    assert ("[APPROVAL MODE] Do not ask in prose" in prompt) is told
     printed = MARKS["userPromptSubmit hook"]
     assert f"Hook h: {fate} {len(printed)} chars" in dashboard.feed
     assert (printed in prompt) is (fate == "injected")

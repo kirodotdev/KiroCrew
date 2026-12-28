@@ -275,10 +275,39 @@ def test_the_same_button_of_the_next_row_is_not_pressed(
 
 @_BOTH
 @pytest.mark.parametrize("how", ["click", "perform"])
-def test_a_disabled_control_is_refused_before_the_app_is_switched(
+def test_a_page_on_another_desktop_is_refused_at_once_until_it_was_drawn(
     fakes: _Fakes, clock: ManualClock, app: AppRef, how: str
 ):
+    """It keeps its basic tree there although the mode is on, so a wait is for nothing."""
     page = _stage(fakes, clock, app)
+    page.works = False
+    there = replace(app, other_space=True)
+    rec, driver = _rec(app, "Send"), macos_driver.MacOSBackend()
+
+    def press():
+        if how == "click":
+            return driver.click(there, rec, _PRESS)
+        return driver.perform_action(there, rec, "AXPress")
+
+    started = clock.monotonic()
+    first, second = press(), press()
+    assert (first.ok, second.ok, clock.monotonic()) == (False, False, started)
+    assert 'click_method "sky_click"' in first.text and "another desktop" in first.text
+    assert page.switches >= 1 and page.pressed == []
+    page.works = True
+    clock.sleep(_DELAY)
+    assert press().ok is True
+    assert page.heard == [page.button]
+
+
+@_BOTH
+@pytest.mark.parametrize("other_space", [False, True])
+@pytest.mark.parametrize("how", ["click", "perform"])
+def test_a_disabled_control_is_refused_before_the_app_is_switched(
+    fakes: _Fakes, clock: ManualClock, app: AppRef, how: str, other_space: bool
+):
+    page = _stage(fakes, clock, app)
+    app = replace(app, other_space=other_space)
     fakes.ax.attrs[(page.button, "AXEnabled")] = fakes.new_bool(False)
     page.on_switch = lambda: fakes.ax.attrs.pop((page.button, "AXEnabled"))
     rec, driver = _rec(app, "Send"), macos_driver.MacOSBackend()
@@ -288,6 +317,7 @@ def test_a_disabled_control_is_refused_before_the_app_is_switched(
         else driver.perform_action(app, rec, "AXPress")
     )
     assert result.ok is False and "disabled" in result.text
+    assert "sky_click" not in result.text
     assert (page.switches, page.pressed) == (0, [])
 
 

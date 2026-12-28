@@ -19,7 +19,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from kiro_crew.config.sections_shared_crew import SharedCrewConfig, shared_crew_config_from
-from kiro_crew.dashboard import tailnet_direct, tailnet_localapi
+from kiro_crew.dashboard import tailnet_direct, tailnet_live_allowlist, tailnet_localapi
 from kiro_crew.dashboard.origin import check_origin
 from kiro_crew.dashboard.tailnet import ForwardedPeer
 from kiro_crew.dashboard.tailnet_direct import (
@@ -31,7 +31,7 @@ from kiro_crew.dashboard.tailnet_direct import (
 )
 from kiro_crew.dashboard.tailnet_localapi import Answer
 from kiro_crew.dashboard.token_auth import token_auth_middleware
-from kiro_crew.shared_crew import access, capabilities, people, wiring
+from kiro_crew.shared_crew import access, access_set, capabilities, people, wiring
 from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, PrincipalKind, Provenance
 from kiro_crew.shared_crew.identity import direct_principal
 
@@ -126,6 +126,9 @@ def _isolated(tmp_path, _floor_monkeypatch):
     yield
     ta._state.clear_all()
     people.reset_for_tests()
+    # A listener start publishes the machine's owner process-wide.
+    tailnet_live_allowlist.reset_for_tests()
+    access_set.reset_for_tests()
 
 
 async def _whoami(request: web.Request) -> web.Response:

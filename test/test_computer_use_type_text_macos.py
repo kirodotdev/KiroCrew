@@ -66,6 +66,10 @@ class FakeApp:
         self.readable = True
         self.own: "str | None" = None
         self.secure_focus = False
+        #: A window that may not be driven holds the app's keys until another is borrowed.
+        self.refused = False
+        #: The window the call borrowed came to show such a one itself.
+        self.shows_refused = False
         self.moved = False
         self.key = False
         self.queue: list[str] = []
@@ -86,7 +90,7 @@ class FakeApp:
                 self.key = False
                 self.events.append("give back")
 
-    def post_text(self, pid: int, text: str, *, done: int = 0, total: int = 0) -> None:
+    def post_text(self, pid: int, text: str, **_how: object) -> None:
         self.events.append("text")
         if self.takes:
             self.queue += text if self.key or self.front else text[self.drops_behind :]
@@ -111,6 +115,9 @@ class FakeApp:
         self.events.append("focus")
         return macos_ffi.AX_ERR_SUCCESS, True
 
+    def has_keys(self, app: AppRef) -> bool:
+        return not self.shows_refused and (self.key or not self.refused)
+
     def refuse_password_focus(self, app: AppRef) -> None:
         if self.secure_focus:
             raise ComputerUseError("a password field")
@@ -133,10 +140,14 @@ def app(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> FakeApp:
     monkeypatch.setattr(_typing(), "_read_window", fake.read_window)
     monkeypatch.setattr(_typing(), "_read_own", fake.read_own)
     monkeypatch.setattr(_typing(), "focus", fake.focus)
-    monkeypatch.setattr(_typing(), "_moved_on", lambda target, *_held: fake.moved)
+    monkeypatch.setattr(
+        _typing(), "_moved_on", lambda target, *_held: fake.moved or not fake.has_keys(target)
+    )
     monkeypatch.setattr(_typing(), "_hold_focused", lambda *_: True, raising=False)
     monkeypatch.setattr(_typing().apps_macos, "is_frontmost", lambda pid: fake.front)
     monkeypatch.setattr(_typing(), "_refuse_password_focus", fake.refuse_password_focus)
+    elsewhere = importlib.import_module("kiro_crew.computer_use.other_space_macos")
+    monkeypatch.setattr(elsewhere, "has_keys", fake.has_keys)
     return fake
 
 
@@ -164,6 +175,24 @@ def test_a_formula_reaches_an_app_behind_whole(app: FakeApp):
     assert _type("=SUM(B2:B4)") == ""
     assert app.text == "=SUM(B2:B4)"
     assert app.events == ["borrow", "focus", "text", "give back"]
+
+
+@pytest.mark.parametrize("can_borrow", [True, False])
+def test_keys_never_go_to_a_window_that_may_not_be_driven(app: FakeApp, can_borrow: bool):
+    """The window the call names takes them, or nothing is sent."""
+    app.refused, app.can_borrow = True, can_borrow
+    if can_borrow:
+        assert _type("Beans") == ""
+        _press(36, "return")
+        assert app.text == "Beans"
+        return
+    with pytest.raises(
+        ComputerUseError, match="nothing was sent: it is not confirmed that the keys"
+    ):
+        _type("Beans")
+    with pytest.raises(ComputerUseError, match="nothing was sent"):
+        _press(36, "return")
+    assert "text" not in app.events and "return" not in app.events
 
 
 def test_the_window_is_kept_until_a_slow_app_has_the_last_character(app: FakeApp):
@@ -355,7 +384,7 @@ def test_without_a_reading_from_before_a_text_already_there_proves_nothing(app: 
 
 
 def test_a_failure_in_an_app_that_never_rests_keeps_its_count(app: FakeApp, monkeypatch):
-    def cut_short(pid: int, text: str, *, done: int, total: int) -> None:
+    def cut_short(pid: int, text: str, **_how: object) -> None:
         raise macos_ffi.TextCutShort("typing stopped after 3 character(s).", 3)
 
     ticks = iter(range(10**6))
@@ -366,7 +395,7 @@ def test_a_failure_in_an_app_that_never_rests_keeps_its_count(app: FakeApp, monk
 
 
 def test_what_was_sent_before_a_failure_still_arrives(app: FakeApp, monkeypatch):
-    def cut_short(pid: int, text: str, *, done: int, total: int) -> None:
+    def cut_short(pid: int, text: str, **_how: object) -> None:
         app.post_text(pid, text[:3])
         raise macos_ffi.TextCutShort("typing stopped after 3 character(s).", 3)
 
@@ -524,17 +553,19 @@ def test_a_part_never_ends_inside_a_written_character(joined: str):
         assert sum(joined in piece for piece in pieces) == 1
 
 
-@pytest.mark.parametrize("gone", [False, True])
-def test_the_next_part_is_not_sent_elsewhere(app: FakeApp, monkeypatch, gone: bool):
-    """The document closed, or a dialog or a password field came up, after the first part."""
+@pytest.mark.parametrize("how", ["moved", "gone", "another tab"])
+def test_the_next_part_is_not_sent_elsewhere(app: FakeApp, monkeypatch, how: str):
+    """After the first part the document closed, a dialog or a password field came up, or the
+    window got a title that may not be driven."""
     app.own = ""
     real = app.read_own
 
     def read(element: object, typed: str) -> object:
         reading = real(element, typed)
         if len(app.text) == 200 and typed == "y" * 200:
-            app.moved = not gone
-            return _typing()._GONE if gone else reading
+            app.moved = how == "moved"
+            app.shows_refused = how == "another tab"
+            return _typing()._GONE if how == "gone" else reading
         return reading
 
     monkeypatch.setattr(_typing(), "_read_own", read)
@@ -602,7 +633,7 @@ def test_stop_while_the_window_was_read_sends_nothing(app: FakeApp):
 
 
 def test_a_failure_before_the_first_key_waits_for_nothing(app: FakeApp, clock, monkeypatch):
-    def nothing(pid: int, text: str, *, done: int, total: int) -> None:
+    def nothing(pid: int, text: str, **_how: object) -> None:
         raise macos_ffi.TextCutShort("nothing was sent", 0)
 
     monkeypatch.setattr(macos_ffi, "post_text", nothing)
@@ -718,7 +749,7 @@ def test_a_web_page_is_told_from_its_parents(fakes: _Fakes):
     ("front", "focused", "main", "moved"),
     [
         (False, 77, None, False),
-        (False, None, 77, False),
+        (False, None, 77, True),
         (False, 78, 77, True),
         (False, None, None, True),
         (True, 77, None, True),
@@ -734,6 +765,7 @@ def test_more_keys_go_only_to_the_same_window_of_an_app_behind(
             element = _stage_element(fakes, {"role": "AXWindow"})
             fakes.ax.attrs[(_H_ELEMENT, name)] = element
             ids[fakes.heap.identity(element)] = window_id
+    fakes.ax.attrs.pop((_H_ELEMENT, "AXFocusedWindow"), None) if focused is None else None
     monkeypatch.setattr(macos_ffi, "ax_window_id", lambda w: ids[fakes.heap.identity(w)])
     monkeypatch.setattr(_typing().apps_macos, "is_frontmost", lambda pid: front)
     _box, field = _name_box(fakes)
@@ -762,7 +794,7 @@ def test_a_later_part_goes_only_to_the_element_that_took_the_first(
     fakes.ax.attrs[(field, "AXValue")] = fakes.new_string("")
     typed: list[str] = []
 
-    def post(pid: int, text: str, **_counts: int) -> None:
+    def post(pid: int, text: str, **_how: object) -> None:
         typed.append(text)
         fakes.ax.attrs[(field, "AXValue")] = fakes.new_string("".join(typed))
         if len(typed) == 2:

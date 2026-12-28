@@ -11,12 +11,14 @@ import { dispatchLiveNotification } from './notificationEvent'
 import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import {
   fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
 import { store } from '../store'
+import { showPreviewList } from '../store/shortList'
 import { TAB_ID } from '../api/tabId'
 import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { mergeIntoDraft } from '../utils/chatDrafts'
@@ -32,6 +34,7 @@ import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
 import { teamRoots } from '../pages/chat/command-center/model'
+import { historyPaneIsOpen } from './historyPaneOpen'
 import {
   applySessionProjection,
   readSessionProjectionFrame,
@@ -52,6 +55,7 @@ import { useSocketConnection } from './websocket/connection'
 import { markGatewayConnected } from './websocket/gatewayConnectivity'
 import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/foldWatch'
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
+import { noteAppEventFrame } from '../utils/appEvents'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
 import { spawnApprovalParts } from '../utils/spawnApprovalText'
@@ -96,6 +100,7 @@ import { autoBatched, batchedUnlessAnyOpen, batchedUnlessOpen } from '../lib/str
 import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
+import { noteSocketSettled } from '../lib/firstScreen'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -298,6 +303,8 @@ export function useWebSocket() {
         return
       }
       runFirstConnect(ws, catchUp)
+      // Last, so the reads above are among those the end of the first screen lets out.
+      noteSocketSettled()
     }
 
     // The routing table: one arm per frame type. An arm whose frame family
@@ -318,7 +325,7 @@ export function useWebSocket() {
       // product drawn from fixtures: no live frame may repaint it with the
       // user's real sessions, runs or notices. The socket stays open only so
       // the frame never shows a disconnected state.
-      if (isLookPreviewFrame()) return
+      if (isLookPreviewFrame()) { showPreviewList(dispatch); return }
       // The binary family: a live frame (owner sockets only), for the desktop
       // view or the live-browser card by its header type. It never touches the
       // JSON router, the store or React: each live store paints and acks it.
@@ -338,6 +345,7 @@ export function useWebSocket() {
         const { type, data, msg } = decodeFrame(e.data)
         // App embeds watching this frame's slot re-read it (utils/appSlotPush.ts).
         noteAppSlotFrame(type, data)
+        noteAppEventFrame(type, data)
         switch (type) {
           case 'dashboard':
             bundle.onDashboardStatus(data)
@@ -501,7 +509,8 @@ export function useWebSocket() {
             // moving along its lifecycle at no higher priority. A no_sound note
             // keeps every other surface and only plays no sound. With "Silence chats opened by Bots and scheduled jobs"
             // on, a note a worker chat published plays none either.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
+            // Nor does a routine note in a crew pane while the hub's Do Not Disturb is on.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound && !hostDndQuietsNote(n)
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
               ringNote(n)
             }
@@ -642,7 +651,7 @@ export function useWebSocket() {
               dispatch(refreshMayChangeCatalog(kinds) ? triggerRefresh() : triggerRefreshExceptCatalog())
             })
             if (!othersNow) dispatch(triggerLiveRefresh())
-            if (kinds.includes('history')) dispatch(fetchHistory(false))
+            if (kinds.includes('history') && historyPaneIsOpen()) dispatch(fetchHistory(false))
             if (kinds.includes('voice')) voice.followVoiceConfig()
             break
           }
@@ -1358,6 +1367,7 @@ export function useWebSocket() {
     }
 
     ws.onclose = (ev) => {
+      noteSocketSettled()
       if (socket.wsRef.current === ws) {
         reconnectSnapshot.disarm()
         computerUseLiveStore.reset()

@@ -135,7 +135,7 @@ import importlib as _importlib
 import logging
 import sys as _sys
 import time
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
@@ -186,9 +186,11 @@ from kiro_crew.computer_use.tools_shape import (
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
+    CLICK_METHOD_SKY_CLICK,
     DEFAULT_SCROLL_PAGES,
     ERR_UNKNOWN_KEY,
     ERROR_PREFIX,
+    MOUSE_BUTTON_LEFT,
     MUTATING_TOOLS,
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
@@ -656,6 +658,26 @@ def _dispatch(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
+    # (5b) THE DESKTOP AGENT'S CLICK BEHIND: a single or double left click with the real
+    #      pointer on an app that is not known to be in front waits until the request has
+    #      tried ``sky_click`` on that window. Asked once the app is allowed, since the
+    #      answer says where it is.
+    #      ``sky_click`` has no other form, so no other one asks for it or counts as a try.
+    skyable = (
+        desktop
+        and isinstance(request, ClickRequest)
+        and request.button == MOUSE_BUTTON_LEFT
+        and request.count <= 2
+    )
+    if skyable and target is not None and request is not None and request.moves_pointer:
+        behind = desktop_agent.click_behind_refusal(
+            target.window_key, functools.partial(svc.frontmost, target)
+        )
+        if behind:
+            return _static_refusal(
+                behind, session_key=session_key, agent=agent, tool_name=tool_name
+            )
+
     # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
     #     A snapshot this session held that expired is read again, audited as a read.
     if deferred is not None:
@@ -697,7 +719,13 @@ def _dispatch(
         # the events posted inside it: the person's own clicks while the call checks
         # its target or refreshes the window stay theirs.
         moving = request is not None and request.moves_pointer
-        with desktop_agent.own_input() if moving else nullcontext():
+        around: AbstractContextManager[None] = nullcontext()
+        if moving:
+            around = desktop_agent.own_input()
+        elif skyable and target is not None and request is not None:
+            if request.method == CLICK_METHOD_SKY_CLICK:
+                around = desktop_agent.sky_clicking(target.window_key, run)
+        with around:
             return _run(
                 tool_name,
                 clean,
@@ -974,7 +1002,9 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    structured.confirm(functools.partial(svc.backend.snapshot, target, req), rec)
+    structured.confirm(
+        functools.partial(svc.backend.snapshot, target, req), rec, text_limit=req.text_limit
+    )
     front = svc.frontmost(target)
     # The app's windows now, so the reply can say the action closed or opened one.
     before = window_change.read(svc, target)
@@ -1014,7 +1044,8 @@ def _run(
         # Nothing to walk: the cached state of that window goes, as after a failed walk.
         svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
         closed = window_change.WINDOW_CLOSED
-        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
+        head = render.fit_ahead(policy.redact_result(detail))
+        return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{closed}"
     detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
@@ -1090,7 +1121,7 @@ def _refreshed(
         return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
     svc.index.invalidate(target.window_key, session_key=session_key, turn=active_turn())
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
-    return REFRESH_UNAVAILABLE.format(reason=shaped)
+    return REFRESH_UNAVAILABLE.format(reason=render.fit_ahead(shaped))
 
 
 def _perform(
@@ -1121,7 +1152,9 @@ def _perform(
         # and accessibility paths never move the physical cursor, so animating one
         # there would show a gesture that is not happening. Off by default, non-blocking,
         # and never a permit (both pointer permits were checked upstream).
-        if request.moves_pointer and request.point is not None:
+        # A window the person does not see refuses one, so none is shown over what is here.
+        seen = not (target.other_space or target.off_screen)
+        if request.moves_pointer and request.point is not None and seen:
             overlay.show_pointer_motion(
                 request.point[0], request.point[1], request.count, window_id=target.window_id
             )
@@ -1131,7 +1164,7 @@ def _perform(
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
-        if request.moves_pointer:
+        if request.moves_pointer and not (target.other_space or target.off_screen):
             overlay.show_pointer_motion(
                 request.start[0], request.start[1], window_id=target.window_id
             )
@@ -1256,13 +1289,16 @@ def _refusal(
     "call get_state again" would only be noise (nothing in a refusal carries
     pixels or a tree in the first place).
 
+    A sentence quoting a very long title is cut to ``render.AHEAD_LIMIT``, so a reply
+    with a tree under it still fits.
+
     Fail-closed on a ceiling that cannot be evaluated: ``permitted_observation_
     channels`` already returns the empty set on an error, which lands on the
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
     shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
-    return f"{ERROR_PREFIX}{shaped}"
+    return render.fit_ahead(f"{ERROR_PREFIX}{shaped}")
 
 
 def _already_running(
@@ -1310,7 +1346,7 @@ def _refusal_with_state(
     as an action's refresh is, and cached for this session, so the model's next call can
     act on an index shown here. The tree goes through :func:`_render_snapshot` (the
     ceiling, the floors and the redaction of any tree), never through the sentence, which
-    takes :func:`_refusal`'s egress pass, then ``render.fit_ahead``. The caller ran the
+    takes :func:`_refusal`'s egress pass and length cut. The caller ran the
     target policy on *target* and audited the read. A failed walk leaves the plain refusal.
     """
     budget = exc.budget if exc.budget is not None else service.snapshot_request()
@@ -1324,7 +1360,7 @@ def _refusal_with_state(
     sentence = f"{exc.fact} {REFUSAL_READ_AGAIN}"
     refusal = _refusal(sentence, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
-    return f"{REFUSAL_STATE_HEADER.format(refusal=render.fit_ahead(refusal))}\n{tree}"
+    return f"{REFUSAL_STATE_HEADER.format(refusal=refusal)}\n{tree}"
 
 
 def _declared_observations(tool_name: str) -> tuple[str, ...]:

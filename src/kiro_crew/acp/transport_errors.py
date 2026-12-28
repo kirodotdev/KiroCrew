@@ -377,6 +377,7 @@ class AcpAuthRequired(AcpError):  # noqa: N818
 
     def __init__(self, message: str = "", *, backend: str = "") -> None:
         super().__init__(message)
+        self.backend = backend
         self.auth_required = backend in ACP_BACKENDS_HOST_AUTH_CALLBACK
         self.kiro_cli_sign_in = backend == ACP_BACKEND_KIRO
 

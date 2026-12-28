@@ -27,7 +27,7 @@ from kiro_crew.apps import worker_slots
 from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
 from kiro_crew.apps.worker_slots import acquire_worker_slot
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.dashboard import chat_handlers, openai_compat, slot_ownership
+from kiro_crew.dashboard import chat_handlers, openai_compat, owed_tabs, slot_ownership
 from kiro_crew.dashboard.card_send import CARD_ORIGIN
 from kiro_crew.dashboard.channel_slots import channel_slot_name
 from kiro_crew.dashboard.chat_persistence import (
@@ -37,14 +37,13 @@ from kiro_crew.dashboard.chat_persistence import (
     restore_recent_sessions_async,
 )
 from kiro_crew.dashboard.state import SlotOrigin, _normalize_slot_key
-from kiro_crew.dashboard.state_parts import slot_directory
 from kiro_crew.history import ConversationLog
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.context import set_context
 from kiro_crew.platform.defaults import DefaultCredentialPolicy
 from kiro_crew.session_surface import cron_tab_name
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 VALUE = "tulip-orchard-quartz"
 #: What any cut of the value still starts with.
@@ -394,6 +393,13 @@ async def _file(app: _App, name: str):
     return await app.post("/api/chat/slots", {"name": name, "folder_id": "gone"})
 
 
+def _starts_over(app: _App) -> None:
+    """Back to the first moment of a start: which chats are saved is not read yet."""
+    owed_tabs._OWED.pop(app.state, None)
+    app.state.begin_slot_list_rebuild()
+    app.state.owed_slot_keys_known.clear()
+
+
 async def _as_app(app: _App, call, name: str, granted: bool = False) -> tuple[int, dict]:
     """*call* as an app's own page or backend makes it."""
 
@@ -656,21 +662,58 @@ async def test_an_open_chat_is_found_by_its_display_name_while_a_rule_fails(serv
 async def test_a_tab_the_restore_still_owes_is_loading_and_not_refused(
     served, monkeypatch, caller, read
 ):
+    monkeypatch.setattr(owed_tabs, "SEND_WAIT_SECONDS", 0)
+
     async def use(app: _App) -> None:
         if read:
             app.state.restoring_open_slot_keys = frozenset({"nightly"})
         else:
-            monkeypatch.setattr(slot_directory, "OWED_KEYS_WAIT_SECONDS", 0)
-            app.state.restoring_open_slots = True
-            app.state.owed_slot_keys_known.clear()
+            _starts_over(app)
 
         status, answer = await caller(app, "nightly")
 
         assert (status, answer.get("code")) == (409, "session_loading"), answer
         assert "nightly" not in str(app.rows)
         assert not app.state._slots
-        app.state.owed_slot_keys_known.set()
+        owed_tabs.end(app.state)
         assert (await caller(app, "other"))[1].get("code") == CODE
+
+    await served(use, _Failing())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [_sdk, _worker, _send, _create])
+@pytest.mark.parametrize("owner", ["probe", "another-app"])
+async def test_an_app_waits_for_its_own_chat_and_for_no_other(served, monkeypatch, call, owner):
+    """Right after a restart the chat is saved and has no slot yet. Another app's is missing at
+    once, as it is once that chat is back."""
+
+    async def use(app: _App) -> None:
+        by_page = call in (_send, _create)
+        key = _normalize_slot_key("nightly" if by_page else "probe-nightly")
+        app.state.conversation_log._path(f"dashboard:{key}").write_text(
+            SAVED.replace('"title"', f'"app": "{owner}", "title"'), encoding="utf-8"
+        )
+        _starts_over(app)
+        app.state.restoring_open_slot_keys = frozenset({key})
+        app.state.owed_slot_keys_known.set()
+        asking = _as_app(app, call, "nightly") if by_page else call(app, "nightly")
+        task = asyncio.create_task(asking)
+        if owner == "probe":
+            await async_wait_until(lambda: owed_tabs.asked_for(app.state, key))
+            assert not task.done()
+            with owed_tabs.building(app.state, key):
+                app.state.get_or_create_slot(_trusted(key), app=owner)
+            owed_tabs.settle(app.state, key)
+
+        status, answer = await await_until(task, what="the app's request")
+
+        if owner == "probe":
+            assert status == 200, answer
+            assert list(app.state._slots) == [key]
+        else:
+            assert status == (404 if by_page else 400) and not app.state._slots, answer
+            assert not owed_tabs.asked_for(app.state, key)
 
     await served(use, _Failing())
 

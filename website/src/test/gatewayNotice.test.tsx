@@ -504,7 +504,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
     ).toEqual({
       card: 'notice',
-      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. Of the background tasks it could measure and stop, this one used the most memory (1,024 MB).',
+      text: 'Memory is critically low, so Kiro Crew is stopping the background task "build" in this chat. It was one of the background tasks using the most memory (1,024 MB).',
       tone: 'warn',
     })
     // Where a harness behind the Windows mask can write, said before its first card.
@@ -784,6 +784,30 @@ describe('the row for a webhook message that waits', () => {
     const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'webhook_message_waiting' } } as Partial<ChatMessage>)
     expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
     expect(resolveGatewayNotice(msg('notice', { content: WAITING }), [], 0)).toEqual(drawn)
+  })
+})
+
+describe('the row for a queue removal that is not saved', () => {
+  const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'queue_removal_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
+  })
+})
+
+describe('the row for a chat whose new messages are not saved', () => {
+  it.each([
+    ['chat_not_saved', 'New messages in this chat are not saved. Start a new chat to write messages that are saved.'],
+    ['bot_chat_not_saved', 'New messages in this chat are not saved. Copy what you want to keep.'],
+  ])('%s is drawn from its token and from its words alone', (token, words) => {
+    const drawn = { card: 'notice', tone: 'warn', text: words }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: token } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: words }), [], 0)).toEqual(drawn)
+    expect(resolveRenderer(tokened, defaultMessageRenderers)?.id).toBe('notice')
   })
 })
 

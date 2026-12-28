@@ -76,7 +76,7 @@ def _credential_paths(home: Path) -> list[Path]:
 
 
 def _gateway_writes_its_credentials(home: Path) -> None:
-    """The boot step that follows ``_start_app_backends``, with the gateway's own writer."""
+    """The boot step that follows ``_settle_apps``, with the gateway's own writer."""
     from kiro_crew.dashboard import server
 
     server._write_instance_credentials(

@@ -127,6 +127,9 @@ def seed_one_line_history(directory: Path, n: int) -> None:
 class TranscriptIO:
     """Counts transcript opens (``*.jsonl`` under one directory) and transcript locks.
 
+    The saved transcript heads (``.index/heads.jsonl``, ``history_listing_store``) are no
+    transcript. Their opens are counted on their own, as ``heads``.
+
     Opens are counted at ``builtins.open``, ``io.open`` (what ``Path.open`` calls)
     and ``os.open``, so the count does not depend on which reader a version uses.
     Locks are ``ConversationLog._locked`` entries.
@@ -135,18 +138,27 @@ class TranscriptIO:
     def __init__(self, directory: Path) -> None:
         self.directory = str(directory)
         self.opens = 0
+        self.heads = 0
         self.locks = 0
         self.stats = 0
         self.scandirs = 0
 
-    def _is_transcript(self, path: object) -> bool:
+    def _kind(self, path: object) -> str:
+        """The counter an open of *path* belongs to, ``""`` for none."""
         try:
             text = os.fspath(path)  # type: ignore[arg-type]
         except TypeError:
-            return False
+            return ""
         if isinstance(text, bytes):
             text = text.decode("utf-8", "replace")
-        return text.endswith(".jsonl") and text.startswith(self.directory)
+        if not (text.endswith(".jsonl") and text.startswith(self.directory)):
+            return ""
+        saved_heads = text.startswith(os.path.join(self.directory, ".index", ""))
+        return "heads" if saved_heads else "opens"
+
+    def _count_open(self, path: object) -> None:
+        if kind := self._kind(path):
+            setattr(self, kind, getattr(self, kind) + 1)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> "TranscriptIO":
         import builtins
@@ -162,23 +174,20 @@ class TranscriptIO:
         real_locked = ConversationLog._locked
 
         def _open(file: Any, *args: Any, **kwargs: Any) -> Any:
-            if self._is_transcript(file):
-                self.opens += 1
+            self._count_open(file)
             return real_open(file, *args, **kwargs)
 
         def _io_open(file: Any, *args: Any, **kwargs: Any) -> Any:
-            if self._is_transcript(file):
-                self.opens += 1
+            self._count_open(file)
             return real_io_open(file, *args, **kwargs)
 
         def _os_open(path: Any, *args: Any, **kwargs: Any) -> Any:
-            if self._is_transcript(path):
-                self.opens += 1
+            self._count_open(path)
             return real_os_open(path, *args, **kwargs)
 
         def _stat(path: Any, *args: Any, **kwargs: Any) -> Any:
             if isinstance(path, (str, bytes, os.PathLike)) and (
-                self._is_transcript(path) or os.fspath(path) == self.directory
+                self._kind(path) == "opens" or os.fspath(path) == self.directory
             ):
                 self.stats += 1
             return real_stat(path, *args, **kwargs)
@@ -201,11 +210,12 @@ class TranscriptIO:
         return self
 
     def reset(self) -> None:
-        self.opens = self.locks = self.stats = self.scandirs = 0
+        self.opens = self.heads = self.locks = self.stats = self.scandirs = 0
 
     def snapshot(self) -> dict[str, int]:
         return {
             "opens": self.opens,
+            "heads": self.heads,
             "locks": self.locks,
             "stats": self.stats,
             "scandirs": self.scandirs,

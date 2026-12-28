@@ -501,6 +501,31 @@ def member_has_learn_tool(member: str) -> bool:
     return spec_selects_tool(spec, LESSON_SERVER, "learn_add")
 
 
+def member_has_page_tools(member: str) -> bool:
+    """Whether the configured crewmate *member*'s own chat gets ``kirocrew-panel`` (its
+    ``dashboard_save`` and ``dashboard_apply``): the gateway mounts it on each member
+    session unless the operator switched it off for that agent, whole or one tool
+    (``runtime_session_setup._mount_member_panel``'s withholds; ``agent.crew_panel``
+    is the caller's). An unreadable config answers False. Blocking IO."""
+    from kiro_crew.agent_sdk.agent_specs import (
+        disabled_tools_for,
+        session_mcp_server_is_disabled,
+    )
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.members import MEMBER_PANEL_SERVER
+
+    try:
+        binding = KiroCrewConfig.load().agents.get(member)
+        agent = getattr(binding, "kiro_agent", "") or member
+        if binding is None or session_mcp_server_is_disabled(MEMBER_PANEL_SERVER, agent):
+            return False
+        narrowed = disabled_tools_for(agent)
+    except Exception:
+        logger.debug("panel switch unreadable; no page-tools step", exc_info=True)
+        return False
+    return all(server != MEMBER_PANEL_SERVER for server, _tool in narrowed)
+
+
 def grant_mate_tools_to_new_member(
     member: str,
     *,

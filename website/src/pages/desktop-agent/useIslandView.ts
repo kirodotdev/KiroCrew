@@ -221,8 +221,9 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   const collapse = useCallback(() => setExpanded(false), [])
   // Words from before a step that failed say nothing of it: its own do.
   const failedStep = steps.at(-1)?.failed ? steps.at(-1) : undefined
-  /** How the run that ended says it: its reply, or the step that failed. */
-  const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : stripMd(reply)
+  /** How the run that ended says it: its reply, or the step that failed. A reply from before
+   *  its helpers were lost sight of says no longer how it is. */
+  const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : reason === 'activity_unreadable' ? '' : stripMd(reply)
 
   return { view, expanded: view === 'island', ending: live ? null : ending, unread, caption, stale, inView, shown, show, expand, collapse }
 }

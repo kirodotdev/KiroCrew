@@ -21,7 +21,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import mcp_quarantine
+from kiro_crew import mcp_quarantine, mcp_server_policy
 from kiro_crew.agent import gateway_routed_names, kiro_agents_dir_path
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_spec_format import iter_agent_spec_files
@@ -133,7 +133,7 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
     """Rows whose cached probe predates a config edit, not yet re-probed for it.
 
     A config edit makes the discovery cache refuse its entry, so the row reads
-    ``unknown`` with no tools. The name is still in the handler cache, so the
+    ``unknown`` with no tools, or ``outdated`` when only a key changed. The name is still in the handler cache, so the
     unseen-name check never fires, and without this the row stays empty until
     the handler TTL lapses.
 
@@ -141,7 +141,7 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
     actually armed a probe, so a request that finds one already in flight does
     not mark the edit handled by a probe that read the config before it.
 
-    Keyed on the CACHED identity, so each edit arms at most once. Some rows are
+    Keyed on what the CACHED entry was read with, so each edit arms at most once. Some rows are
     never re-probed by ``probe_all`` (one whose env names a ``secret://`` value is
     refused before any spawn and never cached), so their entry stays mismatched
     indefinitely; comparing against the current config instead would re-arm a
@@ -152,11 +152,14 @@ def _edited_since_probe(servers: list[McpServerInfo]) -> dict[str, str]:
         del _mcp_reprobe_armed_for[name]
     targets: dict[str, str] = {}
     for srv in servers:
-        if srv.disabled or cached_probe_is_current(srv):
+        if srv.disabled or cached_probe_is_current(srv, status=True):
             continue
         meta = probe_metadata(srv.name)
-        if meta is not None and _mcp_reprobe_armed_for.get(srv.name) != meta.identity:
-            targets[srv.name] = meta.identity
+        if meta is None:
+            continue
+        read_with = f"{meta.identity}\0{meta.keys}"
+        if _mcp_reprobe_armed_for.get(srv.name) != read_with:
+            targets[srv.name] = read_with
     return targets
 
 
@@ -453,6 +456,10 @@ def _stamp_config_state(
     aggregate flag reports (a provider global), which the table words as "the
     shared MCP config".
 
+    ``disabledToolsShared`` lists the tools the Kiro-global file switches off. They are
+    in ``disabledTools`` too, whatever the store lists: a session adds the two together,
+    so no edit of the store turns one of them on.
+
     ``switchedOffWhileOn`` marks a ``"kirocrew"`` row named in *switched_off*
     (:func:`_kirocrew_switched_off_names`): one All on may switch back on.
 
@@ -501,6 +508,17 @@ def _stamp_config_state(
     # the app whose removal is the one that removes the server.
     if app_owned and (app := app_owned.get(name)):
         d["app"] = app
+    # A raw key's list is another server's when the store holds the row's name itself.
+    listing = global_mcps.get(name) if name in kirocrew_mcps else spec
+    tools_off = listing.get("disabledTools") if isinstance(listing, dict) else None
+    shared_tools = (
+        [t for t in tools_off if isinstance(t, str)] if isinstance(tools_off, list) else []
+    )
+    d["disabledToolsShared"] = shared_tools
+    if shared_tools:
+        have = d.get("disabledTools")
+        have = [t for t in have if isinstance(t, str)] if isinstance(have, list) else []
+        d["disabledTools"] = list(dict.fromkeys([*have, *shared_tools]))
     shared_off = mcp_entry_is_muted(spec)
     store_off = mcp_entry_is_muted(kc_spec)
     is_disabled = shared_off or store_off or d.get("disabled") is True
@@ -604,8 +622,14 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         # which shares state with this module, so importing it at module top
         # would cycle. Kept in-function like the other function-local mcp_discovery
         # imports in this module; noqa: F811 for their same-named imports.
+        # Local import: a module-level name would be served by this module's facade.
+        from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
         from kiro_crew.mcp_discovery import probe_all  # noqa: F811
 
+        await wait_for_starting_app_servers()
+        if process_shutdown_requested(state.sessions if state is not None else None):
+            # A stop ends that wait too: a server started now would outlive the gateway.
+            return
         global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
         kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
         switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
@@ -623,10 +647,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         result: list[dict[str, Any]] = []
         for s in probed:
             d = s.to_dict()
-            spec = global_mcps.get(s.name, {})
             _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
-            if isinstance(spec, dict) and spec.get("disabledTools"):
-                d["disabledTools"] = spec["disabledTools"]
             result.append(d)
         if result:
             if not overlapped_shutdown:
@@ -779,7 +800,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
             cached
             and cached.get("status") != "disabled"
             and d["status"] in ("outdated", "unknown")
-            and cached_probe_is_current(s)
+            and cached_probe_is_current(s, status=True)
         ):
             d["status"] = cached.get("status", d["status"])
             d["tools"] = cached.get("tools", d["tools"])
@@ -801,6 +822,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # both absent on the surface a user actually lands on.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -990,15 +1012,13 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     result: list[dict[str, Any]] = []
     for s in servers:
         d = s.to_dict()
-        spec = global_mcps.get(s.name, {})
         _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
-        if isinstance(spec, dict) and spec.get("disabledTools"):
-            d["disabledTools"] = spec["disabledTools"]
         result.append(d)
     if result:
         if not overlapped_shutdown:
             await asyncio.to_thread(_record_probe_verdicts, result, servers)
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1193,7 +1213,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         # different target, so it is left out, which is how this endpoint
         # already reports a server with no probe result.
         srv = by_name.get(str(cached.get("name") or ""))
-        if srv is not None and not cached_probe_is_current(srv):
+        if srv is not None and not cached_probe_is_current(srv, status=True):
             continue
         item = dict(cached)
         # The cache is populated from to_dict(), which already redacts headers
@@ -1210,6 +1230,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     # to completion before this handler returns.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)

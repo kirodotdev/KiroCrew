@@ -4,9 +4,11 @@ The Event service knows addresses only. This module is where a session becomes o
 address is the inbox name of the conversation the subscribed session runs in
 (:class:`kiro_crew.scheduling.chat_wakes.Conversation`), and its events go out through the
 chat wakes' own :meth:`~kiro_crew.scheduling.chat_wakes.ChatWakes.send`, whose reader turns
-them into turns. The grant is signed when the subscribing turn holds its row
-(:func:`hold_row`), as a schedule's is: a wake that shows only the URI then keeps the
-chat's mode, as today, and one that holds the server's own text is outside text, as today.
+them into turns. A subscription belongs to the session's own chat (:func:`own_tab`): only
+that chat subscribes and only it is woken. The setter's grant is signed inside the
+subscribe commit (:func:`bind_for_call`) and stored with the subscription, as a
+schedule's is with its job: a wake that shows only the URI then keeps the chat's mode, as
+today, and one that holds the server's own text is outside text, as today.
 Pause notices are today's (:class:`~kiro_crew.dashboard.resource_wakes.ResourceWakeDispatcher`).
 Imported only while ``mcp_gateway.resource_subscriptions.event_service`` is on.
 """
@@ -15,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -123,15 +125,17 @@ def signed_event(
     )
 
 
-def _timing() -> dict[str, Any]:
-    """The window and the daily cap, from where today's resource wakes have them, and the
+def _timing(
+    window_secs: Optional[float] = None, wakes_per_day: Optional[int] = None
+) -> dict[str, Any]:
+    """The window and the daily cap (each the given value, else the default), and the
     longest text the chat's reader shows."""
     from kiro_crew.channel_host.deliver import _TEXT_MAX
     from kiro_crew.dashboard import resource_wakes
 
     return {
-        "window_secs": resource_wakes.COALESCE_WINDOW_SECS,
-        "wakes_per_day": resource_wakes.WAKES_PER_DAY,
+        "window_secs": resource_wakes.COALESCE_WINDOW_SECS if window_secs is None else window_secs,
+        "wakes_per_day": resource_wakes.WAKES_PER_DAY if wakes_per_day is None else wakes_per_day,
         "wake_chars_max": _TEXT_MAX,
     }
 
@@ -142,24 +146,46 @@ def build_source(
     wakes: Callable[[], "ChatWakes | None"],
     *,
     events: LocalEvents,
+    window_secs: Optional[float] = None,
+    wakes_per_day: Optional[int] = None,
 ) -> ResourceSource:
     """The resource source for *service* on the opened *events*. Call ``start`` on it once."""
-    from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher
-    from kiro_crew.scheduling.chat_wakes import conversation_of
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.resource_wakes import ResourceWakeDispatcher, own_tab
+    from kiro_crew.events.resource_source import OTHER, THIS, UNKNOWN
+    from kiro_crew.scheduling.chat_wakes import conversation_in, conversation_of
 
-    # Fed no events: it is here for its notices and its slot lookup, which read the chat
-    # as today.
-    reports = ResourceWakeDispatcher(service, state)
+    # Fed no events: it is here for its notices and its lookup of the own chat. Its limit
+    # is the source's, so a budget-pause notice names the one in force.
+    timing = _timing(window_secs, wakes_per_day)
+    reports = ResourceWakeDispatcher(
+        service, state, slot_key=own_tab, wakes_per_day=timing["wakes_per_day"]
+    )
 
-    async def address_of(session_key: str) -> Optional[str]:
+    async def holds(session_key: str) -> Optional[str]:
+        """The inbox of the conversation the own chat holds now; ``""`` when it runs
+        another session; None when it cannot tell (closed, closing, not loaded, or a
+        conversation not saved yet)."""
         current = state()
         slot = await reports._resolve_slot(current, session_key) if current else None
-        if current is None or slot is None:
+        if current is None or slot is None or slot.is_closing:
             return None
-        if not reports._slot_is_current(current, slot, session_key):
-            return None  # A tab that runs another session now is not this chat.
+        if current.get_slot(own_tab(session_key)) is not slot:
+            return None
+        if effective_session_key(slot) != session_key:
+            return ""
         chat = conversation_of(slot)
         return chat.inbox if chat is not None else None
+
+    async def where(session_key: str, to: str) -> str:
+        now = await holds(session_key)
+        return UNKNOWN if now is None else THIS if now == to else OTHER
+
+    async def fill(session_key: str, row_to: str) -> Optional[str]:
+        named = conversation_in(row_to)
+        if named is not None and named.tab == own_tab(session_key):
+            return row_to  # The row's own conversation, birth and all.
+        return await holds(session_key) or None
 
     async def budget_paused(session_key: str, server: str, uri: str, sub_id: str, day: str) -> None:
         current = state()
@@ -174,62 +200,113 @@ def build_source(
     return ResourceSource(
         events,
         service,
-        address_of,
+        where,
+        fill=fill,
         budget_paused=budget_paused,
         holder_paused=reports._report_liveness_pause,
         build_event=signed_event,
         redact=redact_via_context,
         async_send=ChatInbox(wakes),
-        **_timing(),
+        **timing,
     )
 
 
-async def hold_row(
-    state: Any, session_key: str, server: str, uri: str, sub_id: str, instruction: str
-) -> None:
-    """Make the row of a subscription the calling turn just held, with its grant.
-
-    The grant says yes only when one turn of one tab runs on *session_key* now, it follows
-    the chat's mode, and its own open call is the one that subscribed: a late call of an
-    earlier turn, or a tab that shares the session, lends no right. A failure leaves the
-    row to be made at the first update, with no grant."""
-    from kiro_crew.agent_sdk.open_calls import take_open_call
+def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any, bool] | None":
+    """The tab whose running turn calls now, that turn, and the setter's right as it is at
+    the moment of this call (a wake never has more). Read before anything is awaited.
+    None when no tab runs the session; a tab of None when two do, so the caller is not
+    known."""
     from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.handlers.automation import _calling_slot, _conversation
+    from kiro_crew.dashboard.handlers.automation import _running_slots
 
-    source: ResourceSource | None = getattr(state, "_resource_events", None)
-    if source is None:
-        return
-    slot = _calling_slot(state, session_key)
-    if slot is None:
-        return
-    # The turn that subscribed, read before anything is awaited.
-    follows = wake_rights.setter_follows(slot)
-    # A chat whose transcript is not saved yet has no name an inbox can carry: save it.
-    chat = await _conversation(state, slot, "schedule")
-    if chat is None:
-        return
-    provider = state.sessions.get_provider(session_key)
-    # The open call must be this call, all of it: the arguments the grant signs and no other.
-    asked = {"server": server, "uri": uri, "instruction": instruction}
-    follows = follows and take_open_call(provider, _CALL, asked, exact=True)
-    try:
-        grant = await asyncio.to_thread(
-            wake_rights.sign_grant,
-            chat.inbox,
-            sub_id,
-            _said(server, sub_id, uri, instruction),
-            follows=follows,
+    running = _running_slots(state, session_key)
+    if len(running) != 1:
+        return (None, None, False) if running else None
+    slot = running[0]
+    return slot, slot.task, wake_rights.setter_follows(slot)
+
+
+async def bind_for_call(
+    state: Any,
+    turn: "tuple[Any, Any, bool] | None",
+    session_key: str,
+    server: str,
+    uri: str,
+    instruction: str,
+) -> "tuple[Callable[[str], Awaitable[tuple[str, str]]] | None, str]":
+    """What the calling *turn*'s subscribe stores with the subscription, and a refusal.
+
+    Only the session's own chat may subscribe: another tab, or a call while two tabs of
+    the session run, is told which chat to use. Every subscribe stores the own chat's
+    address, saving the chat first; with no running turn it has no right. Refused only
+    when no address can be made. The binder answers that address and the signed right;
+    it is awaited inside the holder's commit, under its lock."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.automation import (
+        _conversation,
+        _is_its_call,
+        _running_slots,
+    )
+    from kiro_crew.dashboard.resource_wakes import own_tab
+
+    own = own_tab(session_key)
+    if turn is not None and (turn[0] is None or turn[0].key != own):
+        return None, (
+            f"resource subscriptions of this session belong to its own chat {own!r}; "
+            "subscribe from that chat"
         )
-        await source.put(session_key, server, uri, sub_id, grant=grant, to=chat.inbox)
-    except Exception:  # noqa: BLE001 - the subscribe stands; its row comes at the first update
-        logger.warning("events: could not hold the row of %s", sub_id, exc_info=True)
+    if turn is None:
+        # No turn calls: the own chat, when it is open on this session. No right.
+        slot, task, follows = state.get_slot(own), None, False
+        if slot is None or slot.is_closing or effective_session_key(slot) != session_key:
+            return None, (
+                f"this session's chat {own!r} is not open, so there is no chat to wake; "
+                "open it and subscribe again"
+            )
+    else:
+        slot, task, follows = turn
+
+    def running() -> bool:
+        return task is not None and not task.done() and slot.task is task
+
+    def alone() -> bool:
+        # The same turn, and still the only tab that runs the session: a frame another
+        # tab's turn put there is not this call's.
+        return running() and len(_running_slots(state, session_key)) == 1
+
+    chat = await _conversation(state, slot, "subscribe")
+    if chat is None:
+        return None, f"the chat {own!r} could not be saved, so it has no address; try again"
+    inbox = chat.inbox
+    # The open call must be this turn's own call, all of it: the arguments the grant
+    # signs. Its frame may come a moment after the request, and only while it runs.
+    asked = {"server": server, "uri": uri, "instruction": instruction}
+    follows = follows and await _is_its_call(state, session_key, _CALL, asked, alive=alone)
+
+    async def bind(sub_id: str) -> tuple[str, str]:
+        # Under the holder's lock: a turn stopped before the commit lends no right.
+        if not follows or not running():
+            return inbox, ""
+        said = _said(server, sub_id, uri, instruction)
+        try:
+            grant = await asyncio.to_thread(
+                wake_rights.sign_grant, inbox, sub_id, said, follows=True
+            )
+        except Exception:  # noqa: BLE001 - the subscribe stands, with no right
+            logger.warning("events: could not sign the grant of %s", sub_id, exc_info=True)
+            return inbox, ""
+        return inbox, grant if running() else ""
+
+    return bind, ""
 
 
 async def through_events(
     orch: Any,
     direct: "Callable[[ResourceSubscriptionService], EventSink]",
     closers: list[Any],
+    window_secs: Optional[float] = None,
+    wakes_per_day: Optional[int] = None,
 ) -> Any:  # the sink factory the broker passes on, named as it names it
     """*direct*'s place as the holder service's sink factory: the resource source, or
     *direct* itself while the chat wakes are off or the store cannot open, so wakes keep
@@ -257,11 +334,15 @@ async def through_events(
         state = orch.dashboard_state
         if state is None:
             return direct(service)
+        if wakes_per_day is not None:
+            service.wakes_per_day = wakes_per_day
         source = build_source(
             service,
             lambda: orch.dashboard_state,
             lambda: getattr(orch, "_wakes", None),
             events=events,
+            window_secs=window_secs,
+            wakes_per_day=wakes_per_day,
         )
         closers.append(source)
         state._resource_events = source

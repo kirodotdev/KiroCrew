@@ -9,9 +9,15 @@ One engine process runs a chat's jobs, so losing the engine loses all of them.
   host memory guard (``session_memory_guard``) cannot stop a tool tree there either, so at
   critical memory it asks :func:`job_relief`, which stops the job that holds the most
   memory through KAS's own cancel (``background_tasks.crew_stop``).
+* **macOS.** The kernel swaps and compresses instead, so memory running low stops
+  nothing, until the swap volume fills: then the Mac hangs and its watchdog panics it.
+  ``background_job_swap_watch`` is the one path that stops a job for it: a thread that
+  stops the heaviest jobs while the kernel reports CRITICAL and swap cannot grow. The
+  guard's critical pass stops none here (:func:`job_relief`), so a Mac with free disk
+  holds no work back for a reading. A job is measured by ``phys_footprint``.
 
 :func:`job_sizes` says how much memory each job holds; the per-engine memory limit
-(``background_tasks._rss_relief``) picks by it too.
+(``background_tasks._rss_relief``) picks by it on every platform.
 
 Design: ``docs/request-for-change/rfc-host-memory-guard.md`` §4.2.
 """
@@ -23,9 +29,10 @@ import logging
 import os
 import time
 from datetime import datetime
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 
 from kiro_crew import platform_compat
+from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import gateway_notice as gn
 
@@ -37,51 +44,140 @@ RELIEF_GAP_SECS = 10.0
 
 _NOTICE = (
     '⚠ {low}, so Kiro Crew is stopping the background job "{description}" in this chat. '
-    "Of the background jobs it could measure and stop, this one used the most memory "
-    "({mb} MB)."
+    "It was one of the background jobs using the most memory ({mb} MB)."
 )
 
 
 # ── the processes of an engine's jobs ──
 
 
-def _linux_job_pids(engine_pid: int) -> dict[int, list[int]]:
+def _job_pids(
+    engine_pid: int,
+    children_of: Callable[[int], Iterable[int]],
+    group_of: Callable[[int], int | None],
+) -> dict[int, list[int]]:
     """The processes under *engine_pid* outside its own process group, by their group.
 
     KAS runs each shell job in a process group of its own, so a group is one job's
     command with everything it started. The engine's MCP servers stay in its own group.
     """
-    from kiro_crew.session_pid import _build_child_map
-
-    def group_of(pid: int) -> int | None:
-        info = platform_compat.read_proc_stat(pid)  # bytes: a non-UTF-8 name cannot break it
-        return None if info is None else info.pgrp
-
     own = group_of(engine_pid)
     if own is None:
         return {}
-    child_map = _build_child_map()
     groups: dict[int, list[int]] = {}
     seen: set[int] = set()
-    frontier = list(child_map.get(engine_pid, ()))
+    frontier = list(children_of(engine_pid))
     while frontier:
         pid = frontier.pop()
         if pid in seen:
             continue
         seen.add(pid)
-        frontier.extend(child_map.get(pid, ()))
+        frontier.extend(children_of(pid))
         group = group_of(pid)
         if group is not None and group != own:
             groups.setdefault(group, []).append(pid)
     return groups
 
 
+def _linux_job_pids(engine_pid: int) -> dict[int, list[int]]:
+    """:func:`_job_pids` from ``/proc``."""
+    from kiro_crew.session_pid import _build_child_map
+
+    def group_of(pid: int) -> int | None:
+        info = platform_compat.read_proc_stat(pid)  # bytes: a non-UTF-8 name cannot break it
+        return None if info is None else info.pgrp
+
+    child_map = _build_child_map()
+    return _job_pids(engine_pid, lambda pid: child_map.get(pid, ()), group_of)
+
+
+def _darwin_group_of(pid: int) -> int | None:
+    facts = platform_compat.darwin_process_facts(pid)
+    return None if facts is None or facts.zombie or facts.pgid <= 0 else facts.pgid
+
+
+def _job_trees(
+    engine_pid: int,
+    children_of: Callable[[int], Iterable[int]],
+    group_of: Callable[[int], int | None],
+) -> dict[int, dict[int, list[int]]]:
+    """The commands under *engine_pid*: ``{command's group: {group: its processes}}``.
+
+    A command is a process group started from the engine's own group. A group started
+    from a process of another group (``timeout`` runs its command in one) belongs to
+    that group's command, so a command's groups are known from the tree, not from when
+    they started.
+    """
+    own = group_of(engine_pid)
+    if own is None:
+        return {}
+    group_at: dict[int, int | None] = {engine_pid: own}
+    pids_of: dict[int, list[int]] = {}
+    started_from: dict[int, int | None] = {}  # group -> the group its leader came from
+    seen: set[int] = set()
+    frontier = [(pid, engine_pid) for pid in children_of(engine_pid)]
+    while frontier:
+        pid, parent = frontier.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        frontier.extend((child, pid) for child in children_of(pid))
+        group = group_at[pid] = group_of(pid)
+        if group is None or group == own:
+            continue
+        pids_of.setdefault(group, []).append(pid)
+        if pid == group or group not in started_from:
+            started_from[group] = group_at.get(parent)
+
+    def command_of(group: int) -> int:
+        for _hop in range(len(pids_of)):
+            up = started_from.get(group)
+            if up is None or up == own or up == group or up not in pids_of:
+                break
+            group = up
+        return group
+
+    trees: dict[int, dict[int, list[int]]] = {}
+    for group, pids in pids_of.items():
+        trees.setdefault(command_of(group), {})[group] = pids
+    return trees
+
+
+def darwin_job_groups(engine_pid: int) -> list[tuple[tuple[int, ...], float, int]]:
+    """``(process groups, start time, memory MiB)`` of each command under *engine_pid*.
+
+    The groups are the command's own first, then those it started. From libproc, each
+    process measured by its ``phys_footprint``. ``ps`` RSS is not used: it leaves out the
+    swapped and compressed pages, which under memory pressure are most of a job's memory.
+    Blocking; never starts a process.
+    """
+    found: list[tuple[tuple[int, ...], float, int]] = []
+    trees = _job_trees(
+        engine_pid, lambda pid: platform_compat.darwin_child_pids(pid) or (), _darwin_group_of
+    )
+    for command, groups in trees.items():
+        facts = platform_compat.darwin_process_facts(command)
+        if facts is None:
+            continue
+        held = [
+            platform_compat.proc_phys_footprint_bytes_for_pid(pid)
+            for pids in groups.values()
+            for pid in pids
+        ]
+        if all(size is None for size in held):
+            continue
+        mib = sum(size or 0 for size in held) // (1024 * 1024)
+        pgids = (command, *(group for group in groups if group != command))
+        found.append((pgids, facts.start_secs, mib))
+    return found
+
+
 def job_groups(engine_pid: int) -> list[tuple[float, int]]:
     """``(start time, memory MiB)`` of each command *engine_pid* started, with all below it.
 
     The start time is the command's own process's, in epoch seconds. A command is a
-    process group on Linux and a direct child of the engine on Windows. Blocking; empty
-    on macOS, and where nothing could be read.
+    process group on Linux and macOS and a direct child of the engine on Windows.
+    Blocking; empty where nothing could be read.
     """
     if engine_pid <= 1:
         return []
@@ -89,6 +185,8 @@ def job_groups(engine_pid: int) -> list[tuple[float, int]]:
         from kiro_crew.session_pid_rss import windows_child_trees
 
         return windows_child_trees(engine_pid)
+    if platform_compat.IS_MACOS:
+        return [(started, mib) for _groups, started, mib in darwin_job_groups(engine_pid)]
     if not platform_compat.IS_LINUX:
         return []
     from kiro_crew.session_pid import _PAGE_SIZE, _read_rss_pages
@@ -201,27 +299,29 @@ _AUTO_MOVE_SECS = 60.0
 _JOB_START_SLACK_SECS = 5.0
 
 
-def job_sizes(
-    running: list[bt.BackgroundTask], groups: list[tuple[float, int]]
-) -> list[int | None]:
-    """The MiB each of *running* holds, in its order; None for a job no group matched.
+def match_groups(
+    starts: list[float | None], group_starts: list[float], *, leftovers: bool = True
+) -> dict[int, int]:
+    """Which job each command group belongs to: ``{group index: job index}``.
 
-    KAS reports no pid for a job, only when it started. A group is a job's when the job's
-    start is within :data:`_JOB_START_SLACK_SECS` of the group's own, or of
-    :data:`_AUTO_MOVE_SECS` after it. Nearest first, each job gets one group, so jobs
-    started together do not lose theirs to one of them; a group left over (``timeout``
-    runs its command in a second one) adds to the job nearest to it. A job moved by hand
-    at another moment matches none: a window wide enough for it would credit another
-    command's memory to it.
+    *starts* are the jobs' own start times (epoch seconds, None when unknown) and
+    *group_starts* their commands'. KAS reports no pid for a job, only when it started.
+    A group is a job's when the job's start is within :data:`_JOB_START_SLACK_SECS` of
+    the group's own, or of :data:`_AUTO_MOVE_SECS` after it. Nearest first, each job gets
+    one group, so jobs started together do not lose theirs to one of them; a group left
+    over (``timeout`` runs its command in a second one) goes to the job nearest to it. A
+    job moved by hand at another moment matches none: a window wide enough for it would
+    credit another command's memory to it. With *leftovers* False a group no job matched
+    one to one is no job's: a stop that signals groups passes it, as such a group may be
+    a command still running in the foreground.
     shortcut: jobs started in the same instant may get each other's group; match by pid
     once KAS names it.
     """
-    sizes: list[int | None] = [None] * len(running)
     near = sorted(
         (gap, g, i)
-        for i, task in enumerate(running)
-        if (when := _epoch(task.started_at)) is not None
-        for g, (started, _mb) in enumerate(groups)
+        for i, when in enumerate(starts)
+        if when is not None
+        for g, started in enumerate(group_starts)
         if (gap := min(abs(when - started), abs(when - started - _AUTO_MOVE_SECS)))
         <= _JOB_START_SLACK_SECS
     )
@@ -231,8 +331,46 @@ def job_sizes(
         if g not in owner and i not in taken:
             owner[g] = i
             taken.add(i)
-    for _gap, g, i in near:
-        owner.setdefault(g, i)
+    if leftovers:
+        for _gap, g, i in near:
+            owner.setdefault(g, i)
+    return owner
+
+
+def job_start(task: bt.BackgroundTask) -> float | None:
+    """When *task*'s command started, as a match reads it; None when that is unknown.
+
+    KAS's start of the job, in epoch seconds. Unknown for a job a person moved to the
+    background while its call ran: KAS names the move as its start, and the command that
+    started nearest that moment may be another one (``agent_sdk.background_job_moves``).
+    Unknown too while KAS has not named the job's call (``_kiro/job/update`` names only
+    the job, and the call's card follows at once): until then nothing says it was not
+    moved by hand.
+    """
+    if task.tool_call_id is None or background_job_moves.moved_by_hand(bt.STORE, task):
+        return None
+    return _epoch(task.started_at)
+
+
+def job_sizes(
+    running: list[bt.BackgroundTask], groups: list[tuple[float, int]]
+) -> list[int | None]:
+    """The MiB each of *running* holds, in its order; None for a job no group matched.
+
+    The groups are matched to the jobs by :func:`match_groups`. On macOS a command's
+    groups already hold every group it started (:func:`darwin_job_groups`), so a group
+    no job matched one to one is no job's: it may be a command run in the foreground, as
+    may the command nearest the start of a job moved by hand (:func:`job_start`). On
+    Linux and Windows every job is matched by KAS's start, so a job moved by hand soon
+    after its command began keeps its size there.
+    """
+    sizes: list[int | None] = [None] * len(running)
+    mac = platform_compat.IS_MACOS
+    owner = match_groups(
+        [job_start(task) if mac else _epoch(task.started_at) for task in running],
+        [started for started, _mb in groups],
+        leftovers=not mac,
+    )
     for g, i in owner.items():
         sizes[i] = (sizes[i] or 0) + groups[g][1]
     return sizes
@@ -293,7 +431,11 @@ def _engines(state: Any) -> Callable[[str], int]:
 def job_relief(
     state: Any, clock: Callable[[], float] = time.monotonic
 ) -> Callable[[str], Awaitable[bool]]:
-    """What a guard pass that can read no tool tree awaits, on the loop, at critical memory.
+    """What a guard pass awaits, on the loop, to stop the job that holds the most memory.
+
+    A pass asks it at critical memory on a host where it can read no tool tree. It stops
+    nothing on macOS, where ``background_job_swap_watch`` is the one path that stops a job
+    for memory: there critical memory with swap that can still grow stops nothing.
 
     It takes the guard's own words for the memory reading, which open the chat's notice,
     and answers whether a job is stopping. One pass runs at a time
@@ -307,6 +449,8 @@ def job_relief(
         from kiro_crew.executors import guard_executor
         from kiro_crew.session_memory_guard import TREE_FLOOR_MB
 
+        if platform_compat.IS_MACOS:
+            return False
         if clock() - last_stop < RELIEF_GAP_SECS:
             return True
         engine_of = _engines(state)

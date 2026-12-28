@@ -66,6 +66,7 @@ export type {
   McpHarnessSignInUnused,
   McpKasChatSignIn,
   McpServer,
+  McpSource,
   McpApplyChange,
   McpGlobalScope,
   McpUnreadableFile,

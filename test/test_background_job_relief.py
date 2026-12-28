@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
+import os
+import struct
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,11 +17,11 @@ from kiro_crew import (
     platform_compat_winproc,
     session_memory_guard_hold,
 )
-from kiro_crew.agent_sdk import background_settle
+from kiro_crew.agent_sdk import background_job_moves, background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_job_relief as relief
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.platform_compat_proctable import ProcStat
+from kiro_crew.platform_compat_proctable import DarwinProcessFacts, ProcStat
 from kiro_crew.session_memory_guard import TREE_FLOOR_MB
 
 LOW = "Host memory was critically low (~1.4 GB free)"
@@ -33,12 +36,21 @@ def _iso(offset: float) -> str:
 
 
 def _job(job_id: str, offset: float = 0.0) -> bt.BackgroundTask:
-    return bt.BackgroundTask(id=job_id, backend=bt.BACKEND_KAS, started_at=_iso(offset))
+    return bt.BackgroundTask(
+        id=job_id, backend=bt.BACKEND_KAS, started_at=_iso(offset), tool_call_id=f"call-{job_id}"
+    )
 
 
 # ── which job a process group belongs to ──
 
 
+@pytest.fixture
+def off_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux or Windows host, where a group no job matched one to one goes to the nearest."""
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+
+
+@pytest.mark.usefixtures("off_macos")
 def test_a_moved_job_is_matched_to_the_process_that_started_a_minute_before_it():
     # KAS moved ``moved`` at 60 s, so its process is a minute older than its start.
     moved, started = _job("moved", 60.0), _job("started", 600.0)
@@ -47,6 +59,7 @@ def test_a_moved_job_is_matched_to_the_process_that_started_a_minute_before_it()
     assert relief.heaviest_job([started, moved], groups) is moved
 
 
+@pytest.mark.usefixtures("off_macos")
 def test_a_command_that_started_at_another_moment_is_no_jobs():
     # 30 s before the job, and 20 s after it: some foreground command, not this job.
     job = _job("job", 60.0)
@@ -57,12 +70,21 @@ def test_a_command_that_started_at_another_moment_is_no_jobs():
     ]
 
 
+@pytest.mark.usefixtures("off_macos")
 def test_a_group_goes_to_the_nearest_job_and_a_jobs_groups_are_summed():
     first, second = _job("first", 0.0), _job("second", 3.0)
     groups = [(AT + 0.1, 5), (AT + 0.2, 300), (AT + 3.1, 40)]
     assert relief.job_sizes([first, second], groups) == [305, 40]
 
 
+def test_a_group_no_job_matched_one_to_one_is_no_jobs_when_leftovers_are_off():
+    # The job's own command, and a command started two seconds later.
+    starts, groups = [AT], [AT + 0.1, AT + 2.0]
+    assert relief.match_groups(starts, groups) == {0: 0, 1: 0}
+    assert relief.match_groups(starts, groups, leftovers=False) == {0: 0}
+
+
+@pytest.mark.usefixtures("off_macos")
 def test_jobs_started_together_each_keep_one_group():
     # Two calls of one turn, one of them moved a minute later: both processes are as near
     # to either job, and neither job may take both.
@@ -71,6 +93,53 @@ def test_jobs_started_together_each_keep_one_group():
     assert sizes == [300, 300]
 
 
+def test_a_job_a_person_moved_to_the_background_matches_no_command(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    # Moved by hand at 30 s: its command began at 0 s, and a foreground one at 32 s.
+    moved = bt.BackgroundTask(
+        id="moved", backend=bt.BACKEND_KAS, started_at=_iso(30.0), tool_call_id="call-1"
+    )
+    groups = [(AT + 0.1, 2048), (AT + 32.0, 3072)]
+    assert relief.job_sizes([moved], groups) == [3072]  # the foreground command's memory
+    background_job_moves.note(bt.STORE, "call-1")
+    assert relief.job_start(moved) is None
+    assert relief.job_sizes([moved], groups) == [None]
+
+
+@pytest.mark.usefixtures("off_macos")
+def test_off_macos_a_job_moved_by_hand_soon_after_its_command_keeps_its_size():
+    # A steer moved a 2 GiB command 2 s after it began; a 100 MiB job runs beside it.
+    moved = bt.BackgroundTask(
+        id="moved", backend=bt.BACKEND_KAS, started_at=_iso(2.0), tool_call_id="call-1"
+    )
+    small = _job("small", 600.0)
+    background_job_moves.note(bt.STORE, "call-1")
+    groups = [(AT + 0.1, 2048), (AT + 600.1, 100)]
+    assert relief.job_sizes([small, moved], groups) == [100, 2048]
+    assert relief.heaviest_job([small, moved], groups) is moved
+
+
+def test_on_macos_a_job_whose_call_is_not_named_yet_matches_no_command(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    # ``_kiro/job/update`` names the job; its call's card comes right after.
+    job = bt.BackgroundTask(id="job", backend=bt.BACKEND_KAS, started_at=_iso(0.0))
+    groups = [(AT + 0.1, 2048)]
+    assert relief.job_start(job) is None
+    assert relief.job_sizes([job], groups) == [None]
+    job.tool_call_id = "call-job"
+    assert relief.job_sizes([job], groups) == [2048]
+
+
+def test_on_macos_a_foreground_command_beside_a_small_job_is_counted_for_no_job(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    # A 100 MiB job, a 3 GiB foreground command two seconds later, and a 2 GiB job.
+    small, big = _job("small", 0.0), _job("big", 60.0 * 5)
+    groups = [(AT + 0.1, 100), (AT + 2.0, 3072), (AT + 300.1, 2048)]
+    assert relief.job_sizes([small, big], groups) == [100, 2048]
+    assert relief.heaviest_job([small, big], groups) is big
+
+
+@pytest.mark.usefixtures("off_macos")
 def test_the_engines_own_limit_stops_the_heavy_moved_job_not_the_oldest(monkeypatch):
     stopped: list[str] = []
     monkeypatch.setattr(
@@ -122,6 +191,8 @@ class _Host:
             self.asked.append(task_id)
             return self.answer
 
+        # This stop runs off macOS: on a Mac the swap watch is the one that stops a job.
+        monkeypatch.setattr(platform_compat, "IS_MACOS", False)
         monkeypatch.setattr(dash_bt, "cancel_job", cancel)
         monkeypatch.setattr(relief, "job_groups", lambda pid: list(self.groups.get(pid, ())))
         monkeypatch.setattr(dash_bt, "_notice", self._notice)
@@ -186,11 +257,12 @@ def test_twenty_small_jobs_stop_one_at_a_time_heaviest_first(host: _Host):
     assert host.relieved() == ["j19"]
     assert host.rows == [
         f'⚠ {LOW}, so Kiro Crew is stopping the background job "j19" in this chat. '
-        "Of the background jobs it could measure and stop, this one used the most memory (419 MB)."
+        "It was one of the background jobs using the most memory (419 MB)."
     ]
     # The dashboard draws the row from its token, in the reader's language.
     assert host.metas == [
         {
+            "kind": "background_job_stop",
             "notice": "background_job_memory_stopped",
             "notice_args": {"description": "j19", "mb": 419},
         }
@@ -301,12 +373,32 @@ def test_a_session_with_no_chat_slot_is_found_by_the_guards_own_reading(host: _H
 
 
 def test_a_job_the_stop_cannot_reach_is_not_chosen(host: _Host):
-    # A Slack thread's engine is found, but the stop reaches only a slot's or a run's job.
+    # The engine of a session bound to no key is found, but the stop has no provider to ask.
     host.chat("a", 100)
     host.engines.append(("slack-thread", None, 500))
     host.job("slack-thread", 500, "big", 4000)
     host.job("a", 100, "small", 900)
     assert host.relieved() == ["small"]
+
+
+def test_a_native_slack_threads_job_is_the_one_stopped_when_it_holds_the_most(
+    host: _Host, monkeypatch
+):
+    key, provider = "slack:1795569220.916459", SimpleNamespace(_client=None)
+    host.chat("a", 100)
+    host.job("a", 100, "small", 100)
+    host.engines.append(("slack-thread", None, 500))
+    host.job("slack-thread", 500, "big", 4000)
+    bt.STORE.bind("slack-thread", key, None)  # what ``slack.wake_turns.watch`` binds
+    monkeypatch.setattr(
+        host.state.sessions, "get_provider", lambda k: provider if k == key else host._provider(k)
+    )
+    monkeypatch.setattr(
+        bt,
+        "provider_session",
+        lambda p: ("slack-thread", bt.BACKEND_KAS) if p is provider else ("", ""),
+    )
+    assert host.relieved() == ["big"]
 
 
 def test_a_job_the_stop_cannot_reach_still_counts_toward_the_floor(host: _Host):
@@ -396,6 +488,7 @@ def _linux_tree(monkeypatch: pytest.MonkeyPatch, stats: dict[int, Any], tree: di
 
     monkeypatch.setattr(platform_compat, "IS_LINUX", True)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
     monkeypatch.setattr(platform_compat, "read_proc_stat", stats.get)
     monkeypatch.setattr(session_pid, "_build_child_map", lambda: tree)
 
@@ -424,10 +517,90 @@ def test_a_linux_job_is_its_process_group_and_the_engines_helpers_are_none(monke
     assert relief.job_groups(100) == []
 
 
-def test_nothing_is_measured_on_macos(monkeypatch):
+def test_a_macos_job_is_its_process_group_measured_by_footprint(monkeypatch):
+    facts = {
+        100: DarwinProcessFacts(zombie=False, start_secs=800.0, pgid=100),  # the engine
+        101: DarwinProcessFacts(zombie=False, start_secs=900.0, pgid=101),  # a job's leader
+        102: DarwinProcessFacts(zombie=False, start_secs=901.0, pgid=101),  # its child
+        103: DarwinProcessFacts(zombie=False, start_secs=810.0, pgid=100),  # an MCP server
+        104: DarwinProcessFacts(zombie=False, start_secs=950.0, pgid=104),  # unmeasurable
+        105: DarwinProcessFacts(zombie=True, start_secs=960.0, pgid=105),  # a zombie
+    }
+    tree = {100: [101, 103, 104, 105, 106], 101: [102]}  # 106 is gone
+    footprint = {101: 100, 102: 50, 103: 70, 105: 9}
     monkeypatch.setattr(platform_compat, "IS_LINUX", False)
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+    monkeypatch.setattr(platform_compat, "darwin_process_facts", facts.get)
+    monkeypatch.setattr(platform_compat, "darwin_child_pids", lambda pid: tree.get(pid, []))
+    monkeypatch.setattr(
+        platform_compat,
+        "proc_phys_footprint_bytes_for_pid",
+        lambda pid: None if pid not in footprint else footprint[pid] * 1024 * 1024,
+    )
+    assert relief.job_groups(100) == [(900.0, 150)]
+    assert relief.job_groups(1) == []
+    monkeypatch.setattr(platform_compat, "darwin_child_pids", lambda _pid: None)
     assert relief.job_groups(100) == []
+    monkeypatch.setattr(platform_compat, "darwin_process_facts", lambda _pid: None)
+    assert relief.job_groups(100) == []
+
+
+def test_a_macos_command_keeps_the_groups_it_started_and_a_sibling_command_is_its_own(
+    monkeypatch,
+):
+    facts = {
+        100: DarwinProcessFacts(zombie=False, start_secs=800.0, pgid=100),  # the engine
+        101: DarwinProcessFacts(zombie=False, start_secs=900.0, pgid=101),  # ``timeout``
+        102: DarwinProcessFacts(zombie=False, start_secs=900.1, pgid=102),  # its command
+        103: DarwinProcessFacts(zombie=False, start_secs=900.2, pgid=102),  # and its child
+        104: DarwinProcessFacts(zombie=False, start_secs=902.0, pgid=104),  # a sibling command
+        105: DarwinProcessFacts(zombie=False, start_secs=850.0, pgid=100),  # the engine's shell
+        106: DarwinProcessFacts(zombie=False, start_secs=903.0, pgid=106),  # the shell's command
+    }
+    tree = {100: [101, 104, 105], 101: [102], 102: [103], 105: [106]}
+    footprint = {101: 1, 102: 2000, 103: 500, 104: 300, 105: 5, 106: 40}
+    monkeypatch.setattr(platform_compat, "darwin_process_facts", facts.get)
+    monkeypatch.setattr(platform_compat, "darwin_child_pids", lambda pid: tree.get(pid, []))
+    monkeypatch.setattr(
+        platform_compat,
+        "proc_phys_footprint_bytes_for_pid",
+        lambda pid: footprint[pid] * 1024 * 1024,
+    )
+    found = sorted(relief.darwin_job_groups(100))
+    assert found == [((101, 102), 900.0, 2501), ((104,), 902.0, 300), ((106,), 903.0, 40)]
+
+
+def test_nothing_is_measured_on_another_platform(monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+    assert relief.job_groups(100) == []
+
+
+def test_the_process_group_is_read_from_the_bsd_info(monkeypatch):
+    from kiro_crew import platform_compat_proctable as proctable
+
+    record = bytearray(proctable._DARWIN_PROC_BSDINFO_SIZE)
+    struct.pack_into("<I", record, proctable._DARWIN_PBI_PGID_OFFSET, 4321)
+    struct.pack_into("<Q", record, proctable._DARWIN_PBI_START_TVSEC_OFFSET, 1_700_000_000)
+    struct.pack_into("<Q", record, proctable._DARWIN_PBI_START_TVUSEC_OFFSET, 500_000)
+
+    def proc_pidinfo(_pid, _flavor, _arg, buf, size):
+        ctypes.memmove(buf, bytes(record), size)
+        return size
+
+    lib = SimpleNamespace(proc_pidinfo=proc_pidinfo)
+    monkeypatch.setattr(proctable, "_darwin_libproc_handle", lambda: lib)
+    assert proctable.darwin_process_facts(7) == DarwinProcessFacts(
+        zombie=False, start_secs=1_700_000_000.5, pgid=4321
+    )
+
+
+@pytest.mark.skipif(not platform_compat.IS_MACOS, reason="reads this Mac's own libproc")
+def test_this_macs_libproc_reports_the_process_group_os_getpgid_does():
+    facts = platform_compat.darwin_process_facts(os.getpid())
+    assert facts is not None and facts.pgid == os.getpgid(0)
 
 
 def _windows_tree(

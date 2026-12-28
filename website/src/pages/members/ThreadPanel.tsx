@@ -119,7 +119,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
   const qc = useQueryClient()
   const detail = useQuery({
     queryKey: threadQueryKey(slot, mid),
-    queryFn: () => threadsApi.detail(slot, mid),
+    queryFn: ({ signal }) => threadsApi.detail(slot, mid, signal),
   })
   const live = useSyncExternalStore(
     useCallback((cb: () => void) => threadLiveStore.subscribe(slot, mid, cb), [slot, mid]),

@@ -370,6 +370,8 @@ export interface SidebarScope {
   /** The key of a tab here that reads an Older Sessions hit's transcript and that the
    *  chat page can show, or null when there is none. */
   openHitSlot: (hitKey: string) => string | null
+  /** The slot key the closed session on its way will have (`RowStatus.openingSlot`). */
+  openingSlot: string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
