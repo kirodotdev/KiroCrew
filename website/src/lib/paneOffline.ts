@@ -26,9 +26,13 @@ export function notePaneOffline(next: boolean): void {
   offline = next
 }
 
+/** The refusal's own type, so a caller can show its translated reconnect line
+ *  and still tell it from a native fetch `TypeError`. */
+export class OfflineWriteRefusal extends TypeError {}
+
 /** What a write gets while an embedded pane is offline: it fails at once, as an
  *  unreachable gateway would, so no caller's request waits and lands on
  *  reconnect. The API client returns it before sending. */
 export function offlineWriteRefusal(): Promise<never> {
-  return Promise.reject(new TypeError(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send') })))
+  return Promise.reject(new OfflineWriteRefusal(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send') })))
 }
