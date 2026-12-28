@@ -12,6 +12,8 @@ from typing import Any, NamedTuple
 
 from kiro_crew.security.shell_commands import ShellCommand, read_commands
 
+from .python_code import recoded
+
 _WORD_BREAK = frozenset(" \t\n;&|()")
 _OPERATORS = frozenset(";&|()<> \t")
 
@@ -99,6 +101,8 @@ def python_comments(source: str) -> list[tuple[int, int]]:
     for line in source.split("\n"):
         offsets.append(offsets[-1] + len(line) + 1)
     spans: list[tuple[int, int]] = []
+    if recoded(source):
+        return []
     try:
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
             if token.type != tokenize.COMMENT:

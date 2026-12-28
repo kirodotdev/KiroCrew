@@ -7,8 +7,23 @@ is reported as not recognised, never as harmless.
 from __future__ import annotations
 
 import ast
+import re
 import warnings
 from typing import Any, NamedTuple
+
+_CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+
+
+def recoded(source: str) -> bool:
+    """Whether a coding line (PEP 263) may make Python read other text than is shown.
+
+    Under such a codec a line that looks like a comment can hold code.
+    """
+    return any(
+        (match := _CODING.match(line))
+        and match[1].lower().replace("_", "-") not in ("utf-8", "utf8", "ascii", "us-ascii")
+        for line in source.splitlines()[:2]
+    )
 
 
 class Effect(NamedTuple):
@@ -161,6 +176,8 @@ def _effect(
 
 def read_python(source: str) -> list[Statement] | None:
     """Each top-level statement of *source* with its recognised calls; None if unreadable."""
+    if recoded(source):
+        return None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

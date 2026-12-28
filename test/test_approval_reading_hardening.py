@@ -626,6 +626,18 @@ def test_a_comment_that_something_could_run_stays_on_the_card(command: str) -> N
     assert "#kept" in str(analyzer.analyze(command)["steps"])
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 <<'A'\n# coding: utf-7\nprint(1)\n#kept\nA",
+        "cat > x.py <<'A'\n# vim: set fileencoding=utf-7 :\nprint(1)\n#kept\nA\npython3 x.py",
+    ],
+)
+def test_python_in_another_codec_is_unread_and_keeps_every_line(command: str) -> None:
+    reading = analyzer.analyze(command)
+    assert reading["unchecked"] and "#kept" in str(reading["steps"])
+
+
 def test_a_function_defined_on_one_line_is_read() -> None:
     assert analyzer.analyze("function f { rm -rf build; }; f")["losses"]
 
