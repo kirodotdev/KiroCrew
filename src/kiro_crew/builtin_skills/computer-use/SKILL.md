@@ -222,7 +222,7 @@ single/double/triple), and `click_method`:
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform are the ones you will meet). It is the
+  VS Code, Slack, Freeform, Office pages). It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
   first; reach for it when a covered window is the reason a click did nothing.
@@ -357,6 +357,7 @@ person opened over a Mac app. The entry is Kiro Crew's, not the person's.
 - **The person is at the machine.** Pointer moves are refused while they type or use
   the mouse; every acting call after Pause, Stop or taking any app back, and once
   the request ended. Relay the refusal; never retry around it.
+- **App behind**: try `sky_click` before a left `global`.
 - **A separate job** goes to a sub-agent: it can act until it is done.
 - **Reply in a sentence or two**: the panel is small.
 

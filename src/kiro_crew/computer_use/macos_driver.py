@@ -77,6 +77,7 @@ from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
     _DELIVERY_UNCONFIRMED,
+    _POSTED_BEHIND,
     _REASON_AX_ERROR,
     _REASON_FOCUS_FAILED,
     _REASON_UNSUPPORTED_TARGET,
@@ -431,6 +432,10 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # (``pointer_toolkit_macos``). That read can take a quarter second, so
                 # the window's rect is read again after it and the app's own windows
                 # are read last: no wait sits between those reads and the post.
+                # ``sky_click`` takes the left button and two clicks at most, so only for
+                # those is it asked whether the app is in front.
+                sky = req.button == MOUSE_BUTTON_LEFT and req.count <= 2
+                behind = sky and apps_macos.is_frontmost(app.pid) is not True
                 bounds = apps_macos.window_bounds(app.window_id, app.pid)
                 refused = (
                     point_refusals_macos.outside_target_window(
@@ -450,7 +455,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     button=req.button,
                     count=req.count,
                 )
-                return DriverResult(ok=True, text=_click_text(req, app), app=app)
+                note = _POSTED_BEHIND if behind else ""
+                return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_SKY_CLICK:
                 # The PRIVATE background-window path. Reached only when the model
                 # NAMED it (``auto`` never resolves here), and implemented entirely

@@ -679,7 +679,7 @@ data only and the line cannot be written twice.
 |---|---|---|
 | `no readback for this action` | no fact, or a read through another handle | check the refreshed state below |
 | `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
-| `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save | the refreshed state below can show a change the app does not save |
+| `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save, and a toolbar box can drop it | the refreshed state below can show a value the app does not take or save, so type it with computer_type_text instead; select the old text first if yours replaces it. A font or size box changes only text you selected first |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
 | `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
 
@@ -1198,7 +1198,8 @@ order still matters:
 3. **OS identity, cached-element lookup, and pointer-request shaping** — window-list
    resolution first, then an in-memory element lookup and concrete click method.
    For a desktop agent session, a pointer-moving request is then refused while the
-   person uses the mouse or keyboard (`_dispatch`'s step 3e).
+   person uses the mouse or keyboard (`_dispatch`'s step 3e), and after the target policy a
+   real-pointer click on an app behind is refused until `sky_click` was tried (step 5b).
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
    `gate.require_pointer_move` only for a named real-pointer gesture.
 5. **The target policy** — `policy.check_app`, including the built-in self-window
@@ -1240,6 +1241,7 @@ and gives a downstream edition one place to reintroduce a decision.
 | A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
 | A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took an app the run drove back; or no request from the panel is going for the caller's own desktop chat (its work ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
 | A desktop agent's pointer-moving call while the person uses the mouse or keyboard | `desktop_agent.pointer_refusal`, `tools` step 3e | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
+| A desktop agent's single or double left `global` click on an app not known to be in front, before the request tried `sky_click` on that window | `desktop_agent.click_behind_refusal`, `tools` step 5b | It takes the person's mouse and brings the app over what they are doing. `sky_click` does neither. A drag, another button and a triple click are not asked, since `sky_click` has none of them. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
 
 ### What an allowed-apps entry matches
@@ -2212,6 +2214,9 @@ is called, so a gesture refused after the lane wait may already have drawn it.
 | `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y` inside the target window, a resolved window id, an app not built with Tk, VCL or Quartz GDK |
 | `global` | `CGWarpMouseCursorPosition` + `CGEventPost(kCGHIDEventTap)` | **YES** | all | `x`+`y`, and the model must NAME the method |
 | `auto` (default) | resolves to `accessibility` when an index was given, else `app_post` | no | all | — |
+
+An ok left `app_post` click of one or two clicks on an app not known to be in front says
+that some apps ignore it there and names `sky_click` (`macos_driver_texts._POSTED_BEHIND`).
 
 **`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
@@ -3849,7 +3854,8 @@ read as frontmost it asks `menu_bar_macos.background_item`:
   the key is sent as below.
 
 A chord that is not refused is posted, and when the app is not frontmost the result
-keeps `ok=True` but says macOS may have ignored it and names the element routes. The
+keeps `ok=True` but says macOS may have ignored it and names the element routes, the
+arrow keys, `home` and `end`, and `sky_click`. The
 caveat is the probe read before the post, so it says the app "was not the frontmost app
 when the shortcut was sent": the app can still come to the front afterwards, which the
 same result then reports. An unreadable `AXFrontmost` gets the caveat too, worded as
@@ -9757,6 +9763,16 @@ hold refuses all desktop acts from the first moment.
   pointer-moving call of any session is in flight (`REFUSAL_POINTER_BUSY`), because
   two calls would move the one pointer at once. An element action,
   `app_post` and a key press are never asked.
+- **Step 5b, the click behind.** A desktop session's single or double left `global`
+  click on an app whose `AXFrontmost` is not a known `True` is refused with
+  `REFUSAL_CLICK_BEHIND` (`REFUSAL_CLICK_UNSURE` when the app does not say) until the ask
+  has tried a single or double left `sky_click` on that window
+  (`RunState.sky_clicked`, by `window_key`; a Resume keeps it, every ask starts empty).
+  Tried means that the driver answered, with a refusal too: where `sky_click` is
+  unavailable or the app's toolkit takes none, `global` is what is left. A call stopped
+  before the driver (the window moved) does not count, and neither does a `sky_click` with
+  another button or three clicks, which it has no form of. The app is asked once, before
+  the click: one that loses the front during the call is still clicked.
 
 **Screenshots** (the keystone's `desktop_agent_screenshots`, default off). Only a
 literal JSON `true` turns it on (`enable_state.desktop_agent_screenshots`), and
