@@ -14,6 +14,7 @@ import contextlib
 import logging
 import os
 import sys
+from pathlib import Path
 from tempfile import mkdtemp
 
 from kiro_crew import platform_compat
@@ -597,6 +598,76 @@ def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:
         **env,
         f"GIT_CONFIG_KEY_{count}": "core.longpaths",
         f"GIT_CONFIG_VALUE_{count}": "true",
+        "GIT_CONFIG_COUNT": str(count + 1),
+    }
+
+
+def _safe_directory_allowed(dest: Path) -> bool:
+    """Whether naming *dest* ``safe.directory`` keeps git's ownership guard.
+
+    True only for a checkout this account owns, or one on a volume that records
+    no ownership (FAT/exFAT reports owner Everyone with no DACL on Windows --
+    the case git's dubious-ownership check wrongly rejects). A checkout another
+    account owns, or one whose owner cannot be read, keeps git's refusal. A
+    *dest* that does not exist yet is judged by its nearest existing ancestor,
+    the folder the gateway is about to create it in. Filesystem probe: async
+    callers run this in a worker thread, never on the event loop.
+    """
+    try:
+        probe = dest
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        if platform_compat.IS_WINDOWS:
+            from kiro_crew import windows_acl
+
+            try:
+                security = windows_acl.describe(probe)
+            except windows_acl.AclUnavailable:
+                return False
+            if security.owner_sid == "S-1-1-0" and security.null_dacl:
+                return True
+            me = platform_compat.current_user_sid() or ""
+            return windows_acl.owner_is_trusted_allocator(
+                security.owner_sid, windows_acl.volume_is_local(probe), me
+            )
+        return probe.stat().st_uid == os.geteuid()
+    except (OSError, AttributeError):
+        return False
+
+
+def _with_safe_directory(
+    env: dict[str, str], dest: Path, managed_root: Path | None = None
+) -> dict[str, str]:
+    """*env* plus command-scope ``safe.directory`` naming exactly *dest*.
+
+    A registry checkout is created by the gateway under its own app-sources
+    directory, but on a filesystem without ownership (exFAT) git's
+    dubious-ownership check rejects it anyway, and the masked global config
+    leaves the operator no ``safe.directory`` of their own to add -- every
+    install, update and sync then fails as ``unreadable_clone_origin``. The
+    exception is granted only where :func:`_safe_directory_allowed` holds (and,
+    when *managed_root* is given, only for a direct child of it, resolved
+    here), so a foreign checkout keeps git's ownership check and a user's own
+    repository keeps the refusal (``kiro_crew.git_dubious_ownership``).
+    Command scope through the env pairs, appended after *env*'s existing
+    ``GIT_CONFIG_*`` entries, so the path stays out of argv. Filesystem probe:
+    async callers run this in a worker thread, never on the event loop.
+    """
+    try:
+        if managed_root is not None and dest.resolve().parent != managed_root.resolve():
+            return dict(env)
+    except OSError:
+        return dict(env)
+    if not _safe_directory_allowed(dest):
+        return dict(env)
+    try:
+        count = max(int(env.get("GIT_CONFIG_COUNT", "0")), 0)
+    except ValueError:
+        count = 0
+    return {
+        **env,
+        f"GIT_CONFIG_KEY_{count}": "safe.directory",
+        f"GIT_CONFIG_VALUE_{count}": dest.as_posix(),
         "GIT_CONFIG_COUNT": str(count + 1),
     }
 

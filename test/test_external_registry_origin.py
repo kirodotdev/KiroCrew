@@ -1274,3 +1274,18 @@ class TestCheckoutSafeDirectory:
             for i in range(int(env.get("GIT_CONFIG_COUNT", "0")))
         ]
         assert all(key != "safe.directory" for key, _value in pairs)
+
+    def test_helper_keeps_ownership_check_for_foreign_checkout(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "app"
+        with patch("kiro_crew.apps.registry._safe_directory_allowed", return_value=False):
+            env = reg._with_safe_directory({}, dest)
+        assert "GIT_CONFIG_COUNT" not in env
+
+    def test_helper_refuses_checkout_outside_managed_root(self, tmp_path):
+        from kiro_crew.apps import registry as reg
+
+        dest = tmp_path / "elsewhere" / "app"
+        env = reg._with_safe_directory({}, dest, tmp_path / "app-sources")
+        assert "GIT_CONFIG_COUNT" not in env

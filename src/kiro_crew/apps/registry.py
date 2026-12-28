@@ -860,7 +860,6 @@ if _typing.TYPE_CHECKING:
         _trusted_git,
         _with_network_hint,
         _with_redirect_hint,
-        _with_safe_directory,
         contextvars,
     )
     from kiro_crew.apps.registry_pipeline.clone_metadata import (  # noqa: F401
@@ -1219,6 +1218,7 @@ if _typing.TYPE_CHECKING:
         _GIT_NETWORK_ENV_KEYS,
         _GIT_PROXY_ENV_KEYS,
         _SAFE_ENV_KEYS,
+        Path,
         _detect_probe_env,
         _found_agent_socket,
         _git_network_env,
@@ -1228,7 +1228,9 @@ if _typing.TYPE_CHECKING:
         _is_safe_env_key,
         _proxy_env_has_credentials,
         _system_tls_backend,
+        _safe_directory_allowed,
         _uses_http_proxy,
+        _with_safe_directory,
         _with_windows_longpaths,
         agent_socket_refusal,
         anonymous_git_env,
