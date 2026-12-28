@@ -1,10 +1,10 @@
 """The "gateway already running" guard in docs/guides/assets/setup.sh fires.
 
 `pgrep -f` reads its pattern as an extended regular expression, where `\\|` is
-a literal bar. The guard once used `\\|` for alternation, so it matched no
-process and setup.sh installed its user service over a running gateway
-(#59462). These tests start a stand-in whose command line holds
-`kirocrew gateway`, then run the guard's own line from the script against it.
+a literal bar, so a guard spelled with `\\|` matches no process and setup.sh
+would install its user service over a running gateway. These tests start a
+stand-in whose command line holds `kirocrew gateway`, then run the guard's own
+line from the script against it.
 """
 
 from __future__ import annotations
