@@ -30,7 +30,7 @@ import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationCle
 import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
-import { approveLabel, sessionAllowLabel } from '../chat-input/sessionAllow'
+import { approveLabel, isIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
@@ -818,7 +818,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // controls and the ghost/selected material.
                 const macActions: NotificationCardAction[] = [
                   ...(isApproval ? [
-                    { id: 'approve', label: allow, readingId: n.reading_id, scoped: !!sessionAllowLabel(n.session_allow), tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
+                    { id: 'approve', label: allow, readingId: n.reading_id, scoped: isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow), tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
                   ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
@@ -972,7 +972,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                                 type="button"
                                 className={`${actionBtn} text-ok ${CONFIRM_DANGER_CLASS}`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              ><ConfirmLabel id={n.reading_id} scoped={!!sessionAllowLabel(n.session_allow)}>{allow}</ConfirmLabel></button>
+                              ><ConfirmLabel id={n.reading_id} scoped={isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow)}>{allow}</ConfirmLabel></button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}

@@ -619,7 +619,9 @@ def _without_reading_id(value: Any) -> Any:
     if isinstance(value, str):
         return re.sub(r'(reading_id\\*": \\*")[A-Za-z0-9_-]+', r"\1*", value)
     if isinstance(value, dict):
-        return {k: "*" if k == "reading_id" and v else _without_reading_id(v) for k, v in value.items()}
+        return {
+            k: "*" if k == "reading_id" and v else _without_reading_id(v) for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
         return type(value)(_without_reading_id(v) for v in value)
     return value

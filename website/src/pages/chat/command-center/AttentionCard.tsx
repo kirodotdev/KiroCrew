@@ -404,7 +404,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           {/* No `data-answer-actions` (a host card's sticky foot): these buttons
               authorize the request above, so they never stay in view without it. */}
           <div className="flex gap-2">
-            <Btn primary={!isIrreversible(item.approval.soft_confirm, item.approval.session_allow)} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}><ConfirmLabel id={item.approval.reading_id} scoped={!!sessionAllowLabel(item.approval.session_allow)}>{approveLabel(item.approval.soft_confirm, item.approval.session_allow, t('commandCenter.approve'))}</ConfirmLabel></Btn>
+            <Btn primary={!isIrreversible(item.approval.soft_confirm, item.approval.session_allow)} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}><ConfirmLabel id={item.approval.reading_id} scoped={isIrreversible(item.approval.soft_confirm, item.approval.session_allow) || !!sessionAllowLabel(item.approval.session_allow)}>{approveLabel(item.approval.soft_confirm, item.approval.session_allow, t('commandCenter.approve'))}</ConfirmLabel></Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

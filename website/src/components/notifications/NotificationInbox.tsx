@@ -187,7 +187,7 @@ function ApprovalRowAnswer({ n, onAnswer, onAnswerFailed, onOpenChat, onHandoff 
       // they decide, never in view while it is scrolled out of sight.
       ? <div className="flex gap-2">
         {/* The button names what its yes covers (`decideApprovalRow` sends that scope), as the feed's does. */}
-        <Btn primary={!coversIrreversible(n.session_allow)} className={`min-h-9 ${CONFIRM_DANGER_CLASS}`} busy={pending} onClick={() => decide('approve')}><ConfirmLabel id={n.reading_id} scoped={!!sessionAllowLabel(n.session_allow)}>{sessionAllowLabel(n.session_allow) || t('components.notifications.notificationFeed.approve')}</ConfirmLabel></Btn>
+        <Btn primary={!coversIrreversible(n.session_allow)} className={`min-h-9 ${CONFIRM_DANGER_CLASS}`} busy={pending} onClick={() => decide('approve')}><ConfirmLabel id={n.reading_id} scoped={coversIrreversible(n.session_allow) || !!sessionAllowLabel(n.session_allow)}>{sessionAllowLabel(n.session_allow) || t('components.notifications.notificationFeed.approve')}</ConfirmLabel></Btn>
         <Btn className="min-h-9" busy={pending} onClick={() => decide('reject')}>{t('components.notifications.notificationFeed.reject')}</Btn>
       </div>
       : <>

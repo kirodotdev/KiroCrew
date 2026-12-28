@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     _RESTART_PROVIDER_TYPE = LLMProvider
     from kiro_crew.approval_reading.gateway import kept_reading  # noqa: F401
     from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate  # noqa: F401
+
     # What the mirror at the bottom of this module serves, for type checkers and IDEs:
     # every name an owner defines, then every project name an owner imports.
     from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (  # noqa: F401

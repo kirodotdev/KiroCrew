@@ -1,0 +1,27 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { SoftConfirmActions } from '../chat-input/SoftConfirmCard'
+import { ConfirmLabel } from './ConfirmLabel'
+
+vi.mock('../../api/client', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../api/client')>()
+  const reading = { ok: true, steps: [], losses: [{ noun: 'server', count: 1 }] }
+  return { ...actual, api: { ...actual.api, approvalReading: () => Promise.resolve(reading) } }
+})
+
+const show = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>)
+
+describe('the approve button words', () => {
+  it('names what is lost when no warning names the button', async () => {
+    show(<ConfirmLabel id="a">Approve</ConfirmLabel>)
+    expect(await screen.findByTestId('approval-confirm-named')).toBeTruthy()
+  })
+
+  it('keeps Allow once beside the irreversible warning', async () => {
+    const noop = () => {}
+    const { container } = show(<SoftConfirmActions rule="r" readingId="a" onAllowOnce={noop} onAlwaysSaved={noop} onError={noop} />)
+    await vi.waitFor(() => expect(container.querySelector('[data-loss]')).toBeTruthy())
+    expect(screen.getByTestId('soft-confirm-allow-once').textContent).toBe('Allow once')
+  })
+})
