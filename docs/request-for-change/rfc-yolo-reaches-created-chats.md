@@ -1,12 +1,12 @@
 ---
 title: A chat's YOLO also reaches the chats it created
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-28
 last-audited: 2026-12-28
 audited-at: f0d69c29f1
 doc-pr: null
-implementation-prs: []
+implementation-prs: [60971]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,8 +14,9 @@ superseded-by: []
 
 # RFC: A chat's YOLO also reaches the chats it created
 
-- Status: `draft`. It changes a recorded maintainer decision, so it does not
-  merge until bolichen97 rules on it.
+- Status: `accepted`. bolichen97 accepted the scope change on 2026-12-27; the
+  [decision entry](../decisions/2026-12-27-a-chats-yolo-also-reaches-the-chats-it-creates-or-forks.md)
+  records it.
 
 ## The scope change
 
@@ -23,8 +24,7 @@ superseded-by: []
 says a per-chat YOLO pick "turns on YOLO for that chat only, reaching its
 sub-agents and background turns and never a cron, a channel or an app". This RFC
 widens "that chat only" to that chat and the chats its agent created, and theirs.
-The rest of the decision stands. A maintainer's yes is recorded as a new
-superseding entry before this merges.
+The rest of the decision stands.
 
 ## Problem
 
