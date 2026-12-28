@@ -549,7 +549,10 @@ becomes `/start` on an `<org>.awsapps.com` or `<org>.awsapps.cn` host only:
 SSO-OIDC gives that same answer to `https://<org>.awsapps.com`, and also to an
 instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 `https://ssoins-<id>.portal.<region>.app.aws`) once `/start` is added, so those
-hosts are sent with no path. A path the user typed is kept. A URL it cannot
+hosts are sent with no path. With no Region typed, the sign-in uses the one the host
+names: such a portal, or `start.<region>.us-gov-home.awsapps.com`.
+`start.us-gov-home.awsapps.com` names none and starts in `us-gov-west-1`, and any
+other host in `us-east-1`. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
@@ -606,12 +609,18 @@ falls back to its partition's default (`us-east-1`, or `us-gov-west-1`), never t
 other partition. The relay lease Regions (`CONTROL_PLANE_REGIONS`,
 `tunnel.relay_lease_region`) stay commercial, since the relay has no GovCloud host, and a
 `KIRO_API_KEY` usage read, whose key names no partition, asks the commercial hosts only.
-The operator-set hosts are commercial too, so a GovCloud sign-in never uses them:
-`tunnel.relay_viewer_cps_url` is not asked for its profiles or its Crews, and a personal
-Crew's lease is stopped unsent whatever `tunnel.relay_lease_url` says. A kiro-cli or SSO
-cache token whose store names its Region is offered to that partition's host or to none. An
-organization sign-in with no Region typed starts from `us-gov-west-1` when its start URL's
-host has the label `us-gov-home`, else from `us-east-1`.
+An operator-set `tunnel.relay_viewer_cps_url` is asked for profiles and Crews only
+when its partition matches the sign-in's: a host label starting with `us-gov-`
+marks GovCloud, and loopback counts as commercial. A personal Crew's GovCloud
+sign-in cannot host because the relay has no GovCloud Region. Hosting holds without
+sending a lease and checks for a later commercial sign-in. A kiro-cli or SSO cache
+token whose store names its Region is offered to that partition's host or to none.
+For a kiro-cli OIDC token with no Region in its blob, the same store's
+`state` row `auth.idc.region` supplies it. Social and external IdP tokens do not
+inherit that row. A token with neither a Region nor an expected profile ARN still
+uses the commercial default: the OIDC token key is shared with Builder ID, so
+missing metadata does not distinguish it from an unknown Identity Center sign-in. An
+organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
 While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
 there with any profile is final. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in

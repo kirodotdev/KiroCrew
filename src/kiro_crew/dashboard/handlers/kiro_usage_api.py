@@ -522,7 +522,20 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
                 token_type = (
                     TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
                 )
-                return _StoreToken(tok, expiry, user_id, token_type, _region_of(blob))
+                region = _region_of(blob)
+                # OIDC stores serve Builder ID and Identity Center; only the latter
+                # has auth.idc.region in state. Social and external IdP rows must
+                # not inherit metadata from a different sign-in.
+                if not region and key in ("kirocli:odic:token", "codewhisperer:odic:token"):
+                    try:
+                        region_row = con.execute(
+                            "SELECT value FROM state WHERE key=?", ("auth.idc.region",)
+                        ).fetchone()
+                    except sqlite3.Error:
+                        region_row = None
+                    if region_row and isinstance(region_row[0], str):
+                        region = region_row[0]
+                return _StoreToken(tok, expiry, user_id, token_type, region)
         # Audit-on-every-outcome: the DB was opened, so record the access even
         # when it yielded no usable token (missing rows / malformed blob / query
         # failure) — otherwise an opened credential store would leave no trail.

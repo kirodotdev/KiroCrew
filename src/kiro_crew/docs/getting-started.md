@@ -131,13 +131,15 @@ before its next turn.
 **AWS GovCloud (US).** Kiro Crew supports Kiro profiles in `us-gov-west-1` and
 `us-gov-east-1`. On the **Kiro account** tab pick **Company SSO** (IAM Identity Center) and enter:
 
-- **Start URL**: your GovCloud access portal URL. It contains `us-gov-home`, for example
-  `https://start.us-gov-home.awsapps.com/directory/your-directory`.
+- **Start URL**: your AWS access portal URL, in either form:
+  `https://start.us-gov-home.awsapps.com/directory/your-directory` or
+  `https://ssoins-your-instance.us-gov-west-1.portal.amazonaws.com`.
 - **AWS Region**: the Region your Identity Center is in, `us-gov-west-1` or
-  `us-gov-east-1`. Always fill it in: left empty, the sign-in starts in `us-east-1` and fails.
+  `us-gov-east-1`. Left empty, Kiro Crew uses the Region the URL names, or
+  `us-gov-west-1` when it names none.
 
 In a terminal: `kirocrew kas login --provider idc --start-url <url> --region us-gov-west-1`.
-An organization (external identity provider) sign-in needs the GovCloud Region too.
+With a **Work account** sign-in you must enter the GovCloud Region too.
 
 Your GovCloud sign-in is sent only to GovCloud hosts, so these do not work with it:
 Remote Control through the Kiro relay, which runs in commercial Regions only, and

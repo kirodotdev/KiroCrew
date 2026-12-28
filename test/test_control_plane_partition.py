@@ -18,20 +18,19 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from kiro_control_plane_fake import control_plane
-from test_relay_client_lease import FakeLeaseService, StepClock, make_source
+from test_relay_client_lease import FakeLeaseService, StepClock, answer, make_source
 
 import kiro_crew.dashboard.handlers.kiro_usage_api as api
 import kiro_crew.dashboard.handlers.kiro_usage_api_key as key_api
-from kiro_crew.auth import service as auth_service
 from kiro_crew.auth.login import control_plane as cps
-from kiro_crew.auth.shape import Transport
-from kiro_crew.auth.store import TokenStore
 from kiro_crew.dashboard.handlers import relay_viewer
 from kiro_crew.relay_client import lease
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _GOV_WEST = "https://management.us-gov-west-1.kiro.dev/"
 _GOV_EAST = "https://management.us-gov-east-1.kiro.dev/"
@@ -157,34 +156,6 @@ async def test_a_govcloud_sign_in_never_asks_the_relay_viewers_control_plane(mon
     assert asked == [_SET_CPS]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("region", "start_url", "used"),
-    [
-        ("", "https://start.us-gov-home.awsapps.com/directory/example", "us-gov-west-1"),
-        ("us-gov-east-1", "https://start.us-gov-home.awsapps.com/directory/x", "us-gov-east-1"),
-        ("", "https://example.com/us-gov-home", "us-east-1"),
-        ("", "", "us-east-1"),
-        ("eu-central-1", "", "eu-central-1"),
-    ],
-)
-async def test_an_organization_sign_in_starts_in_its_start_urls_partition(
-    tmp_path, monkeypatch, region, start_url, used
-):
-    seen: list[str] = []
-
-    async def _run(_self, _sock, _port, _state, *, region):
-        seen.append(region)
-        raise RuntimeError("stop before any request")
-
-    monkeypatch.setattr(auth_service, "select_transport", lambda: Transport.LOOPBACK)
-    monkeypatch.setattr(auth_service.KasLoginService, "_run_external_idp_loopback", _run)
-    service = auth_service.KasLoginService(TokenStore(tmp_path), session=object())
-    await service.begin_loopback("external_idp", external_idp_start_url=start_url, region=region)
-    await async_wait_until(lambda: bool(seen))
-    assert seen == [used]
-
-
 def test_the_relay_viewer_sends_a_govcloud_sign_in_to_its_own_host():
     assert relay_viewer._control_plane(_SET_CPS, _GOV_ARN) == _GOV_WEST
     assert relay_viewer._control_plane("", _GOV_ARN) == _GOV_WEST
@@ -197,7 +168,7 @@ async def test_a_govcloud_personal_crew_posts_no_lease_to_a_set_url(tmp_path):
     async with FakeLeaseService() as service:
         source = make_source(service, tmp_path, StepClock(), profile_arn=lambda: _GOV_ARN)
         try:
-            with pytest.raises(lease._Stop, match="built-in Kiro lease service host"):
+            with pytest.raises(lease._Stop, match="no lease service URL"):
                 await source._post("at", {}, lease.RENEW_TARGET)
         finally:
             await source.aclose()
@@ -217,7 +188,7 @@ async def test_a_govcloud_personal_crew_posts_no_lease_to_a_set_url(tmp_path):
     ],
 )
 def test_a_discovered_token_is_offered_only_inside_its_partition(
-    tmp_path, monkeypatch, region, expected_arn, asked
+    monkeypatch, region, expected_arn, asked
 ):
     """A stored token that names its Region goes to that partition's host or nowhere."""
     hosts: list[str] = []
@@ -230,19 +201,168 @@ def test_a_discovered_token_is_offered_only_inside_its_partition(
         hosts.append(endpoint)
         return api._Attempt(None, "refused")
 
-    expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-    store = tmp_path / "data.sqlite3"
-    with contextlib.closing(sqlite3.connect(store)) as db, db:
-        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
-        blob = {"access_token": "at", "expires_at": expiry, "region": region}
-        db.execute(
-            "INSERT INTO auth_kv VALUES (?, ?)", (api._SQLITE_TOKEN_KEYS[0], json.dumps(blob))
-        )
-    monkeypatch.setattr(api, "_JSON_TOKEN_READ_IDS", ())
-    monkeypatch.setattr(api, "_CLI_SQLITE_DBS", (store,))
-    monkeypatch.setattr(api, "_OTHER_SQLITE_DBS", ())
-    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+    trusted_path = api._CLI_SQLITE_DBS[0]
+    monkeypatch.setattr(api, "_token_from_json", lambda *_a: None)
+    monkeypatch.setattr(
+        api,
+        "_token_from_sqlite",
+        lambda db, now: (
+            api._StoreToken("at", expiry, None, region=region) if db == trusted_path else None
+        ),
+    )
     monkeypatch.setattr(api, "_list_profile_arn", _probe)
     monkeypatch.setattr(api, "_get_usage", _read)
     api.fetch_usage_limits(expected_arn)
     assert list(dict.fromkeys(hosts)) == asked
+
+
+@pytest.mark.parametrize(
+    "region,arn", [("us-gov-west-1", _GOV_ARN), ("us-east-1", _COMMERCIAL_ARN)]
+)
+@pytest.mark.parametrize(
+    "url,gov",
+    [
+        (_GOV_EAST, True),
+        ("https://US-GOV-WEST-1.example.test/", True),
+        (_SET_CPS, False),
+        ("http://127.0.0.1:8765/", False),
+        ("http://[::1]:8765/", False),
+        ("https://gamma.example.test/us-gov-west-1", False),
+        ("https://us-gov-west-1@example.test/?x=us-gov-east-1", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_viewer_override_partition_matches_in_both_callers(
+    monkeypatch, region, arn, url, gov
+):
+    from kiro_crew import kiro_cps_hosts
+
+    allowed = gov == region.startswith("us-gov-")
+    assert kiro_cps_hosts.cps_url_matches_region(url, region) is allowed
+    assert relay_viewer._control_plane(url, arn) == (
+        url if allowed else cps.control_plane_url(region)
+    )
+    asked = []
+
+    async def listing(host, *_args, **_kwargs):
+        asked.append(host)
+        return cps.ProfileListing(
+            profiles=[cps.KiroProfile(arn=arn, profile_name="Profile")], url=host, pages=1
+        )
+
+    monkeypatch.setattr(cps, "_list_profiles_at", listing)
+    await cps.list_available_profiles("at", region=region, session=object(), viewer_cps_url=url)
+    assert asked == ([url] if allowed else cps.control_plane_urls(region))
+
+
+@pytest.mark.parametrize("key", api._SQLITE_TOKEN_KEYS)
+@pytest.mark.parametrize("blob_region", ["", "us-east-1"])
+def test_sqlite_idc_region_is_read_only_for_oidc_tokens(tmp_path, monkeypatch, key, blob_region):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = tmp_path / "data.sqlite3"
+    with contextlib.closing(sqlite3.connect(store)) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        db.execute("CREATE TABLE state (key TEXT, value TEXT)")
+        blob = {
+            "access_token": "at",
+            "expires_at": (now + timedelta(hours=1)).isoformat(),
+            "region": blob_region,
+        }
+        db.execute("INSERT INTO auth_kv VALUES (?, ?)", (key, json.dumps(blob)))
+        db.execute("INSERT INTO state VALUES (?, ?)", ("auth.idc.region", "us-gov-east-1"))
+    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    found = api._token_from_sqlite(store, now)
+    assert found is not None
+    assert found.region == (blob_region or ("us-gov-east-1" if ":odic:" in key else ""))
+
+
+@pytest.mark.asyncio
+async def test_whoami_preserves_a_govcloud_profile(monkeypatch):
+    from kiro_crew.dashboard.handlers import sessions
+
+    raw = json.dumps({"email": "user@example.test", "accountType": "IamIdentityCenter"})
+    proc = SimpleNamespace(
+        returncode=0,
+        communicate=AsyncMock(return_value=((raw + "\nProfile: " + _GOV_ARN).encode(), b"")),
+    )
+    monkeypatch.setattr(sessions, "_wrap_argv_whoami", lambda _b: (["kiro-cli"], None))
+    monkeypatch.setattr(sessions, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(sessions, "_kiro_cli_child_env", lambda _env: {})
+    monkeypatch.setattr(sessions, "spawn_supervised_oneshot", AsyncMock(return_value=proc))
+    identity = await sessions._fetch_whoami_or_none("kiro-cli")
+    assert identity is not None and identity["_profile_arn"] == _GOV_ARN
+
+
+def test_lts_preserves_a_govcloud_profile(tmp_path):
+    from kiro_crew import lts_sign_in
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "data.sqlite3")) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        db.execute("CREATE TABLE state (key TEXT, value TEXT)")
+        db.execute(
+            "INSERT INTO state VALUES (?, ?)",
+            ("api.codewhisperer.profile", json.dumps({"arn": _GOV_ARN})),
+        )
+        db.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)",
+            ("kirocli:odic:token", json.dumps({"access_token": "at"})),
+        )
+        assert lts_sign_in._kiro_cli_rows(db)[0].profile_arn == _GOV_ARN
+
+
+@pytest.mark.asyncio
+async def test_govcloud_sign_in_cannot_host_but_a_commercial_switch_can(monkeypatch):
+    from kiro_crew.auth import bridge
+    from kiro_crew.relay_client import lease_signin
+
+    token = SimpleNamespace(
+        identity="identity_center",
+        profile_arn=_GOV_ARN,
+        access_token="at",
+        auth_method="identity_center",
+    )
+    provider = SimpleNamespace(current=AsyncMock(return_value=token))
+    monkeypatch.setattr(
+        bridge, "default_token_store", lambda: SimpleNamespace(resolve=lambda: token)
+    )
+    with pytest.raises(lease.LeaseSignInCannotHost, match="relay has no GovCloud Region"):
+        await lease_signin.read_lease_sign_in(provider=provider)
+    assert not lease_signin.stored_sign_in_can_host()
+    token.profile_arn = _COMMERCIAL_ARN
+    assert lease_signin.stored_sign_in_can_host()
+    assert (await lease_signin.read_lease_sign_in(provider=provider)).profile_arn == _COMMERCIAL_ARN
+
+
+@pytest.mark.asyncio
+async def test_govcloud_lease_holds_and_resumes_after_a_commercial_switch(tmp_path):
+    from kiro_crew.relay_client import lease_signin
+
+    token = SimpleNamespace(
+        identity="identity_center",
+        profile_arn=_GOV_ARN,
+        access_token="at",
+        auth_method="identity_center",
+    )
+    provider = SimpleNamespace(current=AsyncMock(return_value=token))
+
+    async def sign_in(rejected):
+        return await lease_signin.read_lease_sign_in(rejected, provider=provider)
+
+    clock = StepClock()
+    async with FakeLeaseService(credentials={"at"}) as service:
+        source = make_source(
+            service, tmp_path, clock, sign_in=sign_in, profile_arn=lambda: token.profile_arn
+        )
+        try:
+            with pytest.raises(lease._Later, match="relay has no GovCloud Region"):
+                await source._call(False)
+            assert source._hold_cannot_host_yet and not source._stopped
+            assert service.requests == []
+            token.profile_arn = _COMMERCIAL_ARN
+            clock.now = source._hold_until
+            service.queue(200, answer(0))
+            await source._call(False)
+            assert len(service.requests) == 1
+        finally:
+            await source.aclose()

@@ -479,7 +479,9 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
         if row:
             data = json.loads(row[0])
             found = data.get("arn") if isinstance(data, dict) else None
-            if isinstance(found, str) and found.startswith("arn:aws:codewhisperer:"):
+            if isinstance(found, str) and found.startswith(
+                ("arn:aws:codewhisperer:", "arn:aws-us-gov:codewhisperer:")
+            ):
                 arn = found[:_MAX_ARN_CHARS]
     entries: list[_CliEntry] = []
     if "auth_kv" not in tables:

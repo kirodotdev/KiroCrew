@@ -95,6 +95,8 @@ async def read_lease_sign_in(
     profile_arn = token.profile_arn or ""
     if not profile_arn.strip():
         raise LeaseSignInCannotHost("the Crew's Kiro sign-in names no Kiro profile")
+    if profile_arn.strip().startswith("arn:aws-us-gov:"):
+        raise LeaseSignInCannotHost("the relay has no GovCloud Region")
     bearer = (token.access_token or "").strip()
     if not bearer or not all(33 <= ord(ch) < 127 for ch in bearer):
         raise LeaseCredentialError("the Kiro sign-in's token must be one line of printable ASCII")
@@ -119,4 +121,5 @@ def stored_sign_in_can_host() -> bool:
         return True
     if token is None or token.identity not in PERSONAL_OWNER_IDENTITIES:
         return False
-    return bool((token.profile_arn or "").strip())
+    profile_arn = (token.profile_arn or "").strip()
+    return bool(profile_arn) and not profile_arn.startswith("arn:aws-us-gov:")

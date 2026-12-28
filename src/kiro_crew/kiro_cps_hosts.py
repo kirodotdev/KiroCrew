@@ -46,6 +46,19 @@ def is_govcloud(region: str) -> bool:
     return region.startswith("us-gov-")
 
 
+def cps_url_matches_region(url: str, region: str) -> bool:
+    """Whether a validated control-plane URL is in the token Region's partition.
+
+    Loopback and commercial developer overrides count as non-GovCloud. Only
+    host labels count, never a Region mentioned in userinfo, a path or a query.
+    """
+    authority = url.partition("://")[2]
+    for separator in ("/", "?", "#"):
+        authority = authority.split(separator, 1)[0]
+    host = authority.rsplit("@", 1)[-1].split(":", 1)[0].lower()
+    return any(label.startswith("us-gov-") for label in host.split(".")) == is_govcloud(region)
+
+
 def _partition(region: str) -> tuple[dict[str, str], str]:
     return _GOVCLOUD if is_govcloud(region) else _COMMERCIAL
 

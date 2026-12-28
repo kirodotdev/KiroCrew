@@ -21,7 +21,6 @@ import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -265,19 +264,6 @@ def _is_domain(name: str) -> bool:
 # user names none (the same default as the IdC flow).
 _EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
 
-
-def _external_idp_region(region: str, start_url: str) -> str:
-    """*region* when named, else the default Region of *start_url*'s AWS partition.
-
-    A GovCloud start URL has the host label ``us-gov-home``; its token must not be
-    offered to the commercial control planes the plain default would pick.
-    """
-    if region:
-        return region
-    govcloud = "us-gov-home" in (urlsplit(start_url).hostname or "").split(".")
-    return "us-gov-west-1" if govcloud else _EXTERNAL_IDP_DEFAULT_REGION
-
-
 # login_option / provider name the dashboard sends for the organization sign-in.
 EXTERNAL_IDP_PROVIDER = "external_idp"
 
@@ -325,6 +311,21 @@ def _clean_external_idp_start_url(value: str) -> str:
 # suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
 # so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
+# Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
+# GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
+_PORTAL_HOST_RE = re.compile(
+    r"https://(?:ssoins-[0-9a-z]+\."
+    r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
+    r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
+)
+
+
+def _portal_region(start_url: str) -> str:
+    """The Region a canonical *start_url*'s own host names, or ``""``."""
+    match = _PORTAL_HOST_RE.fullmatch(start_url)
+    region = (match[1] or match[2] or match[3] or "us-gov-west-1") if match else ""
+    return region if _REGION_RE.fullmatch(region) else ""
 
 
 @dataclass
@@ -698,7 +699,7 @@ class KasLoginService:
                 raise MissingStartUrlError("idc login requires the company start URL")
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or BUILDER_ID_REGION,
+                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1568,7 +1569,7 @@ class KasLoginService:
         )
         task = asyncio.create_task(
             self._run_external_idp_loopback(
-                sock, port, state, region=_external_idp_region(cleaned_region, start_url)
+                sock, port, state, region=cleaned_region or _EXTERNAL_IDP_DEFAULT_REGION
             ),
             name=f"kas-loopback-external-idp-{port}",
         )
