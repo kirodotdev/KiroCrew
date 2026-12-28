@@ -4786,7 +4786,16 @@ answers `tools/list` from):
   its URI's queue (256 at most, then one "may have changed" mark, queued the same
   way) and is retried with backoff from 1 s to 60 s while its subscription is held;
   a stop keeps what is still queued owed. A holder pause posts its one notice also
-  for a URI with no row
+  for a URI with no row. A subscription belongs to the session's own chat, the tab
+  its key names: a call from another running tab of the session, or while two of
+  its tabs run, is refused `no_dashboard_slot` with the chat to use, and every wake
+  and notice goes to that chat. The inbox address of its conversation
+  (`SubscriptionMeta.to`) and the setter's signed right (`SubscriptionMeta.grant`)
+  are written by the subscribe commit that writes the subscription, removed with it,
+  and read by a wake from the record `charge_wake` returns; a re-subscribe always
+  replaces both, and a turn stopped before the commit stores no right. A record from
+  before is bound once to the own chat's inbox and keeps waking, with no right; a
+  tab that now holds another conversation is not woken for the old one
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;
