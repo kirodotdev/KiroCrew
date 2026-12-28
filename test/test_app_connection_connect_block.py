@@ -35,8 +35,8 @@ NOT_OWNED = "Remove your Atlassian server in MCP Servers, then connect."
 
 
 @pytest.fixture(autouse=True)
-def _chats_on_opencode(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "opencode")
+def _chats_on_opencode(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(crew_oauth, "_chat_backend", lambda: "opencode")
 
 
 @pytest.mark.parametrize(
