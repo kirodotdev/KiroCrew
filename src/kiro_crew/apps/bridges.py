@@ -211,6 +211,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_SKILL_LINKS,
         _APP_SKILL_LINKS_LOCK,
         _RESERVED_SKILL_DIRS,
+        _cleanup_left_to_other_os,
         _deregister_skills,
         _holds_exactly,
         _links_to,
