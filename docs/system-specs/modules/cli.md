@@ -1449,7 +1449,8 @@ for a gateway run by the same account with the same strict setting.
 
 The cloud wizard's cursor menus (instance size, existing deployments) support
 arrow keys in an interactive terminal (`↑`/`↓`, `j`/`k`, digit shortcuts, Enter
-to select) and fall back to the numbered prompt for non-TTY input. A digit picks
+to select) and fall back to the numbered prompt for non-TTY input and under
+`TERM=dumb`. A digit picks
 at once unless one more digit could still name an item: in a 13-item menu `1`
 moves to item 1 and waits, so `1` `3` picks item 13 and `1` Enter picks item 1.
 A digit that makes no item number is ignored. Ctrl-C must interrupt prompts and long AWS

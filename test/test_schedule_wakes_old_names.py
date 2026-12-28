@@ -20,9 +20,10 @@ from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew import session_storage
 from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
-from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 
@@ -52,7 +53,7 @@ async def wakes(state: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Ch
         return NotNow(inbox_worker.NOT_OPEN)
 
     monkeypatch.setattr(inbox_worker, "_receive", closed)
-    made = ChatWakes(SimpleNamespace(dashboard_state=state), {"path": "wakes.db", "account": "a"})
+    made = build(SimpleNamespace(dashboard_state=state), {"path": "wakes.db", "account": "a"})
     await made.start()
     yield made
     await made.stop()
@@ -70,7 +71,7 @@ async def _due(wakes: ChatWakes, chat: Conversation, late: float) -> tuple[bool,
     """A repeating wake-up of the closed *chat* is due: is its event kept, and its schedule?"""
     made = await wakes.schedule(chat, "check", {"every_secs": 3600}, follows=True)
     event = wake_rights.wake_event(chat.inbox, "sch_x_1", time.time() - late, "check", follows=True)
-    left = await wakes._receive(chat, chat_wakes.Message("d", "s", event), audited={})
+    left = await wakes.reader._receive(chat, Message("d", "s", event), audited={})
     return left is not None, wakes.cron.get_job(made["id"]) is not None
 
 
