@@ -76,6 +76,16 @@ def group_root(server: str) -> Path:
     return workspace_root() / "channel-groups" / server
 
 
+def made_group_folder(server: str, bot: str, group: str) -> Path:
+    """Group *group*'s folder for *bot* on *server*, made if missing. Blocking: the
+    workspace root is read and resolved here, never on the event loop."""
+    from kiro_crew.owner_only_files import ensure_directory
+
+    folder = group_folder(group_root(server), bot, group)
+    ensure_directory(folder)
+    return folder
+
+
 def group_folder(root: Path, bot: str, group: str) -> Path:
     """Group *group*'s own folder under *root* (:func:`group_root`) for *bot*.
 
@@ -123,12 +133,13 @@ async def open_group_session(
     """Open a session for WeCom *group* under Bot *crew_bot*, its own chat as the caller.
 
     Temporary and in its own folder from its birth record, so a restart restores it
-    so. Its record is written before the session can start (the background start
-    waits out a debounce, armed again here), and before the route names it.
+    so. Its record is written, and it is put on normal, before it can start (the
+    create arms no background start) and before the route names it.
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.channel_host import bot_messaging
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_api.slot_lifecycle import close_slot
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
     from kiro_crew.dashboard.chat_utils_slots import tighten_live_slot_memory_mode
     from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
@@ -142,9 +153,8 @@ async def open_group_session(
     if own is None:
         logger.info("channel host: %s has no chat; no session for a WeCom group", crew_bot)
         return None
-    folder = group_folder(group_root(server), bot, group)
     try:
-        await asyncio.to_thread(ensure_directory, folder)
+        folder = await asyncio.to_thread(made_group_folder, server, bot, group)
         await asyncio.to_thread(ensure_directory, _state_root() / "group-sessions")
         out = await create_session(
             state,
@@ -152,30 +162,40 @@ async def open_group_session(
             title=f"WeCom {group}",
             memory_mode="temporary",
             project_dir=str(folder),
+            # Started below, once its record is written and it is on normal.
+            eager_start=False,
         )
-        key = f"dashboard:{out['target']}"
-        record = dict(zip(_MARKER_FIELDS, (server, bot, group, crew_bot)))
-        await asyncio.to_thread(atomic_write, _marker(key), json.dumps(record))
     except (SessionControlError, OSError) as exc:
         logger.warning("channel host: no session for %s's WeCom group: %s", crew_bot, exc)
         return None
     name = str(out["target"])
+    key = f"dashboard:{name}"
     slot = state._slots.get(name)
     if slot is None:
         return None
+    try:
+        record = dict(zip(_MARKER_FIELDS, (server, bot, group, crew_bot)))
+        await asyncio.to_thread(atomic_write, _marker(key), json.dumps(record))
+    except OSError as exc:
+        # Unrecorded, it would start as an ordinary worker: closed again, so the
+        # group's next try opens a fresh one rather than a second beside it.
+        logger.warning("channel host: a WeCom group's session record failed: %s", exc)
+        await close_slot(state, slot, name)
+        return None
+    # Its folder is its own: no path a group member names moves it (a picked project).
+    slot._project_picked = True
     # Re-derives the slot's restricted-key marker for the mode its birth record holds.
     tighten_live_slot_memory_mode(state, name, "temporary", expected_slot=slot)
     # Off the Bot's Trust: the session is put on normal, as a bot messaging channel's.
     await bot_messaging.settle_channel_seat(state, key, fresh=True)
-    # The background start the create armed waits out its debounce; armed again, it
-    # starts from now, with the record above on disk.
+    # Its background start only now, with its record on disk and its mode normal.
     schedule_eager_spawn(state, slot)
     return key
 
 
 def group_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* as a WeCom group's session runs it; any other session's *spec* unchanged."""
-    from kiro_crew.acp.kas_grant_only_settings import without_grant_only_settings
+    from kiro_crew.agent_sdk.agent_specs import without_grant_only_settings
     from kiro_crew.channel_host.bot_grant import facade_entry
     from kiro_crew.config.paths import data_home
     from kiro_crew.mate_worker import mate_worker_prompt
@@ -184,12 +204,14 @@ def group_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]
     route = route_of(session_key)
     if route is None:
         return spec
-    server, bot, group, _crew_bot = route
+    server, bot, group, crew_bot = route
     out = dict(spec)
     prompt = out.get("prompt")
     base = (prompt if isinstance(prompt, str) else "").replace(mate_worker_prompt(), "").rstrip()
     text = BRIEF.format(group=group, bot=bot)
     out["prompt"] = f"{base}\n\n{text}" if base else text
+    # Only Kiro Crew's own servers stay (their tools refuse a group session but
+    # ``nothing_to_do``) and the group's facade: no other server of the Bot's.
     servers = {
         name: (
             {k: v for k, v in entry.items() if k != "autoApprove"}
@@ -197,18 +219,30 @@ def group_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]
             else entry
         )
         for name, entry in (out.get("mcpServers") or {}).items()
+        if _crew_managed(str(name), entry)
     }
-    tools = list(out.get("tools") or [])
-    if "*" in tools:
-        # Every tool would include the dropped ones: the servers by name instead.
-        tools = [*_SAFE_BUILTINS, *(f"@{name}" for name in servers)]
-    entry = facade_entry(server, bot, str(data_home()))
-    entry["args"] = [*entry["args"], "--only-conversation", group]
-    servers["wecom"] = entry
-    if "@wecom" not in tools:
-        tools.append("@wecom")
+    existing = (out.get("mcpServers") or {}).get("wecom")
+    kept = [
+        t
+        for t in (out.get("tools") or [])
+        if not str(t).startswith("@") or _server_of(str(t)) in {*servers, "wecom"}
+    ]
+    if "*" in kept:
+        # Every tool would include the dropped ones: the kept servers by name instead.
+        kept = [*_SAFE_BUILTINS, *(f"@{name}" for name in servers), "@wecom"]
+    if not (isinstance(existing, dict) and existing.get("disabled") is True):
+        # The Bot's own spec has the last word: a disabled server stays off, and a
+        # selection of its tools is kept, never widened to the whole server.
+        entry = facade_entry(server, bot, str(data_home()))
+        entry["args"] = [*entry["args"], "--only-conversation", group, "--owner", crew_bot]
+        if isinstance(existing, dict) and "disabledTools" in existing:
+            # A tool the Bot's spec turned off stays off in its groups.
+            entry["disabledTools"] = existing["disabledTools"]
+        servers["wecom"] = entry
+        if not any(_server_of(str(t)) == "wecom" for t in kept):
+            kept.append("@wecom")
     out["mcpServers"] = servers
-    out["tools"] = [t for t in tools if t not in _DROPPED_BUILTINS]
+    out["tools"] = [t for t in kept if t not in _DROPPED_BUILTINS]
     # Nothing runs unasked, the WeCom tools included: a group member's words never
     # use a tool on their own. The server's reply grant still lets the turn answer
     # the group its message came from.
@@ -217,6 +251,49 @@ def group_session_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]
         # The grants go; a denial the Bot's spec wrote stays.
         out["toolsSettings"] = without_grant_only_settings(out["toolsSettings"])
     return out
+
+
+def _crew_managed(name: str, entry: Any) -> bool:
+    """Whether MCP entry *name* is one of Kiro Crew's own servers, as Crew writes it:
+    a managed name (``mcp_discovery_managed``) whose launch runs that server's own
+    ``kirocrew`` subcommand. A Bot's server that only takes the prefix is not."""
+    from kiro_crew.mcp_discovery_managed import _MANAGED_SERVER_SUBCOMMANDS
+
+    sub = _MANAGED_SERVER_SUBCOMMANDS.get(name)
+    if sub is None or not isinstance(entry, dict):
+        return False
+    argv = [entry.get("command"), *(entry.get("args") or [])]
+    return sub in [str(a) for a in argv]
+
+
+def _server_of(tool: str) -> str:
+    """``wecom`` for ``@wecom`` or ``@wecom/send_message``; ``""`` for a harness tool."""
+    return tool[1:].split("/", 1)[0] if tool.startswith("@") else ""
+
+
+def call_refusal(session_key: str, server: str, tool: str) -> str:
+    """:func:`tool_refusal` for an MCP call, asked of every session it may be from:
+    the key the dispatcher passed (some pass a label, ``mcp_computer``'s
+    ``SESSION_KIND``), the gateway's caller stamp, and this process's own identity
+    (``mcp_caller.resolve_own_identity``), so a label never stands in for the
+    calling session. Blocking; never raises."""
+    from kiro_crew.mcp_caller import current_caller, resolve_own_identity
+
+    callers = [session_key]
+    try:
+        caller = current_caller()
+        if caller is not None and caller.session_key:
+            callers.append(caller.session_key)
+        own = resolve_own_identity(skip_pid_mapping=True)
+        if own.session_key:
+            callers.append(own.session_key)
+    except Exception:  # noqa: BLE001 - the passed key is still asked
+        logger.debug("group gate: the calling session could not be read", exc_info=True)
+    for who in dict.fromkeys(k for k in callers if k):
+        why = tool_refusal(who, server, tool)
+        if why:
+            return why
+    return ""
 
 
 def tool_refusal(session_key: str, server: str, tool: str) -> str:

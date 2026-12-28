@@ -50,9 +50,17 @@ go to the Bot's own chat, and each group the Bot lists to a session of its own
   (`dropped_unlisted_group`, `group`, never a text; capped at 200), which is how an
   owner finds the id to list. An empty list is one-to-one chats only
   (`settings.GROUPS_NEED_LIST`, `BotSpec.listens_in`). A message of no known chat
-  type is refused (`dropped_chat_type`). A tool call without the scope header (the
-  Bot's own chat) may name `u:<user id>` only; one with it (a group's session,
-  `X-Bot-Messaging-Only`) may name that group only, while it is listed.
+  type is refused (`dropped_chat_type`). The server takes a call's scope from the
+  key it verified, never from a header: the Bot's own key (its own chat) may name
+  `u:<user id>` only, and a group's own key (`channel_host/group_keys.py`:
+  HMAC of the Bot's action key over the server, the entry's bot, the group and the
+  owning Bot; `CHANNEL_GROUP_KEYS`) that group only. A group key is a model key: no
+  harness or events call takes it. A delisted group or an entry given to another
+  Bot changes the entry, so the server restarts without the old key. The host
+  writes each group's key to a file of its own (`keys/<server>/groups/<bot>/`), and
+  `connect --only-conversation` on a configured server reads that file alone, never
+  the Bot's, and does not start without it. Known limit: the Bot's own key file is
+  still readable by a shell command the owner approves in a group's session.
 - **Groups.** A WeCom entry is routed (`group_sessions.ROUTED_MEMBERS`): a one-to-one
   chat goes to the Bot's own chat unrouted (`ChannelHost(direct=...)`), and each
   listed group to a session opened under the Bot on its first message
@@ -77,9 +85,19 @@ go to the Bot's own chat, and each group the Bot lists to a session of its own
   group delisted or a sender removed since starts nothing, and an entry that now
   names another Bot gets a new session under that Bot, the queue moved to it. Its spec
   (`group_session_spec`, through `channel_session_spec`) has the group brief, the
-  facade with `--only-conversation <group>`, no session or sub-agent harness tool,
-  no pre-allow but `nothing_to_do` (a `toolsSettings` denial stays), and `mcp_shared_calls` refuses every other Kiro
-  Crew tool (`group_sessions.tool_refusal`). An owner who closes it gets a new one
+  facade with `--only-conversation <group>` (a WeCom server the Bot's spec switched
+  off stays off, and its tool picks are kept), Kiro Crew's own servers and no other
+  MCP server, no session or sub-agent harness tool, no pre-allow but
+  `nothing_to_do` (a `toolsSettings` denial stays), and `mcp_shared_calls` refuses
+  every other Kiro Crew tool (`group_sessions.tool_refusal`), asked of the passed
+  key, the gateway's caller stamp and the process's own identity, so a dispatcher
+  that passes a label is no gap. A Bot Profile mode change skips group sessions
+  (`crewmate_approval._keeps_own_mode`), and its folder is a picked project, so no
+  path a member names moves it; one whose folder is not the server's for the group
+  (the workspace moved) is replaced. A record that cannot be written closes the
+  session again; routes that cannot be read hold that entry, never start it
+  unrouted; an entry bound to a session key, with no Bot, drops its groups and says
+  so once. An owner who closes it gets a new one
   on the group's next message, with the queue moved to it. A group sender must be
   listed by id, or the list holds `*`: everyone in a group the Bot lists, never in a
   one-to-one chat, as on Slack. The server keeps `*` apart from the ids and hands the

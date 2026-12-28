@@ -166,12 +166,14 @@ async def create_session(
     context_withheld: frozenset[str] = frozenset(),
     memory_mode: str = "",
     project_dir: str = "",
+    eager_start: bool = True,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
     *memory_mode* only tightens the child's (``"temporary"``), and *project_dir* is
-    a folder the gateway itself made for it; both are in the birth record. Neither
-    is an MCP argument: a WeCom group's session (``channel_host.group_sessions``).
+    a folder the gateway itself made for it; both are in the birth record; with
+    *eager_start* false the caller starts it. None is an MCP argument: a WeCom
+    group's session (``channel_host.group_sessions``).
 
     The new slot is an ordinary dashboard session -- it appears in the sidebar, the
     user can read it, type into it and close it -- so this gives a workstream a home
@@ -1664,7 +1666,8 @@ async def create_session(
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
     await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
-    schedule_eager_spawn(state, slot)
+    if eager_start:
+        schedule_eager_spawn(state, slot)
     lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,

@@ -25,7 +25,7 @@ import os
 import secrets
 import socket
 import sys
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -132,6 +132,20 @@ def server_dir(state_root: Path, server: str) -> Path:
 
 def cursor_file(state_root: Path, server: str) -> Path:
     return state_root / "cursors" / f"{server}.json"
+
+
+def _proof_key(server: str, bot: str, event: dict[str, Any]) -> tuple[str, str, str, str]:
+    """A queued event's page proof key: its server, bot, id and record's digest."""
+    import hashlib
+
+    data = json.dumps(event.get("data") or {}, sort_keys=True, default=str)
+    digest = hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return server, bot, str(event.get("eventId") or ""), digest
+
+
+#: The most queued events whose page proof one host keeps (``ChannelHost._page_vouched``):
+#: beyond the queues' own bound, an older one's reply asks.
+PAGE_PROOFS_MAX = 4096
 
 
 def queue_file(state_root: Path, server: str) -> Path:
@@ -306,6 +320,7 @@ class ServerProcess:
             await asyncio.to_thread(
                 runtime_file(self.state_root, self.spec.name, name).unlink, missing_ok=True
             )
+            await asyncio.to_thread(self._drop_group_key_files, name)
         except OSError as exc:
             # The restart below still retires the server that knows the keys; a
             # key file left behind names a key no server accepts any more.
@@ -460,6 +475,11 @@ class ServerProcess:
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
             env["CHANNEL_GROUP_ROOT"] = str(group_root(self.spec.name))
+            # Each listed group's own key (``group_keys``): the server takes a call's
+            # group from the key it verified.
+            env["CHANNEL_GROUP_KEYS"] = json.dumps(
+                {key: [bot, group] for bot, group, key in self._group_keys()}
+            )
         env.update(self.host_env)
         return env
 
@@ -471,9 +491,51 @@ class ServerProcess:
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
         return os.fdopen(os.open(folder / "server.log", flags, 0o600), "ab")
 
+    def _group_keys(self) -> list[tuple[str, str, str]]:
+        """``(bot, group, key)`` for each group a bot of a WeCom entry lists."""
+        from kiro_crew.channel_host.group_keys import group_key, listed_groups
+
+        if self.spec.policy_member not in GROUPS_NEED_LIST:
+            return []
+        return [
+            (b.name, g, group_key(self.action_keys[b.name], self.spec.name, b.name, g, b.crew_bot))
+            for b in self.spec.bots
+            if b.name in self.action_keys
+            for g in listed_groups(b, self.spec.policy_member)
+        ]
+
+    def _drop_group_key_files(self, bot: str) -> None:
+        from kiro_crew.channel_host.group_keys import group_keys_dir
+
+        folder = group_keys_dir(self.state_root, self.spec.name, bot)
+        for path in folder.glob("*.json") if folder.is_dir() else ():
+            path.unlink(missing_ok=True)
+
+    def _write_group_key_files(self) -> None:
+        """Each listed group's key file, and none for a group the entry does not list."""
+        from kiro_crew.channel_host.group_keys import group_key_file
+
+        for b in self.spec.bots:
+            self._drop_group_key_files(b.name)
+        sessions = {b.name: b.session for b in self.spec.bots}
+        owners = {b.name: b.crew_bot for b in self.spec.bots}
+        for bot, group, key in self._group_keys():
+            path = group_key_file(self.state_root, self.spec.name, bot, group)
+            ensure_directory(path.parent)
+            body = {
+                "url": self.url,
+                "key": key,
+                "channel_type": self.spec.policy_member,
+                "session": sessions[bot],
+                # The Bot this key is for: a session opened under another refuses it.
+                "crew_bot": owners[bot],
+            }
+            atomic_write(path, json.dumps(body), restrict_to_owner=True)
+
     def _drop_key_files(self) -> None:
         for b in self.spec.bots:
             runtime_file(self.state_root, self.spec.name, b.name).unlink(missing_ok=True)
+            self._drop_group_key_files(b.name)
 
     async def _start(self) -> asyncio.subprocess.Process:
         from kiro_crew.platform_compat import IS_POSIX
@@ -567,6 +629,7 @@ class ServerProcess:
                     ),
                     restrict_to_owner=True,
                 )
+            await asyncio.to_thread(self._write_group_key_files)
         except BaseException:
             # Not published, so ``run`` never holds this child: reap it here, and
             # leave no key file naming it.
@@ -828,9 +891,11 @@ class ChannelHost:
         #: ``{server: its run task}``, so one server can be stopped (:meth:`apply_server`).
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
         self.routed = dict(routed or {})
-        #: ``(server, event id)`` of the queued events whose page this process saw
-        #: vouched for (``_shim``), until each is taken.
-        self._page_vouched: set[tuple[str, str]] = set()
+        #: The queued events whose page this process saw vouched for (``_shim``), once
+        #: queued, each by server, bot, id and a digest of its record (:func:`_proof_key`),
+        #: so no later record under that id inherits it. Kept while the event moves between
+        #: sessions; the oldest go past :data:`PAGE_PROOFS_MAX`.
+        self._page_vouched: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
         self.pre_route = pre_route
         self.direct = direct
         self.deliveries = {
@@ -856,14 +921,16 @@ class ChannelHost:
                 # A respawned server refuses the bot's tools until its posting is
                 # pushed; a turn started now would fail and be taken all the same.
                 return False
-            if (server, str(event.get("eventId") or "")) in self._page_vouched:
+            if _proof_key(server, bot, event) in self._page_vouched:
                 event = {**event, "page_vouched": lambda: True}
-            taken = await self.deliver(server, bot, session_key, event)
-            if taken:
-                self._page_vouched.discard((server, str(event.get("eventId") or "")))
-            return taken
+            return await self.deliver(server, bot, session_key, event)
 
         return deliver
+
+    def _note_page_proof(self, key: tuple[str, str, str, str]) -> None:
+        self._page_vouched[key] = None
+        while len(self._page_vouched) > PAGE_PROOFS_MAX:
+            self._page_vouched.popitem(last=False)
 
     def server(self, name: str) -> ServerProcess | None:
         return next((s for s in self.servers if s.spec.name == name), None)
@@ -932,8 +999,7 @@ class ChannelHost:
                 # proof (``boot.heard``, the reply grant) is kept in this process
                 # alone, by event id, never on disk: after a restart the reply asks.
                 page = event.get("page_vouched")
-                if callable(page) and page() is True and event.get("eventId"):
-                    self._page_vouched.add((server.spec.name, str(event["eventId"])))
+                proven = callable(page) and page() is True and bool(event.get("eventId"))
                 event = {
                     **event,
                     "data": {**event["data"], "live": "false"},
@@ -952,12 +1018,15 @@ class ChannelHost:
                             return False
                     # Routed and queued as one step (see ``Routes.admit``). False (no
                     # session yet, a failed write): left unacked, tried again.
-                    return await routes.admit(
+                    queued = await routes.admit(
                         bot,
                         event,
                         lambda target: delivery.put(target, bot, event),
                         lambda key: bool(delivery.queues.get(key)),
                     )
+                    if queued is True and proven:
+                        self._note_page_proof(_proof_key(server.spec.name, bot, event))
+                    return queued
                 except Exception:  # noqa: BLE001 - the event stays unacked and is tried again
                     logger.exception(
                         "channel host: routing for %s/%s failed", server.spec.name, bot

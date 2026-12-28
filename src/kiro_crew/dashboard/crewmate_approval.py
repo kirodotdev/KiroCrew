@@ -242,6 +242,18 @@ async def seed_new_worker(state: Any, slot: Any, execution: Any) -> bool:
     return seed_for_turn(state, slot, config, execution)
 
 
+def _keeps_own_mode(session_key: str) -> bool:
+    """Whether *session_key* is a WeCom group's session, which stays in normal mode
+    whatever its Bot's Profile says (``channel_host.group_sessions``). An unreadable
+    record counts as one. Blocking."""
+    from kiro_crew.channel_host.group_sessions import route_of
+
+    try:
+        return route_of(session_key) is not None
+    except (OSError, ValueError):
+        return True
+
+
 async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
     """Put every live worker session of crewmate *name* on *mode*. Returns how many.
 
@@ -271,6 +283,7 @@ async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
             if (
                 getattr(execution, "template_id", "") == MATE_WORKER_AGENT
                 and crewmate_name_for(config, execution) == name
+                and not _keeps_own_mode(slot_history_key(slot))
             ):
                 out.append(slot)
         return out

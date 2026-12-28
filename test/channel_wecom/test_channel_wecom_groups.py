@@ -17,6 +17,7 @@ import anyio
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from kiro_crew.channel_host.group_keys import group_key
 from kiro_crew.channel_host.group_sessions import group_folder
 from kiro_crew.testing.wait import default_timeout
 from kirocrew_channel_wecom import limits as group_limits
@@ -26,8 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_wecom import BOT_ID, SECRET, FakeWeCom, encrypt_media, text_body  # noqa: E402
 from wecom_events import poll  # noqa: E402
 
+#: Each group's own key, as the host derives it for the entry's owning Bot, Momo.
+KEY_A = group_key("act", "wecom-momo", "momo", "wrA", "Momo")
+KEY_B = group_key("act", "wecom-momo", "momo", "wrB", "Momo")
 BOT_CHAT = SimpleNamespace(headers={"authorization": "Bearer act"})
-GROUP_A = SimpleNamespace(headers={"authorization": "Bearer act", wecom_server.ONLY_HEADER: "wrA"})
+GROUP_A = SimpleNamespace(headers={"authorization": f"Bearer {KEY_A}"})
 HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
 
 
@@ -40,6 +44,7 @@ def _env(tmp: Path, url: str, senders: tuple[str, ...] = ("alice", "bob")) -> di
         "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
         "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": list(senders)}),
         "CHANNEL_GROUP_LISTS": json.dumps({"momo": ["wrA", "wrB"]}),
+        "CHANNEL_GROUP_KEYS": json.dumps({KEY_A: ["momo", "wrA"], KEY_B: ["momo", "wrB"]}),
         "CHANNEL_GROUP_ROOT": str(tmp / "groups"),
         "CHANNEL_STATE_DIR": str(tmp / "state"),
         "CHANNEL_WORK_DIRS": json.dumps({"momo": str(tmp / "work")}),
@@ -142,6 +147,41 @@ def test_a_group_s_session_posts_in_its_own_group_alone(tmp_path: Path) -> None:
             with pytest.raises(ToolError):
                 await _tool(mcp, "send_message", ctx, conversation=conversation, text="x")
         assert len(fake.sent("aibot_send_msg")) == 1
+
+    _run(tmp_path, body)
+
+
+def test_the_scope_is_the_key_s_never_a_header(tmp_path: Path) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        # The Bot's own key naming a group in the old scope header stays one-to-one only.
+        forged = SimpleNamespace(
+            headers={"authorization": "Bearer act", "x-bot-messaging-only": "wrA"}
+        )
+        with pytest.raises(ToolError, match="one-to-one"):
+            await _tool(mcp, "send_message", forged, conversation="wrA", text="x")
+        # Group A's key naming group B, in the argument or the header, reaches A alone.
+        a_says_b = SimpleNamespace(
+            headers={"authorization": f"Bearer {KEY_A}", "x-bot-messaging-only": "wrB"}
+        )
+        with pytest.raises(ToolError, match="wrA"):
+            await _tool(mcp, "send_message", a_says_b, conversation="wrB", text="x")
+        assert not fake.sent("aibot_send_msg")
+        # A key the host derived for the entry's former Bot is no key here.
+        old = group_key("act", "wecom-momo", "momo", "wrA", "Nova")
+        with pytest.raises(ToolError, match="not allowed"):
+            await _tool(
+                mcp,
+                "send_message",
+                SimpleNamespace(headers={"authorization": f"Bearer {old}"}),
+                conversation="wrA",
+                text="x",
+            )
+        # A group key is no harness key: it cannot turn posting on or off.
+        with pytest.raises(ToolError, match="Kiro Crew"):
+            await _tool(mcp, "set_posting", GROUP_A, allowed=False)
+        # Nor an events key: it reads no message.
+        with pytest.raises(Exception):  # noqa: B017, PT011 -- the events refusal
+            await poll(mcp, GROUP_A, "0")
 
     _run(tmp_path, body)
 

@@ -605,7 +605,7 @@ def call_tool_with_logging(
         # error" is known, rather than centrally where the real marker lives.
         return f"Error: {neutralize_markers(str(e))}"
 
-    from kiro_crew.channel_host.group_sessions import tool_refusal as group_refusal
+    from kiro_crew.channel_host.group_sessions import call_refusal as group_refusal
     from kiro_crew.remote_turn import tool_refusal, unidentified_refusal
 
     refused = (

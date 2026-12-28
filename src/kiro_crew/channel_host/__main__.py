@@ -20,6 +20,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="refuse every tool call that names another conversation (a Bot's own chat)",
     )
+    one.add_argument(
+        "--owner",
+        default="",
+        help="the Bot a WeCom group's key must be for (its session's own record)",
+    )
     gate = sub.add_parser("gate-file", help="run file_send's upload gate for a channel server")
     gate.add_argument("--server", required=True)
     posture = sub.add_parser("posture", help="ask the policy's account ceiling for a chat app")
@@ -35,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         from kiro_crew.channel_host.file_gate import main as gate_file
 
         return gate_file(args.server)
-    return connect(args.server, args.bot, args.builtin, args.only_conversation)
+    return connect(args.server, args.bot, args.builtin, args.only_conversation, args.owner)
 
 
 if __name__ == "__main__":

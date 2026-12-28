@@ -132,7 +132,8 @@ class TestCli:
         monkeypatch.setattr(
             cli,
             "connect",
-            lambda s, b, builtin, only: calls.append(("connect", s, b, builtin, only)) or 3,
+            lambda s, b, builtin, only, owner: calls.append(("connect", s, b, builtin, only, owner))
+            or 3,
         )
         monkeypatch.setattr(
             posture_gate,
@@ -144,13 +145,16 @@ class TestCli:
         assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin"]) == 3
         only = ["--only-conversation", "home-momo"]
         assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin", *only]) == 3
+        group = ["--only-conversation", "wrA", "--owner", "Momo"]
+        assert cli.main(["connect", "--server", "wecom-momo", "--bot", "momo", *group]) == 3
         assert cli.main(["posture", "--member", "chat", "--serve"]) == 4
         assert cli.main(["posture", "--member", "bot-messaging", "--serve", "--builtin"]) == 4
         assert cli.main(["gate-file", "--server", "chat"]) == 5
         assert calls == [
-            ("connect", "chat", "momo", False, ""),
-            ("connect", "chat", "momo", True, ""),
-            ("connect", "chat", "momo", True, "home-momo"),
+            ("connect", "chat", "momo", False, "", ""),
+            ("connect", "chat", "momo", True, "", ""),
+            ("connect", "chat", "momo", True, "home-momo", ""),
+            ("connect", "wecom-momo", "momo", False, "wrA", "Momo"),
             ("posture", "chat", True, False),
             ("posture", "bot-messaging", True, True),
             ("gate", "chat"),
@@ -788,7 +792,11 @@ class TestServerProcess:
         deliver_queued = channel_host._deliver_for(spec.name)
         assert await deliver_queued("momo", "dashboard:c", queued["event"])
         assert await deliver_queued("momo", "dashboard:c", {**queued["event"], "eventId": "e2"})
-        assert callable(got[0]) and got[0]() is True and got[1] is None
+        # A later record under the same id, or another bot's, inherits no proof.
+        other = {**queued["event"], "data": {**queued["event"]["data"], "text": "other"}}
+        assert await deliver_queued("momo", "dashboard:c", other)
+        assert await deliver_queued("nova", "dashboard:c", queued["event"]) is not None
+        assert callable(got[0]) and got[0]() is True and got[1] is None and got[2] is None
 
     @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(

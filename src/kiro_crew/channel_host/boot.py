@@ -846,7 +846,21 @@ async def _start_channel_host(
         if allowed is not True:
             return allowed
         conversation = str(event.get("data", {}).get("conversation_id") or "")
+        if not bots[(server, bot)].crew_bot:
+            # A group's session is opened under a Bot: an entry bound to a session key
+            # by hand has none to open it under, so its groups are dropped, said once.
+            if (server, bot) not in sessionless_groups:
+                sessionless_groups.add((server, bot))
+                logger.warning(
+                    "channel host: %s lists groups but names no Bot; group messages are "
+                    "dropped (give the entry a Bot, or remove its groups)",
+                    server,
+                )
+            return DROPPED
         return True if takes(server, bot, conversation) else DROPPED
+
+    #: Entries that list groups and name no Bot, already logged (``pre_route``).
+    sessionless_groups: set[tuple[str, str]] = set()
 
     def direct(server: str, event: dict[str, Any]) -> bool:
         """A one-to-one chat goes to the Bot's own chat; only a group is routed."""
@@ -871,10 +885,28 @@ async def _start_channel_host(
         except (OSError, ValueError):
             return False  # its record cannot be read: held, asked again
         owner = route[3] if route is not None else ""
-        if spec is not None and owner == spec.crew_bot:
-            if await _resolve_slot(state, session_key) is not None:
-                # Restored after a restart: kept off the Bot's Trust, as when opened.
+        conversation = str((event.get("data") or {}).get("conversation_id") or "")
+        # The whole record must be this event's: its server, bot and group, and the
+        # Bot that owns the entry now.
+        if (
+            spec is not None
+            and route is not None
+            and route[:3] == (server, bot, conversation)
+            and owner == spec.crew_bot
+        ):
+            slot = await _resolve_slot(state, session_key)
+            folder = await asyncio.to_thread(
+                group_sessions.made_group_folder, route[0], route[1], route[2]
+            )
+            if slot is not None and (getattr(slot, "project", "") or "") == str(folder):
+                # Restored after a restart: kept off the Bot's Trust and in its own
+                # folder, as when opened. A session whose folder is not the one the
+                # server keeps this group's files in (the workspace moved) is replaced.
+                slot._project_picked = True
                 await bot_messaging.settle_channel_seat(state, session_key)
+                now = bots.get((server, bot))
+                if now is None or now.crew_bot != owner:
+                    return False  # the entry changed during the waits: held, asked again
                 return None
         delivery = host.deliveries[server]
         target = await group_routes[server].replace(
@@ -947,6 +979,9 @@ async def _start_channel_host(
         # Read after the last wait above, with no wait before the trust is decided
         # below: a save that lands meanwhile is judged here, never the entry it replaced.
         spec, member = bots.get((server, bot)), members.get(server)
+        if group and not hears_in_group(server, bot, conversation, event):
+            # A save during the waits above can have removed the sender or the group.
+            return DROPPED
         # A group's session is the one its routes name, which queued this event.
         expected = session_key if group else (spec.session if spec is not None else "")
         if spec is None or member is None or expected != session_key:
@@ -1109,6 +1144,18 @@ async def _start_channel_host(
         if relay is not None
         else {}
     )
+    # A WeCom entry whose routes cannot be read is held, never started unrouted (its
+    # groups would reach the Bot's own chat), and no other server waits on it.
+    routed: dict[str, Routes] = {}
+    for s in [s for s in allowed if s.policy_member in group_sessions.ROUTED_MEMBERS]:
+        try:
+            routed[s.name] = await routes_for(s.name)
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "channel host: %s held: its group routes are unreadable (%s)", s.name, exc
+            )
+            allowed = [a for a in allowed if a.name != s.name]
+            running.pop(s.name, None)
     host: ChannelHost = ChannelHost(
         allowed,
         home / STATE_DIRNAME,
@@ -1117,11 +1164,7 @@ async def _start_channel_host(
         permitted_now,
         bot_permitted,
         stop,
-        routed={
-            s.name: await routes_for(s.name)
-            for s in allowed
-            if s.policy_member in group_sessions.ROUTED_MEMBERS
-        },
+        routed=routed,
         pre_route=pre_route,
         direct=direct,
         turn=lambda session_key: running_turn(orch, session_key),
@@ -1227,7 +1270,20 @@ async def _start_channel_host(
                 fresh = wanted.get(name)
                 if fresh is not None and fresh.policy_member in group_sessions.ROUTED_MEMBERS:
                     # Routed from its first event: a group never reaches the Bot's chat.
-                    await host.add_routed(name, await routes_for(name))
+                    try:
+                        await host.add_routed(name, await routes_for(name))
+                    except (OSError, ValueError) as exc:
+                        logger.warning(
+                            "channel host: %s not applied: its group routes are unreadable (%s)",
+                            name,
+                            exc,
+                        )
+                        # Not recorded as applied: the next apply finds it changed again.
+                        if name in old:
+                            wanted[name] = old[name]
+                        else:
+                            wanted.pop(name, None)
+                        continue
                 await host.apply_server(name, wanted.get(name))
                 if name in wanted:
                     running[name] = wanted[name]

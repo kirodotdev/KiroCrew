@@ -8,7 +8,8 @@ The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
 prompt spelling, ``file://`` expansion and path check here too, the dashboard's
 unread-prompt notice its wording and backend gate, and a script cron's MCP client
 (``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
-turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec, and a
+WeCom group's session drops its spec's grant-only tool settings.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -401,3 +402,12 @@ def stamp_session_label(entry: dict[str, Any], label: str) -> dict[str, Any]:
     env = entry.get("env")
     entry["env"] = {**(env if isinstance(env, dict) else {}), SESSION_LABEL_ENV: label}
     return entry
+
+
+def without_grant_only_settings(tools_settings: Any) -> Any:
+    """*tools_settings* without the keys that only grant, every restriction kept
+    (``acp.kas_grant_only_settings``): a WeCom group's session keeps the Bot's
+    denials, not its grants (``channel_host.group_sessions``)."""
+    from kiro_crew.acp import kas_grant_only_settings
+
+    return kas_grant_only_settings.without_grant_only_settings(tools_settings)

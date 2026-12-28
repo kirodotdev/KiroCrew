@@ -54,13 +54,15 @@ def test_a_group_session_gets_its_brief_its_group_s_facade_and_nothing_unasked(
             "execute_bash": {"allowedCommands": [".*"]},
             "fs_read": {"deniedPaths": ["/secret"]},
         },
-        "mcpServers": {"kirocrew-core": {"command": "x", "autoApprove": ["*"]}},
+        "mcpServers": {
+            "kirocrew-core": {"command": "kirocrew", "args": ["mcp-core"], "autoApprove": ["*"]}
+        },
     }
     out = group_sessions.group_session_spec(spec, GROUP_KEY)
     assert out["prompt"].startswith("You are Momo.") and "[WECOM GROUP wrA]" in out["prompt"]
     args = out["mcpServers"]["wecom"]["args"]
     assert args[args.index("--server") + 1] == SERVER
-    assert args[-2:] == ["--only-conversation", "wrA"]
+    assert args[-4:] == ["--only-conversation", "wrA", "--owner", "Momo"]
     assert out["allowedTools"] == ["@kirocrew-core/nothing_to_do"]
     # The grants go; the Bot's own denial stays.
     assert out["toolsSettings"] == {"fs_read": {"deniedPaths": ["/secret"]}}
@@ -116,8 +118,10 @@ async def test_a_group_s_session_is_temporary_normal_and_in_its_own_folder(
     created: list[tuple[str, str, str]] = []
     started: list[Any] = []
 
-    async def create(state: Any, *, caller_session_key: str, title: str, **birth: str) -> Any:
+    async def create(state: Any, *, caller_session_key: str, title: str, **birth: Any) -> Any:
         created.append((caller_session_key, birth["memory_mode"], birth["project_dir"]))
+        # No background start from the create: it starts once its record is written.
+        assert birth["eager_start"] is False and not started
         child.memory_mode, child.project = birth["memory_mode"], birth["project_dir"]
         return {"target": "chat-9-1"}
 
@@ -144,9 +148,100 @@ async def test_a_group_s_session_is_temporary_normal_and_in_its_own_folder(
     assert child.project == str(folder) and folder.is_dir()
     # Its record is on disk, and its start armed again after it.
     assert group_sessions.route_of(GROUP_KEY) == (SERVER, "momo", "wrA", "Momo")
-    assert started == [child]
+    assert started == [child] and child._project_picked is True
     # Each group its own folder.
     assert folder != group_sessions.group_folder(tmp_path / SERVER, "momo", "wrB")
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_record_cannot_be_written_is_closed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import atomic_write as aw
+    from kiro_crew.dashboard.chat_api import slot_lifecycle
+    from kiro_crew.dashboard.chat_utils import _ChatSlot
+    from kiro_crew.dashboard.session_control_parts import session_create
+
+    child = _ChatSlot("chat-9-1")
+    state = SimpleNamespace(_slots={"chat-9-1": child}, _restricted_keys=set())
+    closed: list[str] = []
+
+    async def create(state: Any, **_kw: Any) -> Any:
+        return {"target": "chat-9-1"}
+
+    async def home(*_a: Any) -> str:
+        return BOT_CHAT
+
+    async def close(state: Any, slot: Any, name: str, **_kw: Any) -> None:
+        closed.append(name)
+
+    def no_write(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(session_create, "create_session", create)
+    monkeypatch.setattr(bot_messaging, "open_home_session", home)
+    monkeypatch.setattr(group_sessions, "group_root", lambda server: tmp_path / server)
+    monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(slot_lifecycle, "close_slot", close)
+    monkeypatch.setattr(aw, "atomic_write", no_write)
+    assert (
+        await group_sessions.open_group_session(lambda: state, "Momo", SERVER, "m", "wrA") is None
+    )
+    # Unrecorded, it would run as an ordinary worker: it is closed, not left open.
+    assert closed == ["chat-9-1"]
+
+
+def test_a_group_spec_keeps_only_crew_servers_and_the_bot_s_own_tool_picks(routes: Path) -> None:
+    spec = {
+        "tools": ["@wecom/send_message", "@github", "@kirocrew-core", "@kirocrew-x", "fs_read"],
+        "mcpServers": {
+            "github": {"command": "gh"},
+            "kirocrew-core": {"command": "kirocrew", "args": ["mcp-core"]},
+            # Takes the prefix, but is no server Kiro Crew writes.
+            "kirocrew-x": {"command": "npx", "args": ["some-server"]},
+            "wecom": {"command": "old", "disabledTools": ["upload_file"]},
+        },
+    }
+    out = group_sessions.group_session_spec(spec, GROUP_KEY)
+    # An unrelated server is gone entirely, not only its pre-approvals.
+    assert set(out["mcpServers"]) == {"kirocrew-core", "wecom"}
+    assert out["tools"] == ["@wecom/send_message", "@kirocrew-core", "fs_read"]
+    # A tool the Bot's spec turned off stays off in the group.
+    assert out["mcpServers"]["wecom"]["disabledTools"] == ["upload_file"]
+    # A WeCom server the Bot's spec switched off stays off.
+    off = {"tools": ["*"], "mcpServers": {"wecom": {"disabled": True}}}
+    out = group_sessions.group_session_spec(off, GROUP_KEY)
+    assert "wecom" not in out["mcpServers"] and "*" not in out["tools"]
+
+
+def test_the_group_gate_asks_the_calling_session_not_a_label(
+    routes: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import mcp_caller, mcp_shared_calls
+
+    # The computer server passes its label, not the caller: the stamp names the group.
+    monkeypatch.setattr(
+        mcp_caller, "current_caller", lambda: SimpleNamespace(session_key=GROUP_KEY)
+    )
+    ran: list[str] = []
+    out = mcp_shared_calls.call_tool_with_logging(
+        "computer_click",
+        {},
+        lambda name, args: args,
+        lambda name, args: ran.append(name) or "ok",
+        "mcp_computer",
+        "kirocrew-computer",
+    )
+    assert out == group_sessions.GROUP_TOOL_REFUSAL and ran == []
+
+
+def test_a_bot_s_profile_mode_skips_its_group_sessions(routes: Path) -> None:
+    from kiro_crew.dashboard import crewmate_approval
+
+    assert crewmate_approval._keeps_own_mode(GROUP_KEY) is True
+    assert crewmate_approval._keeps_own_mode(BOT_CHAT) is False
+    routes.write_text("{not json")
+    assert crewmate_approval._keeps_own_mode(GROUP_KEY) is True
 
 
 def _resolve(state: Any) -> Any:

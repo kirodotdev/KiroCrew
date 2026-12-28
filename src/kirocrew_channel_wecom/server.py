@@ -16,11 +16,13 @@ Environment (all set by the channel host):
 * The ``CHANNEL_*`` set, as for the Slack server; senders are WeCom user ids, and a
   conversation is ``u:<user id>`` (a one-to-one chat) or a group's chat id.
   ``CHANNEL_GROUP_LISTS`` is each bot's group list: a group no bot lists, or a
-  sender the entry does not list by id, is refused before anything is fetched or
-  queued, and so is a sender past a cap (:mod:`kirocrew_channel_wecom.limits`).
-  The host gives each group a session of its own; that session's facade names its
-  group in :data:`ONLY_HEADER`, and a call without it (the Bot's own chat) may use
-  one-to-one chats only. A group's files are kept in its own folder under
+  sender the entry does not list (by id, or ``*`` in a listed group), is refused
+  before anything is fetched or queued, and so is a sender past a cap
+  (:mod:`kirocrew_channel_wecom.limits`). The host gives each group a session of
+  its own, whose facade holds that group's own key (``CHANNEL_GROUP_KEYS``,
+  ``kiro_crew.channel_host.group_keys``): a call under it may use that group alone,
+  and a call under the Bot's own key (its own chat) one-to-one chats alone, whatever
+  header it sends. A group's files are kept in its own folder under
   ``CHANNEL_GROUP_ROOT``.
 
 WeCom keeps one live connection per AI bot. When another connection takes the bot
@@ -76,9 +78,6 @@ BOT_LEAF = "allowed_bot_ids"
 #: A single chat's conversation id is this before the person's user id, so a direct
 #: message is told from a group by its id alone (``settings._DM_PREFIX``).
 DM_PREFIX = "u:"
-#: The scope header a session's facade sends (``kiro_crew.channel_host.facade_bridge``'s
-#: ``ONLY_HEADER``): the one conversation that session may use.
-ONLY_HEADER = "x-bot-messaging-only"
 #: WeCom's ``chat_type`` on a push.
 CHAT_SINGLE, CHAT_GROUP = 1, 2
 #: The state-folder file holding the group caps' counts.
@@ -217,10 +216,14 @@ def _write_status(
     atomic_write(path, json.dumps(body))
 
 
-def scope_of(ctx: Any) -> str:
-    """The one conversation the calling session may use, or ``""`` (the Bot's own chat)."""
+def scope_of(ctx: Any, group_keys: Mapping[str, tuple[str, str]]) -> str:
+    """The one group the calling session may use, from the key the call carries (a
+    group's own key, ``CHANNEL_GROUP_KEYS``), never from a header; ``""`` for the
+    Bot's own key, which reaches one-to-one chats only."""
     headers = request_headers(ctx)
-    return str(headers.get(ONLY_HEADER) or "") if headers is not None else ""
+    raw = (headers.get("authorization") or headers.get("Authorization") or "") if headers else ""
+    found = group_keys.get(raw.removeprefix("Bearer ").strip())
+    return found[1] if found is not None else ""
 
 
 def chat_of(conversation: str, scope: str, listed: Callable[[str], bool]) -> tuple[str, int]:
@@ -301,7 +304,18 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         raise SystemExit("this WeCom bot is not permitted by the channels policy")
     if posture is not None and real:
         posture.exit_when_account_revoked()
-    keys = Keys(json_env(env, "CHANNEL_ACTION_KEYS"), json_env(env, "CHANNEL_EVENT_KEYS"))
+    #: Each listed group's own key -> ``(bot, group)`` (``CHANNEL_GROUP_KEYS``): a call
+    #: under it is that group's session's, and may use that group alone.
+    group_keys = {
+        str(k): (str(v[0]), str(v[1]))
+        for k, v in json_env(env, "CHANNEL_GROUP_KEYS").items()
+        if isinstance(v, list) and len(v) == 2
+    }
+    action = json_env(env, "CHANNEL_ACTION_KEYS")
+    keys = Keys(
+        {**action, **{k: bot for k, (bot, _g) in group_keys.items() if k not in action}},
+        json_env(env, "CHANNEL_EVENT_KEYS"),
+    )
     posting = Posting(
         redactor(real, "WeCom"),
         # Every chat a bot names on real WeCom is asked of the posture's
@@ -735,7 +749,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     )
 
     def target_of(ctx: Context, conversation: str) -> tuple[str, int]:
-        return chat_of(conversation, scope_of(ctx), listed)
+        return chat_of(conversation, scope_of(ctx, group_keys), listed)
 
     async def push(target: tuple[str, int], text: str) -> None:
         # Every message is a push WeCom confirms: its own req_id, its own answer.
@@ -768,7 +782,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         (``group_sessions.group_folder``), so its files never sit beside the Bot's."""
         from kiro_crew.channel_host.group_sessions import group_folder
 
-        scope = scope_of(ctx)
+        scope = scope_of(ctx, group_keys)
         if scope and group_root is None:
             raise ToolError("this server has no group folder (CHANNEL_GROUP_ROOT)")
         folder = (
@@ -788,7 +802,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     async def upload_file(ctx: Context, conversation: str, path: str) -> dict[str, Any]:
         bot = model_bot(keys, ctx)
         folder = folder_of(bot, ctx)
-        if scope_of(ctx):
+        if scope_of(ctx, group_keys):
             try:
                 # A group's session posts only what is in its own folder: never another
                 # chat's files from the Bot's work dir, the outbox or the workspace.
@@ -812,7 +826,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             target, data = await anyio.to_thread.run_sync(read)
         except kit_files.FileError as exc:
             raise ToolError(str(exc)) from None
-        if scope_of(ctx) and not target.resolve().is_relative_to(folder.resolve()):
+        if scope_of(ctx, group_keys) and not target.resolve().is_relative_to(folder.resolve()):
             # The file the gate read, not only the path asked for: a link changed
             # since cannot take a group's upload outside its folder.
             raise ToolError("a WeCom group's session uploads only from its own folder")

@@ -55,7 +55,10 @@ def _entry(senders: list[str]) -> dict[str, Any]:
 
 @asynccontextmanager
 async def _host(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, senders: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    senders: list[str],
+    entry: dict[str, Any] | None = None,
 ) -> AsyncIterator[SimpleNamespace]:
     """The gateway's start for Momo's WeCom entry, with a host that only parks: its
     ``deliver`` gate, and each ``(session, trusted, text)`` it handed a chat."""
@@ -88,7 +91,7 @@ async def _host(
 
     cfg = KiroCrewConfig()
     cfg.dashboard.feature_previews = {"wecom_v2": True, "mcp_events": True}
-    cfg.channel_servers.servers = {SERVER: _entry(senders)}
+    cfg.channel_servers.servers = {SERVER: entry or _entry(senders)}
     monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
     monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
     monkeypatch.setattr(
@@ -110,6 +113,7 @@ async def _host(
     try:
         yield SimpleNamespace(
             deliver=captured["args"][2],
+            started=[s.name for s in captured["args"][0]],
             delivered=delivered,
             replies=replies,
             routing=captured["kwargs"],
@@ -226,10 +230,11 @@ async def group_routed(run: Run) -> None:
         return group_key
 
     async def open_slot(state: Any, key: str) -> object:
-        return object()
+        return SimpleNamespace(project="/the/group/folder")
 
     run.mp.setattr(group_sessions, "open_group_session", open_group_session)
     run.mp.setattr(group_sessions, "route_of", lambda key: (SERVER, "momo", "wrA", "Momo"))
+    run.mp.setattr(group_sessions, "made_group_folder", lambda *a: Path("/the/group/folder"))
     run.mp.setattr("kiro_crew.channel_host.bot_messaging.settle_channel_seat", _settle)
     run.mp.setattr(deliver, "_resolve_slot", open_slot)
     run.host.orch.dashboard_state = SimpleNamespace()
@@ -614,6 +619,45 @@ def test_state_table(
                     await scenario(Run(fake, mcp, host, tmp_path, monkeypatch, gated))
         finally:
             await fake.stop()
+
+    anyio.run(main)
+
+
+def test_unreadable_group_routes_hold_that_entry_and_start_no_group_unrouted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.channel_host.group_sessions import routes_file
+
+    async def main() -> None:
+        path = routes_file(tmp_path / "home" / boot.STATE_DIRNAME, SERVER)
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json")
+        async with _host(monkeypatch, tmp_path / "home", ["alice"]) as host:
+            # Held: neither started (its groups would reach the Bot's own chat) nor
+            # routed, and the host itself still starts for every other entry.
+            assert host.started == [] and host.routing["routed"] == {}
+
+    anyio.run(main)
+
+
+def test_an_entry_bound_to_a_session_drops_its_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.channel_host.host import DROPPED
+
+    entry = _entry(["alice"])
+    entry["bots"] = {
+        "momo": {"session": SESSION, "allow_senders": ["alice"], "allow_conversations": ["wrA"]}
+    }
+    event = {
+        "eventId": "e1",
+        "data": {"kind": "message", "conversation_id": "wrA", "user_id": "alice"},
+    }
+
+    async def main() -> None:
+        async with _host(monkeypatch, tmp_path / "home", ["alice"], entry) as host:
+            # No Bot to open a group's session under: dropped, never queued forever.
+            assert await host.routing["pre_route"](SERVER, "momo", event) == DROPPED
 
     anyio.run(main)
 

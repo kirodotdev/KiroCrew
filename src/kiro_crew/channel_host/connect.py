@@ -23,10 +23,13 @@ import sys
 from kiro_crew.channel_host.settings import valid_bot_id, valid_name
 
 
-def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int:
+def connect(server: str, bot: str, builtin: bool = False, only: str = "", owner: str = "") -> int:
     """*builtin*: the server is Kiro bot messaging, whose state has its own folder.
     *only*: every tool call must name this conversation (a Bot's own chat, which
-    answers its home channel alone)."""
+    answers its home channel alone). On a configured server it is a WeCom group's
+    session: the facade reads that group's own key (``group_keys.group_key_file``)
+    and nothing else, never the Bot's, and with none it does not start; nor when the
+    key is for another Bot than *owner*, the one the session was opened under."""
     from kiro_crew.channel_host.boot import BUILTIN_DIRNAME, STATE_DIRNAME
     from kiro_crew.channel_host.host import runtime_file
     from kiro_crew.config.paths import config_dir
@@ -38,6 +41,10 @@ def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int
     if builtin:
         root = root / BUILTIN_DIRNAME
     path = runtime_file(root, server, bot)
+    if only and not builtin:
+        from kiro_crew.channel_host.group_keys import group_key_file
+
+        path = group_key_file(root, server, bot, only)
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
         url = record["url"]
@@ -45,12 +52,23 @@ def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int
         member = record.get("channel_type", server)
         session = record.get("session", "")
     except (OSError, ValueError, KeyError, TypeError):
+        if only and not builtin:
+            print(
+                f"channel connect: no key for this group on {server!r}: it is not "
+                f"listed for bot {bot!r}, or the server is not running",
+                file=sys.stderr,
+            )
+            return 2
         print(
             f"channel connect: channel server {server!r} is not running for bot {bot!r} "
             "(turn on 'Give each bot its own Slack app and full Slack tools' in Settings > Developer > Feature previews, "
             "restart, and check channel_servers.servers)",
             file=sys.stderr,
         )
+        return 2
+    if only and not builtin and (not owner or record.get("crew_bot") != owner):
+        # The entry now belongs to another Bot: this session may not take its key.
+        print(f"channel connect: this group's key on {server!r} is another Bot's", file=sys.stderr)
         return 2
     if (
         not isinstance(url, str)

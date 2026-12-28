@@ -123,14 +123,14 @@ def test_a_wecom_group_s_facade_grants_its_reply_in_that_group_alone() -> None:
     # ``group_sessions.group_session_spec``): its turn's text reply into the group goes
     # out; one anywhere else has no mark of that turn, and the facade refuses it.
     group = _element("wecom", "wecom-momo")
-    group["args"] = [*group["args"], "--only-conversation", "wrA"]
+    group["args"] = [*group["args"], "--only-conversation", "wrA", "--owner", "Momo"]
     mounted = reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=[group]))
     assert mounted == {"wecom": ("wecom-momo", "momo")}
     mark = {("wecom-momo", "momo", "wrA")}
     assert reply_grant.allows(mark, _call(conversation="wrA", server="wecom"), mounted)
     assert not reply_grant.allows(mark, _call(conversation="wrB", server="wecom"), mounted)
     # Any other extra argument is no facade this gateway built.
-    group["args"] = [*group["args"][:-2], "--other", "wrA"]
+    group["args"] = [*group["args"][:-4], "--other", "wrA", "--owner", "Momo"]
     assert reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=[group])) == {}
 
 
