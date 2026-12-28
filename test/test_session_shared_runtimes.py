@@ -1414,7 +1414,7 @@ class TestReloadDefersABusySession:
                 reads.append(provider)
                 return jobs.get(provider, 0) > 0
 
-            monkeypatch.setattr(background_tasks, "provider_jobs_held", jobs_held)
+            monkeypatch.setattr(background_tasks, "provider_jobs_held", jobs_held, raising=False)
             monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
 
             assert (
@@ -1449,7 +1449,10 @@ class TestReloadDefersABusySession:
             mgr.release("worker")
             jobs = {worker: 1}
             monkeypatch.setattr(
-                background_tasks, "provider_jobs_held", lambda p: jobs.get(p, 0) > 0
+                background_tasks,
+                "provider_jobs_held",
+                lambda p: jobs.get(p, 0) > 0,
+                raising=False,
             )
             monkeypatch.setattr(fleet, "_JOB_POLL_SECS", DEFAULT_INTERVAL_SECS, raising=False)
             with (
