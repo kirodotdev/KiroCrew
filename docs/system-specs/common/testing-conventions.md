@@ -1664,13 +1664,10 @@ handle._mcp_report = McpSessionReport()
 
 ### A test double takes the signature of what it replaces
 
-A hand-written stand-in copies the parameter list of one day. When the real function
-gains a parameter, the product passes it, and the stand-in raises `TypeError`. One change
-made `pending_ids` take the source whose sends it lists (#59887). Another added a test
-with a zero-argument stand-in for it (#59902). Each was green on its base. Merged, the
-`TypeError` was raised off the test's own call path, so
-`test_a_wake_armed_before_recovery_reads_the_store_is_charged_once` timed out, and it
-failed every run on `main` until the stand-in took the argument (#60453).
+A hand-written stand-in copies the parameter list the real function has when the test is
+written. When the function gains a parameter, the product passes it and the stand-in
+raises `TypeError`. Raised in a worker thread or a background task, that error does not
+reach the test's own call, so the test times out instead of naming it.
 
 ```python
 pending_ids = rig.source._events.pending_ids
@@ -5091,11 +5088,10 @@ ran.
 fake time still until background work is done. Written as
 `while busy(): await asyncio.sleep(0)`, the loop thread never rests while that work runs
 on `asyncio.to_thread`: the worker thread contends for the GIL at every step, and a
-coverage tracer makes every turn of the loop dearer. In
-`test_events_resource_source.py` the flood test's call took 274 s under coverage on
-Python 3.12.16 and hit `--timeout` on `main`, against 3.7 s without coverage. Awaiting
-the drainer tasks brought the covered call to 3.75 s with every assertion unchanged
-(#60497). `sleep(0)` yields one turn; it is not a way to wait.
+coverage tracer makes every turn of the loop dearer. Measured on the flood test in
+`test_events_resource_source.py` under coverage on Python 3.12.16: the polling loop takes
+274 s, past `--timeout`; awaiting the drainer tasks takes 3.75 s. `sleep(0)` yields one
+turn; it is not a way to wait.
 
 ```python
 # WRONG: spins the loop thread for as long as the worker thread needs
