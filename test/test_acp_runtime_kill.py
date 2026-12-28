@@ -295,6 +295,60 @@ async def test_kill_uses_the_tree_kill_while_the_root_identity_holds(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_kill_ends_a_member_that_joins_the_group_after_the_sigterm(monkeypatch):
+    """A member that appears in the group after the SIGTERM is still ended.
+
+    The root's identity holds, the SIGTERM goes to its group and the root exits
+    inside the grace. As the first copy of an MCP server ends, the agent starts a
+    second copy in the same group, which no signal has reached. When the grace
+    ends with the group not empty, the kill sends SIGKILL to the members that
+    carry this spawn's instance token, without the runtime argv gate.
+    """
+    r = _bare_runtime()
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 0.2)
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    exited: list[bool] = []
+
+    async def _exits_on_the_sigterm() -> int:
+        exited.append(True)
+        r._process.returncode = -15
+        return -15
+
+    r._process.wait = _exits_on_the_sigterm
+    # The root's start id reads as recorded until it is reaped, then not at all.
+    monkeypatch.setattr(
+        rt.platform_compat, "get_process_start_id", lambda pid: None if exited else "root-start"
+    )
+    tree: list[int] = []
+    monkeypatch.setattr(
+        rt.platform_compat,
+        "kill_process_tree_pinned",
+        lambda pid, start, sig: tree.append(sig) or True,
+    )
+    # The second copy keeps the group alive through the whole grace.
+    monkeypatch.setattr(rt.platform_compat, "pgroup_exists", lambda pgid: True, raising=False)
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(rt, "_untrack_pid", lambda pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda pid: None)
+    # No argv gate: the second copy is the user's MCP server, not a runtime shape.
+    runtime_group = MagicMock(return_value={})
+    monkeypatch.setattr(rt, "_signal_orphaned_runtime_group", runtime_group)
+    spawn_group: list[tuple[int, int, str]] = []
+
+    def _spawn_group(pgid, sig, instance, **kwargs):
+        spawn_group.append((pgid, sig, instance))
+        return {777: "s777"}, {777: "s777"}
+
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", _spawn_group, raising=False)
+
+    await r.kill()
+
+    assert tree == [rt.platform_compat.SIGTERM]
+    assert spawn_group == [(54321, rt.platform_compat.SIGKILL, "inst-abc")]
+    runtime_group.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_kill_does_not_trust_an_unset_returncode(monkeypatch):
     """asyncio reaps in the background and propagates returncode a callback
     later, so an unset returncode does not prove the pid is still held."""
@@ -903,6 +957,103 @@ async def test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves(monkeypa
         finally:
             if subreaper:
                 _set_child_subreaper(False)
+
+
+#: An MCP server that is started again as it exits: on SIGTERM it starts its second
+#: copy in the same process group, writes that copy's pid to the file in argv[1] and
+#: exits. The second copy ignores SIGTERM, so only a SIGKILL ends it.
+_SERVER_STARTED_AGAIN = (
+    "import os, signal, subprocess, sys\n"
+    "def _again(*_):\n"
+    "    late = subprocess.Popen([sys.executable, '-c', 'import signal, time; "
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)'],\n"
+    "                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
+    "                            stderr=subprocess.DEVNULL)\n"
+    "    with open(sys.argv[1] + '.tmp', 'w') as f:\n"
+    "        f.write(str(late.pid))\n"
+    "    os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+    "    os._exit(0)\n"
+    "signal.signal(signal.SIGTERM, _again)\n"
+    "print('ready', flush=True)\n"
+    "while True:\n"
+    "    signal.pause()\n"
+)
+#: The runtime root: starts that server in the root's group and waits for it under the
+#: default SIGTERM disposition, so the group SIGTERM ends the root at once.
+_ROOT_WITH_A_SERVER = (
+    "import subprocess, sys\n"
+    f"server = subprocess.Popen([sys.executable, '-c', {_SERVER_STARTED_AGAIN!r}, sys.argv[1]],\n"
+    "                          stdin=subprocess.DEVNULL)\n"
+    "server.wait()\n"
+)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="a group member is vouched by /proc environ"
+)
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_kill_ends_a_server_started_again_after_the_sigterm(monkeypatch, tmp_path):
+    """On a real tree: a server's second copy, started after the SIGTERM, is ended.
+
+    No signal reached the second copy, and it has a user server's argv, not a
+    runtime's. It carries the spawn's instance token, so the kill ends it once the
+    grace runs out with the group not empty.
+    """
+    from kiro_crew.constants import (
+        KIROCREW_SPAWN_INSTANCE_ENV,
+        KIROCREW_SPAWNED_ENV,
+        KIROCREW_SPAWNED_VALUE,
+    )
+
+    late_file = tmp_path / "late.pid"
+    env = dict(os.environ)
+    env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
+    env[KIROCREW_SPAWN_INSTANCE_ENV] = "inst-abc"
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _ROOT_WITH_A_SERVER,
+        str(late_file),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+        env=env,
+    )
+    late: int | None = None
+    late_start: str | None = None
+    try:
+        assert proc.stdout is not None
+        assert (await asyncio.wait_for(proc.stdout.readline(), timeout=60)).strip() == b"ready"
+        stub = rt.platform_compat
+        monkeypatch.setattr(stub, "kill_process_tree", platform_compat.kill_process_tree)
+        monkeypatch.setattr(stub, "pid_exists", platform_compat.pid_exists)
+        monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", 5.0)
+        monkeypatch.setattr(rt, "_untrack_pid", lambda pid: None)
+        monkeypatch.setattr(rt, "_untrack_session_pid", lambda pid: None)
+        r = _bare_runtime(pid=proc.pid)
+        r._process = proc
+        r._start_time = _kernel_start_id(proc.pid)
+
+        await r.kill()
+
+        late = int(late_file.read_text())
+        late_start = _kernel_start_id(late)
+        await async_wait_until(
+            lambda: not _still_running(late, late_start),
+            timeout=10,
+            describe=lambda: f"the second copy {late} still runs after kill()",
+        )
+    finally:
+        if late is None and late_file.exists():
+            late = int(late_file.read_text())
+            late_start = _kernel_start_id(late)
+        if late is not None and _still_running(late, late_start):
+            os.kill(late, signal.SIGKILL)
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        await asyncio.wait_for(proc.wait(), timeout=60)
 
 
 #: A runtime root whose shell job outlived its shell: the middle process starts a

@@ -44,6 +44,7 @@ from kiro_crew.session_pid import (
     end_session_leftovers,
     find_session_leftovers,
     group_vouching_available,
+    signal_orphaned_spawn_group,
     unregister_protected_pid,
 )
 
@@ -197,8 +198,10 @@ def _prune_dead_descendants(saved: dict[int, ChildRecord]) -> list[int]:
 _GROUP_EXIT_POLL_SECS = 0.05
 
 
-async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
+async def _wait_for_group_exit(pgid: int, deadline: float) -> bool:
     """Wait until process group *pgid* has no member left, or until *deadline* (loop time).
+
+    True once the group is empty, False when *deadline* came with a member left.
 
     The group of a root whose identity held at the SIGTERM and that exited inside
     the kill's grace. The SIGTERM went to every member through the live root, so a
@@ -211,8 +214,7 @@ async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
     The root's number cannot be reissued while its group has a member. A number
     the kernel reissues to a new group leader after the group emptied reads as
     still there, which costs the rest of the grace and never a signal. Nothing is
-    signalled here either: a member still standing at *deadline* is left to the
-    survivor tracking that follows.
+    signalled here either: the caller ends a member still standing at *deadline*.
 
     The probe runs on the loop, not on the subprocess executor: it is a signal-0
     probe of the group (on macOS also the kernel's group listing) that cannot
@@ -223,8 +225,9 @@ async def _wait_for_group_exit(pgid: int, deadline: float) -> None:
     while platform_compat.pgroup_exists(pgid):
         remaining = deadline - loop.time()
         if remaining <= 0:
-            return
+            return False
         await asyncio.sleep(min(_GROUP_EXIT_POLL_SECS, remaining))
+    return True
 
 
 def _untrack_killed_root(pid: int, start_token: str | None) -> None:
@@ -970,7 +973,22 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # wait() returns while that agent is still exiting or not yet
             # reaped. Pruning now would retain it as a survivor, and a reset's
             # survivor check would force-kill a process the SIGTERM already ended.
-            await _wait_for_group_exit(pid, grace_ends)
+            if not await _wait_for_group_exit(pid, grace_ends) and instance:
+                # A member is still there when the grace ends. It may be one that
+                # joined the group after the SIGTERM, so no signal reached it: an
+                # MCP server the agent started again as its first copy exited.
+                # The root is reaped, so its number may be someone else's by now:
+                # each member is found by this spawn's instance token and killed
+                # pinned to its start, never by the group number.
+                # The argv gate is off, as for a stopped launch child: a user's MCP
+                # server has no runtime argv, and a process that left on purpose
+                # called setsid and is not in this group.
+                await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(),
+                    functools.partial(
+                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                    ),
+                )
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
