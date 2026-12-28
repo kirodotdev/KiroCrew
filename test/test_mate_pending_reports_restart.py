@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from off_loop_helpers import off_loop
 
 from kiro_crew import crew_pause, mate_worker
 from kiro_crew import members as members_mod
@@ -77,7 +78,9 @@ def woken(monkeypatch):
     )
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
-        turns.append((slot.key, prompt, store.load(store.record_path())))
+        # Read off the loop, as the writer does: a read on the loop gets one attempt, which
+        # on Windows can lose to the rename of another thread's removal write.
+        turns.append((slot.key, prompt, off_loop(_kept)))
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
@@ -86,19 +89,26 @@ def woken(monkeypatch):
 
 
 async def _settle():
-    for _ in range(5):
-        await asyncio.sleep(0)
-    await async_wait_until(
-        lambda: all(task.get_name() != "mate-pending-writer-busy" for task in asyncio.all_tasks())
-    )
-    others = [
-        t
-        for t in asyncio.all_tasks()
-        if t is not asyncio.current_task() and t.get_name() != "mate-pending-writer"
-    ]
-    if others:
+    # Bounded: a flush that ends can schedule one more (``schedule_flush``'s again), and
+    # that one starts only after the tasks it followed have finished.
+    for _ in range(20):
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await async_wait_until(
+            lambda: all(
+                task.get_name() != "mate-pending-writer-busy" for task in asyncio.all_tasks()
+            )
+        )
+        others = [
+            t
+            for t in asyncio.all_tasks()
+            if t is not asyncio.current_task() and t.get_name() != "mate-pending-writer"
+        ]
+        if not others:
+            return
         _, pending = await asyncio.wait(others, timeout=5)
         assert not pending, f"{len(pending)} task(s) still running after 5s"
+    raise AssertionError("tasks kept starting after 20 settle rounds")
 
 
 def _report(state, worker="chat-w1", reply="PR #12 is green"):
@@ -130,6 +140,8 @@ async def test_a_report_held_for_a_busy_bot_is_delivered_once_after_a_restart(wo
     assert len(woken) == 1
     key, prompt, kept_at_dispatch = woken[0]
     assert key == THREAD and "PR #12 is green" in prompt
+    # Recorded with no thread to name, as while a restart brings it back.
+    assert "/members?member=alpha&session=chat-w1" in prompt
     # The kept copy was gone before the wake started, so no restart repeats it.
     assert kept_at_dispatch == {}
 
@@ -404,7 +416,7 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     real_save = writer._save
     attempted = asyncio.Event()
 
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         attempted_loop.call_soon_threadsafe(attempted.set)
         raise OSError(28, "No space left on device")
 
@@ -507,7 +519,7 @@ async def test_a_failed_first_write_of_a_new_report_is_tried_again(woken, monkey
 
 @pytest.mark.asyncio
 async def test_failed_writes_of_several_reports_arm_one_retry(woken, monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -539,12 +551,12 @@ async def test_an_unreadable_record_is_never_replaced_before_it_is_read(woken, m
     _report(before, "chat-w1", "kept from before")
     await _settle()
 
-    real_load = store.load
-    monkeypatch.setattr(store, "load", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
+    real_load = store.load_record
+    monkeypatch.setattr(store, "load_record", lambda path: (_ for _ in ()).throw(OSError(5, "EIO")))
     fresh = _State(running=True)
     _report(fresh, "chat-w2", "arrived while unreadable")
     await _settle()
-    monkeypatch.setattr(store, "load", real_load)
+    monkeypatch.setattr(store, "load_record", real_load)
 
     assert list(_kept()[THREAD]) == ["chat-w1"]
 
@@ -784,11 +796,11 @@ async def test_cancelling_a_cron_write_still_delivers_once_when_idle(woken, monk
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if "cron:hourly" in pending.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     def hold_flush_read(slug):
         wait_until(entered.is_set)
@@ -832,11 +844,11 @@ async def test_shutdown_drain_waits_for_the_in_flight_writer(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)
@@ -902,11 +914,11 @@ async def test_timed_out_drain_keeps_the_last_good_file(monkeypatch):
     entered, release = asyncio.Event(), Event()
     real_save = writer._save
 
-    def hold_newer_write(snapshot):
+    def hold_newer_write(snapshot, *fenced):
         if "chat-w2" in snapshot.get(THREAD, {}):
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(snapshot)
+        return real_save(snapshot, *fenced)
 
     monkeypatch.setattr(writer, "_save", hold_newer_write)
     _report(state, "chat-w2", "newer report")
@@ -980,7 +992,7 @@ async def test_two_threads_flushing_together_never_write_a_delivered_report_back
 
 @pytest.mark.asyncio
 async def test_a_cron_report_with_a_failed_write_stays_claimed_for_one_retry(monkeypatch):
-    def fail_save(snapshot):
+    def fail_save(snapshot, *fenced):
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(writer, "_save", fail_save)
@@ -1051,11 +1063,11 @@ async def test_shutdown_saves_a_report_queued_behind_an_in_flight_write(monkeypa
     release_writer = Event()
     real_save = store.save
 
-    def held_save(path, pending):
+    def held_save(path, pending, *fenced):
         if THREAD in pending:
             loop.call_soon_threadsafe(entered.set)
             wait_until(release.is_set)
-        return real_save(path, pending)
+        return real_save(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", held_save)
     state = _State(running=True)

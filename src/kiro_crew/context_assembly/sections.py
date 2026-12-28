@@ -1136,8 +1136,8 @@ _JOBS_RULE_HEAD = (
 # ``dashboard.background_job_limits.MAX_RUN_SECS``.
 _JOBS_STOP_RULE = (
     "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
-    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory. '
-    "So never say a person did unless one told you. A job that failed on a kill signal nobody "
+    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory or '
+    "because a time-limited Trust ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
     "here sent was probably stopped to free memory: check free memory before you run it again."
 )
 JOBS_RUNTIME_PROCESS_RULE = (

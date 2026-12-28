@@ -29,10 +29,12 @@ if TYPE_CHECKING:
         _GREP_MIN_QUERY_CHARS,
         _GREP_PPTX_SLIDE_RE,
         _GREP_PREVIEW_CHARS,
+        _GREP_REFUSALS_LOGGED,
         _GREP_RG_MAX_RECORD_BYTES,
         _GREP_RG_OVERSIZE,
         _GREP_RG_POLL_SECS,
         _GREP_RG_QUEUE_LINES,
+        _GREP_RG_READ_LAST_BYTES,
         _GREP_RG_TEARDOWN_SECS,
         _GREP_ROW_DEADLINE_STRIDE,
         _GREP_TIME_BUDGET_SECS,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
         _WALK_SKIP_DIRS,
         FileTooLargeError,
         PdfExtraction,
+        SandboxUnavailableError,
         ZipInventoryRejected,
         _DocSegments,
         _is_live_memory_store_file,
@@ -350,7 +353,9 @@ def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
 
 
-def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] | None:
+def _grep_rg(
+    root: str, query: str, deadline: float, late: list[str] | None = None
+) -> tuple[list[dict], bool] | None:
     """Text pass through ``rg --json``, or None when ripgrep produced no verdict.
 
     None is the "fall back to python" signal: a missing binary, a failed spawn
@@ -364,6 +369,9 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
     ``_GREP_MAX_RESULTS``. Buffering the whole output would bound memory only by
     how many files match: neither ``--max-count`` nor ``--max-filesize`` bounds
     the COUNT of records.
+
+    A record over ``_GREP_RG_READ_LAST_BYTES`` goes unread into *late*, for the
+    caller to read after everything else; without *late* it is skipped.
     """
     executable = _grep_rg_executable()
     if executable is None:
@@ -413,10 +421,16 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         def _drain() -> None:
             try:
                 for line in stdout:
-                    if len(line) > _GREP_RG_MAX_RECORD_BYTES:
+                    if len(line) <= _GREP_RG_READ_LAST_BYTES:
+                        queued.put(line)
+                    elif (
+                        late is not None
+                        and len(line) <= _GREP_RG_MAX_RECORD_BYTES
+                        and sum(map(len, late), len(line)) <= 32 * _GREP_RG_MAX_RECORD_BYTES
+                    ):
+                        late.append(line)
+                    else:
                         queued.put(_GREP_RG_OVERSIZE)  # reported short, not dropped
-                        continue
-                    queued.put(line)
             except Exception:  # the pipe closing under a kill is expected
                 pass
             finally:
@@ -460,10 +474,15 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         return out, True
+    except SandboxUnavailableError as exc:
+        # The fail-closed refusal: a host with no backend takes the python engine rather
+        # than a 500 per keystroke. The host is the reason, so every search meets it, and
+        # each kind is logged once for the life of the process.
+        if exc.kind not in _GREP_REFUSALS_LOGGED:
+            _GREP_REFUSALS_LOGGED.add(exc.kind)
+            logger.warning("file_grep: the sandbox refused rg; searching in python: %s", exc)
+        return None
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
-        # RuntimeError is the fail-closed sandbox refusal: a host with no backend
-        # takes the python engine rather than a 500 per keystroke. Same catch as
-        # `_run_git_bounded`.
         logger.warning("file_grep: rg did not answer; falling back to python", exc_info=True)
         return None
     finally:
@@ -486,7 +505,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         return None
     if oversize:
         logger.warning("file_grep: skipped %s oversize rg record(s)", oversize)
-    return out, bool(oversize)
+    return out, bool(oversize or (late and code < 0))
 
 
 def _text_as_ripgrep_reads(raw: bytes) -> str | None:
@@ -843,15 +862,26 @@ async def api_file_grep(request: web.Request) -> web.Response:
     def _search() -> tuple[list[dict], bool, str, int]:
         """The whole search on one transfer worker. Blocking by construction."""
         deadline = time.monotonic() + _GREP_TIME_BUDGET_SECS
-        attempt = _grep_rg(root, query, deadline)
+        late: list[str] = []
+        attempt = _grep_rg(root, query, deadline, late)
         if attempt is None:
-            engine = "python"
+            # Also after an rg error with long records alone: with no ordinary row this
+            # engine answers whole, and it lists long lines itself, so *late* would
+            # only repeat its rows.
+            engine, late = "python", []
             results, truncated = _grep_python(root, query, deadline)
         else:
             engine = "rg"
             results, truncated = attempt
         doc_hits, skipped, doc_truncated = _grep_docs(root, query, deadline, len(results))
-        return results + doc_hits, truncated or doc_truncated, engine, skipped
+        results, truncated = results + doc_hits, truncated or doc_truncated
+        for record_line in late:
+            if len(results) >= _GREP_MAX_RESULTS or time.monotonic() >= deadline:
+                return results, True, engine, skipped
+            hit = _grep_rg_hit_of(record_line, query)
+            if hit is not None:
+                results.append(hit)
+        return results, truncated, engine, skipped
 
     try:
         results, truncated, engine, skipped_docs = await _run_path_probe(

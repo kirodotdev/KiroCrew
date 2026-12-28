@@ -784,6 +784,10 @@ export { useKeepAlive } from './keepAlive'
 export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
 
+// What a chat the app's declaration covers is doing (level 125).
+export { useChatActivity } from './chatActivity'
+export type { ChatActivity } from './chatActivity'
+
 export { useClaimChatLinks } from './chatLinkClaims'
 export type { ChatLinkClaim } from './chatLinkClaims'
 

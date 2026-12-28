@@ -745,3 +745,18 @@ class TestCronPreviewMatchesScriptContext:
         assert SAMPLE_AWS_SECRET not in out
         assert "REDACTED" in out
         assert "0 preview-dry-run-slot True trust_reads True note" in out, out
+
+    def test_dashboard_read_stand_in_has_the_shape_a_script_indexes(self, tmp_path: Path, capsys):
+        _write_script(
+            tmp_path,
+            "s.py",
+            "from kiro_crew.cron_script import Report\n"
+            "def run(ctx):\n"
+            "    read = ctx.dashboard_read()['read']\n"
+            "    raise Report(f\"{read['fields']} {read['missing']} {read['stale_after']}\")\n",
+        )
+        with _patch_resolve(tmp_path):
+            _cron_preview(_make_args(f"{tmp_path / 's.py'}:run"))
+        out = capsys.readouterr().out
+        assert "[dashboard_read suppressed]" in out, out
+        assert "{} [] {}" in out, out

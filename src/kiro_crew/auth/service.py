@@ -49,7 +49,7 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, is_signed_in, recorded_start_url
 from kiro_crew.connections.l0_probe import _https_url
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -1301,6 +1301,10 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
+        Without *replaces*, only an outranking slot that does not count as signed
+        in (:func:`kiro_crew.auth.whoami.is_signed_in`), or is expired with a
+        ``refresh_blocker``, is removed, the same way, so a dead slot cannot shadow
+        the new sign-in for any caller; an outranking slot that stays is reported.
 
         *profile_only* (a profile choice of the stored sign-in,
         :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
@@ -1314,6 +1318,56 @@ class KasLoginService:
             refused = ""
             removed: list[str] = []
             failed = False
+
+            def _drop_dead_shadows() -> None:
+                # A sign-in that names no slot to replace (the dashboard
+                # card at the "sign in" banner) still lands under any slot that
+                # outranks it, so a lapsed or refresh-refused entry there would
+                # keep the user signed out. Such a slot is removed; a slot that
+                # still counts as signed in, or whose state cannot be read, stays.
+                # Judged under the slot's refresh lock (``delete_if``), so a refresh
+                # in another process cannot renew it between the check and the delete.
+                nonlocal failed
+
+                shadowing = False
+
+                def _dead(held: KasToken) -> bool:
+                    nonlocal shadowing
+                    # Dead is what every reader already calls signed out
+                    # (``is_signed_in``), plus an expired token that cannot even
+                    # attempt a refresh (``refresh_blocker``), which those readers
+                    # still count as usable. Any slot kept here outranks the new
+                    # sign-in, so the poll says the previous one may still win.
+                    # SSO-OIDC refuses a refresh past the client registration's
+                    # own expiry with a bare invalid_client, so that counts too.
+                    lapse = held.client_secret_expires_at
+                    unrenewable = bool(held.refresh_blocker()) or (
+                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
+                    )
+                    if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
+                        return True
+                    shadowing = True
+                    return False
+
+                for other in KNOWN_IDENTITIES:
+                    if other == token.identity:
+                        break  # only slots that outrank the new one shadow it
+                    try:
+                        shadowing = False
+                        if self._store.delete_if(other, _dead):
+                            removed.append(other)
+                        elif shadowing:
+                            failed = True
+                    except TokenStoreError as err:
+                        logger.warning("could not remove lapsed KAS identity %s: %s", other, err)
+                        failed = True
+                    except (OSError, ValueError) as err:
+                        # An unreadable refused-refresh marker: keep the slot, and say
+                        # the new sign-in may still be shadowed.
+                        logger.warning(
+                            "kept KAS identity %s, its state is unreadable: %s", other, err
+                        )
+                        failed = True
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
@@ -1340,6 +1394,7 @@ class KasLoginService:
                 self._store.bump_signin_generation()
                 self._store.save(token)
                 if not replaces:
+                    _drop_dead_shadows()
                     return
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:

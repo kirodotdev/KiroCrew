@@ -1,4 +1,4 @@
-"""What ``kirocrew gateway`` prepares in ``kiro_crew.cli.main`` before ``asyncio.run``.
+"""What ``kirocrew gateway`` prepares in ``gateway_entry.start`` before ``asyncio.run``.
 
 ``_resolve_gateway_args`` turns the parsed ``gateway`` arguments into the ``_gateway()``
 keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
@@ -6,12 +6,13 @@ keyword arguments (the ``--test-mode`` bundle, the ``--port`` check and the
 on its own data home its own Kiro home; ``_install_child_watcher`` replaces the thread-per-child asyncio
 watcher; ``_diagnostic_port`` and ``_diagnostic_bind_address`` name the port and address a
 refused gateway lock reports; ``_refuse_unpersistable_data_home`` stops a start whose data home
-cannot hold files or, on Windows, belongs to another account.
+cannot hold files or, on Windows, belongs to another account. ``_node_ok`` and
+``_ensure_node`` find or install the Node a gateway and a frontend build run on.
 
 Split out of ``kiro_crew.cli``, which stays the import path and the patch target: every name
 here is reached as ``kiro_crew.cli.<name>``, and a patch through that facade reaches this
 module (``kiro_crew._facade_mirror``). Nothing here imports the facade. New gateway-launch
-preparation goes here; the ``gateway`` dispatch branch itself stays in ``main``.
+preparation goes here; the order of a start's steps is ``gateway_entry.start``'s.
 """
 
 from __future__ import annotations
@@ -21,12 +22,22 @@ import asyncio
 import logging
 import os
 import select
+import shutil
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, peek_data_home
+from kiro_crew.constants import (
+    MIN_NODE_VERSION,
+    node_too_old_message,
+    node_version_meets_floor,
+    parse_node_version,
+)
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # The facade's logger, by name: records from here carry ``kiro_crew.cli``.
 logger = logging.getLogger("kiro_crew.cli")
@@ -167,6 +178,23 @@ def _install_child_watcher() -> None:
             exc_info=True,
         )
         return
+
+
+def _drop_backend_identity() -> None:
+    """Forget an app backend's identity a gateway started from inside one inherits.
+
+    The Dev Fleet detached restart passes no environment. With the per-app secret set,
+    ``sel()`` returns the backend's route client, so the gateway would post its own
+    security rows to its own route.
+    """
+    for name in (
+        "KIROCREW_SPAWNED",
+        "KIROCREW_APP_NAME",
+        "KIROCREW_GATEWAY_ORIGIN",
+        "KIROCREW_PROXY_SECRET",
+        "KIROCREW_SEL_ROUTE",
+    ):
+        os.environ.pop(name, None)
 
 
 def _isolate_test_mode_kiro_home(args: argparse.Namespace) -> Path | None:
@@ -390,3 +418,79 @@ def _refuse_unpersistable_data_home() -> None:
     if refusal:
         print(f"❌ {refusal}", file=sys.stderr)
         raise SystemExit(1)
+
+
+def _ensure_node(proj_dir: str = "", *, stop: threading.Event | None = None) -> bool:
+    """Run ensure-node.sh to guarantee a supported Node. Returns True if node is OK.
+
+    On POSIX a set *stop* ends the script's tree and answers False with no second
+    probe: the gateway start waiting on this thread was cancelled.
+
+    Skipped on Windows: ``bash`` there resolves to WSL's launcher
+    (``C:\\Windows\\System32\\bash.exe``), which installs nothing and prints a
+    UTF-16 "no installed distributions" banner into the inherited stdout, such as
+    a pod's log. ``env.ensure_node`` skips it for the same reason. A Windows host
+    gets Node from an installer or version manager, which ``_node_ok`` sees.
+    """
+    if platform_compat.IS_WINDOWS:
+        return _node_ok()
+    script = None
+    env_dir = os.environ.get("KIROCREW_PROJECT_DIR")
+    for candidate in [
+        Path(proj_dir) / "ensure-node.sh" if proj_dir else None,
+        Path(env_dir) / "ensure-node.sh" if env_dir else None,
+        Path(__file__).resolve().parent.parent.parent / "ensure-node.sh",
+    ]:
+        if candidate and candidate.is_file():
+            script = candidate
+            break
+    if not script:
+        return _node_ok(stop=stop)
+    try:
+        # In the caller's process group, so a Ctrl-C or hang-up still reaches the
+        # script; a timeout or a set ``stop`` also ends what it started.
+        result = platform_compat.run_stopping_own_tree_on_timeout(
+            ["bash", str(script)],
+            timeout=120,
+            capture_output=False,
+            stop=stop,
+        )
+        return result.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False if stop is not None and stop.is_set() else _node_ok(stop=stop)
+
+
+def _node_ok(*, stop: threading.Event | None = None) -> bool:
+    """Check that a node of the supported MAJOR is on PATH.
+
+    The answer gates the ensure-node repair at gateway boot and stays major-only,
+    so the full floor adds no boot-time install. A node of that major but below
+    the full ``MIN_NODE_VERSION`` still passes and logs a warning naming the exact
+    required version and how to update. A set *stop* ends ``node -v`` as its
+    timeout does.
+    """
+    node = shutil.which("node")
+    if not node:
+        return False
+    try:
+        # A timeout or a set ``stop`` also ends what a shim started, not only the shim.
+        node_ver = platform_compat.run_stopping_own_tree_on_timeout(
+            # The RESOLVED path, not the bare name: ``shutil.which`` can answer a
+            # ``node.CMD`` shim on Windows (nvm-windows, volta, corepack), while
+            # ``CreateProcess`` extends a bare name with ``.exe`` only and would
+            # raise ``FileNotFoundError``.
+            [node, "-v"],
+            capture_output=True,
+            # node writes UTF-8 to a pipe on every OS, whatever the locale.
+            **UTF8_TEXT,
+            timeout=5,
+            stop=stop,
+        )
+        version = parse_node_version(node_ver.stdout)
+        if version is None:
+            return False
+        if not node_version_meets_floor(version, MIN_NODE_VERSION):
+            logger.warning(node_too_old_message(version, MIN_NODE_VERSION))
+        return version[0] >= MIN_NODE_VERSION[0]
+    except Exception:
+        return False

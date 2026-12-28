@@ -197,7 +197,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES _DELEGATED_OVERLAP_LEAF_REASONS
         _CREW_PRECREATE_READONLY_FILE_LEAVES _CREW_PRECREATE_HIDDEN_DIR_LEAVES
         _MD_NOTEBOOK_PRECREATE_CONTENT _LIVE_TARGET_PRECREATE_CONTENT _EMPTY_CEILING_DOCUMENT
-        _CEILING_TEMP_PREFIX
+        _CEILING_TEMP_PREFIX _move_into_place
         """.split()),
     "kiro_crew.sandbox_seals": tuple("""
         _sealable_absent_ceilings SandboxCeilingUnsealable _warn_unsealed_ceiling
@@ -396,7 +396,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
-        _SHIM_GROUP_ANCHOR_FD_FLAG
+        _SHIM_GROUP_ANCHOR_FD_FLAG _SHIM_START_FD_FLAG
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited

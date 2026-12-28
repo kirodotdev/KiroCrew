@@ -255,13 +255,21 @@ writers refuse, so it works on a full disk, over a file that is `{}`, cannot be 
 (one nested too deep to parse included; set aside first; `replacing_config` holds the config lock from the first check to the end), and over an outside edit held for review, which
 it keeps and names. A copy whose content does not match its digest is counted as damaged and is neither
 listed, restored nor offered as an undo. A save by another process can rename the version it
-replaces after the list was read; `config_history.read` then looks for it once under its new name. It prints
+replaces after the list was read; `config_history.read` then looks for it once under its new name. One that a
+save removed after the list was read (`config_history.gone`) is not counted as damaged. A version whose settings are
+in effect already is not written again, unless the next load would carry the default Bot's template into
+`agent.default_agent` after one of the two and not after the other (`config_put_back.same_template`; for a file
+whose `default_agent` names no row, the default Bot is the one the load picks, `migration.resolved_default_row`): the
+digest leaves `meta` out, so a file from before 0.10 and a later one can share an id. When they do and those settings are
+in effect, the id names the newest file that would change that, and the list marks as in effect only a file that would not. It prints
 the command that undoes it when the replaced version was kept, and the one that uses a held edit when that
 is a kept version. When the config writer would refuse that version for what it holds, such as a provider key
 in plain text (`loader_document.content_refusal` asks the writer's own rules), it prints no command, but the
 version's id, the folder its file is in (the name ends with `<id>.json`: retention can delete one copy and a
 save renames the newest), the writer's reason, and to set the settings back by hand with `config edit`, never
-copying a refused value. With no room even for the new file it changes nothing and says how much to
+copying a refused value. When the two share an id and the next load would carry another template after the
+one than after the other, the undo is `config set agent.default_agent` with the template the replaced file
+carried, as the load would store it, or `kirocrew` when it carried none; it needs no kept file. With no room even for the new file it changes nothing and says how much to
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no
@@ -297,6 +305,10 @@ the notification log, because an agent can write there.
 (once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
 save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
 `config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
+A new note whose log write failed is written at the next sync. The refused-save mark goes, and the sandbox mark is
+left, only once the note is in the log, so a restart before that rings again. While the sandbox is off, only its
+newest note stays open. An ended one is saved as read and resolved in
+one row (`ack_notification(ts, fields=...)`) and stays open until that write lands.
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -320,7 +332,7 @@ raises rather than serving disk bytes. It is whole-file, so every key is covered
 list to maintain. It runs only where
 the per-file bind can detach (`enforcement_active`: a Linux host that can build the namespace
 sandbox, decided by host facts so it never reads the file it protects; always on inside a
-sandbox; the gateway probes userns once at start in a worker thread (`prime_host_verdict`) and
+sandbox; on Linux the gateway probes userns once at start in a worker thread (`prime_host_verdict`) and
 the check is on until that answer exists, never probing on the event loop or per read; a process
 that is not the gateway probes once off-loop so it agrees); off Linux, and on a Linux host
 without user namespaces (a container), the on-disk file is served as written. Every read of a protected file refuses anything but a regular file (a FIFO or
@@ -2522,7 +2534,7 @@ keys`. Five exclusions from that warning are named in code:
   and read by `telegram/transport_dispatch.py`). Captured and round-tripped like any unknown
   section, and NOT reported as unrecognized because the product wrote it, or told the
   operator to.
-  `connections` is the second member: the Settings → Connections OAuth app form writes
+  `connections` is the second member: the Settings → Connections & MCP OAuth app form writes
   `connections.oauth_clients.<slug>.client_id`
   (`dashboard/handlers/connections.py`), which
   `connections/oauth_clients.py` reads back, and
@@ -2620,7 +2632,7 @@ the validated, merged `data` dict, keyed on a fingerprint of both files
 (`st_mtime_ns`, `st_size`, `st_mode`). On a cache miss, validation reuses one
 validator per schema object (`validation._schema_validator`), so the fixed
 schema is checked against its meta-schema once, not on every load. On a cache hit, `load()` still builds
-**fresh dataclasses from a deep copy**, so the many callers that mutate the
+**fresh dataclasses from a deep copy** (`user_json.copy_json_document`), so the many callers that mutate the
 returned config in place (settings handlers, the write-back migration) never
 corrupt the shared cache. The cache is mtime-keyed (not a blind TTL), so a
 runtime edit is reflected on the next `load()`; `save()` also invalidates it
@@ -3097,10 +3109,13 @@ chat, a warm-pool process, or an agent-less schedule runs when nothing names
 one, and the runtime's own `kirocrew` when unset. The Custom agents tab reads
 that choice through `GET /api/config/default-agent` (see
 [learn-cron-dashboard](learn-cron-dashboard.md)). Its body is
-`{default_agent, default_template, overridden, override_path?}`:
+`{default_agent, default_template, default_template_stamp, overridden, override_path?}`:
 `default_agent` is the roster's default Bot alias; `default_template` is
 the effective template, including the managed-template fallback when a stored
-spec is gone; `overridden` says whether `config.local.json` pins
+spec is gone; `default_template_stamp` is the name an agent-less slot is
+stamped with, that template as its spec declares it (resolved off the event
+loop, as the create's own stamp is), which differs when `agent.default_agent`
+spells a file stem; `overridden` says whether `config.local.json` pins
 `agent.default_agent`; and the absolute `override_path` appears only for the
 owner so an open read cannot disclose the owner's home-directory path. The
 picker writes the template through `PUT /api/config/default-agent` with
@@ -3303,7 +3318,7 @@ goes to the cap the same way. Pinned by
 error**: when a manifest declares agents but `_register_agents` materializes none
 (source missing or unreadable) it appends a `"registered 0 of N declared
 agent(s)"` entry to `result.errors` — which the boot reconcile in
-`start_enabled_app_backends` logs as "completed with errors" — instead of returning a silent 0-agent success; a partial
+`vet_enabled_apps` logs as "completed with errors", instead of returning a silent 0-agent success; a partial
 registration (some but not all) logs a warning.
 
 ### Materialized-agent snapshot (`config/loader_snapshots.py`)
@@ -3760,7 +3775,10 @@ name:
   write claims nothing and an explicit pick is never claimed.
 - `migrate_agent_specs()` runs at startup (top of `rebuild_agent_config`): lifts
   the keys out of every `~/.kiro/agents/*.json` into the sidecar and removes
-  them (idempotent), fixing installs polluted by older builds.
+  them (idempotent), fixing installs polluted by older builds. It asks each spec first
+  whether it holds one of the keys (`spec_rebuild_memo.holds_none_of`, a no-follow read of a
+  regular file that rewrites nothing), and only a spec that does, or that could not be read
+  that way, goes through the full path screen and the rewrite.
 - The dashboard model PATCH writes the sidecar, never the spec; agent DELETE
   prunes the sidecar entry.
 - `agent_state.lift_and_strip_bookkeeping()` is the single shared
@@ -4310,12 +4328,13 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
 `dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
-`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders` and the
+`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders`,
+`dashboard.note_feedback` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
-Settings → About and the sidebar read each from the shared config query, which never goes
-stale on its own),
+Settings → About, Settings → Notifications, the bell and the sidebar read each from the
+shared config query, which never goes stale on its own),
 `workspaces` and `default_workspace` (→ a `config` refresh frame, since every Bot's Workspace
 list and Settings' Workspaces card read queries that never go stale on their own, so a workspace
 made in another dashboard or window, or by the CLI, is offered there only after one),
@@ -4886,6 +4905,7 @@ class DashboardConfig:
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
+    note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
     terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL on macOS and Linux, Windows PowerShell on Windows), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = the home folder), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
@@ -5781,6 +5801,32 @@ reads it. A value written outside the dashboard (the CLI,
 through the `config` refresh frame the `dashboard.update_reminders` applier
 pushes.
 
+### Learning when to ping
+
+`DashboardConfig.note_feedback` is the "Learn when to ping from my answers" switch in
+Settings → Notifications ([RFC](../../request-for-change/rfc-bots-learn-when-to-ping.md)).
+It defaults to `false`, and only a stored literal `true` turns it on. The loader coerces the
+stored value with `_safe_bool`; the PATCH allowlist accepts only a real boolean
+(`dashboard.note_feedback`, `{"type": "bool"}`), and a change card can carry it
+(`_CANNOT_WIDEN_SETTINGS`: a rule changes how a note is delivered, never what an agent may
+run or reach). It takes no restart: `NotificationCoordinator.deliver` and
+`POST /api/notifications/feedback` read it from `live.snapshot()` through
+`notifications.bot_rules.feedback_on`, and a gateway whose watcher holds no snapshot yet
+reads it as off. The agent sandbox mounts `config.json` read-only, so a Bot cannot turn it on.
+Like any PATCH key, an admitted Shared Crew teammate may switch it. The owner or an
+admitted teammate may answer and Undo; app tokens, internal callers, other dashboard
+subjects and relayed panes cannot teach.
+
+While it is off, no note is stamped `learn_bot`, no learned rule applies, and the answer route
+answers 409 `feedback_off`. `notification_bot_rules.json` stays as it is, so turning the switch
+on again brings the rules back, and Undo (`DELETE /api/notifications/bot-rules`) works either
+way. The bell's answer control and the Settings switch read the key from the shared
+`kirocrewConfig` query; a value written outside the dashboard (the CLI, `$EDITOR`, a change
+card) or from another dashboard reaches every open one through the `config` refresh frame the
+`dashboard.note_feedback` applier pushes. The store, the rules and the routes are in
+[app-notifications](app-notifications.md) ("Learned Bot note rules"). The settings export
+does not carry the rule file.
+
 ### Sidebar session order
 
 `DashboardConfig.session_sort` is the chat sidebar's session sort key: `date-desc`
@@ -5820,7 +5866,8 @@ on a folder files the session and changes neither. Every write is one operation 
 the first drag (or picking Manual with nothing saved) seeds the order on screen
 and lands only while nothing is saved; a later drag moves one row next to
 another; and the undo of a first drag clears the order only at the revision that
-drag wrote. Undo, or a drop whose write does not take, also puts the previous
+drag wrote. A chat the gateway is still bringing back after a start takes part like any
+other (`owed_tabs.may_come`). Undo, or a drop whose write does not take, also puts the previous
 sort back. Picking another sort keeps the order, so picking Manual again
 restores it. Only the person's own browser
 writes it: the one writer refuses a caller whose origin is not `dashboard` (an
@@ -5870,7 +5917,7 @@ same two endpoints as the theme fields — surfaced by `GET /api/theme/boot`
 (unauthenticated, so the SPA can pick a language before the token flow completes
 and avoid an English flash) and written by `PUT /api/config/theme`
 (`{"language": "<tag>"}`). Both responses are built by one helper
-(`handlers/core.py::_theme_payload`), so every read site returns the same shape.
+(`dashboard/page_files.py::_theme_payload`), so every read site returns the same shape.
 
 Resolution precedence, implemented in `website/src/i18n/detect.ts`:
 

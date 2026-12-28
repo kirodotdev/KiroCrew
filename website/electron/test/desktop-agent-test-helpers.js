@@ -215,11 +215,13 @@ function fakeGatewayFetch(run = "idle") {
     ? { body: { run: { state: "stopped", reason: "person", target_app: "" } } }
     : { body: { run: { state: read, reason: "", target_app: "" }, open: read === "running" } });
   function fetchFn(url, init = {}) {
-    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal };
+    const call = { url: new URL(url), method: init.method || "GET", signal: init.signal, cookie: init.headers?.Cookie || "" };
     calls.push(call);
     const answered = new Promise((resolve, reject) => {
       call.respond = ({ ok = true, status = ok ? 200 : 500, body = {} } = {}) => {
-        resolve({ ok, status, json: async () => body });
+        // A token is exchanged for a session, as the gateway does it.
+        const set = ok && call.url.searchParams.has("token") ? ["mc_token_7788=session-1; HttpOnly; Path=/; SameSite=Lax"] : [];
+        resolve({ ok, status, headers: { getSetCookie: () => set }, json: async () => body });
       };
       call.fail = (err = new TypeError("fetch failed")) => reject(err);
     });
@@ -348,6 +350,8 @@ function harness({
   // to the owner's own request (run-stop.js).
   preview = async () => true,
   frontApp = async () => FRONT_APP,
+  // The files of this app's gateway cover the listeners; given, the shell keeps a session.
+  holdsListener,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -432,6 +436,7 @@ function harness({
       mints += 1;
       return state.token;
     },
+    holdsListener,
     fetchFn: gateway.fetchFn,
     previewOn: preview ? () => state.preview() : undefined,
     assertLocalDashboard: async (event, channel) => {

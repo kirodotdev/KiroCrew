@@ -68,8 +68,13 @@ from kiro_crew.validation import USER_ID_RE
 
 
 def _get_alias() -> str:
-    """Return the user's login name (used to name the Slack app)."""
-    alias = os.environ.get("USER") or ""
+    """Return the user's login name, which names the Slack app.
+
+    A ``domain\\user`` ``USER`` (Win32-OpenSSH, domain account) gives ``user``.
+    """
+    from kiro_crew.snapshot import plain_account_name
+
+    alias = plain_account_name(os.environ.get("USER") or "")
     if not alias:
         try:
             alias = os.getlogin()

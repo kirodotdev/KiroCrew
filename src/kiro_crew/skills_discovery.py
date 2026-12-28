@@ -878,31 +878,34 @@ def _iter_skill_files(
             return real, children, None
         return real, children, skill_file
 
-    results = []
-    seen_real: set[str] = set()
-    # Commit probes in sorted depth-first order, irrespective of completion
-    # order, so links sharing a target keep the same canonical skill key.
-    stack = [base]
-    pending: dict[Path, Future[tuple[str | None, list[Path], Path | None]]] = {}
-    with ThreadPoolExecutor(
-        max_workers=_CATALOG_READ_WORKERS, thread_name_prefix="skill-walk"
-    ) as pool:
-        while stack:
-            for directory in reversed(stack):
-                if len(pending) >= _CATALOG_READ_BATCH:
-                    break
-                if directory not in pending:
-                    pending[directory] = pool.submit(copy_context().run, probe, directory)
-            directory = stack.pop()
-            future = pending.pop(directory, None)
-            real, children, discovered_file = future.result() if future else probe(directory)
-            if real is None or real in seen_real:
-                continue
-            seen_real.add(real)
-            if discovered_file is not None:
-                name = str(directory.relative_to(base)).replace("\\", "/")
-                results.append((name, discovered_file))
-            stack.extend(reversed(children))
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        results = []
+        seen_real: set[str] = set()
+        # Commit probes in sorted depth-first order, irrespective of completion
+        # order, so links sharing a target keep the same canonical skill key.
+        stack = [base]
+        pending: dict[Path, Future[tuple[str | None, list[Path], Path | None]]] = {}
+        with ThreadPoolExecutor(
+            max_workers=_CATALOG_READ_WORKERS, thread_name_prefix="skill-walk"
+        ) as pool:
+            while stack:
+                for directory in reversed(stack):
+                    if len(pending) >= _CATALOG_READ_BATCH:
+                        break
+                    if directory not in pending:
+                        pending[directory] = pool.submit(copy_context().run, probe, directory)
+                directory = stack.pop()
+                future = pending.pop(directory, None)
+                real, children, discovered_file = future.result() if future else probe(directory)
+                if real is None or real in seen_real:
+                    continue
+                seen_real.add(real)
+                if discovered_file is not None:
+                    name = str(directory.relative_to(base)).replace("\\", "/")
+                    results.append((name, discovered_file))
+                stack.extend(reversed(children))
     return sorted(results, key=lambda item: item[0])
 
 

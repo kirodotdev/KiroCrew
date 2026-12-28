@@ -49,7 +49,11 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
     stale_owner_session_response,
 )
-from kiro_crew.dashboard.slot_ownership import deny_app_slot_session_access, slot_not_found
+from kiro_crew.dashboard.slot_ownership import (
+    deny_app_slot_session_access,
+    hold_for_chats,
+    slot_not_found,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.monitoring.limits import runtime_ceiling_secs, validate_runtime_secs
 from kiro_crew.monitoring.models import (
@@ -910,6 +914,8 @@ async def api_monitor_create(request: web.Request) -> web.Response:
             "structured monitoring is not supported for Webex sessions",
             "monitor_session_unsupported",
         )
+    if (held := await hold_for_chats(request, slot_key)) is not None:
+        return held
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=request.app["state"],
@@ -1287,10 +1293,13 @@ async def api_autonudge_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": f"{exc.field}: {exc.message}", "code": "invalid_judge_spec"}, status=400
         )
+    named = body.get("session_key") or body.get("slot_key") or ""
+    if (held := await hold_for_chats(request, named)) is not None:
+        return held
     loop, error, status = await authorize_and_add_nudge(
         svc=svc,
         state=state,
-        slot_key=(body.get("session_key") or body.get("slot_key") or ""),
+        slot_key=named,
         message=(body.get("message") or ""),
         idle_secs=idle_secs,
         max_cycles=max_cycles,
