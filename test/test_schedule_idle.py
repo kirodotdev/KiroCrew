@@ -16,12 +16,13 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers.automation import _when
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message, NotNow
-from kiro_crew.scheduling import chat_wakes, idle, wake_batch
+from kiro_crew.scheduling import chat_wakes, idle
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -200,7 +201,7 @@ def _wakes(home: Path, slot: Any, jobs: dict[str, int]) -> tuple[ChatWakes, idle
     """A ChatWakes whose quiet-time jobs are *jobs* (id: N), with no engine started, and its
     rows."""
     state = SimpleNamespace(get_slot=lambda _key: slot, notify=lambda *a, **k: None)
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
     rows = wakes.idle = idle.IdleRows(home / idle.FILE_NAME)
     setattr(wakes, "idle_every", lambda job: jobs.get(job) if job else None)
 
@@ -467,14 +468,14 @@ async def test_a_quiet_time_under_a_minute_is_kept_as_asked(key: None, home: Pat
     a restart reads it back."""
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
     orch = SimpleNamespace(dashboard_state=state)
-    wakes = ChatWakes(orch, ENTRY)
+    wakes = build(orch, ENTRY)
     await wakes.start()
     try:
         made = await wakes.schedule(CHAT, "check", {"every_secs": 20}, follows=True)
         assert wakes.idle_every(made["id"]) == 20
         listed = await wakes.list(CHAT)
         assert listed[0]["when"] == "after 20s quiet"
-        again = ChatWakes(orch, ENTRY)
+        again = build(orch, ENTRY)
         await again.start()
         try:
             assert again.idle_every(made["id"]) == 20
@@ -608,7 +609,7 @@ async def _engine(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ChatWake
     """A started ChatWakes with one 20 s quiet-time job that woke its chat once. The
     session and policy reads are stubbed; the engine, store and signatures are real."""
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
     await wakes.start()
 
     async def session_key(*_a: Any) -> str:
@@ -783,7 +784,7 @@ async def test_an_outside_event_with_a_wakes_id_does_not_stop_that_wake(
     key: None, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
 
     async def taken(*_a: Any, **_k: Any) -> None:
         return None
@@ -791,7 +792,7 @@ async def test_an_outside_event_with_a_wakes_id_does_not_stop_that_wake(
     monkeypatch.setattr(inbox_worker, "_receive", taken)
     upcoming = "schq_j1_1800000060"  # an id an outside sender chose
     outside = Message("d-store-1", "someone", {"id": upcoming, "type": "other", "data": {}})
-    assert await wakes._receive(CHAT, outside, audited={}) is None
+    assert await wakes.reader._receive(CHAT, outside, audited={}) is None
     assert upcoming not in wakes._done and "d-store-1" in wakes._done
 
 
@@ -802,7 +803,7 @@ async def test_an_unsigned_event_of_another_chat_with_a_wakes_id_leaves_that_wai
     """A fire's wait ends only by the delivery id the store gave its own send, on its own
     inbox: another chat's row with the same event id ends nothing."""
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
 
     async def taken(*_a: Any, **_k: Any) -> None:
         return None
@@ -813,10 +814,10 @@ async def test_an_unsigned_event_of_another_chat_with_a_wakes_id_leaves_that_wai
     wakes._sent[("addr-1", "d-own")] = one_shot  # what the store answered its send
     other = Conversation("tab-2", "dashboard_tab-2", "2026-12-26T00:00:00")
     outside = Message("d-other", "someone", {"id": one_shot, "type": "other", "data": {}})
-    assert await wakes._receive(other, outside, audited={}, address="addr-2") is None
+    assert await wakes.reader._receive(other, outside, audited={}, address="addr-2") is None
     assert not waiter.done() and one_shot not in wakes._done
     own = Message("d-own", "crew", {"id": one_shot, "type": "other", "data": {}})
-    assert await wakes._receive(CHAT, own, audited={}, address="addr-1") is None
+    assert await wakes.reader._receive(CHAT, own, audited={}, address="addr-1") is None
     assert waiter.done() and one_shot in wakes._done
 
 
@@ -851,7 +852,9 @@ async def test_a_signed_row_taken_before_its_fire_after_a_restart_sends_nothing(
         assert once is not None and wakes._sent == {}
         event_id = f"sch_{once.id}_{int(at)}"
         event = wake_rights.wake_event(CHAT.inbox, event_id, at, "once", follows=True)
-        await wakes._receive(CHAT, Message("d-old", "crew", event), audited={}, address="a-1")
+        await wakes.reader._receive(
+            CHAT, Message("d-old", "crew", event), audited={}, address="a-1"
+        )
         sends: list[str] = []
 
         async def record(_chat: Any, sent: dict[str, Any]) -> None:
@@ -871,17 +874,19 @@ async def test_an_unsigned_row_taken_before_its_send_is_known_ends_the_fires_wai
     """The reader took the row before ``send`` recorded the store's answer (a race, or a
     lost answer sent again): recording it settles the wait then."""
     state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), ENTRY)
+    wakes = build(SimpleNamespace(dashboard_state=state), ENTRY)
 
     async def taken(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(inbox_worker, "_receive", taken)
-    monkeypatch.setattr(wakes, "_watch", lambda *_a: None)
+    monkeypatch.setattr(wakes.reader, "watch", lambda *_a: None)
     setattr(wakes, "_port", _Port("addr-1", "d-race"))
     event = {"id": "sch_j1_60", "type": "other", "data": {}}
     waiter = wakes._waiter("sch_j1_60")
-    await wakes._receive(CHAT, Message("d-race", "crew", event), audited={}, address="addr-1")
+    await wakes.reader._receive(
+        CHAT, Message("d-race", "crew", event), audited={}, address="addr-1"
+    )
     assert not waiter.done()
     await wakes.send(CHAT, event)
     await async_wait_until(waiter.done)
