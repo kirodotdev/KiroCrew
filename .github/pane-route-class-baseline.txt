@@ -50,6 +50,7 @@ DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
 GET /api/agent-panel/dashboard/fields
+GET /api/agent-panel/dashboard/read
 GET /api/agent-panel/dashboard/snapshot
 GET /api/agent-panel/dashboard/templates
 GET /api/agent-panel/dashboard/types
@@ -128,6 +129,7 @@ GET /api/cards/agent/kinds
 GET /api/cards/agent/settings
 GET /api/cards/agent/status
 GET /api/chat/headroom
+GET /api/chat/short-list
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
 GET /api/computer-use/desktop-agent/settings-window
@@ -620,6 +622,7 @@ POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/cancel
 POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
 POST /v1/crew/chats/{chat_id}/reopen

@@ -45,6 +45,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway import session_confinement
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -458,6 +459,43 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
         venv, plan["home"], plan["data_home"], program=plan["program"]
     )
     assert plan["set_env"]["KIROCREW_SANDBOX_ACTIVE"] == "1"
+
+
+def _mask_plan(monkeypatch, tmp_path) -> dict:
+    """The plan ``mask_argv`` writes for the launcher, which reads nothing else."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(sandbox_windows, "_ensure_run_dir", lambda: str(run_dir))
+    monkeypatch.setattr(sandbox_windows, "config_dir", lambda: tmp_path / "data")
+    _argv, plan_path = sandbox_windows.mask_argv(
+        ["codex"], mode="auto", hidden=[str(tmp_path / "home" / ".aws")], state=()
+    )
+    return launcher.load_plan(plan_path)
+
+
+def test_an_unpacked_update_is_the_program_too(monkeypatch, tmp_path) -> None:
+    """What waits in ``.0`` to ``.9`` of the desktop install runs after the next restart,
+    so the plan names those folders and no session gets one as its project folder."""
+    from kiro_crew.platform import desktop_installer_update as desktop
+
+    install = tmp_path / "Programs" / "App"
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: install)
+    plan = _mask_plan(monkeypatch, tmp_path)
+    folders = [os.path.realpath(install / f".{n}") for n in range(10)]
+    assert [path for path in plan["program"] if path in folders] == folders
+
+    def refusal(folder: Path) -> str:
+        return launcher.project_refusal(
+            str(folder), plan["home"], plan["data_home"], program=plan["program"]
+        )
+
+    for folder in (install / ".3", install / ".9" / "resources" / "backend-dist"):
+        assert "Kiro Crew program" in refusal(folder)
+    assert not refusal(tmp_path / "Programs" / "Other")
+
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: None)
+    program = _mask_plan(monkeypatch, tmp_path)["program"]
+    assert not set(program) & set(folders), "not a desktop install"
 
 
 def test_a_plan_that_cannot_be_written_is_not_left_half_written(monkeypatch, tmp_path) -> None:
@@ -1001,6 +1039,30 @@ def test_the_child_s_temp_folder_and_environment_block(monkeypatch, tmp_path) ->
     assert launcher._environment_block({"b": "2", "A": "1"}) == "A=1\x00b=2\x00\x00"
 
 
+@pytest.mark.parametrize("held_for", [0.0, 0.1, 60.0])
+def test_a_temp_folder_an_ended_process_still_holds_goes_too(
+    monkeypatch, tmp_path, held_for
+) -> None:
+    """Windows refuses to delete a folder until every process that had it open is torn
+    down, and the launcher ends the harness's own processes right before."""
+    folder = tmp_path / "kirocrew-mask-x"
+    folder.mkdir()
+    clock = ManualClock()
+    clock.install(monkeypatch, launcher)
+    began, real = clock.monotonic(), shutil.rmtree
+
+    def rmtree(path: str, ignore_errors: bool) -> None:
+        assert ignore_errors
+        if clock.monotonic() - began >= held_for:
+            real(path)
+
+    monkeypatch.setattr(launcher, "shutil", SimpleNamespace(rmtree=rmtree))
+    launcher._remove_temp(str(folder))
+    assert folder.exists() is (held_for == 60.0)
+    assert clock.monotonic() - began <= launcher._LET_GO_SECS + 0.1
+    launcher._remove_temp(None)
+
+
 def test_one_busy_entry_does_not_leave_the_rest_unvisited(monkeypatch, tmp_path) -> None:
     mask, written, home = _keeper(monkeypatch, tmp_path, refuse={"credentials"})
     (home / ".aws" / "zz-later.txt").write_text("x", encoding="utf-8")
@@ -1345,6 +1407,7 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
     )
     lines = dict(line.split(" ", 1) for line in out.splitlines())
     left = [int(value) for value in lines.values() if value.isdigit()]
+    gone = False
     try:
         assert code == 0, err
         assert lines["running"] == "True" and lines["background"].isdigit(), out
@@ -1352,9 +1415,12 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
             lambda: not any(platform_compat.pid_exists(pid) for pid in left),
             timeout=FALLBACK_TIMEOUT_SECS,
         )
+        gone = True
     finally:
-        for pid in left:
-            with contextlib.suppress(OSError):  # Gone already, as it should be.
+        # Never once they are gone: Windows gives a free number to the next process, and
+        # that can be another test's launcher.
+        for pid in () if gone else left:
+            with contextlib.suppress(OSError):
                 platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
 
 

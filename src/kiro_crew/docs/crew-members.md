@@ -478,7 +478,9 @@ you to press. The list is empty by default, any other entry is left out
 with a warning, the Bot cannot change it, and an organisation policy can turn
 it off (`capabilities.bot_self_apply`). That policy row is on by default, but
 off in the LTS baseline: there the list alone does nothing, and every change
-stays a card until a policy turns the row on. A Bot made from chat on a **Create Bot** card starts with the
+stays a card until a policy turns the row on. Undo of a card that added a goal is
+refused while a milestone serves that goal; remove the goal on the Goals tab instead,
+which keeps those links for its own Undo. A Bot made from chat on a **Create Bot** card starts with the
 card's goal as its goal; its description stays empty until it or you write one.
 What the Bot is working on right now is its task list on the Crew board,
 not part of the goal.

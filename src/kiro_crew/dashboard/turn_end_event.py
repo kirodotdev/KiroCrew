@@ -35,19 +35,28 @@ interrupted.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import logging
+from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_REASON_CANCEL_UNACKED,
+    STOP_REASON_STALE_RECOVER,
+    STOP_REASON_TIMEOUT,
     classify_stop_reason,
 )
+from kiro_crew.llm_helpers import usage_has_billing
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _ChatTurn, _TurnExit
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+logger = logging.getLogger(__name__)
+
+#: The longest model id or version :func:`served_by` gives (``turn_stats._MAX_MODEL_ID_LEN``).
+MAX_NAME_CHARS: Final = 256
 
 # A plain module-level string, so the broadcast-classification test resolves it.
 CHAT_TURN_COMPLETED = "chat.turn.completed"
@@ -85,8 +94,93 @@ def ran_result(stop_reason: str, *, terminal: bool) -> str:
     return RESULT_COMPLETED if stop_class.is_success else RESULT_FAILED
 
 
+def _engine_ended(event: Any) -> bool:
+    """Whether the engine itself ended the prompt with *event*, the turn's terminal, so its
+    figures and model are whole.
+
+    The gateway ends one it gave up on with a stop reason of its own, with none, or with
+    ``end_turn`` marked synthetic.
+    """
+    if event.synthetic_completion:
+        return False
+    reason = str(event.stop_reason or "")
+    if reason in ("", STOP_REASON_STALE_RECOVER, STOP_REASON_TIMEOUT):
+        return False
+    return not reason.startswith("error:")
+
+
+def served_by(client: object) -> dict[str, str]:
+    """The ``model``, ``engine`` and ``engine_version`` *client*'s last prompt ran on, each
+    left out when it is not known. Never raises.
+
+    The model is one the engine confirmed: the one it moved the prompt onto, else the one
+    its session serves. Never the one that was only asked for, and not ``auto``. A name the
+    redactor changed, or one too long to be real, is left out whole: part of it is not a name.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, config_option_value
+    from kiro_crew.agent_sdk.kas_engine import reported_version
+    from kiro_crew.dashboard.engine_fallback import hook_session_model
+    from kiro_crew.metrics.harness import (
+        HARNESS_CLAUDE_CODE,
+        HARNESS_OTHER,
+        HARNESS_UNKNOWN,
+        harness_of,
+    )
+    from kiro_crew.platform.context import redact_via_context
+
+    try:
+        harness = harness_of(client)
+        model = hook_session_model(client, in_prompt=True)
+        held = client if hasattr(client, "acp_config_options") else getattr(client, "client", None)
+        chosen = config_option_value(getattr(held, "acp_config_options", None), "model")
+        listed = getattr(client, "available_models", None)
+        if not chosen and not (listed() if callable(listed) else listed):
+            # The session told of no model, in its ``model`` option (all KAS sends) or in a
+            # list. ``served_model`` is then what Crew gave the engine as it started
+            # (Strands), which the engine never confirms.
+            model = None
+        if harness in (ACP_BACKEND_CLAUDE, HARNESS_CLAUDE_CODE):
+            # Claude Code can move a session to another model by itself. Its adapter then
+            # changes the session's ``model`` option, and ``served_model`` keeps the old one.
+            if model and chosen and chosen.lower() != model.lower():
+                model = None
+            # Its name for "no model was set", which says as little as ``auto``.
+            if model and model.lower() == "default":
+                model = None
+        found = {
+            "model": model,
+            "engine": "" if harness in (HARNESS_UNKNOWN, HARNESS_OTHER) else harness,
+            "engine_version": reported_version(client),
+        }
+        return {
+            name: value
+            for name, value in found.items()
+            if isinstance(value, str)
+            and 0 < len(value) <= MAX_NAME_CHARS
+            and redact_via_context(value) == value
+        }
+    except Exception:  # noqa: BLE001 - what served a turn never fails its end
+        logger.debug("what served the turn was not read", exc_info=True)
+        return {}
+
+
+def note_engine_end(turn: _ChatTurn, event: Any) -> None:
+    """Keep what *event*, the turn's terminal, says the prompt used and what served it, when
+    the engine itself ended it.
+
+    The turn's stream loop calls it as *event* arrives, before any await: a cancel that lands
+    while the turn's usage is saved then loses neither.
+    """
+    if not _engine_ended(event):
+        return
+    turn.turn_exit.engine_ended = True
+    turn.turn_exit.billed = event.usage if usage_has_billing(event.usage) else None
+    turn.turn_exit.ran_on = served_by(turn.client)
+
+
 def note_turn_closed(turn: _ChatTurn) -> None:
-    """Record how a turn that ran ended; a turn that never opened records nothing.
+    """Record how a turn that ran ended and what served it; a turn that never opened
+    records nothing.
 
     Called from ``_turn_close_crew_log`` before it consumes the terminal payload.
     """
@@ -96,6 +190,14 @@ def note_turn_closed(turn: _ChatTurn) -> None:
         return
     reason = turn._stop_reason or str((terminal or {}).get("stop_reason") or "")
     turn.turn_exit.ended = ran_result(reason, terminal=terminal is not None)
+    if turn.turn_exit.engine_ended:
+        # ``note_engine_end`` read it as the prompt ended.
+        return
+    ran_on = served_by(getattr(turn, "client", None))
+    # What then recovers the session may have put it on another model already: that one did
+    # not serve this turn.
+    ran_on.pop("model", None)
+    turn.turn_exit.ran_on = ran_on
 
 
 def announce_turn_end(state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit) -> str | None:

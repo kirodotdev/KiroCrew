@@ -18,7 +18,8 @@ server that declares ``kirofiles.comment-delta``) is delivered as a
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
   and is tried again when that closes. That retry window is never shorter than
   ``OWED_RETRY_SECS``, so a 0 window does not retry a full queue in a loop.
-* **Budget.** 48 wakes per subscription per UTC day, counted in the
+* **Budget.** 48 wakes per subscription per UTC day by default
+  (``mcp_gateway.resource_subscriptions.wakes_per_day``, 0 = no limit), counted in the
   subscription record so a restart keeps the count. Each wake is charged before
   it is delivered and given back when it could not be; a store that cannot take
   the charge delivers nothing. The 49th pauses the
@@ -42,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
@@ -58,6 +60,7 @@ from kiro_crew.dashboard.session_owners import session_closure_recorded, session
 from kiro_crew.dashboard.state import (
     WEBHOOK_WAKE_END,
     WEBHOOK_WAKE_PREFIX,
+    _normalize_slot_key,
     load_window_off_loop,
 )
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier, _tool_call_error_text
@@ -275,6 +278,29 @@ def slot_key_for(session_key: str) -> str:
     return subagent_event_slot(session_key)
 
 
+def own_tab(session_key: str) -> str:
+    """The tab a session key names: the session's own chat, never a result tab that
+    shares the session."""
+    return _normalize_slot_key(session_key)
+
+
+def event_service_on() -> bool:
+    """``mcp_gateway.resource_subscriptions.event_service`` as the live config has it: a
+    subscription then belongs to the session's own chat. Read where it is used, by the
+    subscribe route and by the wakes alike, so the two never disagree."""
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    subs = cfg.mcp_gateway.resource_subscriptions if cfg is not None else None
+    return getattr(subs, "event_service", False) is True
+
+
+def wake_tab(session_key: str) -> str:
+    """The tab a session's resource wakes and notices go to: its own chat while the Event
+    service is switched on, else the published tab (:func:`slot_key_for`)."""
+    return own_tab(session_key) if event_service_on() else slot_key_for(session_key)
+
+
 def queued_wake(slot: "_ChatSlot", subscription_id: str, *, covers_read: bool = False) -> bool:
     """Whether a wake for *subscription_id* is still queued behind *slot*'s turn.
 
@@ -333,6 +359,7 @@ class ResourceWakeDispatcher:
         service: ResourceSubscriptionService,
         state: Callable[[], Optional["DashboardState"]],
         *,
+        slot_key: Optional[Callable[[str], str]] = None,
         window_secs: float = COALESCE_WINDOW_SECS,
         wakes_per_day: int = WAKES_PER_DAY,
         today: Callable[[], str] = utc_day,
@@ -341,6 +368,9 @@ class ResourceWakeDispatcher:
     ) -> None:
         self._service = service
         self._state = state
+        #: The tab a session's wakes and notices go to (:func:`wake_tab`); the Event
+        #: path's own lookups pass :func:`own_tab`.
+        self._slot_key: Callable[[str], str] = slot_key or (lambda key: wake_tab(key))
         self._window = window_secs
         #: An owed wake's retry window: the configured one, floored so a 0 window
         #: cannot turn a queue that stays full into a hot retry loop.
@@ -579,7 +609,7 @@ class ResourceWakeDispatcher:
         meta = self._service.subscription(*key)
         if state is None or meta is None:
             return False
-        slot = state.get_slot(slot_key_for(key[0]))
+        slot = state.get_slot(self._slot_key(key[0]))
         return slot is not None and queued_wake(slot, meta.id, covers_read=True)
 
     async def _fire(self, key: Key) -> None:
@@ -627,7 +657,7 @@ class ResourceWakeDispatcher:
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
-        if used >= self._limit:
+        if self._limit and used >= self._limit:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
@@ -654,12 +684,15 @@ class ResourceWakeDispatcher:
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
-            self._service.charge_wake(session_key, server, uri, meta.id, day=day, limit=self._limit)
+            self._service.charge_wake(
+                session_key, server, uri, meta.id, day=day, limit=self._limit or sys.maxsize
+            )
         )
         try:
-            charged = await asyncio.shield(charge)
+            # The day's count; the charged copy beside it is the Event path's.
+            charged = (await asyncio.shield(charge) or (None,))[0]
         except asyncio.CancelledError:
-            charged = await charge
+            charged = (await charge or (None,))[0]
             if charged is not None and charged > 0:
                 await asyncio.shield(self._refund(key, meta.id, day))
             raise
@@ -772,11 +805,12 @@ class ResourceWakeDispatcher:
         meta = self._service.subscription(*key)
         return meta is not None and meta.id == subscription_id
 
-    @staticmethod
-    def _slot_is_current(state: "DashboardState", slot: "_ChatSlot", session_key: str) -> bool:
+    def _slot_is_current(
+        self, state: "DashboardState", slot: "_ChatSlot", session_key: str
+    ) -> bool:
         """Whether *slot* can still take a turn for *session_key* without awaiting."""
         return (
-            state.get_slot(slot_key_for(session_key)) is slot
+            state.get_slot(self._slot_key(session_key)) is slot
             and not slot.is_closing
             and effective_session_key(slot) == session_key
         )
@@ -785,7 +819,7 @@ class ResourceWakeDispatcher:
         self, state: "DashboardState", session_key: str
     ) -> Optional["_ChatSlot"]:
         """The session's slot, rehydrated if it is not loaded; None if closed or gone."""
-        slot_key = slot_key_for(session_key)
+        slot_key = self._slot_key(session_key)
         slot = state.get_slot(slot_key)
         if slot is None:
             if channel_slots.slot_closed_since(state, slot_key, 0.0):

@@ -138,8 +138,21 @@ def leftover_definition() -> bool:
     return True
 
 
-def _restart_notice(*, desktop_app: bool) -> str:
-    """What the owner finishes by hand when nothing managed can bounce the gateway."""
+def _restart_notice(*, desktop_app: bool, another_gateway: bool = False) -> str:
+    """What the owner finishes by hand when nothing managed can bounce the gateway.
+
+    With *another_gateway* the service-aware restart command would restart a service
+    that runs another gateway, so the notice names this gateway's own restart instead.
+    """
+    if another_gateway:
+        return (
+            "Restore stops using the worktree. To finish, stop this gateway and start "
+            "the installed build's `kirocrew` (not the worktree's) with the same data home "
+            "and port, from a terminal not inside a worktree folder. "
+            f"Do not run `{_plan._manual_restart_command()}`: it would restart the "
+            "service, which runs another gateway. The dashboard stays on the worktree "
+            "until you do."
+        )
     cmd = _plan._manual_restart_command()
     quit_app = "quit the Kiro Crew desktop app, then " if desktop_app else ""
     return (
@@ -215,6 +228,32 @@ async def _restore_installed(dry_run: bool = False) -> dict:
     )
     can_restart = check.backend is not None
     desktop_app = check.desktop_app
+    # The cutover's not_live_gateway guard: the manual restart would hit a service that
+    # runs another gateway. As in the cutover, a gateway started by hand (a usable
+    # foreground backend) may still go on: its own Make live can pin its pointer that
+    # way, and only it can clear it. It clears the pointer alone, below: the service
+    # definition (drop-in or launcher) is the other gateway's, and the notice must not
+    # name that restart. Without a foreground backend there is nothing of this
+    # gateway's to clear, so refuse.
+    another_gateway = not can_restart and await service._manual_restart_hits_another_gateway(
+        unit_status
+    )
+    if another_gateway and check.foreground is None:
+        return {
+            "ok": False,
+            "code": backends.STATUS_NOT_LIVE_GATEWAY,
+            "error": (
+                "refusing restore-installed: this gateway is not shown to be the live "
+                "service's main process (it is most likely a second gateway with its own "
+                "data home, such as Dev Mode), so the service definition it would clear "
+                "and the restart it would name belong to another gateway. Nothing was "
+                "changed. If the live service has a cutover of its own, restore it from "
+                "that service's dashboard"
+            ),
+        }
+    if another_gateway:
+        # Pointer only: no snapshot, write, reload or rollback of the definition.
+        systemd, launchd, definer = False, None, None
 
     def _snapshot_sync() -> Snapshot:
         pointer = live_target.snapshot()
@@ -316,8 +355,9 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             "restored": True,
             "staged_only": True,
             "plan": {"action": "restore_installed", "restart": "manual"},
-            "manual_restart": _plan._manual_restart_command(),
-            "notice": _restart_notice(desktop_app=desktop_app),
+            # No command finishes it when the service-aware one hits another gateway.
+            "manual_restart": None if another_gateway else _plan._manual_restart_command(),
+            "notice": _restart_notice(desktop_app=desktop_app, another_gateway=another_gateway),
         }
 
     #: Set when a record exists but could not be used on the misread-probe path, so a

@@ -129,7 +129,7 @@ def _get(permissions: Any, key: str) -> Any:
     return getattr(permissions, key, None)
 
 
-def _launch(value: Any) -> ChatLaunch | None:
+def parsed_chat_launch(value: Any) -> ChatLaunch | None:
     """A ``chatLaunch`` value as parsed, from a ``Permissions`` field or a raw dict.
 
     A raw dict comes without its app's name, so its ``ownKey`` is read as if the prefix
@@ -146,6 +146,11 @@ def _strings(value: Any) -> set[str]:
     if not isinstance(value, list):
         return set()
     return {v for v in value if isinstance(v, str) and v}
+
+
+def added_list_entries(old: Any, new: Any, key: str) -> list[str]:
+    """The entries of the list permission *key* that *new* has and *old* does not, sorted."""
+    return sorted(_strings(_get(new, key)) - (set() if old is None else _strings(_get(old, key))))
 
 
 def widened_permissions(old: Any, new: Any) -> list[str]:
@@ -192,9 +197,9 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
     )
     if new_calls - old_calls:
         widened.append(CONNECTION_CALLS)
-    new_launch = _launch(_get(new, "chatLaunch"))
+    new_launch = parsed_chat_launch(_get(new, "chatLaunch"))
     if new_launch is not None and (
-        old is None or not new_launch.within(_launch(_get(old, "chatLaunch")))
+        old is None or not new_launch.within(parsed_chat_launch(_get(old, "chatLaunch")))
     ):
         widened.append("chatLaunch")
     new_memory = _get(new, "memory") or ""
@@ -207,7 +212,7 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
     return widened
 
 
-def _chords(shortcut: DesktopShortcut) -> tuple[str, ...]:
+def default_chords(shortcut: DesktopShortcut) -> tuple[str, ...]:
     """The keys *shortcut* defaults to on each platform, two spellings of one chord alike.
 
     Spellings overlap per platform (on macOS ``CommandOrControl``, ``Command`` and
@@ -225,8 +230,10 @@ def _chords(shortcut: DesktopShortcut) -> tuple[str, ...]:
     return tuple(chords)
 
 
-def widened_desktop(old: DesktopConfig | None, new: DesktopConfig) -> list[str]:
-    """``["desktop"]`` when *new* asks the desktop shell for more than *old* did, else ``[]``.
+def added_desktop(
+    old: DesktopConfig | None, new: DesktopConfig
+) -> tuple[list[DesktopWindow], list[DesktopShortcut]]:
+    """The windows and shortcuts with which *new* asks the desktop shell for more than *old* did.
 
     The manifest's ``desktop`` block sits beside ``permissions``, and the trust prompt
     shows its windows with the grants: they run the app's own code on the desktop,
@@ -240,7 +247,7 @@ def widened_desktop(old: DesktopConfig | None, new: DesktopConfig) -> list[str]:
     shortcut *new* declares counts as added.
     """
     old_windows = {} if old is None else {w.id: w for w in old.windows}
-    old_chords = {} if old is None else {s.id: _chords(s) for s in old.shortcuts}
+    old_chords = {} if old is None else {s.id: default_chords(s) for s in old.shortcuts}
 
     def _asks_more(window: DesktopWindow) -> bool:
         before = old_windows.get(window.id)
@@ -251,11 +258,15 @@ def widened_desktop(old: DesktopConfig | None, new: DesktopConfig) -> list[str]:
             or (window.displays == "all" and before.displays != "all")
         )
 
-    if any(_asks_more(w) for w in new.windows) or any(
-        old_chords.get(s.id) != _chords(s) for s in new.shortcuts
-    ):
-        return ["desktop"]
-    return []
+    return (
+        [w for w in new.windows if _asks_more(w)],
+        [s for s in new.shortcuts if old_chords.get(s.id) != default_chords(s)],
+    )
+
+
+def widened_desktop(old: DesktopConfig | None, new: DesktopConfig) -> list[str]:
+    """``["desktop"]`` when :func:`added_desktop` names something, else ``[]``."""
+    return ["desktop"] if any(added_desktop(old, new)) else []
 
 
 #: The refusal for an automatic update whose installed manifest cannot be read.

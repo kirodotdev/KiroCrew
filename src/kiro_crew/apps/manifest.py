@@ -1513,7 +1513,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)

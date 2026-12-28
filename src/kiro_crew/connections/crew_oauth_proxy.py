@@ -637,7 +637,7 @@ def _refresh_refusal(code: str) -> Any:
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
-            "set it under Settings → Connections",
+            "set it under Settings → Connections & MCP",
             "client_not_configured",
         )
     shown = safe_error_code(code, "rejected")
@@ -645,7 +645,7 @@ def _refresh_refusal(code: str) -> Any:
     return _refuse(
         502,
         f"the provider rejected the sign-in refresh ({shown}): check the OAuth app "
-        "under Settings → Connections, then reconnect if it persists",
+        "under Settings → Connections & MCP, then reconnect if it persists",
         "refresh_rejected",
     )
 

@@ -37,6 +37,7 @@ from typing import Any, Final
 
 from kiro_crew.dashboard import crew_api_owner_remote as owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import local_authorization_damaged as damaged
 from kiro_crew.dashboard import local_authorization_streams as streams
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
@@ -230,7 +231,7 @@ def renew(
     with store._revocations(announce=False), la._LOCK:
         now = store._clock()
         state = store._load()
-        grant = state["grants"].get(grant_id)
+        grant = damaged.to_change(state, grant_id)
         if not la._live(grant):
             return None
         if grant.get("kind") != la.KIND_OWNER_REMOTE:
@@ -253,12 +254,15 @@ def renew(
 
 def holds_owner_remote_record(store: la.LocalAuthorization) -> bool:
     """Whether the record holds an ``owner_remote`` grant in any status, one that has
-    ended included. Raises when the record or a grant in it cannot be read."""
+    ended included. Raises when that cannot be told: the record, or the kind of a grant in
+    it, cannot be read."""
     with la._LOCK:
-        grants = store._load()["grants"].values()
-    if not all(isinstance(grant, dict) for grant in grants):
+        state = store._load()
+    kinds: set[str | None] = {la._kind(grant) for grant in state["grants"].values()}
+    kinds |= {damaged.kind_of(row) for row in damaged.set_apart_in(state, "grants").values()}
+    if la.KIND_OWNER_REMOTE not in kinds and None in kinds:
         raise ValueError("local authorization record is malformed")
-    return any(la._kind(grant) == la.KIND_OWNER_REMOTE for grant in grants)
+    return la.KIND_OWNER_REMOTE in kinds
 
 
 def signed_for_remote_owner(store: la.LocalAuthorization, access_token: str) -> bool:
@@ -311,7 +315,7 @@ def access_token(
     # The issuer is the entry port's loopback origin, which the app on another machine
     # cannot reach; it knows the entry's address already.
     token.pop("crew_endpoint", None)
-    return grant_id, token, str(grant.get("client_name") or "")
+    return grant_id, token, damaged.shown_name(grant)
 
 
 __all__ = [

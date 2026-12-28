@@ -47,7 +47,8 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
-from kiro_crew.dashboard import mate_pending_writer
+from kiro_crew import memory_startup
+from kiro_crew.dashboard import mate_pending_reports, mate_pending_writer, owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,8 @@ WORKER_REPORT_PREFIX = "[Worker report]"
 MAX_REPORT_CHARS = 4000
 #: How long the single writer waits before retrying a failed write.
 PENDING_WRITE_RETRY_SECS = mate_pending_writer.PENDING_WRITE_RETRY_SECS
+#: How long an adopt waits for the kept record to drop a deleted Bot's reports.
+HANDOVER_WRITE_TIMEOUT_SECS = 30.0
 
 _BEGIN = "<<<worker reply"
 _END = ">>>end of worker reply"
@@ -152,20 +155,36 @@ def _lineage_names(slot_key: str, creator_key: str) -> bool:
     return bool(known) and parent == creator_key
 
 
-def reporting_creator(state: Any, slot: Any) -> Any:
-    """The crewmate thread *slot*'s turn end reports to, else ``None``."""
+def _attested_creator_key(slot: Any) -> str:
+    """The session *slot*'s own record and a gateway witness both name as its creator, or ``""``."""
     creator_key = getattr(slot, "_created_by", "") or ""
     if not isinstance(creator_key, str) or not creator_key:
-        return None
+        return ""
     witnessed = getattr(slot, "_lineage_minted", False) or getattr(
         slot, "_reports_to_creator", False
     )
     if not witnessed and not _lineage_names(slot.key, creator_key):
-        return None
-    creator = state.get_slot(creator_key)
+        return ""
+    return creator_key
+
+
+def reporting_creator(state: Any, slot: Any) -> Any:
+    """The crewmate thread *slot*'s turn end reports to, else ``None``."""
+    creator_key = _attested_creator_key(slot)
+    creator = state.get_slot(creator_key) if creator_key else None
     if creator is None or creator is slot or not is_crewmate_thread(creator):
         return None
     return creator
+
+
+def _bound_elsewhere(slug: str, key: str, agent: str) -> bool:
+    """Whether *slug*'s DM binding now names another thread or another Bot than thread
+    *key* of *agent*. A missing or unreadable binding answers no. Blocking IO."""
+    binding = members_mod.read_dm_binding(slug)
+    if not isinstance(binding, dict):
+        return False
+    member = binding.get("member")
+    return binding.get("slot_key") != key or (member is not None and member != agent)
 
 
 def page_line(slug: str) -> str:
@@ -474,7 +493,22 @@ async def _written(state: Any, generation: int) -> bool:
 
 async def _shielded_written(state: Any, generation: int) -> tuple[bool, bool]:
     """Observe the writer result even when the flush caller is cancelled."""
-    waiter = asyncio.create_task(_written(state, generation))
+    return await _shielded(_written(state, generation))
+
+
+async def _written_then_bound_elsewhere(
+    state: Any, generation: int, slug: str, key: str, agent: str
+) -> tuple[bool, bool]:
+    """``(landed, bound elsewhere)``: the removal write's result, then, once it landed,
+    whether *slug*'s binding has left thread *key* (:func:`_bound_elsewhere`)."""
+    landed = await _written(state, generation)
+    moved = bool(slug) and landed and await asyncio.to_thread(_bound_elsewhere, slug, key, agent)
+    return landed, moved
+
+
+async def _shielded(work: Any) -> tuple[Any, bool]:
+    """``(result, cancelled)`` of *work*, run to its end even when the caller is cancelled."""
+    waiter = asyncio.create_task(work)
     cancelled = False
     while True:
         try:
@@ -498,6 +532,14 @@ async def restore_pending_reports(state: Any) -> None:
         return
     for key in list(_pending(state)):
         schedule_flush(state, key)
+
+
+async def offer_notices_then_restore_reports(state: Any) -> None:
+    """The start's notice pass (:func:`offer_upgrade_notices`), then the kept reports'
+    read-back (:func:`restore_pending_reports`): a thread owed a notice has it queued
+    before a kept report can be given. Never raises."""
+    await offer_upgrade_notices(state)
+    await restore_pending_reports(state)
 
 
 async def drain_pending_writes(state: Any) -> bool:
@@ -770,6 +812,186 @@ def wake_held(state: Any, key: str, slot: Any) -> bool:
     )
 
 
+def forget_reports_of(state: Any, slug: str) -> list[str]:
+    """Drop the reports held for every thread of Bot *slug* and have the record
+    rewritten; the thread keys dropped. A batch in delivery is left to its turn."""
+    gone = [key for key in _pending(state) if members_mod.slug_from_dm_slot_key(key) == slug]
+    for key in gone:
+        _pending(state).pop(key, None)
+    if gone:
+        mate_pending_writer.changed(state)
+        logger.info("dropped the worker reports of removed Bot %r (%d thread(s))", slug, len(gone))
+    return gone
+
+
+async def hand_over_thread(state: Any, thread_key: str) -> bool:
+    """Drop what deleted Bot thread *thread_key* holds before another Bot takes the key.
+
+    A Bot that adopts a deleted Bot's kept memory store derives the same thread key.
+    A delete that closed no worker (the CLI's) leaves the deleted Bot's reports held
+    here and in the kept record, and its workers running. So the reports held for the
+    key go, the kept ones too once the writer reads the record (``_merge_loaded``),
+    and the open sessions it created, including those a restore holds until the
+    session tree confirms the thread as their creator, and those that sent the reports
+    held or out for delivery, are fenced: what they report later is never held. The fence
+    is kept in the record, so it outlives a restart, and lifts for a worker the thread
+    sends to again (:func:`lift_fence`), which now works for the adopting Bot. Called
+    once the thread is closed, so it starts no worker after the fence is built. A
+    scheduled run's session is not fenced: the schedule outlives the delete under the
+    same member id, so its later runs are the adopting Bot's. Returns whether the
+    record has dropped them, so the adopt is refused rather than leaving them for the
+    next start.
+    """
+    from kiro_crew.dashboard.snapshot_commit import slots_with_a_close_in_flight
+
+    fenced = [
+        key
+        for key, slot in [
+            *list(getattr(state, "_slots", {}).items()),
+            *slots_with_a_close_in_flight(state),
+        ]
+        if thread_key
+        in (getattr(slot, "_created_by", ""), getattr(slot, "_unconfirmed_creator", ""))
+    ]
+    # A batch out for delivery comes back through ``return_from_delivery`` when its
+    # turn is refused; its sessions are fenced so it is not put back for the new Bot.
+    for batch in (_pending(state).get(thread_key), _delivering(state).get(thread_key)):
+        fenced += [
+            entry["key"]
+            for worker, entry in (batch or {}).items()
+            if isinstance(entry.get("key"), str) and not worker.startswith("cron:")
+        ]
+    _add_fenced_workers(state, fenced)
+    _handed_over(state).add(thread_key)
+    counts = _hand_over_counts(state)
+    counts[thread_key] = counts.get(thread_key, 0) + 1
+    if _pending(state).pop(thread_key, None):
+        logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
+    generation = mate_pending_writer.changed(state)
+    try:
+        return await asyncio.wait_for(
+            mate_pending_writer.written(state, generation), HANDOVER_WRITE_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        return False
+
+
+def _handed_over(state: Any) -> set[str]:
+    """Thread keys :func:`hand_over_thread` handed to another Bot. Held in memory."""
+    keys = getattr(state, "_mate_handed_over_threads", None)
+    if not isinstance(keys, set):
+        keys = set()
+        state._mate_handed_over_threads = keys
+    return keys
+
+
+def _hand_over_counts(state: Any) -> dict[str, int]:
+    """How many times each thread key was handed over in this process."""
+    counts = getattr(state, "_mate_hand_over_counts", None)
+    if not isinstance(counts, dict):
+        counts = {}
+        state._mate_hand_over_counts = counts
+    return counts
+
+
+def hand_over_count(state: Any, thread_key: str) -> int:
+    """How many times *thread_key* was handed over, so a send can tell one came since."""
+    return _hand_over_counts(state).get(thread_key, 0) if thread_key else 0
+
+
+def _fenced_workers(state: Any) -> set[str]:
+    """Every session fenced for this process, including memory-only keys."""
+    fenced = getattr(state, "_mate_fenced_workers", None)
+    if not isinstance(fenced, set):
+        fenced = set()
+        state._mate_fenced_workers = fenced
+    return fenced
+
+
+def _durable_fenced_workers(state: Any) -> set[str]:
+    """The bounded subset of fenced sessions kept across a restart."""
+    fenced = getattr(state, "_mate_durable_fenced_workers", None)
+    if not isinstance(fenced, set):
+        fenced = set()
+        state._mate_durable_fenced_workers = fenced
+    return fenced
+
+
+def _add_fenced_workers(state: Any, keys: list[str]) -> None:
+    """Fence *keys* in memory and admit each to the independent durable bound."""
+    memory = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    for key in keys:
+        if key in memory:
+            continue
+        memory.add(key)
+        if len(key) > mate_pending_reports.MAX_FENCE_KEY_CHARS:
+            logger.warning(
+                "hand-over fence key is too long for the kept record: %s stays in memory only",
+                key,
+            )
+            continue
+        if len(durable) >= mate_pending_reports.MAX_FENCED_KEYS:
+            # shortcut: the cap fixes the fence's disk size. Upgrade to a compact
+            # indexed record if real hand-overs can leave more live workers than this.
+            logger.warning(
+                "hand-over fence reached its kept-key limit: %s stays in memory only",
+                key,
+            )
+            continue
+        durable.add(key)
+
+
+def _lifted_before_read_back(state: Any) -> set[str]:
+    """The workers a send lifted before the record, and the fence in it, was read back."""
+    lifted = getattr(state, "_mate_fence_lifted_before_read_back", None)
+    if not isinstance(lifted, set):
+        lifted = set()
+        state._mate_fence_lifted_before_read_back = lifted
+    return lifted
+
+
+def lift_fence(state: Any, key: str) -> int | None:
+    """Hold worker *key*'s reports again and return the requested write generation.
+
+    Before read-back, the generation covers both reading the stored fence and writing
+    its subtraction. ``None`` means no durable fence held the key.
+    """
+    in_flight = _lift_generations(state)
+    if not getattr(state, "_mate_wakes_taken_back", False):
+        lifted = _lifted_before_read_back(state)
+        if key in lifted:
+            return in_flight.get(key)
+        lifted.add(key)
+        _fenced_workers(state).discard(key)
+        _durable_fenced_workers(state).discard(key)
+        in_flight[key] = mate_pending_writer.changed(state)
+        return in_flight[key]
+    fenced = _fenced_workers(state)
+    durable = _durable_fenced_workers(state)
+    was_durable = key in durable
+    fenced.discard(key)
+    durable.discard(key)
+    if was_durable:
+        in_flight[key] = mate_pending_writer.changed(state)
+        logger.info("lifted the hand-over fence of %s: its creator thread sent to it", key)
+    # A repeat send waits on the same write as the send that lifted the key.
+    return in_flight.get(key)
+
+
+def _lift_generations(state: Any) -> dict[str, int]:
+    """The write generation that removes each lifted key from the record.
+
+    shortcut: entries stay for the process life, one per lifted worker; bounded by
+    the fence, so no pruning while adopts stay rare.
+    """
+    generations = getattr(state, "_mate_fence_lift_generations", None)
+    if not isinstance(generations, dict):
+        generations = {}
+        state._mate_fence_lift_generations = generations
+    return generations
+
+
 def has_pending_report(state: Any, key: str) -> bool:
     """Whether a worker report waits for thread *key* or is being removed."""
     return bool(_pending(state).get(key) or _delivering(state).get(key))
@@ -834,6 +1056,7 @@ async def _flush(state: Any, key: str) -> bool:
         hidden_turn_language,
         with_language,
     )
+    from kiro_crew.dashboard.member_message_notes import thread_url
     from kiro_crew.dashboard.state import is_turn_interrupted, load_window_off_loop
 
     while True:
@@ -1067,6 +1290,20 @@ async def _flush(state: Any, key: str) -> bool:
         if reports and _idle(slot) and not language_read:
             # The thread went idle during the reads above: the next pass reads the tag.
             continue
+        if reports and _idle(slot) and not memory_startup.memory_prepared():
+            # A turn is refused while memory is not prepared, and the removal below
+            # would lose the batch: it stays pending and kept. A preparation still
+            # under way is waited for; a failed or stopped one leaves the batch for
+            # the next start.
+            try:
+                await memory_startup.wait_for_memory_preparation(
+                    lambda: getattr(state, "memory_startup_task", None), bounded=False
+                )
+            except memory_startup.MemoryStartupUnavailable:
+                return False
+            if not memory_startup.memory_prepared():
+                return False
+            continue
         if reports and _idle(slot):
             # Remove the batch durably before dispatch. This is the at-most-once
             # boundary: a crash after the write may lose the batch, but a restart
@@ -1079,10 +1316,17 @@ async def _flush(state: Any, key: str) -> bool:
             if generation == 0:
                 continue
             try:
-                landed, cancelled = await _shielded_written(state, generation)
+                # The binding is read last, after the removal write and with no await
+                # before the dispatch: a Bot deleted and made again under this name while
+                # this thread stayed open has bound its new thread, and these reports are
+                # the old Bot's, which a turn here would run under the new Bot's agent.
+                (landed, moved), cancelled = await _shielded(
+                    _written_then_bound_elsewhere(state, generation, slug, key, slot.agent)
+                )
                 declined = (
                     cancelled
                     or not landed
+                    or moved
                     or _user_actions(state).get(key)
                     or key in _notices(state)
                     or key in _kept_notices(state)
@@ -1101,6 +1345,12 @@ async def _flush(state: Any, key: str) -> bool:
                     if cancelled:
                         raise asyncio.CancelledError
                     return False
+                for worker, report in reports.items():
+                    # A session's report from before this thread was back (_report_to_creator).
+                    # A scheduled run's (note_cron_result) has no link: it is none of the
+                    # Bot's sessions.
+                    if not worker.startswith("cron:") and not report.get("link"):
+                        report["link"] = thread_url(slot.agent, worker)
                 mirrored = _mirrored(state, slot)
                 started = dispatch_hidden_turn(
                     state,
@@ -1230,6 +1480,9 @@ def _record_report(
     """
     from kiro_crew.mate_capability_catalog import session_unusable
 
+    if key in _fenced_workers(state):
+        logger.info("dropped a report from %s, a worker of a deleted Bot", key)
+        return _pending_generation(state)
     reports = _pending(state).setdefault(thread_key, {})
     worker = worker or key
     prior = reports.get(worker)
@@ -1311,6 +1564,9 @@ async def note_cron_result(
             return False
         binding = await asyncio.to_thread(members_mod.read_dm_binding, member)
         thread_key = binding.get("slot_key") if isinstance(binding, dict) else ""
+        if thread_key:
+            # Right after a restart the thread may still be on its way back.
+            await owed_tabs.wait_for_tab(state, thread_key, owed_tabs.WORK_WAIT_SECONDS)
         thread = state.get_slot(thread_key) if thread_key else None
         if thread is None or not is_crewmate_thread(thread):
             return False
@@ -1348,6 +1604,40 @@ def provider_mcp_payload(provider: Any) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _report_to_creator(state: Any, slot: Any, reply_text: object) -> bool:
+    """Record worker *slot*'s turn end for its crewmate; whether it has one to report to.
+
+    A crewmate whose thread is still coming back after a restart gets the report once it is
+    there. It is kept on disk from now on like any other, so a stop before that loses nothing.
+    """
+    creator = reporting_creator(state, slot)
+    creator_key = _attested_creator_key(slot) if creator is None else creator.key
+    if creator is None and not (
+        members_mod.slug_from_dm_slot_key(creator_key) and owed_tabs.owes(state, creator_key)
+    ):
+        return False
+    from kiro_crew.dashboard.member_message_notes import thread_url
+
+    worker = slot.key
+    _record_report(
+        state,
+        creator_key,
+        worker,
+        slot.display_title,
+        reply_text if isinstance(reply_text, str) else "",
+        slot.mcp_report_payload(),
+        # Opens this session in the Bot's side panel, beside its thread. It names the Bot, so
+        # a thread that is not back yet has it from its flush.
+        link=thread_url(creator.agent, worker) if creator is not None else "",
+    )
+    if creator is not None:
+        return True
+
+    owed_tabs.ask(state, creator_key)
+    owed_tabs.when_built(state, creator_key, lambda: schedule_flush(state, creator_key))
+    return True
+
+
 def note_turn_end(
     state: Any, slot: Any, reply_text: str | None, *, quiet_end: bool = False
 ) -> None:
@@ -1366,21 +1656,10 @@ def note_turn_end(
 
         # A steer ack is protocol, so a quiet end that folded a steer is still quiet.
         quiet = quiet_end and not strip_steering_markers(reply_text or "").strip()
-        creator = reporting_creator(state, slot) if reply_text is not None and not quiet else None
-        if creator is not None:
-            from kiro_crew.dashboard.member_message_notes import thread_url
-
-            _record_report(
-                state,
-                creator.key,
-                slot.key,
-                slot.display_title,
-                reply_text if isinstance(reply_text, str) else "",
-                slot.mcp_report_payload(),
-                # Opens this session in the Bot's side panel, beside its thread.
-                link=thread_url(creator.agent, slot.key),
-            )
-        elif is_crewmate_thread(slot):
+        reports = reply_text is not None and not quiet
+        if reports and _report_to_creator(state, slot, reply_text):
+            return
+        if is_crewmate_thread(slot):
             if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):

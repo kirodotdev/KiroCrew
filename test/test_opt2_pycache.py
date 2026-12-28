@@ -8,6 +8,7 @@ package gets no cache, and the servers keep their plain launch.
 
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import multiprocessing
@@ -271,6 +272,19 @@ def test_an_interrupted_fill_is_not_recorded(packaged, tmp_path, monkeypatch):
     assert list(target.parent.iterdir()) == []
 
 
+@pytest.mark.parametrize("stopping", [True, False])
+def test_only_a_fill_that_fails_by_itself_is_news(packaged, monkeypatch, caplog, stopping):
+    """A stop or a restart while the fill runs ends it on purpose."""
+
+    def ended(*_args, **_kwargs) -> int:
+        opt2_pycache._compile.stopping = stopping
+        return -9
+
+    monkeypatch.setattr(opt2_pycache._compile, "run", ended)
+    opt2_pycache.refresh(sys.executable)
+    assert ("fill ended with exit -9" in caplog.text) is not stopping
+
+
 def _sleeping_worker_script(pidfile: Path, then: str) -> str:
     """A compile that starts one long-lived worker, records its pid, then runs *then*."""
     return (
@@ -347,7 +361,7 @@ def test_a_timed_out_fill_is_killed_and_not_recorded(packaged, tmp_path, monkeyp
     _script(tmp_path, monkeypatch, "import time\ntime.sleep(600)\n")
     monkeypatch.setattr(opt2_pycache, "_FILL_TIMEOUT_SECS", 0)  # times out at once
     opt2_pycache.refresh(sys.executable)
-    assert opt2_pycache._running is None
+    assert opt2_pycache._compile.running is None
     assert not opt2_pycache.cache_dir().exists()
 
 
@@ -419,6 +433,29 @@ def test_the_compile_script_end_to_end(tmp_path, monkeypatch, capsys):
     assert "skipped link" in capsys.readouterr().err
 
 
+def test_fill_without_a_pool(tmp_path, monkeypatch, capsys):
+    """The pool's locks are files in ``/dev/shm``. Where none can be made, ``main``
+    compiles in its own process and says so."""
+    # Short names: the cache path holds the source's whole path again, and Windows
+    # may cap a path at 260 characters.
+    root = tmp_path / "r"
+    _module(root)
+    prefix = tmp_path / "p"
+    monkeypatch.setattr(sys, "pycache_prefix", str(prefix))
+
+    def no_locks(**_kwargs):
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(opt2_fill.concurrent.futures, "ProcessPoolExecutor", no_locks)
+    monkeypatch.setattr(opt2_fill.sysconfig, "get_path", lambda name: None)  # no stdlib
+    if hasattr(os, "nice"):
+        monkeypatch.setattr(opt2_fill.os, "nice", lambda inc: 0)  # leave the test's priority
+    assert opt2_fill.main([str(root)]) == 0
+    written = [p.name for p in prefix.rglob("m.*.opt-2.pyc")]
+    assert written == [f"m.{sys.implementation.cache_tag}.opt-2.pyc"]
+    assert "Read-only file system" in capsys.readouterr().err
+
+
 def test_a_source_that_breaks_the_compiler_is_skipped_not_fatal(tmp_path, monkeypatch):
     """A pathological source (RecursionError/MemoryError in ``compile``) leaves only
     that file uncached; it must never end the whole fill."""
@@ -450,3 +487,60 @@ def test_refresh_refuses_a_linked_cache_root(packaged, tmp_path):
     (packaged / ".pycache-opt2").symlink_to(elsewhere, target_is_directory=True)
     opt2_pycache.refresh(sys.executable)
     assert (elsewhere / "keep").is_dir()
+
+
+def test_windows_ends_the_compile_by_its_process_tree(tmp_path, monkeypatch):
+    """Windows has no process groups: a stop and a timeout must still end the child."""
+    from kiro_crew import background_compile, platform_compat
+
+    killed: list[int] = []
+
+    def _end_tree(proc: "subprocess.Popen[bytes]") -> None:
+        killed.append(proc.pid)
+        proc.kill()
+
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(platform_compat, "kill_popen_tree", _end_tree)
+    child = background_compile.BackgroundCompile("test")
+    returned = child.run(
+        [sys.executable, "-c", "import time; time.sleep(600)"],
+        env=dict(os.environ),
+        cwd=str(tmp_path),
+        log=tmp_path / "log",
+        timeout=0,
+    )
+    assert returned is None and len(killed) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="process groups")
+@pytest.mark.parametrize("own_group", [True, False])
+def test_a_build_leads_a_group_unless_its_caller_is_the_one_that_is_killed(tmp_path, own_group):
+    """A cancelled update kills the group of its preparation, which builds an image."""
+    from kiro_crew import background_compile
+
+    log = tmp_path / "log"
+    returned = background_compile.BackgroundCompile("test").run(
+        [sys.executable, "-c", "import os, sys; print(os.getpgrp(), file=sys.stderr)"],
+        env=dict(os.environ),
+        cwd=str(tmp_path),
+        log=log,
+        timeout=default_timeout(),
+        own_group=own_group,
+    )
+    assert returned == 0
+    assert (int(log.read_text()) == os.getpgrp()) is not own_group
+
+
+def test_a_build_in_its_callers_group_is_killed_alone(tmp_path, monkeypatch):
+    from kiro_crew import background_compile
+
+    monkeypatch.setattr(background_compile, "_kill_group", lambda _proc: pytest.fail("a group"))
+    returned = background_compile.BackgroundCompile("test").run(
+        [sys.executable, "-c", "import time; time.sleep(600)"],
+        env=dict(os.environ),
+        cwd=str(tmp_path),
+        log=tmp_path / "log",
+        timeout=0,
+        own_group=False,
+    )
+    assert returned is None

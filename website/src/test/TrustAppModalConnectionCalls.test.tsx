@@ -112,7 +112,7 @@ describe('Connection tools in the permissions card', () => {
     expect(line.textContent).toBe('Connect Atlassian, then approve these tools here.')
     const link = within(line).getByRole('link')
     expect(link.textContent).toBe('Connect Atlassian')
-    expect(link.getAttribute('href')).toBe('/settings/connections?provider=atlassian')
+    expect(link.getAttribute('href')).toBe('/settings/connections/connections?provider=atlassian')
     expect(box.getByTestId('connection-calls-unreadable-notion').textContent).toContain('pages.appDetailPage.connection_calls_unreadable')
     // A failed read is an error: ErrorNotice, with the hand-off to the agent.
     expect(within(box.getByTestId('connection-calls-unreadable-notion')).getAllByRole('button').length).toBeGreaterThan(0)
@@ -127,7 +127,7 @@ describe('Connection tools in the permissions card', () => {
     const box = within(screen.getByTestId('connection-calls'))
     const line = box.getByTestId('connection-calls-refused-atlassian')
     expect(line.textContent).toBe('Atlassian no longer accepts the sign-in. Reconnect Atlassian, then approve these tools here.')
-    expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections?provider=atlassian')
+    expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections/connections?provider=atlassian')
     expect(box.queryByTestId('connection-calls-not-connected-atlassian')).toBeNull()
     expect(box.getByTestId('connection-calls-not-connected-notion').textContent).toBe('Connect Notion, then approve these tools here.')
   })

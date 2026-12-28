@@ -2010,7 +2010,7 @@ your backend answers is in [api-reference](api-reference.md#memory-provider-cont
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `backend.entryPoint` | string | | Script to run (relative to app root), or a dotted Python module path launched via `python -m` (used by built-in apps like `workflows`, e.g. `kiro_crew.apps.builtins.workflows.server`) |
-| `backend.port` | string | `"auto"` | Port number or `"auto"` for auto-assignment |
+| `backend.port` | string | `"auto"` | Port number or `"auto"` for auto-assignment. App backends share 100 ports (9100 to 9199); when all are in use the backend does not start and `backend_refused` says so |
 | `backend.healthCheck` | string | `"/health"` | Absolute health-check path beginning with `/`; unsafe or ambiguous paths are refused. Polled until it answers at startup, then re-polled for the life of the backend — keep the handler cheap and dependency-free. A backend that stops answering it is dropped from the reverse proxy and its MCP servers are deregistered until it answers again. **The route must answer an UNSIGNED loopback GET directly with a 2xx** — the probe sends no proxy credential and follows no redirect, so a path behind the backend's own auth (401/403) and a path that redirects (3xx) both fail forever and the app never becomes reachable (the gateway then returns `app '<name>' has no reachable backend`). The gateway log names the observed status. |
 | `backend.routes` | string | | Base route path for the backend |
 | `backend.type` | string | `""` | Backend runtime: `"python"`, `"asgi"`, `"node"`, `"exec"` (execute the entry point file as-is), or `""` (auto-detect from `entryPoint` — a `.sh` file or an extensionless file with a non-Python shebang is treated as a shell launcher; one that is not executable runs under its shebang interpreter) |
@@ -2118,9 +2118,48 @@ of those segments. An app that served its own `/kiro/...` routes moves those cal
 `permissions.kiroOperations` ([Kiro calls](api-reference.md#kiro-calls)).
 
 `hooks.routes` handlers are wired up when the app is enabled **through the
-Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run at
-gateway startup (`on_gateway_startup`) -- so on that path they go live without
+Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run when the app
+starts after a gateway start (`on_gateway_startup`) -- so on that path they go live without
 waiting for a Gateway restart.
+
+**When your app starts after a gateway start.** A gateway has every enabled app running,
+but not from its first second:
+
+- Your app starts at once when something uses it: a request to your routes, your backend or
+  a frame of yours, a call of one of your agent tools, a call with your app's token, or an
+  event for your hooks. A due cron job of yours starts it next. A tab of yours that a person
+  closes before that closes at once, and your close hook is called for it when you register it.
+- An app with an HTTP MCP server on its own backend, and the app that serves Crew's memory,
+  start as soon as apps may start.
+- Any other app starts in the background, two at a time, giving way while a person is being
+  served: apps with a fixed `backend.port` first, then apps with hooks or crons, then the
+  rest. With many apps installed that can be a minute or two after the dashboard opens, and
+  longer on a busy gateway. Every app is started in the end.
+
+So do not count on `on_startup` running at the moment the gateway starts, or on another app
+being up. Work that must happen at a time of day belongs in `crons`: a run waits for your app
+to be up. When the gateway stops during that wait, an `every` or a one-shot job runs at the
+next start, and a run of a cron expression is recorded as cancelled. A backend that something
+outside the gateway dials should declare a fixed `backend.port`.
+
+Your `on_startup` runs on the gateway's event loop while people use the dashboard, so do not
+block in it: declare it `async def`, and move slow or blocking work to a thread or a task.
+The gateway imports your hook modules on a worker thread. So do not make an object that only
+its own thread may use, such as a `sqlite3` connection, in the body of a module: make it in
+`on_startup` or in a handler.
+
+Your backend process starts first, then your crons, routes and `on_startup`. A request that
+starts your app waits up to 15 seconds for it, and a request to your backend also until its
+`healthCheck` first passes, or on a fixed port until it answers at all. After that both get a
+`503` with `Retry-After` and `"code": "app_starting"`. `POST /api/apps/<app>/token` never waits, so a backend can fetch its
+token while it starts. An app that is turned off before it started runs none of its Python
+hooks: there is no `on_shutdown` for an app that never ran `on_startup`. Its
+`setup.onDisable` command does run, for what an earlier gateway left, so do not count on your
+backend being up in it.
+
+When the gateway ends or restarts, your backend ends too. On Windows so does every program it
+started, unless that program asked to leave
+([Backend Environment Variables](api-reference.md#backend-environment-variables)).
 
 `kirocrew app enable` and `kirocrew app disable` apply live when a running
 Gateway is reachable through the CLI's owner-only Unix socket (POSIX only),
@@ -2359,7 +2398,7 @@ packages at all.
 | `permissions.browserSites` | string[] | Pages your app's own agent may drive Crew's browser on without asking the owner at each step, at most 16. Each is an exact `https://` origin plus a path pattern: `https://www.youtube.com/watch`, `https://www.bilibili.com/video/*`. `*` matches any run of characters, `/` included; the query and fragment are not compared. The origin follows the `ui.frameSources` rules (no port, user info, wildcard, IP, `localhost` or public suffix); the path starts with `/` and has no `%`, `?`, `#`, empty, `.` or `..` segment. Install never approves them: the owner approves them on the app's page, and an update that adds one waits there. While the app is enabled, trusted and approved, only sessions your app owns get the `browser` tool without a card, and those sessions are held to these pages: opening another is refused, and a page that lands elsewhere is moved to `about:blank`. A click, hover, scroll, drag, selection, upload or key that would land in an embedded frame off these pages is refused (`site_not_allowed`, or `focus_in_frame` for text and keys), so declare the frame's page too when your app needs it. The agent types and clicks in a browser that holds the owner's logins on these pages. Your page's media buttons use [`useBrowserMedia`](api-reference.md), which needs `/api/browser/media` in `permissions.api`. The owner may add sites you did not declare, remove or turn off any; your page asks through [`useBrowserSites`](api-reference.md#browser-sites) (seam level 13) |
 | `permissions.browserRecipes` | object[] | Fixed clicks Crew runs on your own agent's browser tab with no model asked, at most 16: `{"name": "play", "site": "https://www.youtube.com/watch", "steps": [{"waitFor": "button.ytp-play-button", "timeout": 5}, {"click": "button.ytp-play-button"}]}`. `name` is a lower-case letter then up to 31 of `a-z`, `0-9`, `_`; `site` is a `browserSites` pattern; each of 1 to 8 steps is exactly `{"click": <CSS selector>}` or `{"waitFor": <CSS selector>, "timeout": <seconds, at most 10>}`, waits at most 15 seconds together, selectors at most 200 characters. No script, typed text or address. `"watch": true` (first step a click) lets it run by itself while your media plays, each time that element shows, for example `"Skip ad"`, once the owner also gives that recipe a second, separate yes on the app's page. A recipe runs only on a page that matches its `site` and your approved `browserSites`, and only while the `app_browser_sdk` Feature Preview is on (off by default; while off, the route answers 403 `preview_off`). Install never approves them: the trust prompt lists every recipe and the owner approves them on the app's page; any change to a recipe waits there again. Your page runs one with `useBrowserMedia(sessionKey).runRecipe(name)` (`POST /api/browser/media` with `action: "recipe"`); a failure names the step, so fall back to your agent. Crew clicks inside the owner's signed-in browser. Seam level 15 |
 | `permissions.kiroOperations` | string[] | The Kiro BFF operations the gateway may call for your app as the signed-in person, by exact name, at most 64: `["GetWidget", "ListWidgets"]`. A name is an upper-case letter then letters or digits, at most 64 characters; no wildcard or service name. Installing approves none: the trust prompt lists them and the owner approves them on the app's page; an update that adds one waits there too, and dropping one needs nothing. Your backend calls `POST /api/apps/<name>/kiro/<operation>` with its app token (no `permissions.api` entry needed), and an in-gateway hook calls `await ctx.kiro_call(operation, input)`. The gateway sends the call with the person's Kiro sign-in to the BFF of their profile's region and returns only the output; your app never sees the token. See [Kiro calls](api-reference.md#kiro-calls). Seam level 12. |
-| `permissions.connectionCalls` | object | The Connection tools the gateway may call for your app with the sign-in Kiro Crew holds for that Connection: an object of Connection slug to exact MCP tool names, `{"atlassian": ["getJiraIssue"]}`. At most 8 Connections and 32 tools each; a tool name is 1 to 128 of `A-Z a-z 0-9 _ - .`, case-sensitive, no wildcard. Installing approves none: the trust prompt lists them, and the owner approves them on the app's page once the Connection is connected; an approved tool then runs without a prompt while that same sign-in is held, until the app is uninstalled. Turning the app off stops its calls, and turning it on again under the same sign-in brings them back. A new sign-in or a Disconnect asks the owner again. Your backend calls `POST /api/apps/<name>/connections/<slug>/call` with its app token, and a hook calls `await ctx.connection_call(slug, tool, arguments)`. Your app never sees the token. See [Connection calls](api-reference.md#connection-calls). Seam level 124. |
+| `permissions.connectionCalls` | object | The Connection tools the gateway may call for your app with the sign-in Kiro Crew holds for that Connection: an object of Connection slug to exact MCP tool names, `{"atlassian": ["getJiraIssue"]}`. At most 8 Connections and 32 tools each; a tool name is 1 to 128 of `A-Z a-z 0-9 _ - .`, case-sensitive, no wildcard. Installing approves none: the trust prompt lists them, and the owner approves them on the app's page once the Connection is connected; an approved tool then runs without a prompt while that same sign-in is held, until the app is uninstalled. Turning the app off stops its calls, and turning it on again under the same sign-in brings them back. A new sign-in or a Disconnect asks the owner again. Your backend calls `POST /api/apps/<name>/connections/<slug>/call` with its app token, and a hook calls `await ctx.connection_call(slug, tool, arguments)`. Your app never sees the token. See [Connection calls](api-reference.md#connection-calls). Seam level 127. |
 | `permissions.browser` | string[] | What your app may do on the browser tabs of its own chat slots: `"view"` (show the live view of its own slot and draw over it), `"read"` (read that page) and `"act"` (open pages, click and type there). Empty by default; other entries are ignored. Shown at the trust prompt, but install approves no verb: the owner approves each on the app's page, and an update that adds one holds that one back while the others keep working. Has an effect only while **App browser access** (`dashboard.feature_previews.app_browser_sdk`) is on; off, the app still installs and [`ctx.browser`](api-reference.md#browser-ctxbrowser) is absent |
 | `permissions.webhookSource` | boolean | Takes inbound webhook deliveries on the app's own routes, governed by the security policy's `webhooks` scope as the source named by the app's name ([`ctx.webhook_source`](api-reference.md#webhook-source-ctxwebhook_source), seam level 7). Absent unless the value is literally `true`; shown, with the source id, at the trust prompt. Grants no route or authentication of its own |
 | `permissions.mcpInventory` | boolean | May see the names of the person's MCP servers and of their tools, never a server's command, arguments, environment, URL or headers, and may start a server the person turned on to list its tools, through [`ctx.mcp_inventory`](api-reference.md#mcp-inventory-ctxmcp_inventory). A server switched off in any MCP config, or whose config cannot be read, is never started. Shown at the trust prompt and in the CLI's install summary. `ctx.mcp_inventory` is absent unless the value is literally `true`. Seam level 25 |
@@ -2447,7 +2486,9 @@ be answerable from the manifest, as `spawn` and `jobs` are.
 > leaves the app off. A companion program on the same machine can send the user to
 > that page in the desktop app with `kirocrew://apps/detail/<name>`; the link opens
 > the page and nothing more, so the consent click stays the user's. It is enforced for app-token
-> user-session calls, in addition to `permissions.api`. The app must be enabled.
+> user-session calls, in addition to `permissions.api`. The channel agent approve route
+> (`POST /api/channels/{id}/agents/{aid}/approve`) refuses an app-token caller without it
+> too ([api-reference](api-reference.md#approvals)). The app must be enabled.
 > The grant reaches existing local user-owned sessions only; cron, system, remote
 > and other apps' sessions are denied, and a member-mode session is denied unless
 > the manifest also declares `permissions.memberThreads`, which admits a

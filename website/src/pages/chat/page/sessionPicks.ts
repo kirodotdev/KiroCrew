@@ -33,7 +33,7 @@ interface ModelPickerModelsOptions {
 export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null) {
   return useQuery({
     queryKey: ['slot-selection-capabilities', activeSlot],
-    queryFn: () => api.chatSlotSelectionCapabilities(activeSlot!),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(activeSlot!, signal),
     enabled: !!activeSlot && typeof api.chatSlotSelectionCapabilities === 'function',
     // A new ACP session may not exist when its slot first appears. Recheck
     // until the agent reports its config options, then refresh less often.

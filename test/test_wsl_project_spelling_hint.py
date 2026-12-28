@@ -32,6 +32,7 @@ def wsl_spelling_hint(raw: str) -> str:
 @pytest.fixture
 def wsl(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: True, raising=False)
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: False)
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
 
 
@@ -69,6 +70,25 @@ def test_other_text_gets_no_hint(wsl: None, raw: str) -> None:
 def test_no_hint_outside_wsl(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chat_folders_paths, "is_wsl", lambda: False, raising=False)
     assert wsl_spelling_hint("D:\\work\\proj") == ""
+
+
+@pytest.mark.parametrize("raw", ["D:\\work\\proj", "\\\\wsl.localhost\\Ubuntu\\home\\me\\proj"])
+def test_no_hint_in_a_container_on_a_wsl_kernel(
+    wsl: None, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """A container shares the WSL 2 kernel string but is no WSL distro."""
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: True)
+    monkeypatch.setattr(chat_folders_paths, "_wsl_interop", lambda: False)
+    assert wsl_spelling_hint(raw) == ""
+
+
+def test_a_distro_imported_from_a_container_image_keeps_its_hint(
+    wsl: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``docker export`` then ``wsl --import`` leaves ``/.dockerenv`` in a real distro."""
+    monkeypatch.setattr(chat_folders_paths, "is_docker_container", lambda: True)
+    monkeypatch.setattr(chat_folders_paths, "_wsl_interop", lambda: True)
+    assert wsl_spelling_hint("D:\\work").endswith("Linux spelling: /mnt/d/work")
 
 
 @pytest.mark.parametrize("distro", [None, ""])

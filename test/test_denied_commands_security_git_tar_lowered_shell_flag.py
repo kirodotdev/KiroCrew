@@ -124,6 +124,78 @@ def test_mixed_case_frames_are_refused(cmd):
     assert security._is_git_tar_to_self(cmd.lower(), raw_text=cmd), cmd
 
 
+# Reported by a user: the lowered walk reads ``$r`` after ``git -C`` as ``bash``'s
+# script, a frame that can run anything, so these local reads were refused.
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'bash build.sh && git -C "$R" status --short',
+        'bash build.sh; git -C "$R" status',
+        'sh build.sh && git -C "$R" log',
+    ],
+    ids=["reported", "semicolon", "sh"],
+)
+def test_a_local_git_read_at_a_variable_dir_after_a_shell_script_is_allowed(cmd):
+    assert is_denied(cmd) is None, cmd
+    assert not security._is_git_tar_to_self(cmd.lower(), raw_text=cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        'git -C "$R" archive "--remote=." HEAD',
+        "git -C \"$R\" archive '--remote=.' HEAD",
+        'git -C "$R" archive --rem\\ote=. HEAD',
+        'git -C "$R" archive --rem=. HEAD',
+        'git -C "$R" status; git archive --remot=. HEAD',
+        'git -C "$R" branch',
+        'git -C "$R" status;git branch',
+        'git -C "$R" status; git branch',
+        'git -C "$R" status&&git branch',
+        '(git -C "$R" status);(git branch)',
+        'git -C "$R" status; Git branch --list',
+        'git -C "$R" status; GIT.EXE branch --list',
+        'git -C "$R" status; g?t branch --list',
+        'git -C "$R" status; gi[t] branch --list',
+        'git -C "$R" status; env git branch --list',
+        "git -C $R log",
+        "git -C ${R} diff --stat",
+        'git -C "$@" log',
+        'pwsh -C "$R"',
+        'fish -C "$R"',
+        'make -C "$R"',
+        "git -C $R fetch",
+        "git -C $R pull",
+        "git -C $R clone $U",
+        "git -C $R $V",
+        "git -C $R -c $X status",
+        "git -C $R -c core.sshCommand=x status",
+        "git -C $R -c protocol.ext.allow=always status",
+        "GIT_SSH_COMMAND=x git -C $R status",
+        "export GIT_SSH_COMMAND=x && git -C $R status",
+        "git -C $R status | xargs git clone",
+        "git -C $R status; bash -c $S",
+        "x -C $R | sh",
+        "echo -C $R | bash",
+        "$G -C $R status",
+        "bash -C $R",
+        "eval git -C $R status",
+        "git -C $R status > /dev/tcp/127.0.0.1/22",
+        'git -C "$(hostname)" status',
+        'git -C "${R:-' + _S + '}" status',
+        f"git -C $R status && ssh {_S}",
+        f"git -C $R clone {_S}:y",
+        f"tar -C $R -cf {_S}:/x .",
+    ],
+)
+def test_an_unread_part_after_a_variable_dir_is_still_refused(tail):
+    # Each line ran no git or tar that dials this host only when every part is read:
+    # a verb, remote, config, environment or script left to run time stays refused.
+    cmd = "bash build.sh && " + tail
+    assert is_denied(cmd) is not None, cmd
+    assert security._is_git_tar_to_self(cmd.lower(), raw_text=cmd), cmd
+
+
 def _repeated_use_line(uses: int, length: int) -> str:
     head = _LEAD + "git -C $C log " + "$a" * uses + "; a="
     return head + "v" * (length - len(head))

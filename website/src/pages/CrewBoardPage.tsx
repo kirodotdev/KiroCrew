@@ -507,7 +507,7 @@ export function CrewBoard({ conductor }: { conductor: string }) {
   const boardInterval = usePollRule(`crew-board:${conductor}`, CREW_BOARD_POLL_MS, true, crewBoardQueryKey(conductor))
   const board = useQuery<WorkBoardResponse>({
     queryKey: crewBoardQueryKey(conductor),
-    queryFn: () => timedPoll(`crew-board:${conductor}`, () => api.crewBoard(conductor)),
+    queryFn: ({ signal }) => timedPoll(`crew-board:${conductor}`, () => api.crewBoard(conductor, signal)),
     refetchInterval: boardInterval,
     enabled: Boolean(conductor),
   })

@@ -572,7 +572,7 @@ command installed on `PATH`.
 Optional extras. Kiro Crew is not on PyPI, so `pip install "kirocrew[voice]"`
 would fetch the unrelated PyPI project of that name — install an extra's own
 distributions into the environment that runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
-"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"` for `voice`). The dashboard
+"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"` for `voice`). The dashboard
 prints the exact command, already pointed at the right interpreter. On a
 `cli.sh` managed-venv install, an update and an installer re-run keep every
 extra the existing install has, and name any other package they did not carry,
@@ -1195,6 +1195,10 @@ it costs no additional privilege, and it **cannot fail your install**: if the
 profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
+
+**Without sudo rights**, run it anyway: when sudo refuses and no profile for Kiro Crew
+is on disk yet, it prints one command that installs it, for an administrator to run, or
+why there is none.
 
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its

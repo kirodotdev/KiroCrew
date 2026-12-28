@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +52,12 @@ from kiro_crew.mcp_oauth_projection import (
 )
 from kiro_crew.mcp_provenance import MISSING_KEY, WITHHELD_KEY, is_rebuild_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
-from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
+from kiro_crew.user_json import (
+    NOT_UTF8_REASON,
+    jsonc_error_line,
+    loads_user_jsonc,
+    wide_bom_reason,
+)
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
@@ -194,10 +200,11 @@ def _load_mcp_json_by_source(
     corresponding scopes are recovered by looking up each patched path; any
     unknown path falls back to :data:`SCOPE_KIROCREW`.
 
-    *skipped* gets ``(path, reason)`` for each file skipped because it is saved
-    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`) or is
-    otherwise not UTF-8 text (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), so
-    the dashboard can name it.
+    *skipped* gets ``(path, reason)`` for each file whose servers are left out, so
+    the dashboard can name it: one saved as UTF-16 or UTF-32
+    (:func:`~kiro_crew.user_json.wide_bom_reason`), otherwise not UTF-8 text
+    (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), not JSON, not an object of
+    servers, or one that cannot be opened. A reason never quotes the file.
     """
     result: dict[str, dict[str, Any]] = {
         SCOPE_KIROCREW: {},
@@ -212,13 +219,15 @@ def _load_mcp_json_by_source(
     scan_paths: tuple[Path, ...] = tuple(_mcp_json_paths()) + tuple(p for p, _ in extra_sources)
     for p in scan_paths:
         scope = path_to_scope.get(p, SCOPE_KIROCREW)
-        if not p.is_file():
-            continue
         try:
+            if not stat.S_ISREG(p.stat().st_mode):
+                continue
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
             # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
             data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.
             # A UTF-16/UTF-32 file (a Windows redirect's default) fails one way or
@@ -229,22 +238,29 @@ def _load_mcp_json_by_source(
             logger.warning(
                 "Failed to load MCP config from %s: %s", p, reason if reason is not None else exc
             )
-            if reason is None and isinstance(exc, UnicodeDecodeError):
-                # Not UTF-8 and not UTF-16/UTF-32 either (Latin-1, say). The log
-                # above keeps the codec's byte position; the dashboard gets the repair.
-                reason = NOT_UTF8_REASON
-            if reason is not None and skipped is not None:
+            if reason is None:
+                # Not UTF-16/UTF-32: another encoding (Latin-1, say), whose byte
+                # position only the log above keeps, or text that is not JSON.
+                if isinstance(exc, UnicodeDecodeError):
+                    reason = NOT_UTF8_REASON
+                else:
+                    line = jsonc_error_line(exc)
+                    reason = "it is not valid JSON" + (f" (line {line})" if line else "")
+            if skipped is not None:
                 skipped.append((p, reason))
             continue
         except OSError as exc:
             # PermissionError (subclass of OSError) is raised by safe_read_file
             # when the sensitive-path gate refuses the read.
             logger.warning("Failed to load MCP config from %s: %s", p, exc)
+            if skipped is not None:
+                skipped.append((p, f"it cannot be opened ({exc.strerror or 'access refused'})"))
             continue
-        if not isinstance(data, dict):
-            continue
-        servers = data.get("mcpServers", {})
-        if isinstance(servers, dict):
+        servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            if skipped is not None:
+                skipped.append((p, 'its "mcpServers" is not an object of servers'))
+        else:
             # Merge instead of overwriting — if two paths resolve to the
             # same scope (legitimate duplicates, or tests that monkeypatch
             # _MCP_JSON_PATHS with fallback-scoped paths), setdefault keeps

@@ -410,6 +410,8 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
     if not isinstance(mcp_servers, dict):
         return None
     gateway_port = int(os.environ.get("KIROCREW_PORT", "5476"))
+    # Where the gateway really listens, ``--port`` too (dashboard/server_runtime/listener.py).
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "")
     for server_cfg in mcp_servers.values():
         if not isinstance(server_cfg, dict):
             continue
@@ -436,9 +438,11 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
             # Non-IP host, unparsable port, or any other malformed component.
             logger.warning("Refusing unusable backend URL %s: %s", url, exc)
             continue
-        if port_num == gateway_port:
+        if port_num == gateway_port or str(port_num) == bound_port:
             logger.warning("Refusing self-referential backend URL %s", url)
             continue
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal keeps its brackets
         return f"{parsed.scheme}://{host}:{port_num}"
     return None
 
@@ -1065,23 +1069,26 @@ def detect_orphaned_builtins(*, force_refresh: bool = False) -> set[str]:
     # A pinned former built-in is never an orphan, even once its package is gone:
     # its record is pending adoption, and teardown would delete what moves.
     pinned = _adoption_pin_names()
-    for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # Never an orphan: an orphan is torn down, and a damaged record says
-            # nothing about whether this app is one.
-            logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
-            continue
-        if (
-            meta
-            and meta.origin == "builtin"
-            and entry.name not in builtin_names
-            and entry.name not in pinned
-        ):
-            orphaned.add(entry.name)
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except InstalledRecordShapeError as exc:
+                # Never an orphan: an orphan is torn down, and a damaged record says
+                # nothing about whether this app is one.
+                logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
+                continue
+            if (
+                meta
+                and meta.origin == "builtin"
+                and entry.name not in builtin_names
+                and entry.name not in pinned
+            ):
+                orphaned.add(entry.name)
     _orphaned_builtins_cache = orphaned
     return orphaned
 

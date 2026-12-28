@@ -520,6 +520,34 @@ class McpResourceSubscriptionsConfig:
             restart=True,
         ),
     )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
+        ),
+    )
+    remote_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Server Subscriptions",
+            "Also let a session subscribe on a remote (url) MCP server, not only on "
+            "servers the gateway runs. Kiro Crew then holds one connection per "
+            "server and sign-in, and presents, in this order, a bearer from this "
+            "build's sign-in provider for that url, or one the server entry's own "
+            "headersHelper prints (run in the sandbox stdio MCP servers run in; "
+            "on POSIX hosts only, never on Windows), renewed when it expires; it "
+            "never uses the chats' own sign-in. A server with neither is refused "
+            "(not_signed_in). Needs Resource Subscriptions on; no stdio MCP server "
+            "has to be routed through the gateway. "
+            "Takes effect after a restart; a subscribe made after turning it off "
+            "is refused at once. Default False -- opt-in.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass

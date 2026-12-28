@@ -73,6 +73,26 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 
+  it.each([false, true])("warns on a worker's cloud command that cannot be undone, outside Trust too (compact=%s)", async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    const row = waiting('w1')
+    Object.assign(row.pending_approval_info, { tool_input: 'aws s3 rb s3://old-logs', soft_confirm: 'aws-s3-rb', soft_confirm_why: 'Deletes the bucket.' })
+    await renderCards([row, waiting('w2')], compact)
+    const [card, plain] = screen.getAllByTestId('crew-approval-card')
+    expect(within(card).getByTestId('high-risk-line')).toHaveTextContent('High risk: this cloud command cannot be undone. Allow once lets only this call run.')
+    expect(within(card).getByTestId('soft-confirm-why')).toHaveTextContent('Deletes the bucket.')
+    const filled = (el: HTMLElement) => /(^|\s)bg-accent(\s|$)/.test(el.className)
+    const allow = within(card).getByRole('button', { name: 'Allow once' })
+    expect(filled(allow)).toBe(false)
+    // An ordinary request keeps its filled Approve and no warning.
+    expect(filled(within(plain).getByRole('button', { name: 'Approve' }))).toBe(true)
+    expect(within(plain).queryByTestId('high-risk-line')).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.crewWorkerApprove).toHaveBeenCalledWith('root', 'w1', 'approve', 'rid-w1', 'mid-w1', ''))
+    await settle()
+  })
+
   it('says the yes is for the session on a card whose button names what it covers', async () => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     api.crewWorkerApprove.mockResolvedValue({ ok: true })

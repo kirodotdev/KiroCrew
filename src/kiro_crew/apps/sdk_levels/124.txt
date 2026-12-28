@@ -1,2 +1,2 @@
-#53226
-permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.
+#26967
+useAppEvents delivers what the app's own backend publishes with ctx.events to that app's pages and desktop windows. A page in an older host is never called for them.

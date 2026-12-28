@@ -998,6 +998,11 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "connections.disconnect")
     if denied is not None:
         return denied
+    # The sign-in is kept for a project an open chat still works in.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
 
     parsed = await _mint_request(request)
     if isinstance(parsed, web.Response):
@@ -1218,7 +1223,7 @@ async def api_connections_premint(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "preminting": slugs})
 
 
-# ── Operator-registered OAuth clients (Settings → Connections) ─────────
+# ── Operator-registered OAuth clients (Settings → Connections & MCP) ─────────
 #
 # Three routes over one record per pre-registered provider. The record has two
 # halves with different custody: the PUBLIC client id lives in ``config.json``
@@ -1284,7 +1289,7 @@ def _client_not_configured_error(provider: Provider) -> str:
         missing.append("Client ID")
     if view["confidential"] and not view["client_secret_set"]:
         missing.append("Client secret")
-    error = "this provider needs an OAuth app configured under Settings → Connections"
+    error = "this provider needs an OAuth app configured under Settings → Connections & MCP"
     return f"{error} (missing: {' and '.join(missing)})" if missing else error
 
 

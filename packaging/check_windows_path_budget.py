@@ -1,42 +1,25 @@
-"""Fail a Windows payload whose deepest file would break an in-place update.
+"""Fail a Windows payload with a file that an update could not unpack.
 
-electron-updater applies an update by re-running the installer over the
-existing install. Before the new payload is published, the installer runs the
-previous version's uninstaller with ``--updated``, and that uninstaller
-(electron-builder's ``un.atomicRMDir``) renames every installed file to::
+The installer unpacks a new version beside the installed one, in a folder named
+``.0`` to ``.9`` inside the install folder, and then swaps the two
+(``website/electron/build/installer-switch.nsh``). Windows refuses to create a file
+whose path reaches ``MAX_PATH`` (260 characters including the terminating NUL), so
+the budget for a path relative to the install root is::
 
-    %TEMP%\\nsaXXXX.tmp\\old-install\\<path relative to the install root>
-
-NSIS names that temp directory with ``GetTempFileName`` and a three-letter
-prefix (``ns`` plus a letter from ``a`` to ``z``), which appends up to four hex
-digits and ``.tmp``: 11 characters, such as ``nsd3D2F.tmp``.
-
-The first rename that fails aborts it with exit code 2, the installer's retries
-fail the same way, and the update is abandoned. A rename fails when the target
-reaches Windows' ``MAX_PATH`` (260 characters including the terminating NUL),
-so the budget for a path relative to the install root is::
-
-    259                      the longest usable path
-  -  60  %TEMP%              C:\\Users\\<profile folder>\\AppData\\Local\\Temp
-                             (9 + 32 + 19: 32 characters allowed for the
-                             profile folder)
-  -  25  \\nsaXXXX.tmp\\old-install\\  the uninstaller's move directory
+    259   the longest usable path
+  -  81   the install folder    C:\\Users\\<profile folder>\\AppData\\Local\\Programs\\KiroCrew Nightly
+                                (9 + 32 + 40: 32 characters allowed for the profile folder)
+  -   4   \\.0\\                 the folder the new version is unpacked into
   = 174
 
-The 32 is an allowance, not a ceiling. An account name is at most 20
-characters, but its profile FOLDER is not: a profile collision names it
-``name.DOMAIN``, and a Remote Desktop host's per-session temp folder adds
-``\\<session>`` to %TEMP%. Under a longer %TEMP% an update can still be
-refused, and the installer then names the file.
+The 32 is an allowance, not a ceiling. An account name is at most 20 characters, but
+its profile FOLDER is not: a profile collision names it ``name.DOMAIN``. In an install
+folder longer than 81 characters (``KIRO_MAX_ROOT``) the installer unpacks nothing and
+says so; the installed version stays.
 
 Creating a directory fails sooner, past 247 characters (248 with the NUL), so a
 file also fails when its DIRECTORY's path relative to the install root passes
-``247 - 60 - 25 = 162``: the installer measures ``\\<dir>`` after
-``%TEMP%\\nsa0000.tmp\\old-install``.
-
-The budget does not depend on where the app is installed: the moved path is
-built from %TEMP% and the relative path alone. A fresh install never shows the
-problem, because the installed path is shorter than the moved one.
+``247 - 81 - 4 = 162``.
 
 ``--root`` is the directory to measure. ``--prefix`` is that directory's own
 path relative to the install root, for a payload measured before packaging
@@ -61,11 +44,14 @@ from collections.abc import Iterator
 from pathlib import Path
 
 MAX_USABLE_PATH = 259
-TEMP_ALLOWANCE = len("C:\\Users\\") + 32 + len("\\AppData\\Local\\Temp")
-MOVE_DIRECTORY = len("\\nsaXXXX.tmp\\old-install\\")
-RELATIVE_PATH_BUDGET = MAX_USABLE_PATH - TEMP_ALLOWANCE - MOVE_DIRECTORY
+#: The longest install folder with room for every packed file: ``KIRO_MAX_ROOT``.
+INSTALL_ROOT_ALLOWANCE = (
+    len("C:\\Users\\") + 32 + len("\\AppData\\Local\\Programs\\KiroCrew Nightly")  # brand-ok
+)
+UNPACK_DIRECTORY = len("\\.0\\")
+RELATIVE_PATH_BUDGET = MAX_USABLE_PATH - INSTALL_ROOT_ALLOWANCE - UNPACK_DIRECTORY
 MAX_USABLE_DIRECTORY = 247
-DIRECTORY_BUDGET = MAX_USABLE_DIRECTORY - TEMP_ALLOWANCE - MOVE_DIRECTORY
+DIRECTORY_BUDGET = MAX_USABLE_DIRECTORY - INSTALL_ROOT_ALLOWANCE - UNPACK_DIRECTORY
 
 
 def _walk(root: Path, prefix: str) -> Iterator[tuple[str, Path]]:
@@ -151,21 +137,21 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{len(paths)} file(s); longest path relative to the install root is "
         f"{len(longest[0])} characters (budget {RELATIVE_PATH_BUDGET} = {MAX_USABLE_PATH} usable "
-        f"- {TEMP_ALLOWANCE} %TEMP% - {MOVE_DIRECTORY} uninstaller move directory)"
+        f"- {INSTALL_ROOT_ALLOWANCE} install folder - {UNPACK_DIRECTORY} unpack folder)"
     )
     for path in longest:
         print(f"  {len(path)}: {path}")
     deepest = max((ntpath.dirname(path) for path in paths), key=len)
     print(
         f"longest directory is {len(deepest)} characters (budget {DIRECTORY_BUDGET} = "
-        f"{MAX_USABLE_DIRECTORY} - {TEMP_ALLOWANCE} - {MOVE_DIRECTORY}): {deepest}"
+        f"{MAX_USABLE_DIRECTORY} - {INSTALL_ROOT_ALLOWANCE} - {UNPACK_DIRECTORY}): {deepest}"
     )
     offenders = over_budget(paths)
     if offenders:
         print(
             f"{len(offenders)} path(s) exceed the {RELATIVE_PATH_BUDGET}-character budget or the "
-            f"{DIRECTORY_BUDGET}-character directory budget: an update over this payload can fail "
-            "to move them out of the way and abandon the update.",
+            f"{DIRECTORY_BUDGET}-character directory budget: the installer cannot unpack them "
+            "beside an installed version.",
             file=sys.stderr,
         )
         for path in offenders[: args.show]:

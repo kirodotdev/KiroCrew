@@ -7,7 +7,7 @@ import inspect
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import deferred_approvals, turn_credit_cap
 from kiro_crew.dashboard.approval_opener import opener_it_had, opener_of_retry
 from kiro_crew.dashboard.chat_delivery import (
     EXPANSIONS_OFF_META_KEY,
@@ -33,6 +33,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
     stamp_approval_opener,
+    stamp_channel_replies,
     stamp_live_sender,
     stamp_source_channels,
 )
@@ -74,6 +75,7 @@ if TYPE_CHECKING:
         _directive_reply_optional,
         _session_stop_generation,
     )
+    from kiro_crew.dashboard.chat_turn.turn_marker import reopen_turn_end
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -209,6 +211,7 @@ def _queue_recovery(
         # announced nothing, such as a Stop hook's block.
         logger.info("No recovery queued for agent-started turn on slot %s", turn.slot.key)
         return ""
+    reopen_turn_end(turn)
     _commands_off = turn._commands_off
     _crew_log_actor = turn._crew_log_actor
     _current_message = turn._current_message
@@ -407,6 +410,7 @@ def _queue_recovery(
     for _item in slot._queue:
         if _item.get("id") == _recovery_qid and of_turn(slot):
             _item[RESTS_ON_KEY] = of_turn(slot)
+    turn_credit_cap.mark_continuation(turn, _recovery_qid)
     # A retry of a completion turn still reports on the same sub-agent runs, so
     # its trace joins theirs (tracing/subagents.py).
     from kiro_crew.tracing import subagents as trace_subagents
@@ -418,6 +422,10 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    if _replays_this_turn:
+        # The same message again: it may still be answered where it came from, as the
+        # client that retries it mounts that facade (``channel_host.reply_grant``).
+        stamp_channel_replies(slot, _recovery_qid, frozenset(turn._channel_replies))
     # And a late approval of this turn's call is its retry's to use.
     stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:

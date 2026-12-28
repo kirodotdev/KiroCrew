@@ -232,7 +232,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
     return {
       kind,
-      title: answer.startsWith('The person rejected')
+      title: answer.startsWith('The approval card for this call closed')
+        ? i18nT('pages.chat.recoveryCard.approval_card_closed')
+        : answer.startsWith('The person rejected')
         ? i18nT('pages.chat.recoveryCard.approval_answered_no')
         : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
       detail: '',

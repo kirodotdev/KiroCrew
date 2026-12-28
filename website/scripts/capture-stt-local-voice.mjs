@@ -196,7 +196,7 @@ const shoot = async (page, heading, name) => {
       code: 'stt_extra_missing',
       detail:
         "speech recognition needs its voice dependencies: pip install 'boto3>=1.34,<2' "
-        + "'amazon-transcribe>=0.6,<1' 'pywhispercpp>=1.5,<2'",
+        + "'amazon-transcribe>=0.6,<1' 'pywhispercpp>=1.5.3,<2'",
       model_present: false,
       models: MODELS.map((m) => ({ ...m, present: false })),
     },

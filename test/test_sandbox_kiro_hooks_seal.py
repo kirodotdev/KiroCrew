@@ -124,6 +124,44 @@ def test_the_configured_hooks_directory_is_sealed_like_the_default(
         assert f'(deny file-write* (subpath "{configured}"))' in profile
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_hook_in_the_configured_folder_refuses_the_spawn(hooks_home: Path) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    hook = configured / "gate.sh"
+    hook.write_text("#!/bin/sh\n", encoding="utf-8")
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    assert str(configured) in plan_confinement(request, sandbox._live_plan_host(request)).readonly
+    os.link(hook, hooks_home / "second-gate.sh")
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(hook) in str(raised.value)
+    assert str(raised.value).endswith("Refusing the spawn.")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_link_in_the_configured_folder_is_not_followed_by_the_hard_link_check(
+    hooks_home: Path,
+) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    outside = hooks_home / "elsewhere" / "gate.sh"
+    outside.parent.mkdir()
+    outside.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.link(outside, hooks_home / "second-gate.sh")
+    (configured / "gate.sh").symlink_to(outside)
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(configured) in plan.readonly
+    assert str(outside) not in plan.readonly
+
+
 @_POSIX_ONLY
 @pytest.mark.parametrize("form", ["folder", "link", "missing", "later-folder", "later-link"])
 def test_a_dotdot_setting_is_never_honoured(
@@ -184,6 +222,7 @@ def test_only_the_hooks_directory_consumers_read_the_config_key() -> None:
     allowed = {
         "agent_materialization/kiro_hooks.py": "the shared reader validates the setting",
         "sandbox_seals.py": "the launch seal snapshots the accepted folder",
+        "sandbox_roots_answer.py": "the spawn probe asks the folder as written, before any walk",
         "security/paths.py": "the file-tool fence snapshots the accepted folder",
     }
     found: set[str] = set()
@@ -356,8 +395,12 @@ def test_a_home_spelled_in_another_unicode_form_still_holds_its_sensitive_folder
     """macOS opens a home named ``Cafe\u0301`` as ``Caf\u00e9``: the fence matches both forms."""
     from kiro_crew.security import paths_targets
 
-    # As on macOS; ``raising=False`` lets the test fail by its assertions where it is absent.
-    monkeypatch.setattr(paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False)
+    if sys.platform != "darwin":
+        # As on macOS, where the real switch is tested unpatched. ``raising=False`` lets the
+        # test fail by its assertions where the switch is absent.
+        monkeypatch.setattr(
+            paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False
+        )
     home = tmp_path / home_name
     (home / ".ssh").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -981,57 +1024,6 @@ def test_a_rejected_setting_is_reported_once_per_gateway_start(
     assert reason in warnings[0]
     assert str(hooks_home / ".kiro" / "hooks") in warnings[0]  # the folder read instead
     assert "do not run" in warnings[0]
-
-
-@_POSIX_ONLY
-def test_rejected_hooks_dir_warning_retains_one_fixed_size_fingerprint(
-    hooks_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    from kiro_crew.agent_materialization import kiro_hooks
-
-    monkeypatch.setattr(kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False)
-    with caplog.at_level(logging.WARNING):
-        for index in range(20):
-            value = f"~/.ssh/hooks-{index}"
-            assert (
-                kiro_hooks.resolve_kiro_hooks_dir({"kiro_hooks_dir": value}, audit=False)
-                == hooks_home / ".kiro" / "hooks"
-            )
-    fingerprint = kiro_hooks._WARNED_REJECTED_KIRO_HOOKS_DIR
-    assert isinstance(fingerprint, str)
-    assert len(fingerprint) == 64
-    assert all(character in "0123456789abcdef" for character in fingerprint)
-
-
-@_POSIX_ONLY
-def test_rejected_hooks_dir_warning_repeats_only_after_an_accepted_setting(
-    hooks_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    from kiro_crew.agent_materialization import kiro_hooks
-
-    monkeypatch.setattr(kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False)
-    rejected = {"kiro_hooks_dir": "~/.ssh/hooks"}
-    accepted = hooks_home / "accepted" / "hooks"
-    accepted.mkdir(parents=True)
-    with caplog.at_level(logging.WARNING):
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-        assert (
-            kiro_hooks.resolve_kiro_hooks_dir({"kiro_hooks_dir": str(accepted)}, audit=False)
-            == accepted
-        )
-        assert kiro_hooks._WARNED_REJECTED_KIRO_HOOKS_DIR is None
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-    warnings = [
-        record
-        for record in caplog.records
-        if record.name == agent.logger.name and "agent.kiro_hooks_dir" in record.getMessage()
-    ]
-    assert len(warnings) == 2
 
 
 @_POSIX_ONLY

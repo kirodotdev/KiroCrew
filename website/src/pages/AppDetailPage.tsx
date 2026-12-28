@@ -29,6 +29,8 @@ import TrustAppModal, {
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
+import AddedPermissions from '../components/appstore/AddedPermissions'
+import { addedBy, updateAskOf, withUpdateAsk, type UpdateAsk } from '../components/appstore/updateAsk'
 import { REGISTRY_STALE_MS, registryQueryFn } from './apps/useAppsData'
 import AppSource from '../components/appstore/AppSource'
 import { consentTierFor } from '../components/appstore/registryTier'
@@ -62,6 +64,7 @@ import { useGitMissingRefusal } from './AppDetailPageGitMissingNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
 import { StagedBotScopes } from './AppDetailBotGrants'
+import AppDetailServerDown from './AppDetailServerDown'
 import AppDetailStartup from './AppDetailStartup'
 import { selectionActionGrantLabel } from '../selectionActions/selectionActionRegistry'
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
@@ -163,6 +166,8 @@ export default function AppDetailPage() {
    * permanent refusal from a failure worth retrying.
    */
   const installFailureRef = useRef<{ message: string; code: string }>({ message: '', code: '' })
+  /** What a trust refusal says the update adds too, so one window asks for both. */
+  const trustAddsRef = useRef<UpdateAsk | undefined>(undefined)
   /** An `app_trust_local_only` refusal's repository, offered while its message is the error. */
   const [localSwitch, setLocalSwitch] = useState<{ message: string; repository: string } | null>(null)
   const gitMissing = useGitMissingRefusal()
@@ -543,7 +548,7 @@ export default function AppDetailPage() {
    * `'done'` therefore left a grant standing over a name no app occupies — a
    * consent bypass for whatever gets installed under that name next.
    */
-  const runInstall = async (agentToolsConsent?: string[], grantsConsent?: Record<string, string[]>): Promise<'done' | 'trust-required' | 'failed' | 'aborted'> => {
+  const runInstall = async (agentToolsConsent?: string[], grantsConsent?: Record<string, string[]>, permissionsConsent?: string): Promise<'done' | 'trust-required' | 'failed' | 'aborted' | 'declined'> => {
     if (!app) return 'done'
     startAction('install')
     setRailBusyMsg('')
@@ -557,6 +562,8 @@ export default function AppDetailPage() {
     setLocalSwitch(null)
     setBackendRefusedMsg('')
     setClientInstall(null)
+    trustAddsRef.current = undefined
+    let asks: UpdateAsk | null = null
     installAbortRef.current?.abort()
     const controller = new AbortController()
     installAbortRef.current = controller
@@ -572,7 +579,7 @@ export default function AppDetailPage() {
             }
           })
         },
-        controller.signal, agentToolsConsent, grantsConsent,
+        controller.signal, agentToolsConsent, grantsConsent, ...(permissionsConsent ? [permissionsConsent] : []),
       )
       // Server says this app needs client-side installation
       //
@@ -597,11 +604,14 @@ export default function AppDetailPage() {
       // The stream RESOLVES this refusal (SSE `done` carries the code), so it is
       // checked on the result, not only in the catch below.
       if (isTrustDeniedError(result)) {
+        trustAddsRef.current = addedBy(result) ?? undefined
         setShowInstallLog(false)
         return 'trust-required'
       }
-      setInstallDone(true)
-      if (result.ok) {
+      asks = updateAskOf(result)
+      if (asks) setShowInstallLog(false)
+      else setInstallDone(true)
+      if (asks) { /* Asked below, once this attempt has ended. */ } else if (result.ok) {
         recordEvent('app_install', { app: app.name, source: 'registry', version: app.version })
         // Over an installed app this is its registry Update, which answers the
         // update's warnings (a cron entry it could not schedule) as Sync does.
@@ -650,6 +660,7 @@ export default function AppDetailPage() {
         finishAction('install')
       }
     }
+    if (asks) return await askAdded(asks) ? runInstall(agentToolsConsent, grantsConsent, asks.consent) : 'declined'
     return 'done'
   }
 
@@ -685,6 +696,13 @@ export default function AppDetailPage() {
     ? { ...trust.target, _registry: app._registry, ...consentTierFor(app._registry, sourceNames, registriesData === undefined) }
     : trust.target
   const { confirm: confirmConsent, confirmDialog: consentDialog } = useConfirm()
+  /** The question before an update that gains something at once. */
+  const askAdded = (asks: UpdateAsk) => confirmConsent({
+    title: i18nT('components.appstore.updateAsk.title', { app: app ? appDisplayName(app) : '', version: asks.version }),
+    body: <AddedPermissions app={app?.name ?? ''} added={asks.added} />,
+    confirmLabel: i18nT('components.appstore.updateAsk.confirm'),
+    primary: true,
+  })
 
   /**
    * Get / Install / Update entry point — owns the consent modal.
@@ -698,6 +716,7 @@ export default function AppDetailPage() {
   const handleInstall = async () => {
     if (!app) return
     if (await runInstall() !== 'trust-required') return
+    const adds = trustAddsRef.current
     trust.open(
       {
         name: app.name,
@@ -709,6 +728,7 @@ export default function AppDetailPage() {
         retryInstalls: true,
         // The Update buttons funnel here too, over an app that is already there.
         replacesInstalled: app.installed === true,
+        adds,
       },
       async () => {
         // ANY unsuccessful retry must REJECT, not resolve. `useTrustGate` rolls the
@@ -717,7 +737,7 @@ export default function AppDetailPage() {
         // occupies. A second trust refusal additionally means the grant did not
         // take effect, which the modal reports inline rather than closing on a
         // silent no-op.
-        const outcome = app.installed ? await runInstall()
+        const outcome = app.installed ? await runInstall(undefined, undefined, adds?.consent)
           : await runInstall(agentToolEntries(app.manifest?.agentTools), listedGrantsConsent(app.name, app.manifest?.permissions, app.manifest?.ownerActions))
         // Carries the code as a property so `isTrustDeniedError` reads it as the
         // trust refusal it is, the same as a refused enable's response body.
@@ -730,7 +750,9 @@ export default function AppDetailPage() {
         // direct `code` property). `installFailureRef` holds what
         // `reportInstallFailure` journaled; an abort reports nothing, so it falls
         // back to the generic string rather than reusing a stale reason.
-        if (outcome !== 'done') {
+        // A no to what the update adds is not a failure: the trust just given stays, as after
+        // any update that did not happen, and the window closes.
+        if (outcome !== 'done' && outcome !== 'declined') {
           const { message, code } = installFailureRef.current
           throw Object.assign(
             new Error(message || i18nT('pages.appDetailPage.install_failed')),
@@ -752,6 +774,7 @@ export default function AppDetailPage() {
         window.dispatchEvent(new Event('mc:apps-changed'))
       },
       setBackendRefusedMsg,
+      askAdded,
       showSuccess: (msg) => { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(''), 4000) },
     })
   }
@@ -808,7 +831,13 @@ export default function AppDetailPage() {
         setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'disable'))
         botStop.show('disable', app.name, appDisplayName(app), botChatStopFailedSlugs(result))
       }
-      else if (action === 'update') updateResult = await api.updateApp(app.name)
+      else if (action === 'update') {
+        const answered = await withUpdateAsk(
+          consent => (consent ? api.updateApp(app.name, undefined, undefined, consent) : api.updateApp(app.name)), askAdded,
+        )
+        if (answered.declined) return
+        updateResult = answered.result
+      }
       if (action === 'disable') {
         recordEvent('app_disable', { app: app.name, version: app.installedVersion || app.version })
       }
@@ -1293,6 +1322,7 @@ export default function AppDetailPage() {
             <span className="text-ok text-sm block">{grantsApprovedMsg}</span>
           </div>
         )}
+        {app.installed && <AppDetailServerDown name={app.name} label={appDisplayName(app)} />}
         {app.installed && <AppDetailStartup key={app.name} name={app.name} />}
         {app.installed && <LinkOpenChoices appName={app.name} label={appDisplayName(app)} />}
 

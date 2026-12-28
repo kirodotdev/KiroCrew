@@ -1674,6 +1674,20 @@ hour of the previous ceiling's list; a path shape or bytes that can never be a s
 retried, and a failure that outlasts the attempts holds the spec with the attempt count in the
 warning.
 
+Inside one rebuild each grant is judged once, not once per spec that lists it
+(`spec_rebuild_memo.py`, over `build_reuse.one_rebuild`): a dozen specs
+derive from the same base, and each asks `may_skip_gate_now` about the same refs. The answer
+is kept only while the ceiling, the profiles, the config files and the watcher's config stand
+still. Those inputs are read before the first answer, again before each spec is derived,
+governed and written, before each app's agents in the start's pass over the apps, and at each
+read of the kept config (`build_reuse.drop_if_moved`), and a move drops every kept answer, so a tightening that lands mid-rebuild reaches every spec
+written after it. `test_spec_rebuild_memo.py` holds every such check to every kind of move.
+Every spec is filtered in full before it is written, and nothing is kept past the rebuild.
+The same block keeps what the rebuild asks about the installed apps (which app owns an MCP
+server name, `mcp_sources._app_owned_mcp_keys`, and each app's parsed record and manifest),
+each only while the files it came from keep their identity (`build_reuse.reuse_file`,
+`once_while_apps_stand`), so an app turned off mid-rebuild is seen at the next ask.
+
 A **governance profile** governs the same lists: the writers ask `may_skip_gate_now`, which
 withholds a grant whenever any configured profile could govern the ref, so a profile saved
 after the spec was written has to re-derive it exactly as a ceiling move does. These writers
@@ -1775,8 +1789,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
-`MemberSessionRunner`) pass it as `owning_app`.
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
 background runtime, a review pool) gets the app as not known, which counts every `app`
@@ -2296,7 +2309,7 @@ Safety switches, whose owner-gated route audits each change before it is written
 
 **The Bot folder `~/.kiro/mates/agents` and its state files beside it** (`owners.json`, `revoked-approvals.json`, `tool-access.json`, `migrated.json`) sit on the same write-only tier, also under `KIRO_HOME`. Only gateway handlers write them, directly rather than through the tool gate, so the agent's file-edit tools are refused and reads are unchanged.
 
-**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
+**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, `~/.claude.json` and `~/.claude/plugins/`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config and its `plugin/`, `plugins/`, `tool/` and `tools/` directories, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json`, `extensions/`, `models.json` and `mcp.json`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, codex's `.codex/config.toml`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
 
 That residual matters for the same reason the whole gap did. Since
 `hooks.on_tool_call` runs **only** from the `EVENT_PERMISSION_REQUEST` branch (the
@@ -2351,6 +2364,12 @@ chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
 (`cron_lesson_agent_profile._agent_memory_writes_refusal`, 403 `policy_denied`),
 degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
 `dashboard:ui` key) is not asked.
+
+`capabilities.script_hooks` (the gate and its `events`, `hooks` and `commands` lists) is asked for the agent the hook belongs to, not the session's. `hook_event_governance.hook_agent` reads it from an agent spec's own hook (`spec_origin` `user` or `project`, id `spec:<agent>:<Event>:<n>`), so a sub-agent's hook names the sub-agent on its parent's key too. A Hooks-page hook, a hook file's hook, and a `hooks.json` entry copying that id shape belong to no agent and are judged by the surface profile alone.
+
+`deciding_agents(agent, spec_origin)` names the profiles a check asks, and any refusal refuses (RFC `rfc-task-profile-script-hooks`, option C). A `task` profile that does not name the row says nothing: the surface, or the deny-all an unattended surface resolves without one, decides. One that names it answers in place of the surface, widening or narrowing, for a `user`-origin spec's hook (skills-only included) while the seal holds, since `spec_hooks._user_dir_origin` trusts the seal. `user_specs_sealed` holds when the host is not Windows, `agent.sandbox` is not `off` after the `sandbox.min_level` clamp, a backend is present, the agents tree is not reached through a link the ledger's writer refuses (`host_import_ledger.agents_dir_linked`, which also keeps `spec_imports` from staging a record there), and `sandbox_wrap.sealed_since` is set. That is this process's start, held in memory, and `None` once an unsealed spawn, here or in another process (the sticky `.sandbox-unsealed` marker in the agents tree, not written on Windows; a cron launch has its spawn shim write it once it starts, before the job runs), may write. An unread setting or an error reads as unsealed. A `user` hook also widens only while the spec file it was read from, not a link, has a `ctime` past `sealed_since` and is unchanged since the `agent_discovery.agents_dir_revision` taken before that read, an entry pinned on its bytes while young hashed again through the hardened reader once only its metadata pins it; when another entry changed, the agent is resolved again and must still read that file (`hook_origin`, resolved off the event loop). A spec Crew writes from another source, an app's copy, a fork, or a rewrite of a spec not saved since `sealed_since`, is stamped in the host-import record (`host_import_ledger.crew_written`, also inside `_atomic_json_write`), and reads as unknown history, so it only narrows, until its `ctime` passes that stamp by more than a second. Every other hook is asked with no agent and then under the `task` profile, so it can only be narrowed. The policy ceiling and the LTS lock bound every answer.
+
+`run_script_hook`, the skills-only path in `ScriptHookStore.fire`, KAS's `executeHook` gates and the sub-agent hook projection (`kas_target_hooks._policy_permitted`) all ask with the same agent and origin. The projection asks a task-profile-decided hook's event too; a surface-decided entry covers a task-profile-decided one, or the reverse, only when each passes its own event check (`kas_target_hooks._covers`). A projection builds and compares its records under one profile snapshot and one spec revision taken before it reads a spec (`kas_target_hooks.one_profile_snapshot`). One hook decision reads one profile snapshot across its checks and worker hops (`HookDecision`, `governance_profiles.profile_pin`); a store unloaded at its first read stays unloaded, which denies. The heartbeat pre-check and the host-wide kiro-cli hook materialization ask with no agent: their hooks belong to none. A copy of a hook folded into another so the command runs once (`ScriptHook.joined`: a second agent's spec or a hook file declaring the same event, command and matcher) is judged as its own too, and any refusal refuses. The audit rows of these checks name the agent.
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2477,10 +2496,11 @@ disposition:
   transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
   the gateway's built-in chat server for Bots, is a feature rather than a
   transport, so it never asks this gate or any other `channels` rule; its Feature
-  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
-  and a `channels` policy that would have held it, or has an entry matching
+  Preview (default off) turns it on or off, its tools ask no `capabilities.messaging`
+  either (that capability still holds every other agent message), and a policy that
+  would have held it, or a `channels` one with an entry matching
   `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
-  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  [2026-12-28](../../decisions/2026-12-28-bot-messaging-is-an-off-by-default-preview-no-governance-rule-holds.md)).
   This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
@@ -4375,7 +4395,7 @@ The RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md) app
 
 ### Which MCP servers may run — `mcp_servers`
 
-A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identity`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
+A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identities`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
 
 | Server | Identity | Rule that matches it |
 |---|---|---|

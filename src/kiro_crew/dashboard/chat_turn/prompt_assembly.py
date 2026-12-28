@@ -46,7 +46,6 @@ from kiro_crew.executors import (
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
-    TOOLLESS_TURN_AGENT,
     consume_reinjection,
     rearm_reinjection,
     reinjection_landed,
@@ -105,7 +104,6 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
@@ -123,6 +121,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _kiro_cli_kept_the_prompt,
         _native_session_lacks_the_prompt,
@@ -1047,10 +1046,13 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
+            from kiro_crew.dashboard import approval_news, approval_opener
 
             fresh = [
                 notice
-                for notice in failures
+                for notice in approval_news.for_turn(
+                    failures, chats_own=approval_opener.is_chats_own(slot, turn)
+                )
                 if notice not in message and neutralize_sender_tag(notice) not in message
             ]
             if fresh:
@@ -1416,16 +1418,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
-        # Read by the helpers the tool gate decides by. A card's turn takes neither
-        # grant, and a reply typed in a linked channel thread is not told: the note
-        # is for a person in the dashboard chat. A guest's own agent has no tool to approve.
-        _auto_approves = (
-            not (turn._guest_session and kiro_agent == TOOLLESS_TURN_AGENT)
-            and not turn._turn_actor
-            and not turn._card_origin
-            and not turn._directive_channel_origin
-            and _session_auto_approves(state, slot)
-        )
         # Under Auto, the chat's reply language is judged once, from the first
         # request the person typed that has enough words, and named every turn
         # after, wakes and worker reports included (kiro_crew.reply_language).
@@ -1512,7 +1504,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # The reply-first guidance is the same on every Bot turn; the
                 # conversation is sent it once (a recovery after it still goes out).
                 once_prefix_context=RESPONSE_GUIDANCE,
-                exclude_last_n=1,
+                exclude_last_n=turn_rows_on_disk(slot),
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,
                 board_tags=board_tags,
@@ -1545,7 +1537,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
-                **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
             )

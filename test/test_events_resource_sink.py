@@ -71,25 +71,43 @@ async def test_the_event_path_opens_the_store_and_starts_one_source_per_service(
 
 
 @pytest.mark.asyncio
-async def test_an_address_is_the_inbox_name_of_the_tab_that_runs_the_session(
+async def test_the_configured_daily_limit_reaches_the_source_and_the_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.dashboard import resource_wakes
+    """0 (no limit) and a small limit both reach the source and the service on the event path."""
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    orch = _orch(ENTRY, SimpleNamespace())
+    closers: list[Any] = []
+    for limit in (0, 3):
+        factory = await sink.through_events(orch, _direct, closers, wakes_per_day=limit)
+        service = SimpleNamespace(
+            subscription=lambda *_a: None, paused=lambda *_a: False, started=False
+        )
+        factory(service)
+        assert service.wakes_per_day == limit
+        assert closers[-1]._limit == limit
+    for source in closers:
+        await source.close()
+    await asyncio.gather(*orch._background_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_the_own_chat_answers_this_another_or_cannot_tell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import chat_utils, resource_wakes
+    from kiro_crew.events.resource_source import OTHER, THIS, UNKNOWN
     from kiro_crew.scheduling import chat_wakes
 
-    slot = SimpleNamespace(key="tab-1")
-    current = {"yes": True}
+    slot = SimpleNamespace(key="tab-1", is_closing=False, session_key="dashboard:tab-1")
+    shown = {"chat": CHAT}
 
     async def resolve(self: Any, _state: Any, _key: str) -> Any:
         return slot
 
     monkeypatch.setattr(resource_wakes.ResourceWakeDispatcher, "_resolve_slot", resolve)
-    monkeypatch.setattr(
-        resource_wakes.ResourceWakeDispatcher,
-        "_slot_is_current",
-        staticmethod(lambda *_a: current["yes"]),
-    )
-    monkeypatch.setattr(chat_wakes, "conversation_of", lambda _slot: CHAT)
+    monkeypatch.setattr(chat_wakes, "conversation_of", lambda _slot: shown["chat"])
+    monkeypatch.setattr(chat_utils, "effective_session_key", lambda s: s.session_key)
     paused: list[tuple] = []
 
     async def report(self: Any, *args: Any) -> bool:
@@ -97,49 +115,101 @@ async def test_an_address_is_the_inbox_name_of_the_tab_that_runs_the_session(
         return True
 
     monkeypatch.setattr(resource_wakes.ResourceWakeDispatcher, "_report_budget_pause", report)
-    state = SimpleNamespace()
+    state = SimpleNamespace(get_slot=lambda key: slot if key == "tab-1" else None)
     source = sink.build_source(
         SimpleNamespace(),
         lambda: state,
         lambda: None,
         events=LocalEvents(tmp_path / "events.db", sink.ChatInbox(lambda: None)),
     )
-    assert await source._address_of("dashboard:tab-1") == CHAT.inbox
-    current["yes"] = False
-    assert await source._address_of("dashboard:tab-1") is None
-    await source._budget_paused("dashboard:tab-1", "files", "file:///a", "rs1", "2026-12-26")
-    assert paused == [(("dashboard:tab-1", "files", "file:///a"), "rs1", "2026-12-26")]
+    where, fill = source._where, source._fill
+    assert fill is not None
+    key = "dashboard:tab-1"
+    assert await where(key, CHAT.inbox) == THIS
+    newer = Conversation("tab-1", "dashboard_tab-1", "2026-12-27T00:00:00")
+    assert await where(key, newer.inbox) == OTHER  # the tab holds another conversation
+    shown["chat"] = None
+    assert await where(key, CHAT.inbox) == UNKNOWN  # not saved yet: it cannot tell
+    shown["chat"] = CHAT
+    slot.session_key = "dashboard:other"
+    assert await where(key, CHAT.inbox) == OTHER  # the tab runs another session
+    slot.session_key, slot.is_closing = key, True
+    assert await where(key, CHAT.inbox) == UNKNOWN  # closing: never "another chat"
+    slot.is_closing = False
+    # A record from before: its row's address when that names the own tab, birth and
+    # all; else the live own chat; else none.
+    assert await fill(key, newer.inbox) == newer.inbox
+    elsewhere = Conversation("workflow-1", "dashboard_tab-1", "2026-12-26T00:00:00")
+    assert await fill(key, elsewhere.inbox) == CHAT.inbox
+    assert await fill(key, "") == CHAT.inbox
+    slot.is_closing = True
+    assert await fill(key, elsewhere.inbox) is None
+    await source._budget_paused(key, "files", "file:///a", "rs1", "2026-12-26")
+    assert paused == [((key, "files", "file:///a"), "rs1", "2026-12-26")]
     await source.close()
 
 
 @pytest.mark.asyncio
-async def test_no_row_is_held_without_the_event_path_or_a_calling_turn(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_wakes_and_notices_look_up_the_own_chat_never_a_result_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.dashboard.handlers import automation
+    """One lookup of the own chat, the dispatcher's, for the Event path's address and
+    budget notice and for the direct fallback (``slot_key=own_tab``)."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard import resource_wakes
 
-    put: list[Any] = []
-
-    class Source:
-        async def put(self, *a: Any, **k: Any) -> None:
-            put.append(k)
-
-    await sink.hold_row(SimpleNamespace(), "dashboard:x", "s", "u", "rs1", "go")
-    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: None)
-    await sink.hold_row(
-        SimpleNamespace(_resource_events=Source()), "dashboard:x", "s", "u", "rs1", "go"
+    # The published tab of the session is a workflow result tab; the switch is off live.
+    monkeypatch.setattr(resource_wakes, "subagent_event_slot", lambda _key: "workflow-1")
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    slots = {"x": SimpleNamespace(key="x"), "workflow-1": SimpleNamespace(key="workflow-1")}
+    state = SimpleNamespace(get_slot=slots.get)
+    published = resource_wakes.ResourceWakeDispatcher(SimpleNamespace(), lambda: state)
+    own = resource_wakes.ResourceWakeDispatcher(
+        SimpleNamespace(), lambda: state, slot_key=resource_wakes.own_tab
     )
-    slot = SimpleNamespace(running=False)
-    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
+    assert (await published._resolve_slot(state, "dashboard:x")).key == "workflow-1"
+    assert (await own._resolve_slot(state, "dashboard:x")).key == "x"
+    assert resource_wakes.own_tab("dashboard:x") == "x"
 
-    async def unsaved(*_a: Any) -> None:
-        return None
+    made: list[dict[str, Any]] = []
+    real = resource_wakes.ResourceWakeDispatcher
 
-    monkeypatch.setattr(automation, "_conversation", unsaved)
-    await sink.hold_row(
-        SimpleNamespace(_resource_events=Source()), "dashboard:x", "s", "u", "rs1", "go"
+    class Recording(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            made.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(resource_wakes, "ResourceWakeDispatcher", Recording)
+    source = sink.build_source(
+        SimpleNamespace(),
+        lambda: state,
+        lambda: None,
+        events=LocalEvents(tmp_path / "events.db", sink.ChatInbox(lambda: None)),
     )
-    assert put == []
+    # The address, the budget notice and the pause notice all ask this one dispatcher.
+    assert len(made) == 1 and made[0]["slot_key"] is resource_wakes.own_tab
+    await source.close()
+
+
+@pytest.mark.parametrize(("on", "tab"), [(True, "x"), (False, "workflow-1")])
+def test_the_wakes_read_the_switch_where_the_subscribe_route_does(
+    monkeypatch: pytest.MonkeyPatch, on: bool, tab: str
+) -> None:
+    """Turned on or off live, the route's admission and the direct wakes agree: own
+    chat while on, the published tab (as on main) while off."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard import resource_wakes
+
+    subs = SimpleNamespace(event_service=on)
+    cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(resource_subscriptions=subs))
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+    monkeypatch.setattr(resource_wakes, "subagent_event_slot", lambda _key: "workflow-1")
+    assert resource_wakes.event_service_on() is on
+    assert resource_wakes.wake_tab("dashboard:x") == tab
+    dispatcher = resource_wakes.ResourceWakeDispatcher(SimpleNamespace(), lambda: None)
+    assert dispatcher._slot_key("dashboard:x") == tab
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    assert resource_wakes.event_service_on() is False
 
 
 @pytest.mark.asyncio

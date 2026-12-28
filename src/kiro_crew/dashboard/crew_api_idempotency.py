@@ -68,6 +68,7 @@ from aiohttp import web
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
@@ -185,7 +186,9 @@ class IdempotencyStore:
 
     *directory* is given by a test; the gateway's own is the ``crew-api-idempotency``
     member record directory, found on first use. The disk methods block; the route
-    calls them off the event loop, while it holds :attr:`lock`.
+    calls them off the event loop, while it holds :attr:`lock`, through
+    ``drained_to_thread``: a cancelled request keeps the lock until its thread is done,
+    so no late write or removal lands on the record of the key's next request.
 
     shortcut: one gateway process per data home, as the response records assume;
     gateways that share a data home need a lock across processes.
@@ -442,7 +445,8 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
     not known: the key does not run again and answers ``404 idempotency_result_gone``,
     unless the route's *replay* finds the effect by *result_id*.
     Raises when the record cannot be written: the route then does nothing. A request
-    without a key holds no claim, and this does nothing.
+    cancelled during the write has had no effect either: its record is removed and the key
+    is free. A request without a key holds no claim, and this does nothing.
     """
     claim = request.get(_CLAIM_KEY)
     if not isinstance(claim, _Claim):
@@ -450,11 +454,14 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
     store: IdempotencyStore = request.app[STORE_KEY]
     record = _record(request, claim, 202, UNFINISHED)
     record["result_id"] = result_id
+    caller, key = _digest(_caller(request)), _digest(request.headers[HEADER])
     async with store.lock:
         claim.kept_first = record
-        await asyncio.to_thread(
-            store.save, _digest(_caller(request)), _digest(request.headers[HEADER]), record
-        )
+        try:
+            await drained_to_thread(store.save, caller, key, record)
+        except asyncio.CancelledError:
+            await _remove(store, caller, key, record)
+            raise
 
 
 def _caller(request: web.Request) -> str:
@@ -575,8 +582,8 @@ async def run_once(
         running = store.claims.get((caller, key))
         try:
             # A running request may have written its record already (keep_first).
-            kept = None if running else await asyncio.to_thread(store.load, caller, key)
-            wait = 0 if kept else await asyncio.to_thread(store.wait_for_room, caller)
+            kept = None if running else await drained_to_thread(store.load, caller, key)
+            wait = 0 if kept else await drained_to_thread(store.wait_for_room, caller)
         except OSError as exc:
             logger.warning("Crew API idempotency records unreadable: %s", type(exc).__name__)
             return await _refused(
@@ -667,10 +674,15 @@ def leave_unfinished(request: web.Request) -> None:
 
 async def _drop(store: IdempotencyStore, caller: str, key: str, record: dict[str, Any]) -> None:
     async with store.lock:
-        try:
-            await asyncio.to_thread(store.drop, caller, key, record)
-        except OSError as exc:  # the record must never change the answer
-            logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
+        await _remove(store, caller, key, record)
+
+
+async def _remove(store: IdempotencyStore, caller: str, key: str, record: dict[str, Any]) -> None:
+    """Remove *record*; the caller holds the store's lock."""
+    try:
+        await drained_to_thread(store.drop, caller, key, record)
+    except OSError as exc:  # the record must never change the answer
+        logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
 
 
 def _record(request: web.Request, claim: _Claim, status: int, kind: str) -> dict[str, Any]:
@@ -713,14 +725,14 @@ async def _keep(
         if store.claims.get((caller, key)) is not claim:
             return
         try:
-            await asyncio.to_thread(store.save, caller, key, record)
+            await drained_to_thread(store.save, caller, key, record)
         except Exception as exc:  # the record must never change the answer
             # The work ran: hold its result in memory, so this process never runs
             # the key again. A restart loses it, as it loses a running claim.
             logger.warning(
                 "Crew API idempotency result kept in memory only: %s", type(exc).__name__
             )
-            await asyncio.to_thread(store.keep_unwritten, caller, key, record)
+            await drained_to_thread(store.keep_unwritten, caller, key, record)
         del store.claims[(caller, key)]
 
 
