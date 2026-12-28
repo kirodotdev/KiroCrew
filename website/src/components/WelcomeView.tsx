@@ -9,6 +9,8 @@ import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
 import { Btn } from './ui'
 import { KiroGhost } from './KiroGhost'
 import { useTheme } from '../hooks/useTheme'
+import { useWindowAway } from '../hooks/useWindowAway'
+import { cn } from '../lib/utils'
 import { getThemeBranding } from '../themeBranding'
 import { api, type SuggestionItem, type SuggestionKind } from '../api/client'
 import { reportForError } from '../utils/errorReport'
@@ -366,9 +368,12 @@ export default function WelcomeView({ setInput, onSend, agentWelcome, chatKey, m
   // first frame under reduced motion, like the pack's loader art.
   const { colorTheme, brandWelcome, brandLogo } = useTheme()
   const heroImage = getThemeBranding(colorTheme)?.logo ?? brandWelcome ?? brandLogo
+  // It floats without end, which keeps the page painting, so it holds still where it is
+  // while the person uses another window.
+  const away = useWindowAway()
   const brandMark = heroImage
-    ? <PackLoaderImage src={heroImage} className="w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain" />
-    : <KiroGhost size={48} className="drop-shadow-lg shrink-0 animate-float" />
+    ? <PackLoaderImage src={heroImage} className={cn('w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain', away && '[animation-play-state:paused]!')} />
+    : <KiroGhost size={48} className={cn('drop-shadow-lg shrink-0 animate-float', away && '[animation-play-state:paused]!')} />
 
   // Explore's "Try today" (RFC 4.5): while any feature is untried, the last
   // suggestion card becomes one entry card that opens Explore. Only while the
