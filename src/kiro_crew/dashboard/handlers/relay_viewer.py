@@ -171,10 +171,10 @@ def _control_plane(cps_url: str, profile_arn: str) -> str:
 
     The built-in hosts are the ones sign-in already sends this bearer to. With no
     profile (the test credential, a Builder ID sign-in) or a value that is not a
-    profile ARN, it is the table's us-east-1 host, as sign-in does.
+    profile ARN, it is the table's us-east-1 host, as sign-in does. A GovCloud
+    profile never uses *cps_url*: its token stays on its own partition's hosts.
     """
-    if cps_url:
-        return cps_url
+    from kiro_crew import kiro_cps_hosts
     from kiro_crew.auth.login.control_plane import (
         ControlPlaneError,
         control_plane_url,
@@ -185,6 +185,8 @@ def _control_plane(cps_url: str, profile_arn: str) -> str:
         region = profile_region(profile_arn) if profile_arn else ""
     except ControlPlaneError:
         region = ""
+    if cps_url and not kiro_cps_hosts.is_govcloud(region):
+        return cps_url
     return control_plane_url(region)
 
 

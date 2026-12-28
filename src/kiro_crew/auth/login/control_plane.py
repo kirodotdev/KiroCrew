@@ -287,11 +287,13 @@ async def list_available_profiles(
     not list, and a listing there with any profile is final. The viewer already sends
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
-    hosts are asked next.
+    hosts are asked next. A GovCloud *region* never asks it: that host is commercial.
 
     *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
     External IdP token).
     """
+    if kiro_cps_hosts.is_govcloud(region):
+        viewer_cps_url = ""
     limited: list[ControlPlaneThrottled] = []
     try:
         return await _profiles_of_every_host(

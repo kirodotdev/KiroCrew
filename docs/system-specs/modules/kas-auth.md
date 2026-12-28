@@ -606,7 +606,13 @@ falls back to its partition's default (`us-east-1`, or `us-gov-west-1`), never t
 other partition. The relay lease Regions (`CONTROL_PLANE_REGIONS`,
 `tunnel.relay_lease_region`) stay commercial, since the relay has no GovCloud host, and a
 `KIRO_API_KEY` usage read, whose key names no partition, asks the commercial hosts only.
-While the relay viewer is on, its own host is asked before them, and a listing
+The operator-set hosts are commercial too, so a GovCloud sign-in never uses them:
+`tunnel.relay_viewer_cps_url` is not asked for its profiles or its Crews, and a personal
+Crew's lease is stopped unsent whatever `tunnel.relay_lease_url` says. A kiro-cli or SSO
+cache token whose store names its Region is offered to that partition's host or to none. An
+organization sign-in with no Region typed starts from `us-gov-west-1` when its start URL's
+host has the label `us-gov-home`, else from `us-east-1`.
+While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
 there with any profile is final. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.

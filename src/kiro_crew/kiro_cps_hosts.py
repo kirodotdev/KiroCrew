@@ -22,7 +22,10 @@ COMMERCIAL_CPS_ENDPOINTS = {
     "eu-central-1": "https://management.eu-central-1.kiro.dev/",
     "eu-west-1": "https://management.eu-central-1.kiro.dev/",
 }
-# AWS GovCloud (US) partition (``aws-us-gov``).
+# AWS GovCloud (US) partition (``aws-us-gov``): Kiro Crew supports GovCloud sign-in, and a
+# GovCloud token works only on these hosts. Kept apart from the commercial rows, because
+# no token may cross partitions and some callers (the relay) take commercial hosts only.
+# A new Region needs a row here: without one it falls back to its partition's default.
 GOVCLOUD_CPS_ENDPOINTS = {
     "us-gov-west-1": "https://management.us-gov-west-1.kiro.dev/",
     "us-gov-east-1": "https://management.us-gov-east-1.kiro.dev/",

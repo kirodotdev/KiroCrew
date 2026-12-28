@@ -10,17 +10,28 @@ so the Regions a Crew may lease from stay the commercial ones.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
+import sqlite3
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from kiro_control_plane_fake import control_plane
+from test_relay_client_lease import FakeLeaseService, StepClock, make_source
 
 import kiro_crew.dashboard.handlers.kiro_usage_api as api
 import kiro_crew.dashboard.handlers.kiro_usage_api_key as key_api
+from kiro_crew.auth import service as auth_service
 from kiro_crew.auth.login import control_plane as cps
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.auth.shape import Transport
+from kiro_crew.auth.store import TokenStore
+from kiro_crew.dashboard.handlers import relay_viewer
+from kiro_crew.relay_client import lease
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _GOV_WEST = "https://management.us-gov-west-1.kiro.dev/"
 _GOV_EAST = "https://management.us-gov-east-1.kiro.dev/"
@@ -115,3 +126,123 @@ def test_the_usage_handler_still_loads_without_the_auth_package():
         timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+_GOV_ARN = "arn:aws-us-gov:codewhisperer:us-gov-west-1:123456789012:profile/ABC"
+_COMMERCIAL_ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ABC"
+_SET_CPS = "https://cps.example.test/"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("region", ["us-gov-west-1", "us-gov-east-1"])
+async def test_a_govcloud_sign_in_never_asks_the_relay_viewers_control_plane(monkeypatch, region):
+    asked: list[str] = []
+
+    async def _listing(url, *_args, **_kwargs):
+        asked.append(url)
+        profiles = [cps.KiroProfile(arn=_GOV_ARN, profile_name="Gov")]
+        return cps.ProfileListing(profiles=profiles, url=url, pages=1)
+
+    monkeypatch.setattr(cps, "_list_profiles_at", _listing)
+    session = object()
+    listing = await cps.list_available_profiles(
+        "at", region=region, session=session, viewer_cps_url=_SET_CPS
+    )
+    assert [p.arn for p in listing.profiles] == [_GOV_ARN]
+    assert sorted(asked) == sorted([_GOV_WEST, _GOV_EAST])
+    asked.clear()
+    await cps.list_available_profiles(
+        "at", region="us-east-1", session=session, viewer_cps_url=_SET_CPS
+    )
+    assert asked == [_SET_CPS]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("region", "start_url", "used"),
+    [
+        ("", "https://start.us-gov-home.awsapps.com/directory/example", "us-gov-west-1"),
+        ("us-gov-east-1", "https://start.us-gov-home.awsapps.com/directory/x", "us-gov-east-1"),
+        ("", "https://example.com/us-gov-home", "us-east-1"),
+        ("", "", "us-east-1"),
+        ("eu-central-1", "", "eu-central-1"),
+    ],
+)
+async def test_an_organization_sign_in_starts_in_its_start_urls_partition(
+    tmp_path, monkeypatch, region, start_url, used
+):
+    seen: list[str] = []
+
+    async def _run(_self, _sock, _port, _state, *, region):
+        seen.append(region)
+        raise RuntimeError("stop before any request")
+
+    monkeypatch.setattr(auth_service, "select_transport", lambda: Transport.LOOPBACK)
+    monkeypatch.setattr(auth_service.KasLoginService, "_run_external_idp_loopback", _run)
+    service = auth_service.KasLoginService(TokenStore(tmp_path), session=object())
+    await service.begin_loopback("external_idp", external_idp_start_url=start_url, region=region)
+    await async_wait_until(lambda: bool(seen))
+    assert seen == [used]
+
+
+def test_the_relay_viewer_sends_a_govcloud_sign_in_to_its_own_host():
+    assert relay_viewer._control_plane(_SET_CPS, _GOV_ARN) == _GOV_WEST
+    assert relay_viewer._control_plane("", _GOV_ARN) == _GOV_WEST
+    assert relay_viewer._control_plane(_SET_CPS, _COMMERCIAL_ARN) == _SET_CPS
+    assert relay_viewer._control_plane(_SET_CPS, "") == _SET_CPS
+
+
+@pytest.mark.asyncio
+async def test_a_govcloud_personal_crew_posts_no_lease_to_a_set_url(tmp_path):
+    async with FakeLeaseService() as service:
+        source = make_source(service, tmp_path, StepClock(), profile_arn=lambda: _GOV_ARN)
+        try:
+            with pytest.raises(lease._Stop, match="built-in Kiro lease service host"):
+                await source._post("at", {}, lease.RENEW_TARGET)
+        finally:
+            await source.aclose()
+        assert service.requests == [] and service.releases == []
+
+
+@pytest.mark.parametrize(
+    ("region", "expected_arn", "asked"),
+    [
+        ("us-gov-east-1", None, [_GOV_EAST]),
+        ("us-gov-west-1", _GOV_ARN, [_GOV_WEST]),
+        ("us-gov-west-1", _COMMERCIAL_ARN, []),
+        ("us-east-1", _GOV_ARN, []),
+        ("us-east-1", _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
+        ("eu-central-1", None, [api._USAGE_ENDPOINT]),
+        ("", None, [api._USAGE_ENDPOINT]),
+    ],
+)
+def test_a_discovered_token_is_offered_only_inside_its_partition(
+    tmp_path, monkeypatch, region, expected_arn, asked
+):
+    """A stored token that names its Region goes to that partition's host or nowhere."""
+    hosts: list[str] = []
+
+    def _probe(_token, *, endpoint, **_kwargs):
+        hosts.append(endpoint)
+        return None
+
+    def _read(_token, _arn, *, endpoint, **_kwargs):
+        hosts.append(endpoint)
+        return api._Attempt(None, "refused")
+
+    expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    store = tmp_path / "data.sqlite3"
+    with contextlib.closing(sqlite3.connect(store)) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        blob = {"access_token": "at", "expires_at": expiry, "region": region}
+        db.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)", (api._SQLITE_TOKEN_KEYS[0], json.dumps(blob))
+        )
+    monkeypatch.setattr(api, "_JSON_TOKEN_READ_IDS", ())
+    monkeypatch.setattr(api, "_CLI_SQLITE_DBS", (store,))
+    monkeypatch.setattr(api, "_OTHER_SQLITE_DBS", ())
+    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    monkeypatch.setattr(api, "_list_profile_arn", _probe)
+    monkeypatch.setattr(api, "_get_usage", _read)
+    api.fetch_usage_limits(expected_arn)
+    assert list(dict.fromkeys(hosts)) == asked

@@ -21,6 +21,7 @@ import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -263,6 +264,19 @@ def _is_domain(name: str) -> bool:
 # The control-plane region an organization sign-in resolves its profile in when the
 # user names none (the same default as the IdC flow).
 _EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
+
+
+def _external_idp_region(region: str, start_url: str) -> str:
+    """*region* when named, else the default Region of *start_url*'s AWS partition.
+
+    A GovCloud start URL has the host label ``us-gov-home``; its token must not be
+    offered to the commercial control planes the plain default would pick.
+    """
+    if region:
+        return region
+    govcloud = "us-gov-home" in (urlsplit(start_url).hostname or "").split(".")
+    return "us-gov-west-1" if govcloud else _EXTERNAL_IDP_DEFAULT_REGION
+
 
 # login_option / provider name the dashboard sends for the organization sign-in.
 EXTERNAL_IDP_PROVIDER = "external_idp"
@@ -1554,7 +1568,7 @@ class KasLoginService:
         )
         task = asyncio.create_task(
             self._run_external_idp_loopback(
-                sock, port, state, region=cleaned_region or _EXTERNAL_IDP_DEFAULT_REGION
+                sock, port, state, region=_external_idp_region(cleaned_region, start_url)
             ),
             name=f"kas-loopback-external-idp-{port}",
         )
