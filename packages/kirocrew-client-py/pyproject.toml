@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 name = "kirocrew-client"
 # 1.0 is the Crew API version the Crew API client was generated from; aN marks a
 # preview with no compatibility promise.
-version = "1.0.0a1"
+version = "1.0.0a2"
 description = "Python clients for a Kiro Crew gateway: the Crew API (preview) and the App Kit client"
 readme = "README.md"
 license = "Apache-2.0"

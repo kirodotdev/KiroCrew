@@ -1536,10 +1536,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     except SessionClosingError:  # shutdown began before a refused message's second send
         await turn.clear_working_indicators()
         return False
-    except Exception:
+    except Exception as exc:
+        # Circular import: dashboard boot imports the channel transports.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        answer.accumulated = (
+            answer.accumulated or channel_text(exc) or "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

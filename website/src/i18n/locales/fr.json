@@ -1915,6 +1915,19 @@
         "built_in": "Intégré",
         "kirocrew_registry": "Registre {{productName}}"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} demande de nouvelles autorisations",
+        "lead": "Nouveau dans cette version",
+        "confirm": "Autoriser et mettre à jour",
+        "spawn": "Elle peut lancer des sous-agents qui travaillent en arrière-plan.",
+        "jobs": "Elle peut exécuter de longues tâches en arrière-plan.",
+        "agent_turns": "Elle peut faire travailler un agent pour elle en arrière-plan.",
+        "propose_crewmate": "Elle peut te suggérer un nouveau Bot.",
+        "expose_to_apps": "Elle montre ses chats et ses sous-agents à ces apps : {{apps}}.",
+        "mcp_tools_all": "Ses agents peuvent utiliser tous les outils de {{productName}}, et plus seulement certains.",
+        "opens_by_itself": "Une fenêtre s’ouvre toute seule tant que l’app est activée.",
+        "skipped_in_batch": "{{name}} n’a pas été mise à jour : la nouvelle version demande de nouvelles autorisations. Ouvre ses détails pour les vérifier."
+      },
       "trustAppModal": {
         "title": "Faire confiance à « {{app}} » pour exécuter son propre code ?",
         "on_cancel_granted": "« Annuler » laisse « {{app}} » de confiance et désactivée ; tu peux l'activer plus tard depuis sa page.",
@@ -10132,6 +10145,7 @@
         "announced_no_action_continuing": "annoncé mais non effectué · reprise envoyée automatiquement",
         "approval_answered_no": "Refusé",
         "approval_answered_yes": "Approuvé",
+        "approval_card_closed": "Carte d'approbation fermée",
         "backend_error_continuing": "erreur de backend · reprise envoyée automatiquement",
         "cancelled_continuing": "appel d’outil bloqué annulé · reprise envoyée automatiquement",
         "command_finished": "Commande terminée",
@@ -14887,7 +14901,7 @@
         "share_refused_other": "{{count}} serveurs que tu veux partager ne sont pas partagés : {{names}}. Chaque chat lance son propre serveur MCP.",
         "share_refused_review": "Ouvrir Partage",
         "share_status_failed": "Impossible de vérifier si les serveurs que tu veux partager sont approuvés.",
-        "unreadable_file": "{{productName}} n'a pas pu lire {{file}}, car {{reason}}. Ses serveurs MCP ne sont pas listés.",
+        "unreadable_file": "{{productName}} n'a pas pu lire {{file}}, car {{reason}}. Ses serveurs MCP peuvent manquer dans cette liste.",
         "unreadable_files_failed": "Impossible de vérifier quels fichiers de configuration MCP ont été ignorés.",
         "apply": "Appliquer",
         "applying": "Application…",
@@ -18536,7 +18550,7 @@
         "feature_observe_mode": "Isolation du mode observation",
         "feature_observe_mode_description": "Dans les canaux partagés, n'enregistre que tes messages et ceux des personnes autorisées.",
         "feature_os_sandbox": "Bac à sable au niveau du système",
-        "feature_os_sandbox_description": "Sous Linux et macOS, cache tes dossiers d’identifiants aux programmes que les agents exécutent.",
+        "feature_os_sandbox_description": "Lorsqu’il est actif sous Linux ou macOS, cache tes fichiers d’identifiants Docker, GPG, gcloud et Azure aux programmes que les agents exécutent ; le niveau standard peut laisser lisibles tes fichiers d’identifiants AWS, SSH, kube et GitHub CLI, et le niveau strict les cache.",
         "feature_sel_audit": "Journalisation d’audit SEL",
         "feature_sel_audit_description": "Tient un journal infalsifiable des événements de sécurité et masque les identifiants avant de transférer les événements.",
         "feature_sensitive_paths": "Blocage des chemins sensibles",
@@ -24149,7 +24163,12 @@
       "live_voice_stopped": "Conversation en direct arrêtée. Relance l’écoute pour utiliser la reconnaissance vocale de Paramètres → Voix.",
       "listening_ended": "Écoute arrêtée",
       "status_speaking": "Lecture à voix haute",
-      "voice_failed": "Échec de la saisie vocale"
+      "voice_failed": "Échec de la saisie vocale",
+      "context": "Joint à ta demande",
+      "context_selection": "Texte sélectionné",
+      "context_selection_cut": "Début du texte sélectionné",
+      "context_selection_too_long": "Sélection omise : texte trop long",
+      "context_leave_out": "Ne pas joindre {{name}}"
     },
     "step": {
       "an_app": "une app",
@@ -24163,7 +24182,20 @@
       "press_a_key": "Appuyer sur une touche dans {{app}}",
       "set_value": "Remplir un champ dans {{app}}",
       "scroll": "Défiler dans {{app}}",
-      "perform_action": "Utiliser une commande dans {{app}}"
+      "perform_action": "Utiliser une commande dans {{app}}",
+      "read_file": "Lire un fichier",
+      "edit_file": "Modifier un fichier",
+      "run_command": "Exécuter une commande",
+      "search_web": "Rechercher sur le Web",
+      "read_page": "Lire une page Web",
+      "browser": "Utiliser le navigateur",
+      "helper": "Travailler avec un assistant",
+      "reminder": "Utiliser les rappels",
+      "memory": "Utiliser la mémoire",
+      "draw": "Dessiner sur l’écran",
+      "own": "Utiliser {{productName}}",
+      "connector": "Utiliser {{app}}",
+      "tool": "Utiliser un outil"
     },
     "shortcut": {
       "error_reserved": "Un autre raccourci utilise déjà cette combinaison",

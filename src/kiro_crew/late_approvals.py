@@ -148,6 +148,10 @@ class _Yes:
     holds: YesHolds | None = None
 
 
+#: See :attr:`LateApprovals.heading`.
+UPDATE_HEADING = "Update after the approval card closed (the text above is from before):"
+
+
 @dataclass(eq=False)
 class _News:
     """What the agent is to hear about an answered card."""
@@ -183,6 +187,11 @@ class LateApprovals:
         self._window = window
         self._yields = yields
         self._before_wait = before_wait
+        #: Opens what the run says once a card closed, below what it said while the card was
+        #: open. Whoever gets the run's result reads both as one text, and the first part
+        #: says that the call has not run. ``""`` where the first part was shown already: a
+        #: person reads each part as it comes.
+        self.heading = "" if before_wait is not None else UPDATE_HEADING
         #: Whether the person stopped the run while it waited between two prompts.
         self.stopped = False
         #: How many seconds the run waited at the ends of its turns, which no turn took.

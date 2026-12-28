@@ -99,6 +99,22 @@ class _Background:
         return not self.kept
 
 
+def _lease_checked(monkeypatch) -> asyncio.Event:
+    """Set once a lease has asked for its grant. Wait for it before a change that a sweep
+    must see first: the lease's first check may otherwise stop the turn before the sweep."""
+    checked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    may_continue = backgrounds._may_continue
+
+    def _checked(asked_of: Any) -> bool:
+        answer = may_continue(asked_of)
+        loop.call_soon_threadsafe(checked.set)
+        return answer
+
+    monkeypatch.setattr(backgrounds, "_may_continue", _checked)
+    return checked
+
+
 @contextlib.asynccontextmanager
 async def _background(real, store, monkeypatch) -> AsyncIterator[_Background]:
     from kiro_crew.dashboard import crew_api_responses as responses
@@ -121,16 +137,7 @@ async def _background(real, store, monkeypatch) -> AsyncIterator[_Background]:
     ended: list[dict[str, Any]] = []
     monkeypatch.setattr(responses, "_record", _record)
     monkeypatch.setattr(backgrounds, "announce_end", _announce)
-    checked = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    may_continue = backgrounds._may_continue
-
-    def _checked(asked_of: Any) -> bool:
-        answer = may_continue(asked_of)
-        loop.call_soon_threadsafe(checked.set)
-        return answer
-
-    monkeypatch.setattr(backgrounds, "_may_continue", _checked)
+    checked = _lease_checked(monkeypatch)
 
     async def _stop_turn(_key: str, **_kwargs: Any) -> str:
         real.turn.entered[0]["slot"].task.cancel()
@@ -367,7 +374,7 @@ async def test_a_withdrawn_turn_is_kept_with_what_it_used(real, store, monkeypat
 
     from kiro_crew.acp.types import TurnUsage
     from kiro_crew.dashboard import crew_api_responses as responses
-    from kiro_crew.dashboard.chat_turn.turn_stats import _note_turn_billed
+    from kiro_crew.dashboard.turn_billed import _note_turn_billed
 
     async with _background(real, store, monkeypatch) as turn:
         slot = real.turn.entered[0]["slot"]

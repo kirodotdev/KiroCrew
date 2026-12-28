@@ -419,7 +419,13 @@ warning, and keeps the credential-path rules, and the reverse. They ride where t
 credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
 way. The command-line copy drops these first: past the budget the credential-path rules
 stay when they alone fit, with one warning, and otherwise neither does. Before a set is
-dropped, its repeats are (`_ask_cuts`). Where the home folder is a symlink, both sets name
+dropped, its repeats are (`_ask_cuts`). Before any other cut, the write-protected rules of
+the rows `native_allow_stores.ASK_CUT_FIRST_LEAVES` and `ASK_CUT_FIRST_PROJECT_STORES` name
+go, their repeats first, and every later cut leaves them out too, so settings past the
+budget keep each rule they kept before those rows were added
+(`_claude_cut_first_write_asks`). A cut that leaves out more than their repeats logs one
+warning that they are left out (`_log_cut_first_write_asks_over_argv_budget`), and then
+the warning, if any, the same cut gives without them. Where the home folder is a symlink, both sets name
 each row under the home as written and as resolved. The rule under the resolved spelling
 repeats the other (`_respelled_home_asks`): Claude Code matches a rule under the written
 spelling against a file opened by either one (measured on 2.1.331 and 2.1.333 for `Read`,

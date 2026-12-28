@@ -1837,6 +1837,19 @@
         "built_in": "内置",
         "kirocrew_registry": "{{productName}} 注册表"
       },
+      "updateAsk": {
+        "title": "{{app}} {{version}} 需要新权限",
+        "lead": "这个版本新增的权限",
+        "confirm": "允许并更新",
+        "spawn": "它可以启动在后台工作的子代理。",
+        "jobs": "它可以在后台运行耗时较长的任务。",
+        "agent_turns": "它可以让代理在后台为它工作。",
+        "propose_crewmate": "它可以向你推荐新的 Bot。",
+        "expose_to_apps": "它会向这些应用显示自己的对话和子代理：{{apps}}。",
+        "mcp_tools_all": "它的代理可以使用 {{productName}} 的所有工具，不再限于指定工具。",
+        "opens_by_itself": "应用开启期间，会有窗口自动打开。",
+        "skipped_in_batch": "{{name}} 未更新：新版本需要新权限。请打开它的详情查看。"
+      },
       "trustAppModal": {
         "title": "信任“{{app}}”运行它自己的代码？",
         "on_cancel_granted": "点击“取消”会让“{{app}}”保持受信任且处于已关闭状态，你之后可以在它的页面上再打开它。",
@@ -9744,6 +9757,7 @@
         "announced_no_action_continuing": "已声明但未执行 · 已自动发送续接指令",
         "approval_answered_no": "已拒绝",
         "approval_answered_yes": "已批准",
+        "approval_card_closed": "审批卡片已关闭",
         "backend_error_continuing": "后端错误 · 已自动发送续接指令",
         "cancelled_continuing": "已取消停滞的工具调用 · 已自动发送续接指令",
         "command_finished": "命令已结束",
@@ -14157,7 +14171,7 @@
         "share_refused_other": "{{count}} 个设为共享的服务器未被共享：{{names}}。每个聊天都会启动自己的 MCP 服务器。",
         "share_refused_review": "打开共享",
         "share_status_failed": "无法检查设为共享的服务器是否已获批准。",
-        "unreadable_file": "{{productName}} 无法读取 {{file}}，原因：{{reason}}。其中的 MCP 服务器未列出。",
+        "unreadable_file": "{{productName}} 无法读取 {{file}}，原因：{{reason}}。其中的 MCP 服务器可能不在此列表中。",
         "unreadable_files_failed": "无法检查哪些 MCP 配置文件被跳过。",
         "apply": "应用更改",
         "applying": "正在应用…",
@@ -17624,7 +17638,7 @@
         "feature_observe_mode": "观察模式隔离",
         "feature_observe_mode_description": "在共享频道中，只记录你和获准人员的消息。",
         "feature_os_sandbox": "操作系统级沙箱",
-        "feature_os_sandbox_description": "在 Linux 和 macOS 上，对代理运行的程序隐藏你的凭据文件夹。",
+        "feature_os_sandbox_description": "在 Linux 或 macOS 上生效时，对代理运行的程序隐藏你的 Docker、GPG、gcloud 和 Azure 凭据文件；标准级别可能让这些程序仍能读取 AWS、SSH、kube 和 GitHub CLI 凭据文件，严格级别会隐藏它们。",
         "feature_sel_audit": "SEL 审计日志",
         "feature_sel_audit_description": "保存防篡改的安全事件日志，并在转发事件前隐藏凭据。",
         "feature_sensitive_paths": "敏感路径拦截",
@@ -23089,7 +23103,12 @@
       "live_voice_stopped": "实时对话已停止。重新开始聆听，即可使用“设置 → 语音”中的语音转文字。",
       "listening_ended": "聆听已停止",
       "status_speaking": "正在朗读",
-      "voice_failed": "语音输入失败"
+      "voice_failed": "语音输入失败",
+      "context": "随请求一起发送",
+      "context_selection": "所选文字",
+      "context_selection_cut": "所选文字的开头",
+      "context_selection_too_long": "未附上所选内容：文字太多",
+      "context_leave_out": "不附带 {{name}}"
     },
     "step": {
       "an_app": "某个应用",
@@ -23103,7 +23122,20 @@
       "press_a_key": "在 {{app}} 中按键",
       "set_value": "在 {{app}} 中填写字段",
       "scroll": "在 {{app}} 中滚动",
-      "perform_action": "在 {{app}} 中使用控件"
+      "perform_action": "在 {{app}} 中使用控件",
+      "read_file": "读取文件",
+      "edit_file": "修改文件",
+      "run_command": "运行命令",
+      "search_web": "搜索网页",
+      "read_page": "阅读网页",
+      "browser": "使用浏览器",
+      "helper": "与助手协作",
+      "reminder": "使用提醒",
+      "memory": "使用记忆",
+      "draw": "在屏幕上绘制",
+      "own": "使用 {{productName}}",
+      "connector": "使用 {{app}}",
+      "tool": "使用工具"
     },
     "shortcut": {
       "error_reserved": "已有其他快捷键使用此组合",

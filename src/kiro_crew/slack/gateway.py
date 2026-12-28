@@ -570,6 +570,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _defer_cron_before_dispatch,
     _posttoken_fallback_state,
     _pre_create_cron_slot,
+    _run_cancelled_reader,
     _vet_at_claim_then,
     claim_vet_bound,
     cron_job_env_without_reserved,
@@ -939,6 +940,8 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _mcp_event_subscription_task: asyncio.Task[None] | None
+    # The service runs for remote (url) subscriptions alone: no broker is up.
+    _mcp_subscriptions_remote_only: bool = False
     _channel_host_task: asyncio.Task[None] | None
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
@@ -1237,6 +1240,8 @@ class GatewayOrchestrator:
     _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
+    _start_remote_only_subscriptions = _mcp_broker._start_remote_only_subscriptions
+    _start_resource_subscriptions = _mcp_broker._start_resource_subscriptions
     _mcp_gateway_start_retry_delay = _mcp_broker._mcp_gateway_start_retry_delay
     _retry_mcp_gateway_start = _mcp_broker._retry_mcp_gateway_start
 
@@ -1250,6 +1255,7 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch_loop = _mcp_broker._mcp_resolve_prefetch_loop
     _prefetch_mcp_resolutions = _mcp_broker._prefetch_mcp_resolutions
     _refresh_mcp_resolutions = _mcp_broker._refresh_mcp_resolutions
+    _stop_resource_subscriptions = _mcp_broker._stop_resource_subscriptions
     _stop_mcp_broker = _mcp_broker._stop_mcp_broker
     _stop_mcp_broker_for_exit = _mcp_broker._stop_mcp_broker_for_exit
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled

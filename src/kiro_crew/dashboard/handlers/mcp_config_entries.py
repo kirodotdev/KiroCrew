@@ -48,6 +48,12 @@ _SWITCHED_OFF_KEY = "x-kirocrew-switched-off"
 STORE_NOT_WRITTEN = frozenset({"unreadable", "corrupt", "ambiguous"})
 
 
+def saved_a_part(actions: dict[str, Any]) -> bool:
+    """Whether any of one change's *actions*, one per file, changed that file."""
+    done = [a for a in actions.values() if isinstance(a, str)]
+    return any(a != "noop" and a not in STORE_NOT_WRITTEN for a in done)
+
+
 def _shared_mcp_servers() -> list[Any]:
     """Each shared scope's ``mcpServers``: the provider globals, then the Kiro global."""
     paths = (*[s.global_json for s in _extra_mcp_scopes()], _global_mcp_json())

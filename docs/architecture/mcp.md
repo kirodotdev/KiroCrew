@@ -899,7 +899,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   whole lines, at most 500 characters: a server prints its start-up warnings
   first and the reason it stopped last, and the redactors know a private key by
   its first line, so the text is never cut at its start before they run
-  (`_stderr_text`, `_last_lines`; `test/test_mcp_probe_past_listing.py`). No
+  (`_stderr_text`, `_last_lines`; `test/test_mcp_probe_past_listing.py`). A
+  program that refuses its arguments or setup prints the reason first and its
+  usage text after it, so when the cut leaves out the first line that opens with
+  `error`, `fatal` or `panic`, that line leads what is shown (`_end_and_cause`). No
   other server is sent the request. A server whose output ends, or whose input
   closes, before it answers gets a second to exit (`_stopped_or`); once it has,
   the error reads `the server stopped before it answered (exit code N)`, after
@@ -929,6 +932,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   print a registry address that carries a password. Kiro Crew never opens the
   settings holding the registry (`~/.npmrc`), and never a file whose path a
   child printed (`test/test_mcp_probe_npm_sign_in.py`).
+  A probe ends its server's whole process group in its own `finally`. The gateway's
+  exit and its in-place restart can come first, while a server has yet to answer, so
+  `_stop_running_checks` is registered with `pre_exec_stops` for both and ends every
+  server a probe still waits on, and one a queued probe starts after that.
 - **HTTP** servers get the same two JSON-RPC calls over POST. The configured url
   is first SSRF-vetted off the event loop through `link_unfurl.vet_unfurl_url`
   (the vet the link preview, calendar, WeCom and OAuth-discovery fetches share)
@@ -950,7 +957,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   address must have the configured url's own origin, so the entry's headers never
   leave it. No stream, or one that names no address in 5 seconds, keeps the
   POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
-  by `test/test_mcp_discovery_probe_sse.py`.
+  by `test/test_mcp_discovery_probe_sse.py`. On either transport an answer over 8 MB
+  (`MAX_STREAM_CHARS`) fails the probe before it is read whole, because the probe
+  runs in the gateway's own process. The probe asks for no compression and counts what
+  a server compresses anyway as it grows. Only the probe has this limit: the event
+  client (`channel_host/mcp_http.py`) shares the parser and not the limit.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -1813,6 +1824,13 @@ exists but cannot be read (another program holds it, or no permission) is refuse
 with `500` and `"code": "config_unreadable"`; the Discover install and the batch
 apply answer the same two codes, and the store's bytes stay as they were. A file holding
 comments blocks only a toggle that would rewrite it.
+
+A settings file that cannot be written (the disk is full, or the file is read-only)
+answers `500` with `"code": "config_write_failed"`. From the batch apply, the custom
+add and edit, and the Discover install, `error` names the file and the system's own words for the cause, such as
+`could not write ~/.kiro/settings/mcp.json (No space left on device)`
+(`McpConfigWriteFailed`). An apply stops at that file: `error` lists the changes that
+were not saved, and the ones saved before it still go to new sessions.
 
 Each write of a server's `disabled` flag is audited. `POST /api/mcp/toggle` logs one
 `mcp_toggle` security event per file it sets the flag in, and `POST /api/mcp/toggle-all`
@@ -4793,8 +4811,11 @@ answers `tools/list` from):
   `mcp_gateway.resource_subscriptions.event_service` on (default off) and
   `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
   wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
-  durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
-  and 48 a day stay (`events/resource_source.py`). An update the store fails to
+  durable inbox, so an owed or waiting wake survives a restart; the fold window
+  (`mcp_gateway.resource_subscriptions.wake_window_secs`, 60 s by default,
+  0 = none) and the daily limit
+  (`mcp_gateway.resource_subscriptions.wakes_per_day`, 48 by default, 0 = none)
+  stay (`events/resource_source.py`). An update the store fails to
   take (reading, making or writing its row, or the row limit) stays at the head of
   its URI's queue (256 at most, then one "may have changed" mark, queued the same
   way) and is retried with backoff from 1 s to 60 s while its subscription is held;
@@ -4808,7 +4829,15 @@ answers `tools/list` from):
   and read by a wake from the record `charge_wake` returns; a re-subscribe always
   replaces both, and a turn stopped before the commit stores no right. A record from
   before is bound once to the own chat's inbox and keeps waking, with no right; a
-  tab that now holds another conversation is not woken for the old one
+  tab that now holds another conversation is not woken for the old one. Each owed
+  window is charged once: the record that holds the day's count also holds the one
+  key of the window it last charged, with its day (`SubscriptionMeta.charged_window`,
+  `<day>:<created>:<seq>` of the row's next send), so a retry that day after a store
+  error, a missing address or a restart before the send is written is not charged
+  again, a retry on a later day is charged to that day, and the next window is
+  charged. A holder pause marks the row held with the holder's current reason, also at
+  each start before an older send is replayed: an older send answered or refused
+  meanwhile keeps it, until the next send is written. A daily-limit pause ends at the next charged send the new day allows
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;

@@ -670,6 +670,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         # cut (``record_running_slots``) for as long as they have not resumed.
         setattr(state, _SINCE_ATTR, await asyncio.to_thread(_cut_since))
         await _restore_owner_action_notes(state)
+        from kiro_crew.dashboard import approval_news  # the boot path loads this module
+
+        await approval_news.take_after_start(state)
         ordered = await asyncio.to_thread(take_intent_ordered)
         state._boot_resume_held = list(ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)

@@ -47,7 +47,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { CompactCommandBox, DenyOverrideWarning, denyOverrideFamilyLine, denyOverrideSessionLabel, denyOverrideSessionScope, type DenyOverrideAction } from '../../components/DenyOverrideDropdown'
 import { approvalBtnClass, callPayload, type useToolApproval } from '../../components/chat-input/approval'
-import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { HighRiskLine } from '../../components/HighRiskLine'
 import { cn } from '../../lib/utils'
 import { showInvisible } from '../../utils/invisibleText'
@@ -259,7 +259,7 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
   // A cloud command that cannot be undone: the gateway's word for this one call
   // (`soft_confirm`), or the scopes a yes covers under Trust. Its Allow is never
   // the filled button, as in the chat.
-  const risky = !denyRule && (!!approval.approvalSoftConfirm || coversIrreversible(sessionAllow))
+  const risky = !denyRule && isIrreversible(approval.approvalSoftConfirm, sessionAllow)
   const boxes = approvalBoxes(approval)
   const locked = approval.approvalSubmitting || panel.stopping
   const waiting = !arm.armed

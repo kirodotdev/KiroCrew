@@ -1887,9 +1887,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
         _HOST_SIGN_IN_WAIT_PROPERTY,
+        _WAKE_THIS_CHAT_HINT,
         _list_tool_names,
         _offer_host_sign_in_wait,
         _tool_catalog,
+        _wake_this_chat_hint,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,

@@ -13,7 +13,7 @@
     "conductor.knowledge_item": "context_assembly/member.py:build_member_section, right after conductor.crew_log_section, or after the identity on a Bot's own turn away from its desk, only for a Bot with a member id: without one a document goes to the Global library. No placeholders.",
     "conductor.crew_log_section": "context_assembly/member.py:build_member_section, after [HOW YOU WORK] at the desk. Names every bot-only concept and tool (test_crewmate_prompts.py holds the list). No placeholders.",
     "conductor.dashboard_item": "context_assembly/member.py:build_member_section, item 7, the Dashboard tab. No placeholders.",
-    "conductor.pinned_memory_item": "context_assembly/member.py:build_member_section, after [HOW YOU WORK], only while memory.pinned_memory is on. No placeholders.",
+    "conductor.pinned_memory_item": "context_assembly/member.py:build_member_section, after [HOW YOU WORK], only while memory.pinned_memory is on and in a chat that may pin. No placeholders.",
     "conductor.dm_thread": "context_assembly/member.py:build_member_section, at the desk. No placeholders.",
     "conductor.goal_readings_no_tools": "context_assembly/member.py:build_member_section. No placeholders.",
     "conductor.goal_readings_tools": "context_assembly/member.py:build_member_section. No placeholders.",

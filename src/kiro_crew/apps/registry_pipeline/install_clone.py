@@ -557,6 +557,28 @@ async def _clone_build_app_locked(
         )
         return {"ok": False, "name": app_name, "error": downgrade, "code": "would_downgrade"}
 
+    # PERMISSION QUESTION -- before the build, for a row whose earlier answer came from
+    # the installed checkout, with the same cleanup. The caller asks again about what the
+    # build makes of app.json.
+    from kiro_crew.apps import update_ask
+
+    asks = await asyncio.to_thread(
+        update_ask.installed_question, app_name, cloned_app_manifest, early=True
+    )
+    if asks is not None:
+        await _unpoison_rejected_checkout(
+            app_name,
+            pkg_dir,
+            log_lines,
+            git_url=git_url,
+            checkout_preexisted=checkout_preexisted,
+            pre_pull_commit=pre_pull_commit,
+            manifest_relpath=manifest_rel,
+            manifest_snapshot=pre_update_manifest,
+            restore_from=_restorable_or_none(pending_cleanup, restorable_stale),
+        )
+        return update_ask.refusal(app_name, asks)
+
     # Build in the directory that actually HOLDS the package, not the clone root.
     #
     # A monorepo registry entry declares `subdirectory`, and joining it only AFTER

@@ -1955,6 +1955,27 @@ def _reset_materialized_agents_snapshot():
 
 
 @per_test_guard
+def _no_mcp_server_check_left_running():
+    """No test inherits another test's running MCP server checks, or their shutdown.
+
+    The gateway's exit sets ``_CHECKS_CLOSED``; left set, every later check on the worker
+    would end the server it had just started.
+    """
+
+    def clear() -> None:
+        probe = sys.modules.get("kiro_crew.mcp_discovery_probe")
+        for name in ("_CHECKS_CLOSED", "_RUNNING_CHECKS"):
+            if hasattr(probe, name):
+                getattr(probe, name).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _published_redaction_verdict_on():
     """Every test starts and ends with redaction published ON in this process.
 

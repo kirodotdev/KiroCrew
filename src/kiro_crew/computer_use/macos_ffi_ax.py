@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import ax_trust_probe
 from kiro_crew.computer_use.macos_ffi_bind import (
@@ -45,8 +45,10 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     AX_ERR_CANNOT_COMPLETE,
     AX_ERR_SUCCESS,
     AX_MESSAGING_TIMEOUT_SECS,
+    K_AX_VALUE_CF_RANGE,
     K_AX_VALUE_CG_POINT,
     K_AX_VALUE_CG_SIZE,
+    CFRange,
     CGPoint,
     CGSize,
     _frameworks,
@@ -57,6 +59,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
 from kiro_crew.computer_use.macos_ffi_cf import (
     cf_array_items,
     cf_bool_value,
+    cf_false,
     cf_is,
     cf_number_int,
     cf_string,
@@ -355,6 +358,14 @@ def ax_str(elem: Any, name: str) -> str:
         return cf_string_value(value)
 
 
+def ax_url(elem: Any, name: str) -> str:
+    """Read an AX attribute that is a ``CFURL`` (``AXURL``) as its text, or ``""``."""
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or not cf_is(value, type_ids().url):
+            return ""
+        return cf_string_value(_frameworks().cf.CFURLGetString(value))
+
+
 def ax_bool(elem: Any, name: str, *, default: bool = True) -> bool:
     """Read an AX attribute as ``bool``, falling back to *default*.
 
@@ -545,6 +556,12 @@ def _ax_value_size(elem: Any, name: str) -> "tuple[float, float] | None":
     return (float(out.width), float(out.height))
 
 
+def ax_range_length(elem: Any, name: str) -> "int | None":
+    """The length of a ``CFRange``-typed ``AXValue`` attribute, or ``None``."""
+    out = CFRange()
+    return int(out.length) if _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out) else None
+
+
 def _unbox_ax_value(elem: Any, name: str, want_type: int, out: Any) -> bool:
     """Read *name* off *elem* and unbox it into *out*, iff it really is *want_type*.
 
@@ -612,6 +629,55 @@ def ax_retained_elements(elem: Any, name: str, *, limit: int = 0) -> list[Any]:
             for item in cf_array_items(value, limit=limit)
             if cf_is(item, element_type)
         ]
+
+
+class AxRun(NamedTuple):
+    """The part of an element array, one entry after the other, that is in view."""
+
+    total: int
+    start: int
+    stop: int
+
+
+#: The most entries of a list that are looked through for those in view, and the most of those.
+MAX_ARRAY_SCAN = 10_000
+MAX_ARRAY_PART = 512
+
+
+def ax_visible_run(elem: Any, name: str, shown: str) -> "AxRun | None":
+    """Where in *elem*'s array *name* the entries of its array *shown* stand.
+
+    ``None`` without both, and when they are not one unbroken part of it. The places come
+    from the two arrays (``CFEqual``), with no read of an entry.
+    """
+    with ax_owned_attr(elem, shown) as (seen, _err), ax_owned_attr(elem, name) as (value, _err):
+        parts = cf_array_items(seen, limit=MAX_ARRAY_PART + 1)
+        items = cf_array_items(value, limit=MAX_ARRAY_SCAN)
+        if not 0 < len(parts) <= MAX_ARRAY_PART:
+            return None
+        start = next((at for at, item in enumerate(items) if same_element(item, parts[0])), None)
+        if start is None or len(items) < start + len(parts):
+            return None
+        if not all(same_element(one, items[start + at]) for at, one in enumerate(parts)):
+            return None
+        total = int(_frameworks().cf.CFArrayGetCount(value))
+        return AxRun(total, start, start + len(parts))
+
+
+def ax_array_part(elem: Any, name: str, start: int, stop: int) -> "tuple[int, list[Any]]":
+    """How long *elem*'s array *name* is, and its entries from *start* to before *stop*.
+
+    They are +1 references, as from :func:`ax_retained_elements`. Fewer than asked for when
+    the array ends before, or has an entry that is no element.
+    """
+    libs = _frameworks()
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or not cf_is(value, type_ids().array):
+            return 0, []
+        total = int(libs.cf.CFArrayGetCount(value))
+        items = (libs.cf.CFArrayGetValueAtIndex(value, at) for at in range(start, min(stop, total)))
+        element = type_ids().ax_element
+        return total, [ax_bound(libs.cf.CFRetain(item)) for item in items if cf_is(item, element)]
 
 
 def retain(ref: Any) -> Any:
@@ -790,8 +856,13 @@ def ax_set_true(elem: Any, name: str) -> int:
 
     Used for ``AXManualAccessibility`` (the Electron opt-in) and ``AXFocused``
     (so typed keystrokes land in the addressed field rather than wherever the
-    target app last had focus). ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`.
+    target app last had focus).
     """
+    return ax_set_bool(elem, name, True)
+
+
+def ax_set_bool(elem: Any, name: str, value: bool) -> int:
+    """Set a boolean AX attribute. ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`."""
     if elem is AX_NOT_GRANTED:
         return AX_ERR_API_DISABLED
     if not elem:
@@ -799,7 +870,8 @@ def ax_set_true(elem: Any, name: str) -> int:
     with cf_string(name) as key:
         if not key:
             return AX_ERR_CANNOT_COMPLETE
-        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, cf_true()))
+        flag = cf_true() if value else cf_false()
+        return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, flag))
 
 
 def ax_is_process_trusted() -> bool:
