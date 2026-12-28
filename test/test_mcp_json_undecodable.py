@@ -239,6 +239,7 @@ def test_the_reader_names_a_file_it_cannot_open(files, monkeypatch, raised, reas
 @pytest.mark.parametrize("blank", [b"", b" \r\n\t\n", b"\xef\xbb\xbf\n"])
 def test_an_empty_file_holds_no_servers_and_is_not_reported(files, blank):
     """``touch mcp.json`` leaves nothing a write could lose, so it is no broken file."""
+    from kiro_crew.apps import bridges_mcp
     from kiro_crew.dashboard.handlers import mcp, mcp_config_files, mcp_custom
     from kiro_crew.user_json import loads_mcp_config
 
@@ -257,6 +258,8 @@ def test_an_empty_file_holds_no_servers_and_is_not_reported(files, blank):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mcp, "_kirocrew_mcp_json", lambda: bad)
         assert mcp_custom._load_kirocrew_config_strict() == {}
+        patch.setattr(bridges_mcp, "_LEGACY_SHARED_MCP_PATH", bad)
+        assert bridges_mcp._shared_mcp_names() == ()
 
 
 def test_a_missing_file_and_one_without_servers_are_not_reported(files):

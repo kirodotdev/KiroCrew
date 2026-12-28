@@ -1340,9 +1340,9 @@ def _shared_mcp_names() -> tuple[str, ...]:
         SHARED_MCP_NAMES,
         _LEGACY_SHARED_MCP_PATH,
         lambda: tuple(
-            loads_mcp_config(_LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8")).get(
-                "mcpServers", {}
-            )
+            loads_mcp_config(
+                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
+            ).get("mcpServers", {})
         ),
         weight=lambda names: sum(map(len, names)),
     )
@@ -1370,7 +1370,9 @@ def _scrub_legacy_shared_mcp(app_name: str) -> int:
         # rename. It is a DIFFERENT sidecar than _mcp_lock's default (that guards
         # kirocrew.json), so pass the legacy path explicitly.
         with _mcp_lock(target=_LEGACY_SHARED_MCP_PATH):
-            data = loads_mcp_config(_LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"))
+            data = loads_mcp_config(
+                _LEGACY_SHARED_MCP_PATH.read_text(encoding="utf-8"), blank_ok=True
+            )
             servers = data.get("mcpServers", {})
             stale = [k for k in servers if k.startswith(prefix)]
             if not stale:
