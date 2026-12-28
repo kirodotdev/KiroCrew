@@ -552,7 +552,7 @@ def _report_co_tenancy(pid: int, tenants: int) -> None:
     """Report a co-tenant refusal once per pid per process.
 
     The token rung answers ``""`` both when this element carries no token and when
-    it carries one whose signed mapping is not there to read (a missing file logs
+    it carries one that does not resolve to a session (a missing or malformed mapping logs
     nothing; a bad signature or a missing trust root logs its own warning). The two
     point at different bugs, so the warning names which one this is.
     """
@@ -566,9 +566,8 @@ def _report_co_tenancy(pid: int, tenants: int) -> None:
         return
     if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
         why = (
-            "This element carries a per-session token, but no signed mapping for it "
-            "verified (no mapping file was published for it, or it was removed), so "
-            "the token names no session."
+            "This element carries a per-session token, but it did not resolve to a "
+            "session."
         )
     else:
         why = (

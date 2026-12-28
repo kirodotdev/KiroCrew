@@ -513,14 +513,14 @@ def test_from_env_refuses_a_co_tenants_key(shared_topo, monkeypatch, caplog) -> 
 
 
 def test_the_refusal_names_a_token_with_no_mapping(shared_topo, monkeypatch, caplog) -> None:
-    """A token whose mapping is not there is told apart from no token at all (#61001)."""
+    """A token whose mapping is not there is told apart from no token at all."""
     from kiro_crew import mcp_caller
 
     _wire_shared_caller(monkeypatch, shared_topo, token="token-nobody-published")
     with caplog.at_level(logging.WARNING):
         assert mcp_caller.CallerContext.from_env().session_key == ""
     assert "co-tenant" in caplog.text
-    assert "carries a per-session token, but no signed mapping" in caplog.text
+    assert "carries a per-session token, but it did not resolve" in caplog.text
     assert "carries no per-session token" not in caplog.text
 
 
