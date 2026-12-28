@@ -35,7 +35,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS
+from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS, effective_uid
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ def _nearest_owner(path: Path) -> int | None:
 
 def posix_root_allowed_command(command: str | None) -> bool:
     """Whether this process is a POSIX root run of a command allowed as root."""
-    return IS_POSIX and os.geteuid() == 0 and command in ROOT_ALLOWED_COMMANDS
+    return effective_uid() == 0 and command in ROOT_ALLOWED_COMMANDS
 
 
 def set_data_home_create_skipped(skipped: bool) -> None:
