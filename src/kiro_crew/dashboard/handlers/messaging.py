@@ -76,8 +76,11 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.crew_api_app_turn import message_target_refusal  # noqa: F401
 from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     clear_cron_item_recorded,
+    cron_item_pending,
     cron_note_transition,
+    mark_cron_item_recorded,
     recorded_cron_item,
+    take_back_cron_item,
 )
 from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
     grep_line_indexes,
@@ -179,17 +182,28 @@ from kiro_crew.dashboard.messaging_api.imessage_settings import (  # noqa: F401
     api_imessage_config_get,
 )
 from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
+    LISTED_MAX,
+    _audit_bot_rule,
     _audit_withheld,
+    _bot_rule_refusal,
     _feed_write_refusal,
+    _listed_notes,
+    _named_bot_rules,
+    _not_listed,
     _persist_failed,
     _refuse_owner_only_note,
+    _rules_unreadable,
     _withheld_from,
     api_notification_ack,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
+    api_notification_inbox_dismiss,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -200,6 +214,7 @@ from kiro_crew.dashboard.messaging_api.proactive_send import (  # noqa: F401
     _SOURCE_NAME_MAX,
     _audit_send_message,
     _deliver_send_message_fallback,
+    _drop_foreign_caller_session,
     _post_send_message_to_slack,
     _proactive_source_line,
     _published_blocks_refusal,
@@ -339,7 +354,7 @@ from kiro_crew.dashboard.messaging_api.wecom_settings import (  # noqa: F401
     api_wecom_config_get,
     api_wecom_config_save,
 )
-from kiro_crew.dashboard.notification_coordinator import unread_count  # noqa: F401
+from kiro_crew.dashboard.notification_coordinator import unread_count, unsaved  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request, is_proxied_request  # noqa: F401
 from kiro_crew.dashboard.slot_ownership import (  # noqa: F401 -- read by messaging_api.run_control, .spawn
     _record_isolation_denial,
@@ -884,7 +899,17 @@ async def api_send_message(request: web.Request) -> web.Response:
                     # text and title already redacted above
                     # Text wrapper kept for LLM context and queue detection;
                     # cronLabel in cls JSON provides structured data for frontend.
-                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{text}\n{CRON_NOTIFY_END}'
+                    # A closer copy in the job-authored name or text would end
+                    # the frame early, and a line break in the name would split
+                    # the label line the drain reads.
+                    from kiro_crew.context_assembly.markers import (
+                        cron_notify_label,
+                        neutralize_cron_notify_closer,
+                    )
+
+                    label = cron_notify_label(label)
+                    framed = neutralize_cron_notify_closer(text)
+                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{framed}\n{CRON_NOTIFY_END}'
                     # The session decides idle (a cron row and a turn) vs running (a
                     # queued card, dropping the oldest entry when the live queue is full).
                     from kiro_crew.dashboard import session_deliver

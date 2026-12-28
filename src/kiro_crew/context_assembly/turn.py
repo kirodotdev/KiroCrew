@@ -37,60 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
-#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
-APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
-
-#: What the note says on every turn it is on: the instruction and the person's own
-#: exception to it, so a turn whose history has lost the rest still has both.
-APPROVAL_MODE_LINE = (
-    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
-    "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
-)
-
-#: The rest of the note, which does not change from turn to turn: ``build_message``
-#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
-APPROVAL_MODE_RULES = (
-    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
-    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
-    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
-    "normal ask rules."
-)
-
-#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
-#: chat's tool approvals. It tells the model what the person chose; it grants
-#: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
-
-
-def approval_mode_part(
-    *,
-    auto_approves: bool,
-    directive_user_origin: bool,
-    interactive: bool,
-    minimal_context: bool,
-    session_key: str | None,
-) -> str:
-    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
-
-    Only a turn a person sent (*directive_user_origin*) on an interactive,
-    full-context session whose tool approvals the chat's own grant answers
-    (*auto_approves*, from the caller that owns the slot). A cron, a wake, a
-    sub-agent's session and a peer send never get it, whatever the flag says:
-    none of them is answered by that grant today.
-    """
-    if not (auto_approves and directive_user_origin and interactive) or minimal_context:
-        return ""
-    if (session_key or "").startswith("subagent:"):
-        return ""
-    return APPROVAL_MODE_NOTE
-
-
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
@@ -166,6 +112,7 @@ def post_compaction_parts(
     spawns_forbidden: bool = False,
     history: Mapping[str, str] | None = None,
     agent_prompt_sent: bool = False,
+    tool_names_sent: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -178,9 +125,10 @@ def post_compaction_parts(
     own text for this turn), the CURRENT reply-style preferences (less the style
     level for a *soul_voice* Bot), the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
-    folder steering. The caller re-injects the ``[CURRENT DATE]`` line, a Bot's operating
-    mode and the member section, the last through the member lifecycle chokepoint. Also
-    starts the session's shown-lesson record again, from the lessons block re-sent here.
+    folder steering. The caller re-injects the UI language, the orientation parts (user
+    profile, workspace, docs), a Bot's operating mode and the member section, the last
+    through the member lifecycle chokepoint. Also starts the session's shown-lesson record
+    again, from the lessons block re-sent here.
 
     A minimal-context turn (shared and guest channel turns, minimal crons) gets back
     only what its minimal session start carried: the agent contract and the
@@ -192,16 +140,18 @@ def post_compaction_parts(
     *prompt_agent* names the agent whose contract that is; every other part is *agent*'s.
     *history* is what a restored Claude conversation shows of its agent prompt, None
     for one that began on this session's own envelope. *agent_prompt_sent*: this message
-    already carries that contract (:func:`switched_agent_part`).
+    already carries that contract (:func:`switched_agent_part`). *tool_names_sent*: it
+    already carries the tool-name rule (the header of a resume).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES
     from kiro_crew.agent_sdk.capabilities import capabilities_for
     from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
 
     # The blocks session start counts against the model-safe ceiling are added as
     # protected, so :func:`store_admission.refit_lessons` holds them to it the same way.
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     _essentials = essentials
     if session_key:
@@ -270,7 +220,9 @@ def post_compaction_parts(
     _tool_names_part = _tool_names.tool_names_block(
         provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
     )
-    if _session_head.holds(_held, _session_head.TOOL_NAMES_KEY, _tool_names_part):
+    if tool_names_sent or _session_head.holds(
+        _held, _session_head.TOOL_NAMES_KEY, _tool_names_part
+    ):
         blocks.charge_held(_tool_names_part)
     elif _tool_names_part:
         blocks.append_required(_tool_names_part)
@@ -305,7 +257,7 @@ def post_compaction_parts(
     ):
         memory = builder.get_memory_for(workspace, memory_store)
         blocks.append_required(ctx._neutralize_structural_markers(memory.activity_index()))
-        blocks.append_required(
+        blocks.append_memory_tools(
             "[Memory tools] Call memory_recall with specific keywords for prior facts and tasks.\n"
         )
     _inject, _globs = ctx._skills_injection_plan(
@@ -1241,6 +1193,14 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
+#: on (``notifications.inbox``), after its last sentence and before its closing ")".
+OPTIONS_BRIEF_SENTENCE = (
+    " Before the tag, say why the person is needed, which choice you recommend and"
+    " why, and what each choice leads to later: they may read it in the"
+    " notification center with no other context."
+)
+
 
 def interactive_guidance(
     *,
@@ -1278,7 +1238,15 @@ def interactive_guidance(
 
     _interactive_guidance: list[str] = []
     if interactive:
-        _interactive_guidance.append(OPTIONS_REMINDER)
+        from kiro_crew.notifications import inbox
+
+        # Smart notification lists the reply in the notification centre, where the
+        # person reads it with no context: the reply before the tag is the brief.
+        _interactive_guidance.append(
+            f"{OPTIONS_REMINDER[:-1]}{OPTIONS_BRIEF_SENTENCE})"
+            if inbox.enabled()
+            else OPTIONS_REMINDER
+        )
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 

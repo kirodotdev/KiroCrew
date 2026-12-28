@@ -65,7 +65,8 @@ from typing import Any, Final, cast
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_stream, crew_api_idempotency
+from kiro_crew import history_archive_tail
+from kiro_crew.dashboard import crew_api_chat_stream, crew_api_idempotency, tab_waits
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -209,12 +210,14 @@ def _settled_without_a_turn(slot: Any, message_id: str) -> bool:
 
 
 def _in_file(state: Any, history_key: str, message_id: str) -> bool:
-    """Whether the chat's file holds the message, as a row or as a waiting entry. Reads the
-    disk, so never on the event loop."""
+    """Whether the saved chat holds the message, as a row, archived ones included, or as a
+    waiting entry. Reads the disk, so never on the event loop."""
     log = state.conversation_log
     waiting = log.get_metadata(history_key).get("queued_prompts") or ()
-    return any(_names(entry, message_id) for entry in waiting) or log.read_newest_first(
-        history_key, lambda rows: any(_names(row, message_id) for row in rows), chained=True
+    return any(
+        _names(entry, message_id) for entry in waiting
+    ) or history_archive_tail.read_newest_first(
+        log, history_key, lambda rows: any(_names(row, message_id) for row in rows), chained=True
     )
 
 
@@ -385,10 +388,12 @@ async def _sent(
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found = await _find(state, chat)
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
     except Exception as exc:
         logger.warning("Crew API chat message not sent: %s", type(exc).__name__)
         return _unavailable(request)
+    if loading is not None:
+        return loading
     if found is None:
         await audit(request, OPERATION, "found=no")
         return _not_found(request)
@@ -449,7 +454,9 @@ async def _taken(request: web.Request, chat: str, message_id: str) -> web.Stream
 
     state = request.app.get("state")
     try:
-        found = await _find(state, chat)
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+        if loading is not None:
+            raise RuntimeError("the saved chats are still loading")
         if found is None:
             return None
         row, slot, ctx = found

@@ -1,0 +1,2 @@
++3
+The lessons audit reports a row nested past the JSON decoder as a finding of its own line and screens the rows after it: the depth branch of the row read, with the warning chooser the memory tier's passes share.

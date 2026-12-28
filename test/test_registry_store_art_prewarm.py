@@ -47,6 +47,7 @@ from registry_store_art_prewarm_helpers import (
     _pin_registry,
     _route_cache_path,
     _settled,
+    _spend_budget_at,
 )
 
 from conftest import requires_symlinks
@@ -1130,10 +1131,15 @@ class TestWarmth:
 
         reg = _pin_registry(monkeypatch, _TRUST_OWNER)
         cancelled: list[str] = []
+        # Row A's worker starts first and lands it in the same step, so the budget runs
+        # out with row A landed.
+        stalled = asyncio.Event()
+        _spend_budget_at(monkeypatch, stalled)
 
         async def _fetch(entry, registry_name):
             if entry["name"] == "a":
                 return True
+            stalled.set()
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -1142,7 +1148,6 @@ class TestWarmth:
             return True
 
         monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
-        monkeypatch.setattr(reg_mod, "_PREWARM_BATCH_BUDGET", 0.2)
         rows = [
             _entry(name="a", gitUrl=f"{SIBLING[:-4]}-a.git", repo=f"{SIBLING[:-4]}-a.git"),
             _entry(name="b", gitUrl=f"{SIBLING[:-4]}-b.git", repo=f"{SIBLING[:-4]}-b.git"),

@@ -201,6 +201,8 @@ export interface PanelTab {
   /** Tool-call id of the render this app tab hosts. Keyed the same way as
    *  `chat.mcpApps` (see `mcpAppKey`) so the body can select its payload. */
   appToolCallId?: string
+  /** The one render (`spool_id`) this tab may run. Absent: whichever the call id has now. */
+  appSpoolId?: string
   /** When this app tab was last focused (epoch ms). Drives warm-set eviction:
    *  the cap drops the LEAST-RECENTLY-USED frame, not the oldest-opened one, so
    *  a user who keeps returning to an early diagram does not have it evicted
@@ -390,18 +392,34 @@ const inlineDrafts = new Map<string, string>()
  * with, and no string-building that reads like user copy to the i18n gate. */
 const autoOpenedApps = new Map<string, Set<string>>()
 
-/** Claim the one auto-open this (slot, tool-call) render is allowed. Returns
- *  true exactly once per pair — the caller opens the tab only on a true. */
-export function claimAppAutoOpen(slot: string, toolCallId: string): boolean {
+/** Claim the one auto-open this (slot, render) is allowed. Returns true exactly
+ *  once per pair — the caller opens the tab only on a true. *renderId*: the
+ *  tool-call id, or the `spool_id` where a reused call id must open again. */
+export function claimAppAutoOpen(slot: string, renderId: string): boolean {
   let seen = autoOpenedApps.get(slot)
   if (!seen) { seen = new Set<string>(); autoOpenedApps.set(slot, seen) }
-  if (seen.has(toolCallId)) return false
-  seen.add(toolCallId)
+  if (seen.has(renderId)) return false
+  seen.add(renderId)
   return true
 }
 
-/** Test seam: forget every auto-open claim. */
-export function __resetAppAutoOpen(): void { autoOpenedApps.clear() }
+/** The renders (`spool_id`) a Bot's chat placed inline. Module scope for the
+ *  claims' reason: a row that unmounts and returns keeps its app in the chat. */
+const inlineApps = new Set<string>()
+export const placeAppInline = (spoolId: string): void => { inlineApps.add(spoolId) }
+export const isAppPlacedInline = (spoolId: string): boolean => inlineApps.has(spoolId)
+
+/** Test seam: forget every auto-open claim and inline placement. */
+export function __resetAppAutoOpen(): void { autoOpenedApps.clear(); inlineApps.clear() }
+
+/** Close every MCP App tab of *slot*, which ends the apps: a hidden tab's frame runs on. */
+export function closeAppTabs(slot: string): void {
+  mutateSlot(bucketKey(slot), b => {
+    const tabs = b.tabs.filter(t => t.kind !== 'app')
+    if (tabs.length === b.tabs.length) return b
+    return { tabs, activeId: b.tabs.some(t => t.kind === 'app' && t.id === b.activeId) ? null : b.activeId }
+  })
+}
 
 // The store OWNS the draft key format (slot + path). Callers pass slot and path
 // separately and never build the key themselves — a single owner prevents the
@@ -821,7 +839,8 @@ export function evictDocumentBodies(): number {
 /** Everything a change of the owner's credential-redaction switch must drop in
  *  THIS document: the react-query file bodies (`['file-read', path]`, the
  *  `['file-diff', path]` the panel compares them against, and the paged diff
- *  view's `FILE_DIFF_PAGED_QUERY_FAMILIES`) and the open tab
+ *  view's `FILE_DIFF_PAGED_QUERY_FAMILIES`), the chat texts the bell's inbox read
+ *  (`['notifications', 'inbox']`) and the open tab
  *  bodies (`evictDocumentBodies`). The queries are RESET, not removed and not
  *  invalidated: an invalidate keeps the raw body on screen while revalidating,
  *  and a remove drops the cache entry but leaves a MOUNTED observer (the
@@ -840,6 +859,7 @@ export function purgeDocumentBodiesForRedactionChange(qc: { resetQueries: (f: { 
   void qc.resetQueries({ queryKey: ['file-diff'] })
   // The paged diff view's summary, hunk and line pages hold file text too.
   for (const family of FILE_DIFF_PAGED_QUERY_FAMILIES) void qc.resetQueries({ queryKey: [family] })
+  void qc.resetQueries({ queryKey: ['notifications', 'inbox'] })
   evictDocumentBodies()
 }
 
@@ -1017,7 +1037,7 @@ export function __resetPanelTabs(): void {
   store = {}
   terminalRuling = newTerminalRuling(new Set())
   inlineDrafts.clear()
-  autoOpenedApps.clear()
+  __resetAppAutoOpen()
   tabChoices.clear()
   stoppedAt.clear()
   heldViews.clear()
@@ -1382,7 +1402,7 @@ export function usePanelTabs(
    *  render, so two same-tick opens would both read a stale pre-insert `tabs` and
    *  each conclude there was room. The currently-focused tab is never a candidate
    *  (belt-and-braces: focus stamping already sorts it last). */
-  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null, opts?: { automatic?: boolean }) => {
+  const openApp = useCallback((toolCallId: string, title: string, slot: string | null = null, opts?: { automatic?: boolean; spoolId?: string }) => {
     const id = `app:${toolCallId}`
     // A conductor mode chat keeps its focus when a render opens on its own (see `boardFirst`).
     const keepFocus = !!opts?.automatic && boardFirst
@@ -1391,7 +1411,7 @@ export function usePanelTabs(
       const i = b.tabs.findIndex(t => t.id === id)
       if (i !== -1) {
         const next = b.tabs.slice()
-        next[i] = { ...next[i], title, appToolCallId: toolCallId, slot, appActiveAt: now }
+        next[i] = { ...next[i], title, appToolCallId: toolCallId, appSpoolId: opts?.spoolId, slot, appActiveAt: now }
         return { tabs: next, activeId: keepFocus ? b.activeId : id }
       }
       let kept = b.tabs
@@ -1423,7 +1443,7 @@ export function usePanelTabs(
         )
         kept = kept.filter(t => !doomed.has(t.id))
       }
-      const tab: PanelTab = { id, kind: 'app', title, appToolCallId: toolCallId, slot, appActiveAt: now }
+      const tab: PanelTab = { id, kind: 'app', title, appToolCallId: toolCallId, appSpoolId: opts?.spoolId, slot, appActiveAt: now }
       return { tabs: [...kept, tab], activeId: keepFocus ? b.activeId : id }
     }, { choice: !keepFocus })
   }, [update, boardFirst])

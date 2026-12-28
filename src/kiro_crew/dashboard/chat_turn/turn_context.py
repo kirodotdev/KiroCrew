@@ -402,10 +402,10 @@ def _drain_pending_frames(
 ) -> list[tuple[dict[str, Any], str]]:
     """Drain ``slot._pending_context`` into ``(entry, frame)`` pairs and clear the queue.
 
-    The one place the frame format is written: ``drain_pending_context`` joins
-    every frame, ``take_turn_context`` joins them twice, with and without the
-    merge cards, so the two prefixes cannot drift apart. Expired entries
-    (``maxAge`` elapsed) are discarded and get no pair.
+    ``_context_frame`` is the one place the frame format is written:
+    ``drain_pending_context`` joins every frame, ``take_turn_context`` joins them
+    twice, with and without the merge cards, so the two prefixes cannot drift
+    apart. Expired entries (``maxAge`` elapsed) are discarded and get no pair.
     """
     # A note's halves resolve their destination here, not at the POST, so a slot
     # rebound since the write must not hand its content to the new session.
@@ -430,26 +430,30 @@ def _drain_pending_frames(
             if any(_same_merge_card(entry, framed) for framed in framed_cards):
                 continue
             framed_cards.append(entry)
-        # `or "app"` (not a dict default): api_chat_slot_context always writes
-        # the key — as "" when the caller omitted it — so a plain .get() default
-        # never fires and the header would render [Background context from ""],
-        # an unattributed block under a "not authored by the user" claim.
-        source = entry.get("source") or "app"
-        contract = (
-            TERMINAL_RUN_FRAME_CONTRACT
-            if entry.get(TERMINAL_RUN_ENTRY_KEY) is True
-            else _CONTEXT_FRAME_CONTRACT
-        )
-        frame = (
-            f'[Background context from "{source}"]\n'
-            f"{contract}\n"
-            # A copy of the frame inside the content cannot end this frame early.
-            f'{neutralize_background_context_frame(entry["content"])}\n'
-            f"[End of background context]\n"
-        )
-        frames.append((entry, frame))
+        frames.append((entry, _context_frame(entry)))
     slot._pending_context.clear()
     return frames
+
+
+def _context_frame(entry: dict[str, Any]) -> str:
+    """One context entry as the prompt carries it."""
+    # `or "app"` (not a dict default): api_chat_slot_context always writes
+    # the key — as "" when the caller omitted it — so a plain .get() default
+    # never fires and the header would render [Background context from ""],
+    # an unattributed block under a "not authored by the user" claim.
+    source = entry.get("source") or "app"
+    contract = (
+        TERMINAL_RUN_FRAME_CONTRACT
+        if entry.get(TERMINAL_RUN_ENTRY_KEY) is True
+        else _CONTEXT_FRAME_CONTRACT
+    )
+    return (
+        f'[Background context from "{source}"]\n'
+        f"{contract}\n"
+        # A copy of the frame inside the content cannot end this frame early.
+        f'{neutralize_background_context_frame(entry["content"])}\n'
+        f"[End of background context]\n"
+    )
 
 
 def _join_context_frames(frames: Iterable[str]) -> str:
@@ -775,7 +779,11 @@ async def hand_merge_cards_to_open_twin(state: DashboardState, closed: "_ChatSlo
 
 
 def take_turn_context(
-    state: DashboardState, slot: "_ChatSlot", *, transcript_identity: str
+    state: DashboardState,
+    slot: "_ChatSlot",
+    *,
+    transcript_identity: str,
+    also: "Iterable[dict[str, Any]]" = (),
 ) -> TurnContext:
     """Drain the turn's context: the prefix, the prefix without its cards, and the cards taken.
 
@@ -797,7 +805,9 @@ def take_turn_context(
     ``adopt_alias_note_context``, which owns the rule that moves a card only
     between slots of one transcript incarnation. A card the rule refuses stays in
     its holder's queue and is not reported consumed. A turn whose session holds
-    none, the ordinary turn, drains its own queue and changes no other.
+    none, the ordinary turn, drains its own queue and changes no other. *also* are
+    entries kept outside the queue until a prompt carried them: they come last, and like
+    a merge card they are not in the prefix a replay repeats.
 
     Returns a ``TurnContext``: the context prefix, the same prefix with every
     merge card's frame left out (a card the drain discarded wrote no frame, so
@@ -816,7 +826,9 @@ def take_turn_context(
             slot, [holder for holder, _held in holders], slot_created_at=transcript_identity
         )
     frames = _drain_pending_frames(slot, state=state)
-    prefix = _join_context_frames(frame for _entry, frame in frames)
+    whole = [frame for _entry, frame in frames]
+    whole += [_context_frame(entry) for entry in also]
+    prefix = _join_context_frames(whole)
     prefix_without_cards = _join_context_frames(
         frame for entry, frame in frames if _merge_card_identity(entry) is None
     )

@@ -243,6 +243,10 @@ async def test_the_answer_is_what_was_true_when_the_gateway_looked(
         return
 
     retried = 202 if cell.retry == SAME else 404
+    if end == TAKEN_OUT and cell.http == 503:
+        # The refusal can come while its last save still runs in its thread, and the retry
+        # reads the file: it is asked once the chat owes the file no queue change.
+        await async_wait_until(lambda: not slot.queue_persist_pending)
     again = await crew.post(chat, {"text": text}, status=retried, headers=KEY)
     assert again == sent if cell.retry == SAME else _code(again) == cell.retry
     if end == CLOSED:

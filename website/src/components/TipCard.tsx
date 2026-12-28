@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, ExternalLink, Lightbulb, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -18,7 +18,7 @@ import { Btn, IconButton } from './ui'
 // The resolver lives in `utils/docsLink`: a pure function must not live behind a
 // component module, or importing it drags this file's router and markdown
 // dependencies along with it.
-import { tipDocHref } from '../utils/docsLink'
+import { tipDocHref, tipLinkHref } from '../utils/docsLink'
 import { claimTipSurface, tipSurfaceAvailable } from '../pages/chat/tipSurfaceArbitration'
 
 // The curated-tip copy (100 catalog keys) is needed only once a tip is fetched,
@@ -80,6 +80,10 @@ export interface Tip {
   doc_link?: string
   cta_prompt: string
   action?: TipAction | null
+  // Client-only, never served: true when the gateway said its http(s)
+  // doc_link values are vetted (`doc_link_urls`). An older gateway can still
+  // serve a generated tip's URL, so without it doc_link is a filename only.
+  docLinkUrlAllowed?: boolean
 }
 
 interface TipCardProps {
@@ -124,9 +128,13 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
   const navigate = useNavigate()
   const tooltipText = tip.why ? `${tip.title} — ${tip.why}` : tip.title
   // Prefer the rendering-only doc_link; fall back to doc for tips that still
-  // legitimately use it for both jobs (catalog fallback tips). Whichever value
-  // is used goes through tipDocHref's filename-shape validation.
-  const docHref = tipDocHref(tip.doc_link || tip.doc)
+  // legitimately use it for both jobs (catalog fallback tips). doc_link may be
+  // a docs filename or an http(s) URL (tipLinkHref) only when the gateway
+  // vouched for its URLs (docLinkUrlAllowed); otherwise it is a filename only,
+  // like doc.
+  const docHref = tip.doc_link
+    ? (tip.docLinkUrlAllowed === true ? tipLinkHref(tip.doc_link) : tipDocHref(tip.doc_link))
+    : tipDocHref(tip.doc)
   const actionRoute = tipActionRoute(tip.action)
 
   // Count a click on the tip (its action button or its doc link) as engagement,
@@ -458,8 +466,15 @@ export function useTipTrigger(
     retry: false,
   })
 
-  // Unwrap fork's {tip, glow} response shape
-  const tip = tipResponse?.tip ?? null
+  // Unwrap the {tip, glow, doc_link_urls?} response shape. Only a gateway that
+  // sends doc_link_urls=true vets its http(s) doc_link values; memoized so the
+  // tip keeps one identity per response for the effect below.
+  const servedTip = tipResponse?.tip ?? null
+  const docLinkUrls = tipResponse?.doc_link_urls === true
+  const tip = useMemo<Tip | null>(
+    () => (servedTip ? { ...servedTip, docLinkUrlAllowed: docLinkUrls } : null),
+    [servedTip, docLinkUrls],
+  )
 
   useEffect(() => {
     if (tip && enabledFor === scope && scope && turnId && isRunning && !suppressed && !blocked && shownForRef.current !== scope) {

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -105,6 +105,53 @@ def current_date_block() -> str:
     now = ctx.datetime.now(tz)
     named = "" if tz_name == now.strftime("%Z") else f" ({tz_name})"
     return f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}{named}\n\n"
+
+
+def language_part(cfg: Any, session_key: str | None, runtime_source: str | None) -> str:
+    """``[UI LANGUAGE]``, then the reply language of a workflow's own session.
+
+    For every session start, a minimal one included, and the first turn after a
+    compaction. The second outranks the reply sentence of the first, so they go together.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    key = session_key or ""
+    frame_delivered = ctx._response_preferences_apply(key, runtime_source)
+    return ctx._build_ui_language_section(
+        cfg, frame_delivered=frame_delivered
+    ) + _sections.workflow_language_line(cfg, key, runtime_source)
+
+
+def orientation_parts(
+    cfg: Any,
+    *,
+    agent: str | None,
+    workspace: str | None,
+    context_groups: frozenset[str] | None,
+    store_groups: frozenset[str] | None,
+) -> Iterator[tuple[str, str]]:
+    """Who the user is, which workspace this is and where the docs are, by ``_mark`` label.
+
+    The one gate for a full session start and the first turn after a compaction. A part
+    its gate leaves out is ``""``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+
+    # Onboarding role and technical comfort: the person, not the project.
+    lessons = ctx._group_included(
+        ctx._config_scoped_groups(store_groups, cfg), ctx.CONTEXT_GROUP_LESSONS
+    )
+    yield "profile", ctx._build_user_profile_section(cfg) if lessons else ""
+    # Kiro Crew's own agent only: a custom agent uses no workspace and none of its docs.
+    own = not agent or is_kirocrew_default_agent(agent)
+    ws_name = workspace or "default"
+    yield (
+        "workspace",
+        _sections.workspace_identity_block(ws_name, ctx.workspace_dir_for(ws_name)) if own else "",
+    )
+    project = ctx._group_included(context_groups, ctx.CONTEXT_GROUP_PROJECT)
+    yield "docs", ctx._build_docs_section() if own and project else ""
 
 
 def build_session_context(
@@ -207,7 +254,7 @@ def build_session_context(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
-    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES, is_kirocrew_default_agent
     from kiro_crew.mate_worker import is_own_worker_execution, is_told_of_own_library
 
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
@@ -230,7 +277,7 @@ def build_session_context(
     # the value as given.
     is_cc = ctx.is_claude_code(provider_type)
     caps = ctx._resolve_caps(model_window)
-    blocks = _budgets.ContextParts()
+    blocks = _budgets.ContextParts(recalls=agent not in TOOL_LESS_AGENT_NAMES)
     parts = blocks.parts
     append_required = blocks.append_required
 
@@ -253,6 +300,8 @@ def build_session_context(
             own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
             user_memory_loaded=user_memory_loaded,
+            recalls=blocks.recalls,
+            session_key=session_key or "",
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
@@ -270,13 +319,7 @@ def build_session_context(
         from kiro_crew.config import load_memo
 
         _min_cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
-        parts.append(
-            ctx._build_ui_language_section(
-                _min_cfg,
-                frame_delivered=ctx._response_preferences_apply(session_key or "", runtime_source),
-            )
-        )
-        parts.append(_sections.workflow_language_line(_min_cfg, session_key or "", runtime_source))
+        parts.append(language_part(_min_cfg, session_key, runtime_source))
         # A minimal run still calls Kiro Crew's tools, so it gets the same
         # naming and loading rule for its harness.
         parts.append(
@@ -445,6 +488,7 @@ def build_session_context(
             dispatch_mounted=member_dispatch_mounted,
             own_library=is_told_of_own_library(execution_context),
             own_worker=is_own_worker_execution(execution_context),
+            session_key=session_key or "",
         )
         if _member_section:
             append_required(_member_section)
@@ -452,40 +496,22 @@ def build_session_context(
 
     # UI language: a rendering contract like [RUNTIME], naming the language of
     # the chrome around tool calls. Empty unless the user picked one.
-    append_required(
-        ctx._build_ui_language_section(
-            _cfg,
-            frame_delivered=ctx._response_preferences_apply(session_key or "", runtime_source),
-        )
-    )
-    append_required(_sections.workflow_language_line(_cfg, session_key or "", runtime_source))
+    append_required(language_part(_cfg, session_key, runtime_source))
     _mark("preamble")
 
     # Name any group the parent withheld, before the sections themselves, so
     # the sub-agent reads the scope as framing rather than discovering a gap.
     append_required(ctx._build_context_scope_section(context_groups))
 
-    # User profile (onboarding role + technical comfort) describes the person,
-    # not the project; empty when the user skipped the questions.
-    if ctx._group_included(effective_groups, ctx.CONTEXT_GROUP_LESSONS):
-        profile_ctx = ctx._build_user_profile_section(_cfg)
-        if profile_ctx:
-            parts.append(profile_ctx)
-    _mark("profile")
-
-    # Workspace identity — kirocrew-only (custom agents don't use workspaces)
-    if not is_custom:
-        ws_name = workspace or "default"
-        ws_path = ctx.workspace_dir_for(ws_name)
-        parts.append(_sections.workspace_identity_block(ws_name, ws_path))
-    _mark("workspace")
-
-    # Documentation pointer — kirocrew-only, lightweight reference
-    if not is_custom and ctx._group_included(context_groups, ctx.CONTEXT_GROUP_PROJECT):
-        docs_ctx = ctx._build_docs_section()
-        if docs_ctx:
-            parts.append(docs_ctx)
-    _mark("docs")
+    for label, part in orientation_parts(
+        _cfg,
+        agent=agent,
+        workspace=workspace,
+        context_groups=context_groups,
+        store_groups=store_groups,
+    ):
+        parts.append(part)
+        _mark(label)
 
     # Discovery is bounded by default. The legacy setting may request a
     # ranked index, but neither value expands the shared background budget.

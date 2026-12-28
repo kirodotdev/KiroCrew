@@ -13,7 +13,7 @@ import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
 import type { KasLoginProvider } from '../components/kasProviderLabel'
 import { i18nT } from '../i18n/t'
-import { isPodLinkHost } from '../lib/loopbackHost'
+import { isUntaggedPodLinkHost } from '../lib/loopbackHost'
 import { forgetCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 
 /**
@@ -87,7 +87,7 @@ function browserOnLoopback(): boolean {
   const h = window.location.hostname
   return (
     h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1'
-    || isPodLinkHost(h, window.location.port)
+    || isUntaggedPodLinkHost(h, window.location.port)
   )
 }
 
@@ -306,6 +306,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // Off while a cancel is settling: the id is about to become unknown, and an
     // error answer here must not read as a loopback failure to degrade from.
     enabled: !!session && !settling,
+    // A transport failure stops the poll below; once the link is back it is
+    // fetched again, so a sign-in finished meanwhile still lands.
+    meta: { refetchAfterOutage: true },
     // Poll at the server-requested cadence and STOP on any terminal answer —
     // an authorized/expired login has nothing left to poll, and a transport
     // failure should surface as the problem screen rather than retry forever.

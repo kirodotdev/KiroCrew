@@ -81,6 +81,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from kiro_crew import platform_compat
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_META_KEY
 from kiro_crew.session_token_sig import session_key_from_env_token
 
 logger = logging.getLogger(__name__)
@@ -624,6 +625,9 @@ class CallerContext:
     #: no progress token; a call with no correlation id is refused fail-closed
     #: rather than silently sent.
     tool_call_id: str = ""
+    #: The answer length the calling engine takes, as its stub wrote it beside the caller
+    #: block (``mcp_reply_limit``). A size, not an identity.
+    reply_limit: Any = None
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.
     person_tab: bool = False
@@ -664,6 +668,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
+            reply_limit=meta.get(REPLY_LIMIT_META_KEY),
         )
 
     @classmethod

@@ -8,6 +8,7 @@
  * interception (scripts/capture-13888-agent-harness.mjs), so no gateway is used.
  *
  * Query string: ?theme=dark|light&path=/settings/agent&lang=en|zh-CN|...&missing=goose
+ * &recheck=unread (with missing=goose) presses Check again, which cannot read the PATH Windows saved.
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -18,6 +19,7 @@ import SettingsPage from '../src/pages/SettingsPage'
 import DeveloperPage from '../src/pages/DeveloperPage'
 import OverviewPage from '../src/pages/OverviewPage'
 import { initI18n } from '../src/i18n/all'
+import { i18nT } from '../src/i18n/t'
 import { store } from '../src/store'
 import '../src/index.css'
 
@@ -33,9 +35,10 @@ if (params.get('missing') === 'goose') {
     missing_components: [], install_command: '', restart_required: false, capabilities: [], details: [],
     security_notes: [], operator_notes: [], tool_approval: 'agent_spec', offered_by_build: true, ...over,
   })
+  const unread = params.get('recheck') === 'unread'
   const goose = row('goose', {
-    installed: 'missing', missing_components: ['goose'], install_tool_missing: 'bzip2',
-    install_command: 'curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh | GOOSE_VERSION=1.63.0 bash',
+    installed: 'missing', missing_components: ['goose'], ...(!unread && { install_tool_missing: 'bzip2',
+      install_command: 'curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh | GOOSE_VERSION=1.63.0 bash' }),
   })
   const bodies: Record<string, unknown> = {
     '/api/config/kirocrew': { agents: {}, agent: { acp_backend: 'goose' }, session: { pool_size: 0, pool_agent: '', pool_ttl_secs: 0 } },
@@ -46,8 +49,15 @@ if (params.get('missing') === 'goose') {
   const realFetch = window.fetch.bind(window)
   window.fetch = async (input, init) => {
     const { pathname } = new URL(input instanceof Request ? input.url : String(input), location.href)
+    if (unread && pathname.endsWith('/recheck')) return Response.json({ code: 'saved_path_read_failed' }, { status: 503 })
     return pathname.startsWith('/api/') ? Response.json(bodies[pathname] ?? {}) : realFetch(input, init)
   }
+  const press = new MutationObserver(() => {
+    const label = i18nT('components.kiroPrerequisiteGate.check_again')
+    const button = [...document.querySelectorAll('button')].find(b => b.textContent === label && !b.disabled)
+    if (button) { press.disconnect(); button.click() }
+  })
+  if (unread) press.observe(document.body, { childList: true, subtree: true, attributes: true })
 }
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

@@ -298,6 +298,10 @@ KAS_DELETE_DELAY_SECS_MAX = 86400
 # every search read a whole very large store.
 SEARCH_SCAN_WINDOW_MIN = 100
 SEARCH_SCAN_WINDOW_MAX = 100_000
+# The highest scan window a search may ask for past the newest one. It only rejects
+# nonsense input: 100 million sessions at the smallest window, so no store outgrows
+# the windows offered for it, and a window past the oldest session reads nothing.
+SEARCH_WINDOW_INDEX_MAX = 1_000_000
 # A hand-edited ``session.idle_exempt_keys`` can be any size, and every idle sweep copies it.
 # Each listed key can also keep a whole kiro-cli process and its MCP servers running, the
 # per-entry cost ``POOL_SIZE_MAX`` bounds for the warm pool, so the count shares that ceiling.

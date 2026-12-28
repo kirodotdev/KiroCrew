@@ -53,7 +53,7 @@ from kiro_crew.apps.manifest import (
     AppManifest,
 )
 from kiro_crew.atomic_write import replace_with_retry
-from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
+from kiro_crew.platform_compat import IS_WINDOWS, first_linked_ancestor, is_link_or_junction
 from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.user_json import loads_user_json
 
@@ -490,7 +490,12 @@ def find_plugin_manifest(root: Path) -> tuple[Path, str]:
     # traverses one. The offending ancestor is deliberately left out of the message:
     # which ancestor is a link is filesystem layout, and the caller supplied the
     # path, so naming it adds nothing the caller cannot see.
-    if first_linked_ancestor(root) or is_link_or_junction(root):
+    #
+    # The ANCESTOR walk runs on Windows only, where resolving a junction to a share
+    # connects to it. On Linux and macOS a linked ancestor (a home at /home/u ->
+    # /data/u) is the machine owner's layout and resolving it is harmless, the same
+    # rule ``memory_files`` applies; the leaf test still refuses a linked package.
+    if (IS_WINDOWS and first_linked_ancestor(root)) or is_link_or_junction(root):
         raise PluginImportError(
             "source_not_a_directory", f"the source root is a link, not a directory: {root}"
         )
@@ -744,8 +749,10 @@ def _copy_tree_without_links(
     return copied, skipped
 
 
-def _discover_skill_dirs(root: Path) -> list[Path]:
+def _discover_skill_dirs(root: Path, warnings: list[str] | None = None) -> list[Path]:
     """Directories under ``root`` holding a skill entry file, breadth-first.
+
+    Each ceiling that can leave a part of the tree unsearched adds one line to *warnings*.
 
     Stops at :data:`MAX_SKILLS`. The cap belongs HERE and not only at the caller
     that emits them: a package can be wide as well as deep, and a walk that
@@ -764,8 +771,11 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
     found: list[Path] = []
     frontier: collections.deque[tuple[Path, int]] = collections.deque([(root, 0)])
     enqueued = 1
+    cuts = warnings if warnings is not None else []
+    listing_cut = depth_cut = False
     while frontier:
         if len(found) >= MAX_SKILLS:
+            cuts.append(f"{MAX_SKILLS} skills found in {root}; the rest of it is not searched")
             break
         # A deque, popped from the LEFT. A list popped at index 0 is O(n) per step,
         # so a wide tree turned a breadth-first walk quadratic in its own frontier.
@@ -774,11 +784,6 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
             entries, entries_complete = _bounded_sorted_entries(current)
         except OSError:
             continue
-        # Not reported here: this function answers with directories alone, and a
-        # listing wide enough to truncate is already far past MAX_SKILLS, which the
-        # caller does report. Adding a channel for it would change this signature to
-        # carry a message the operator already gets.
-        _ = entries_complete
         # Same link-check-first rule the directory walk below applies, and for the
         # same reason: is_file() RESOLVES the path, so a SKILL.md symlinked at a UNC
         # target makes Windows authenticate to a host the PACKAGE chose. The
@@ -789,9 +794,25 @@ def _discover_skill_dirs(root: Path) -> list[Path]:
             found.append(current)
             continue
         if depth >= MAX_SKILL_TREE_DEPTH:
+            if entries and not depth_cut:
+                depth_cut = True
+                cuts.append(
+                    f"folders more than {MAX_SKILL_TREE_DEPTH} levels below {root} are not "
+                    f"searched for skills; the first folder at that depth is {current}"
+                )
             continue
+        if not entries_complete and not listing_cut:
+            listing_cut = True
+            cuts.append(
+                f"a folder with more than {MAX_DIR_ENTRIES} entries is not searched whole "
+                f"for skills: {current}"
+            )
         for entry in entries:
             if enqueued >= MAX_SKILL_TREE_DIRS:
+                cuts.append(
+                    f"{root} holds {MAX_SKILL_TREE_DIRS} folders or more; "
+                    "the search for skills stops there"
+                )
                 return found
             # Link check FIRST. On Windows a probe resolves the path, so asking
             # is_dir() of a junction whose target is a UNC share makes the OS
@@ -907,7 +928,7 @@ def _convert_skills(root: Path, declared: object, out_dir: Path, report: ImportR
             _warn_repeated_root(key, skills_root, repeated, report)
             continue
         walked.add(key)
-        for skill_dir in _discover_skill_dirs(skills_root):
+        for skill_dir in _discover_skill_dirs(skills_root, report.warnings):
             if len(emitted) >= MAX_SKILLS:
                 report.warnings.append(f"more than {MAX_SKILLS} skills found; the rest are skipped")
                 capped = True

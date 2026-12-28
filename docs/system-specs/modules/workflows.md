@@ -1530,7 +1530,11 @@ between the check and the start cannot run. The grant, its scope and its entitle
 judged again just before the start and just after it. An app that lost any of them before
 the start is refused as its next one would be. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
-its `Idempotency-Key` keeps the answer and starts no second run. The run's execution context names the grant
+its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
+disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
+and before a saved task plan is registered or stored,
+so a start cut off before its answer is found by that id on a retry, and never started again; a key
+that cannot be written starts nothing. The run's execution context names the grant
 as its app (`local-grant:<grant>`, read through `apps.app_workflows.run_app`); only that
 grant's app lists, reads and cancels it there. Every app run is `temporary`, regardless
 of the grant's memory setting, so it reads and writes no memory. It is never written
@@ -1659,8 +1663,15 @@ or parent. Completion delivery checks the original run record and ordinary
 recipient permissions.
 
 Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
-saved-definition provenance in every compact and full snapshot. `paused` is an
-active, durable workflow status. A restored paused host run, or a host run
+saved-definition provenance in every compact and full snapshot. A host run's
+`name` follows its driver: when the record, the project and the newest written runs file
+disagree, each TaskRunner rebind and terminal publication writes a checkpoint, then
+renames the record to the name that file holds (a later snapshot landing sends it round
+again, at most three times; a cancel waits for the terminal one), and
+`RunRegistry.persist_async(run_id, name=...)` updates the live record only after its snapshot write lands;
+every later snapshot carries that committed name. A spec-stem placeholder and a Projects
+rename both reach the record; the `run_started` event keeps the first name. `paused` is
+an active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
 sequence number and reopens the same identity when TaskRunner resumes it. One that
 ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
@@ -1734,7 +1745,11 @@ entry, and deletes any stale SessionMap entry. A workflow's authoring context
 therefore never pollutes (or is polluted by) chat, consolidation, or another run. It
 uses the tool-less `kirocrew-lite` agent with `ToolApprovalPolicy.REJECT_ALL`: the
 dominant cold-start cost is loading the full MCP toolset and system prompt, and
-authoring is pure text generation, so lite is what makes a fresh session cheap.
+authoring is pure text generation, so lite is what makes a fresh session cheap. Its
+prompt teaches no tool either: `[TOOL NAMES]`, `[Memory tools]`, a Bot's on-demand memory
+note and `[AWS ACCESS]` stay out for an agent in `agent_files.TOOL_LESS_AGENT_NAMES`. The
+headings and omission notices of stored memory keep their wording, which names
+`memory_recall`.
 `REJECT_ALL` is belt-and-suspenders against an alternate ACP backend injecting tools
 without `set_mode`.
 

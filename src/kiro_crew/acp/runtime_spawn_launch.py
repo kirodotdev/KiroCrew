@@ -24,7 +24,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
-``_mcp_apps_declared``.
+``_mcp_apps_declared``. ``_start_shared_model_picker_read`` writes ``_account_read_hung``.
 
 Instance fields read: ``_acp_backend``, ``_agent_env_override``, ``_background_qos``, ``_codex_external_sandbox_override``, ``_extra_env``, ``_kas_telemetry_override``, ``_forward_ssh_auth_sock_override``,
 ``_founder_hosts_other_sessions``, ``_founder_session_key``, ``_governance_scope``, ``_harness_pin``, ``_launch_agent``, ``_member_context``, ``_model``, ``_native_skill_projection_enabled``, ``_record_tree_in_background``, ``_refuse_over_ceiling_launch``, ``_sandbox_mode``, ``_scratch_dir``, ``_shared_scratch``, ``_ssh_auth_sock_forwarded``,
@@ -44,12 +44,19 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, TypeVar
 
-from kiro_crew import agent_scratch, build_reuse, member_essential_context, platform_compat
+from kiro_crew import (
+    agent_scratch,
+    build_reuse,
+    member_essential_context,
+    platform_compat,
+    verdict_log,
+)
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_background_jobs,
     kas_cli_settings,
     kas_engine_loader,
+    kas_hung_start,
     kas_mcp_apps,
     kas_memory,
     kas_secret_storage,
@@ -100,12 +107,14 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.agent_sdk.tool_search import (
     custom_agent_never_defer_ids,
+    desktop_chat_tool_ids,
     job_tool_ids,
     kas_client_meta_settings,
     loaderless_never_defer_ids,
     spec_grants_tool_search,
     with_client_meta_settings,
 )
+from kiro_crew.computer_use.desktop_agent.identity import is_desktop_chat_key
 from kiro_crew.config.paths import data_home, kiro_agents_dir
 from kiro_crew.constants import (
     INITIALIZE_TIMEOUT_SECS,
@@ -1466,7 +1475,9 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     ``enabled`` alone would leave every MCP tool behind KAS's loader. A spec that
     grants the loader with Tool Search on is sent the spawn agent's declared job
     tools (``job_tool_ids``, a custom agent's own row), so the calls its prompt makes its
-    procedure cost no load round trip, and nothing when it declares none. An
+    procedure cost no load round trip, and nothing when it declares none. A process
+    started for a desktop agent chat also keeps that chat's tools loaded
+    (``desktop_chat_tool_ids``). An
     operator who set their own never-defer list (``operator_mandatory_mcps``)
     has decided what stays direct: Crew adds no job tool beside it.
     The spec judged is the one the KAS projection will PUT ON THE
@@ -1522,6 +1533,12 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
         # (``kas_background_jobs.session_gets_jobs``).
         base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
     if self._tool_search is None:
+        if self._harness.client_meta_settings:
+            # This KAS start states no Tool Search decision and asks no gate row: the
+            # next start that does says both lines at INFO. Other hosts keep no such line.
+            agent = getattr(self, "_agent", None)
+            verdict_log.end(logger, _tool_search_verdict(agent))
+            kas_engine_loader.forget_pin(agent)
         return base
 
     def spec_and_added() -> tuple[dict[str, Any] | None, tuple[str, ...]]:
@@ -1539,11 +1556,16 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     loader_granted = spec_grants_tool_search(spec)
     never_defer: list[str] = []
     # A spec that names no loader may still defer behind KAS's own (``kas_engine_loader``).
-    defers = (
+    asks_gate = (
         self._tool_search.enabled
         and not loader_granted
         and bool(self._harness.client_meta_settings)
-        and await asyncio.to_thread(
+    )
+    if self._harness.client_meta_settings and not asks_gate:
+        # This KAS start asks no gate row, so none pins it: the next pin is said at INFO.
+        kas_engine_loader.forget_pin(self._agent)
+    defers = asks_gate and (
+        await asyncio.to_thread(
             kas_engine_loader.defers_behind_engine_loader,
             self._harness,
             self._agent,
@@ -1570,6 +1592,8 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             )
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
+    if operator_mandatory_mcps() is None and is_desktop_chat_key(self._founder_session_key):
+        never_defer = list(dict.fromkeys([*never_defer, *desktop_chat_tool_ids(spec)]))
     settings = kas_client_meta_settings(
         self._tool_search, loader_granted=loader_granted, never_defer=never_defer
     )
@@ -1578,7 +1602,10 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     # value has one reader, ``_refuse_if_loader_unreachable``, which then lets the
     # session start.
     self._tool_search_wire = settings
-    logger.info(
+    # Every start of an agent builds this again; its unchanged decision goes to DEBUG.
+    verdict_log.say(
+        logger,
+        _tool_search_verdict(self._agent),
         "AcpRuntime handshake: MCP Tool Search %s for agent=%s "
         "(configured=%s, spec grants tool_search=%s, engine loader=%s, never-defer ids=%d)",
         "enabled" if settings["toolSearch"]["enabled"] else "disabled",
@@ -1630,29 +1657,42 @@ async def _switch_off_mcp_for_toolless_spawn(runtime: AcpRuntime) -> None:
         await _send_mcp_off_if_toolless(runtime)
 
 
+def _tool_search_verdict(agent: str | None) -> tuple[str, str | None]:
+    """The :mod:`kiro_crew.verdict_log` key of the handshake's Tool Search line."""
+    return ("handshake tool search", agent)
+
+
 async def _send_mcp_off_if_toolless(runtime: AcpRuntime) -> None:
     """The KAS half of :func:`_switch_off_mcp_for_toolless_spawn`."""
     from kiro_crew.acp.client_mcp_array import spec_is_toolless
 
     # Per spawn: only the process this toggle reached runs with MCP off.
     runtime._mcp_switched_off = False
+    # Every start of a tool-less agent says this again; while it holds it goes to DEBUG.
+    # A start that leaves MCP on ends it, so the next switch-off is said at INFO.
+    verdict = ("mcp off for a tool-less agent", runtime._agent)
     try:
         # The spec this spawn's handshake judged, when it read one; else read here.
         spec = getattr(runtime, "_spawn_spec", None) or await asyncio.to_thread(
             runtime._projected_spawn_spec
         )
     except Exception:
+        verdict_log.end(logger, verdict)
         logger.debug("AcpRuntime: spawn spec unreadable; MCP left on", exc_info=True)
         return
     if not spec_is_toolless(spec):
+        verdict_log.end(logger, verdict)
         return
     try:
         await runtime.send_notification(KAS_MCP_TOGGLE_METHOD, {"enabled": False})
     except Exception:
+        verdict_log.end(logger, verdict)
         logger.warning("AcpRuntime: could not switch MCP off for a tool-less agent", exc_info=True)
         return
     runtime._mcp_switched_off = True
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "AcpRuntime: agent=%s mounts no tool; MCP servers are off for this process",
         runtime._agent or "<none>",
     )
@@ -1815,6 +1855,7 @@ def _start_shared_model_picker_read(runtime: AcpRuntime) -> None:
     """
     if not kas_shared_model_picker.serves_shared_picker(runtime._agent_capabilities):
         return
+    runtime._account_read_hung = asyncio.Event()
     task = asyncio.ensure_future(_read_shared_model_picker(runtime))
     runtime._answer_tasks.add(task)
     task.add_done_callback(runtime._answer_tasks.discard)
@@ -1836,6 +1877,8 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
     identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
+    hung = runtime._account_read_hung or asyncio.Event()
+    late = asyncio.get_running_loop().call_later(kas_hung_start.HUNG_AFTER_SECS, hung.set)
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,
@@ -1844,7 +1887,12 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - the picker then hides nothing from the account
         logger.info("KAS shared model picker: the connection view could not be read (%s)", exc)
+        if not isinstance(exc, AcpRequestTimeout):
+            hung.clear()  # an answer; with none, a start still in the queue sees it later
         return
+    finally:
+        late.cancel()
+    hung.clear()
     settings = response.get("settings") if isinstance(response, dict) else None
     hidden = kas_shared_model_picker.hidden_models_from_settings(settings)
     if hidden is None:

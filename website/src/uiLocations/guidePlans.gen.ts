@@ -1712,22 +1712,16 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "mcp.add-server": {
     "version": 2,
-    "label_key": "pages.overview.mcpTab.add_server",
+    "label_key": "pages.mcpServers.view_browse",
     "placements": [
       {
         "id": "any",
         "route": "/capabilities?tab=mcp-servers",
         "steps": [
           {
-            "id": "any:mcp.servers-view",
-            "location": "mcp.servers-view",
-            "label_key": "pages.mcpPage.view_servers",
-            "scope": "open:mcp.servers-view"
-          },
-          {
             "id": "any:mcp.add-server",
             "location": "mcp.add-server",
-            "label_key": "pages.overview.mcpTab.add_server"
+            "label_key": "pages.mcpServers.view_browse"
           }
         ]
       }
@@ -1735,7 +1729,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "mcp.probe": {
     "version": 2,
-    "label_key": "pages.overview.mcpTab.probe_mcp_servers",
+    "label_key": "pages.mcpServers.check_all",
     "placements": [
       {
         "id": "any",
@@ -1744,13 +1738,13 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "any:mcp.servers-view",
             "location": "mcp.servers-view",
-            "label_key": "pages.mcpPage.view_servers",
+            "label_key": "pages.mcpServers.view_installed",
             "scope": "open:mcp.servers-view"
           },
           {
             "id": "any:mcp.probe",
             "location": "mcp.probe",
-            "label_key": "pages.overview.mcpTab.probe_mcp_servers"
+            "label_key": "pages.mcpServers.check_all"
           }
         ]
       }
@@ -1758,7 +1752,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "mcp.servers-view": {
     "version": 2,
-    "label_key": "pages.mcpPage.view_servers",
+    "label_key": "pages.mcpServers.view_installed",
     "placements": [
       {
         "id": "any",
@@ -1767,7 +1761,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "any:mcp.servers-view",
             "location": "mcp.servers-view",
-            "label_key": "pages.mcpPage.view_servers"
+            "label_key": "pages.mcpServers.view_installed"
           }
         ]
       }
@@ -1781,6 +1775,12 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
         "id": "any",
         "route": "/capabilities?tab=mcp-servers",
         "steps": [
+          {
+            "id": "any:mcp.sharing-view",
+            "location": "mcp.sharing-view",
+            "label_key": "pages.mcpPage.view_sharing",
+            "scope": "open:mcp.sharing-view"
+          },
           {
             "id": "any:mcp.share-switch",
             "location": "mcp.share-switch",
@@ -2548,6 +2548,32 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:memory.test-recall",
             "location": "memory.test-recall",
             "label_key": "memoryPage.test_recall"
+          }
+        ]
+      }
+    ]
+  },
+  "notifications.inbox.list": {
+    "version": 2,
+    "label_key": "components.notifications.notificationInbox.title",
+    "placements": [
+      {
+        "id": "any",
+        "route": null,
+        "steps": [
+          {
+            "id": "any:shell.notifications",
+            "location": "shell.notifications",
+            "label_key": "app.notifications",
+            "scope": "menu:shell.notifications",
+            "requires": [
+              "smart_notification_on"
+            ]
+          },
+          {
+            "id": "any:notifications.inbox.list",
+            "location": "notifications.inbox.list",
+            "label_key": "components.notifications.notificationInbox.title"
           }
         ]
       }

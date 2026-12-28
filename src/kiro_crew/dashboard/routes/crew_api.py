@@ -7,10 +7,13 @@ registered for the clients that still call it. So do the artifact library, an ar
 version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
 a Bot's goals and their writes (``crew_api_owner_goals``), the list of change cards
 (``crew_api_owner_cards``), and one Bot's configuration (``crew_api_owner_bot_config``).
+One Bot's health has no twin (``crew_api_owner_bot_health``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+own routes do not have (``crew_api_approvals``). Nor have the question routes: they name
+a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
+Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
@@ -29,8 +32,10 @@ gate. ``/v1/models`` also serves a verified app
 credential with an empty list until a grant carries a Bot range or a route lets
 an app run an agent. The owner gets the full catalog; the four ``/v1/responses``
 routes, the six ``/v1/conversations`` routes, the event stream and the two read-only
-approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
-the machine owner and a verified app credential; the app's ``agents`` come from its
+approval routes serve the owner, an app within its grant's scopes and, on some of them,
+the owner's remote credential (``crew_api_owner_remote.ROUTES``).
+``/v1/crew/capabilities`` and ``/v1/crew/info`` serve the machine owner and a verified
+app credential, and ``info`` also the remote one; the app's ``agents`` come from its
 grant alone.
 ``POST /v1/crew/approvals/{approval_id}/decision`` is not behind ``owner_route`` either:
 it takes only the embed credential, which the embed page under ``/embed`` holds after
@@ -58,12 +63,17 @@ alone (``crew_api_chat_create``).
 ``/v1/crew/chats/{chat_id}/items`` reads one listed chat's finished turns to the machine
 owner alone (``crew_api_chat_items``). ``PATCH /v1/crew/chats/{chat_id}`` changes one
 thing about a listed chat for the machine owner alone (``crew_api_chat_edit``).
-``/v1/crew/chats/{chat_id}/messages`` sends one of them a message for the machine owner
-alone (``crew_api_chat_send``). ``/v1/crew/knowledge/search`` searches the
+``/v1/crew/chats/{chat_id}/messages`` sends one of them a message and ``.../cancel`` stops
+its running turn, for the machine owner alone (``crew_api_chat_send``,
+``crew_api_chat_cancel``); ``/close`` and ``/reopen`` close one and open it again
+(``crew_api_chat_close``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
 ``notifications.send`` and ``notifications:send`` (``crew_api_notifications``).
+``/v1/crew/inbound-webhooks`` lists, creates, rotates and deletes the webhook connections
+that send messages into the owner's chats, for the machine owner alone
+(``crew_api_inbound_webhooks``).
 ``/v1/files`` keeps a file for its uploader's own turns, the machine owner's or an app
 credential's that holds ``responses:write``, and ``/v1/files/{file_id}`` deletes it
 (``crew_api_files``).
@@ -95,6 +105,7 @@ from kiro_crew.dashboard import (
     crew_api_grant_requests,
     crew_api_idempotency,
     crew_api_owner_artifacts,
+    crew_api_questions,
     handlers,
 )
 from kiro_crew.dashboard.crew_api_artifact_changes import (
@@ -116,14 +127,19 @@ from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_cancel import api_chat_turn_cancel
+from kiro_crew.dashboard.crew_api_chat_close import api_chat_close, api_chat_reopen
 from kiro_crew.dashboard.crew_api_chat_create import api_chat_create
 from kiro_crew.dashboard.crew_api_chat_edit import api_chat_edit
 from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
 from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
+from kiro_crew.dashboard.crew_api_chat_names import CANCEL_PATH as CHAT_CANCEL_PATH
 from kiro_crew.dashboard.crew_api_chat_names import CHAT_PATH
+from kiro_crew.dashboard.crew_api_chat_names import CLOSE_PATH as CHAT_CLOSE_PATH
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH as CHAT_MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chat_names import REOPEN_PATH as CHAT_REOPEN_PATH
 from kiro_crew.dashboard.crew_api_chat_send import api_chat_message_send
 from kiro_crew.dashboard.crew_api_chat_stream_route import PATH as CHAT_STREAM_PATH
 from kiro_crew.dashboard.crew_api_chat_stream_route import api_chat_stream
@@ -140,6 +156,12 @@ from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB
 from kiro_crew.dashboard.crew_api_github_commands import api_github_command
 from kiro_crew.dashboard.crew_api_grant_self import ROUTE_KEY as GRANT_SELF_KEY
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
+from kiro_crew.dashboard.crew_api_inbound_webhooks import (
+    api_inbound_webhook_create,
+    api_inbound_webhook_delete,
+    api_inbound_webhook_rotate,
+    api_inbound_webhooks_list,
+)
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
 from kiro_crew.dashboard.crew_api_memory import api_memory_recall
@@ -152,7 +174,9 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_health import health_route
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
+from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -220,6 +244,11 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/grants/{grant_id}/resume",
         owner_route(crew_api_grant_changes.resume_grant, crew_api_grant_changes.RESUME_OPERATION),
     )
+    # A new secret and expiry for the owner's own remote credential.
+    app.router.add_post(
+        "/v1/crew/owner/grants/{grant_id}/renew",
+        owner_route(crew_api_entry_grants.renew_grant, crew_api_entry_grants.RENEW_OPERATION),
+    )
     app.router.add_post(
         "/v1/crew/owner/grant-requests/{request_id}/decision",
         owner_route(crew_api_grant_requests.decide_grant_request, "crew_api.grant_requests.decide"),
@@ -235,6 +264,13 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
+    )
+    app.router.add_get("/v1/crew/owner/questions", crew_api_questions.api_list_questions)
+    app.router.add_get(
+        "/v1/crew/owner/questions/{question_id}", crew_api_questions.api_read_question
+    )
+    app.router.add_post(
+        "/v1/crew/owner/questions/{question_id}/answer", crew_api_questions.api_answer_question
     )
     # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
     # GET /api/artifacts/{slug}/comments, for the machine owner alone
@@ -266,6 +302,10 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/bots/{slug}/avatar",
         avatar_route(handlers.api_kirocrew_agent_avatar_upload),
     )
+    # Wakes the Bot in its own chat, for the machine owner alone (crew_api_owner_bot_wake).
+    app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
+    # Whether the Bot's own chat moves, for the machine owner alone (crew_api_owner_bot_health).
+    app.router.add_get("/v1/crew/owner/bots/{slug}/health", health_route())
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(
@@ -340,6 +380,7 @@ def register(app: web.Application) -> None:
     app.on_startup.append(open_chat_event_streams)
     # Before the instance streams close: a running wake's stream is marked lost first.
     app.on_shutdown.append(lose_running_wakes)
+    app.on_shutdown.append(lose_owner_wakes)
     app.on_shutdown.append(lose_running_backgrounds)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
@@ -368,6 +409,9 @@ def register(app: web.Application) -> None:
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
     app.router.add_post(CHAT_MESSAGES_PATH, api_chat_message_send)
+    app.router.add_post(CHAT_CLOSE_PATH, api_chat_close)
+    app.router.add_post(CHAT_REOPEN_PATH, api_chat_reopen)
+    app.router.add_post(CHAT_CANCEL_PATH, api_chat_turn_cancel)
     # Bot messaging for the Bot page, owner only: a light table whose handlers
     # import crew_api_bot_messaging only once the preview is on.
     crew_api_bot_messaging_routes.register(app)
@@ -384,6 +428,10 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
     app.router.add_post("/v1/crew/memory/recall", api_memory_recall)
     app.router.add_post("/v1/crew/notifications", api_notification_send)
+    app.router.add_get("/v1/crew/inbound-webhooks", api_inbound_webhooks_list)
+    app.router.add_post("/v1/crew/inbound-webhooks", api_inbound_webhook_create)
+    app.router.add_delete("/v1/crew/inbound-webhooks/{webhook_id}", api_inbound_webhook_delete)
+    app.router.add_post("/v1/crew/inbound-webhooks/{webhook_id}/rotate", api_inbound_webhook_rotate)
     # POST /v1/files and DELETE /v1/files/{file_id}, their store and its hourly sweep.
     crew_api_files.register(app)
     app.router.add_get("/v1/crew/workflows/runs", api_workflow_runs_list)

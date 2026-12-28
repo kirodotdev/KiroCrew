@@ -32,11 +32,13 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
+from kiro_crew.history import TabFiles
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
+    from kiro_crew.dashboard.deferred_approvals import DeferredApproval, LateAnswer
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
@@ -62,6 +64,7 @@ class _ChatSlot:
         "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
+        "_handed_over_ids",
         "credential_evidence",
         "segment_raw_text",
         "segment_shown_sha",
@@ -96,6 +99,8 @@ class _ChatSlot:
         "total_messages",
         "_task",
         "_turn_admission_reserved",
+        "_desktop_stopping",
+        "_desktop_ask",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -128,6 +133,8 @@ class _ChatSlot:
         "_approval_instances",
         "_approval_stopped",
         "_rejection_reasons",
+        "_deferred_approvals",
+        "_late_answers",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -158,7 +165,13 @@ class _ChatSlot:
         "_live_thinking",
         "_last_stop_reason",
         "_billed_usage",
+        "_max_credits",
+        "_credit_stopped",
+        "_request_credits",
+        "_request_error",
+        "_request_unstarted_row",
         "_created_by",
+        "_sandboxed_opener",
         "_attribution",
         "_participants",
         "_participants_dropped",
@@ -293,6 +306,7 @@ class _ChatSlot:
         "_last_turn_model_refused_loop_gen",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
+        "_overflow_images_stripped",
         "_session_not_found_retry_used",
         "_empty_response_retries",
         "_empty_episode_productive",
@@ -318,6 +332,7 @@ class _ChatSlot:
         "_ephemeral",
         "_pending_context",
         "_inflight_merge_contexts",
+        "_desktop_run",
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
@@ -343,6 +358,11 @@ class _ChatSlot:
         "_disk_older_generation",
         "_disk_older_durable_count",
         "_disk_older_rotated_rows",
+        "_disk_older_chained_rows",
+        "_disk_tab_files",
+        "_disk_older_rebases",
+        "_rotation_owed",
+        "_rotation_retry_at",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -376,6 +396,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -399,9 +420,13 @@ class _ChatSlot:
         "_steer_user_origin",
         "_steer_channel_origin",
         "_steer_owner_origin",
+        "_steer_teammate_origin",
         "_turn_channel_narrowed",
+        "_turn_out_of_memory",
         "_turn_foreign_steered",
+        "_turn_steered",
         "_turn_mode_opener",
+        "_running_turn",
         "_others_wrote",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
@@ -413,6 +438,12 @@ class _ChatSlot:
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_teammate_sent",
+        "_turn_teammate_who",
+        "_turn_contributors",
+        "_row_senders",
+        "_turn_steer_holds",
+        "_turn_pre_steer",
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
@@ -544,7 +575,13 @@ class _ChatSlot:
     _summary_turn_generation: int
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
+    _max_credits: float | None
+    _credit_stopped: bool
+    _request_credits: float
+    _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
+    _sandboxed_opener: str
     _attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
@@ -618,6 +655,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None
@@ -625,6 +663,7 @@ class _ChatSlot:
     _queue_repository: SlotQueueRepository
     _closing: int
     _close_recorded: bool
+    _handed_over_ids: frozenset[str] | None
     credential_evidence: CredentialEvidence
     segment_raw_text: str | None
     segment_shown_sha: Any  # a ``hashlib.sha256()`` object
@@ -632,6 +671,10 @@ class _ChatSlot:
     segment_message_id: str
     _task: asyncio.Task[Any] | None
     _turn_admission_reserved: bool
+    #: A Stop still ends what this chat's desktop request started (``desktop_run_end``).
+    _desktop_stopping: bool
+    #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
+    _desktop_ask: Any
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
@@ -676,6 +719,8 @@ class _ChatSlot:
     _approval_instances: dict[str, tuple[asyncio.Future[str], str]]
     _approval_stopped: set[str]
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
+    _deferred_approvals: dict[str, DeferredApproval]
+    _late_answers: dict[str, LateAnswer]
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
@@ -714,6 +759,8 @@ class _ChatSlot:
     _subagent_delivery_pending: dict[str, list[SubagentDelivery]]
     _pending_context: list[dict[str, Any]]
     _inflight_merge_contexts: list[dict[str, Any]]
+    # What fast desktop runs did, until a prompt carried it (``desktop_run``).
+    _desktop_run: tuple[dict[str, Any], ...]
     _deferred_notes: list[dict[str, Any]]
     _dropped_note_ids: set[str]
     _pending_variants: list[dict]
@@ -806,8 +853,9 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
-    _prestream_exhausted_cycles: int
+    _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
+    _overflow_images_stripped: bool
     _session_not_found_retry_used: bool
     _empty_response_retries: int
     _empty_episode_productive: bool
@@ -837,9 +885,13 @@ class _ChatSlot:
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
+    _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
+    _turn_out_of_memory: bool
     _turn_foreign_steered: bool
+    _turn_steered: bool
     _turn_mode_opener: bool
+    _running_turn: Any
     _others_wrote: bool
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
@@ -853,6 +905,20 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    _turn_teammate_sent: bool
+    #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
+    #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).
+    _turn_teammate_who: tuple[str, ...]
+    #: Every teammate whose words the running turn runs, whoever opened it: its mode
+    #: holds only while each is still admitted (``deny_override.turn_follows_chat_mode``).
+    _turn_contributors: tuple[str, ...]
+    #: Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``).
+    _row_senders: dict[str, tuple[str, ...]]
+    #: The running turn's steers whose delivery is still open, and its marks before the
+    #: first (``turn_sender.steer_reached``): a refused one takes back only its own
+    #: senders; a settled one folds into those marks.
+    _turn_steer_holds: dict[object, list[Any]]
+    _turn_pre_steer: tuple[bool, bool, tuple[str, ...], tuple[str, ...]] | None
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
@@ -925,6 +991,11 @@ class _ChatSlot:
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_older_rotated_rows: int
+    _disk_older_chained_rows: int
+    _disk_tab_files: TabFiles
+    _disk_older_rebases: int
+    _rotation_owed: bool
+    _rotation_retry_at: float
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

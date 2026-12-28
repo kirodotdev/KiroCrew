@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
+        CU_MCP_SERVER,
         DEEPSEEK_READ_ONLY_TOOLS,
         KIRO_TOOL_ALIASES,
         TOOL_AUTO_APPROVE,
@@ -48,7 +49,6 @@ if TYPE_CHECKING:
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
-        computer_use_action_from_title,
         deepseek_policy_alias,
         logger,
         mcp_title_to_ref,
@@ -280,6 +280,10 @@ class ToolCall:
     #: ``NotebookEdit`` as kind ``other`` with no diff block, so only this name puts
     #: it before the ``spec-write-allowlist`` row. Read by that row alone; never a grant.
     stated_file_write: bool = False
+    #: ``AcpEvent.stated_commands``: the command that only a codex approval request states,
+    #: for a call titled "Read file 'a'", as script and as line. More texts for the shell rules, the deny rules
+    #: and governance's ``commands`` scope (:attr:`GateFacts.raw_shell_commands`). Never a grant.
+    stated_commands: tuple[str, ...] = ()
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
     #: The engine or adapter named the call its backend's own sub-agent tool
@@ -379,6 +383,7 @@ class ToolCall:
             "stated_file_write": is_claude_file_write(
                 _plain_str(getattr(event, "harness_tool_id", ""))
             ),
+            "stated_commands": _granted_patterns(getattr(event, "stated_commands", ())),
             "spawn_target": getattr(event, "spawn_target", "") or "",
             "subagent_tool": names_subagent_tool(event),
         }
@@ -423,6 +428,7 @@ class ToolCall:
             "deepseek_tool_name": self.deepseek_tool_name,
             "stated_mcp_name": self.stated_mcp_name,
             "stated_file_write": self.stated_file_write,
+            "stated_commands": self.stated_commands,
             "spawn_target": self.spawn_target,
             "subagent_tool": self.subagent_tool,
         }
@@ -488,6 +494,36 @@ def raw_shell_commands(call: Any) -> list[str]:
     return commands
 
 
+def judged_shell_commands(call: Any) -> list[str]:
+    """:func:`raw_shell_commands`, and the command that only codex's approval request states
+    (:attr:`ToolCall.stated_commands`). For the checks that can only refuse."""
+    return [*raw_shell_commands(call), *call.stated_commands]
+
+
+def governed_command(
+    call: Any, identity: tuple[str, ...]
+) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+    """*identity*, the shell command that governance judges the call on, and the names only
+    an explicit deny reads (``gate_decision``'s ``deny_aliases``).
+
+    A script that only codex's approval request states is one more name of the call, asked
+    in the same decision and under ``commands`` alone, so it can only refuse. Quotes round it
+    are only how codex sends it, so a list that allows the script need not list them too. A
+    program that runs the script is one more command, at a path the agent chose, so it is
+    asked in full as well. A call with a command of its own is judged on that one,
+    and the script may only deny."""
+    own = call.command if call.is_shell and call.command else ""
+    names = tuple(f"Running: {each}" for each in call.stated_commands)
+    if own or not names:
+        return identity, own, names
+    import shlex
+
+    script, *line = call.stated_commands
+    if line and shlex.split(line[0]) == [script]:
+        return (*identity, names[0]), script, names[1:]
+    return (*identity, *names), script, ()
+
+
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
     """The event-derived keyword arguments for ``HookManager.on_tool_call``.
 
@@ -500,7 +536,7 @@ def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
     here), and scans the package so no site hand-copies a field.
 
     ``overrides`` let a surface with a genuinely different event shape replace an
-    extracted value by its gate keyword (the auto-improvement runner recovers the
+    extracted value by its gate keyword (the Auto-Improvement app's runner recovers the
     command provider-agnostically and falls back from ``tool_kind`` to
     ``tool_purpose``). An override key the helper does not emit is refused: a
     misspelt override would otherwise add a stray kwarg the gate rejects -- or
@@ -1007,30 +1043,35 @@ def _is_deepseek_read_only_builtin(
     return policy_name in _HOST_READ_ONLY_BUILTIN_TOOLS
 
 
-def _cu_read_only_auto_approve(tool_name: str) -> bool:
-    """True when *tool_name* is a computer-use OBSERVATION tool and the feature is on.
+def _cu_read_only_auto_approve(
+    mcp_tool_name: str, mcp_server_name: str, *, mcp_identity_trusted: bool
+) -> bool:
+    """True when the host-trusted identity names a computer-use OBSERVATION tool and
+    the feature is on.
 
-    Two independent conditions, both required:
+    ``computer_list_apps`` and ``computer_get_state``. All of this must hold:
 
-    * the action is classified ``observe`` by the code-owned table in
-      ``platform/governance.py`` (never by a title heuristic, and never by a
-      private copy of the table — the class table is the single source of truth);
-    * the keystone primary enable says the feature is on, so a disabled feature's
-      tools are not silently pre-approved.
+    * the pair is host-trusted, by the rule of
+      :func:`_is_first_party_read_only_mcp_tool`, and names :data:`CU_MCP_SERVER`.
+      Never the title, which the model may author, nor the ACP ``kind``: KAS stamps
+      ``other`` on every MCP call and none on its permission request, kiro-cli stamps
+      none, and codex stamps ``execute``;
+    * the tool is classified ``observe`` by the code-owned table in
+      ``platform/governance.py``, the single source of truth;
+    * the keystone primary enable says the feature is on.
 
     Fail-CLOSED (False on any error): failing to auto-approve merely falls through
     to interactive approval, which is the safe direction.
     """
-    action = computer_use_action_from_title(tool_name)
-    if not action:
+    if not mcp_identity_trusted or mcp_server_name != CU_MCP_SERVER:
         return False
-    if CU_CLASS_OBSERVE not in computer_use_action_classes(action):
+    if CU_CLASS_OBSERVE not in computer_use_action_classes(mcp_tool_name):
         return False
     try:
         # Deferred deliberately: ``enable_state`` imports ``config.loader``, which
         # hooks.py keeps OFF its module import path (the loader fires the data-home
         # migration and pulls the whole config stack). Reached only after the
-        # cheap prefix + class tests above, so an ungoverned host with no
+        # cheap identity + class tests above, so an ungoverned host with no
         # computer-use traffic never pays for it.
         from kiro_crew.computer_use import enable_state
 

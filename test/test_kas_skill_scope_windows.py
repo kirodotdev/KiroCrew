@@ -52,7 +52,7 @@ async def test_windows_copies_a_skill_refused_by_a_same_size_edit_that_restores_
 
     entry = await _entry("plain", checkout)
 
-    assert kas_skill_scope._skill_facts(path) == (len(_GOOD), "", False, True)
+    assert kas_skill_scope._skill_facts(path)[:4] == (len(_GOOD), "", False, True)
     assert "bad-name" in _copies(entry)
 
 

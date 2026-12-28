@@ -606,7 +606,7 @@ def _add_memory_files(scan: _Scan, paths: list[tuple[Path, Path]]) -> None:
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "memories")
+        content = _read_text(path, anchor, scan, "memories", wide=True)
         if content is None:
             continue
         cleaned = _sanitize_text(content, scan)
@@ -721,7 +721,7 @@ def _add_instruction_files(
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "instructions")
+        content = _read_text(path, anchor, scan, "instructions", wide=True)
         if content is None:
             continue
         try:

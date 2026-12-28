@@ -51,10 +51,7 @@ def test_scan_covers_the_surfaces_it_claims_to() -> None:
     assert len(files) > 20, f"expected the full skill/agent corpus, got {len(files)}"
     names = {p.name for p in files}
     assert "prompt.md" in names
-    apps = SRC / "apps" / "builtins"
-    app_files = [p.relative_to(apps).parts for p in files if apps in p.parents]
-    assert any(parts[1] == "agents" for parts in app_files), "app agent specs must be in scope"
-    assert any(parts[1] == "skills" for parts in app_files), "app skill trees must be in scope"
+    # No built-in app ships an agent or a skill; the two globs above pick one up if it does.
 
 
 def test_no_agent_facing_file_names_a_removed_browser_tool() -> None:

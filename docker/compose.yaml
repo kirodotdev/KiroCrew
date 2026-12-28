@@ -56,6 +56,11 @@ services:
       #   security_opt:
       #     - seccomp:./docker/seccomp/kirocrew-seccomp.json
       KIROCREW_ALLOW_UNSANDBOXED: ${KIROCREW_ALLOW_UNSANDBOXED:-}
+      # `restart:` above makes Docker this gateway's supervisor, so on releases
+      # after 0.17.0 the gateway takes the supervised loop-stall budget (90 s)
+      # instead of the desktop one (25 s). For 0.17.0 and older, see
+      # docs/guides/docker.md "Restarts and the loop-stall budget".
+      KIROCREW_SUPERVISED: "1"
     # The image's HEALTHCHECK covers liveness; this block is only needed if
     # you override the port.
     # healthcheck:

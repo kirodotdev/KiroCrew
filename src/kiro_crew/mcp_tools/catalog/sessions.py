@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
+
 #: The most of one stored tool output ``get_chat_session(tool_call_id=...)`` returns.
 TOOL_CALL_OUTPUT_MAX_CHARS = 8_000
 
@@ -61,6 +63,16 @@ def schemas() -> list[dict[str, Any]]:
                             "history; it must be connected, and before/after/all_workspaces "
                             "do not apply."
                         ),
+                    },
+                    "window": {
+                        "type": "integer",
+                        "description": (
+                            "Optional: which batch of older sessions to search (default 0, "
+                            "the newest). A reply that left sessions out names the next one."
+                        ),
+                        "default": 0,
+                        "minimum": 0,
+                        "maximum": SEARCH_WINDOW_INDEX_MAX,
                     },
                 },
                 "required": ["query"],

@@ -67,6 +67,9 @@ class _Sess:
         self.reader_task = None
         self.run_line_ended = False
         self.killed = False
+        self.run_end = None
+        self.run_marks = self.run_lines = 0
+        self.output_busy, self.output_done_at = False, 0.0
 
     def submit(self, out: bytes) -> None:
         """The command line is submitted, then *out* is printed."""
@@ -1513,6 +1516,7 @@ def test_readline_is_told_from_read_by_the_terminals_mode(monkeypatch):
     try:
         sess = SimpleNamespace(master_fd=ours, shell="/bin/bash")  # wokeignore:rule=master
         # The command printed what a shell writes as it starts to read: paste on.
+        sess.output_busy = False
         sess.run_output_accepted = sess.run_editor_reading = True
         front = [True]
         monkeypatch.setattr(ts, "shell_in_front", lambda _sess: front[0])

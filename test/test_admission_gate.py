@@ -1142,7 +1142,7 @@ def test_the_user_docs_state_the_hold_bounds_the_code_uses() -> None:
     # en.manual.json holds only hand-authored keys with no source literal.
     for path in (p for p in catalogs if p.name != "en.manual.json"):
         chip = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]["subagentQueued"]
-        for key in ("low_memory", "low_memory_no_figures", "memory_pressure"):
+        for key in ("low_memory", "low_memory_no_figures", "memory_pressure", "lane_share"):
             assert "{{limit}}" not in chip[key], (path.name, key)
             assert "{{limit}}" not in chip[f"{key}_no_limit"], (path.name, key)
             assert "{{limit}}" in chip[f"{key}_limit"], (path.name, key)
@@ -1158,13 +1158,19 @@ def test_the_user_docs_state_the_hold_bounds_the_code_uses() -> None:
     for key in ("low_memory_limit", "low_memory_no_figures_limit", "memory_pressure_limit"):
         assert chip_en[key].endswith("they never start if memory stays short for {{limit}}"), key
     assert chip_en["memory_pressure_no_limit"].endswith("they wait with no time limit")
+    # The share holds no memory figure and names no shortage: it is held, not short.
+    assert chip_en["lane_share_limit"].endswith("they never start if it stays held for {{limit}}")
+    assert chip_en["lane_share_no_limit"].endswith("they wait with no time limit")
+    assert "memory" not in chip_en["lane_share"]
 
 
 def test_the_card_and_the_gate_agree_on_the_never_started_prefix() -> None:
     """The run card headlines a wholly never-started wave by matching the gate's
     terminal error, so the two spellings must not drift."""
     from kiro_crew.subagent_wait_reasons import (
+        LANE_SHARE_NEVER_STARTED,
         MEMORY_PRESSURE_NEVER_STARTED,
+        NEVER_STARTED_LANE_SHARE_PREFIX,
         NEVER_STARTED_MEMORY_PREFIX,
         QUEUED_WAIT_EXPIRED_TEXT,
     )
@@ -1175,16 +1181,45 @@ def test_the_card_and_the_gate_agree_on_the_never_started_prefix() -> None:
         )
     )
     assert phrases["neverStartedPrefix"] == NEVER_STARTED_MEMORY_PREFIX
+    assert phrases["neverStartedLaneSharePrefix"] == NEVER_STARTED_LANE_SHARE_PREFIX
     # Both memory terminals open with it, and each ends with its next step.
     for terminal in (MEMORY_PRESSURE_NEVER_STARTED, QUEUED_WAIT_EXPIRED_TEXT):
         assert terminal.startswith(NEVER_STARTED_MEMORY_PREFIX)
         assert "; retry once " in terminal
+    # The share's terminal names no memory: no reading held it.
+    assert LANE_SHARE_NEVER_STARTED.startswith(NEVER_STARTED_LANE_SHARE_PREFIX)
+    assert "; retry once " in LANE_SHARE_NEVER_STARTED
+    assert "memory" not in LANE_SHARE_NEVER_STARTED
     # The card names the reason each run ended with, so the pressure prefix
     # matches the pressure terminal alone.
     pressure = phrases["neverStartedPressurePrefix"]
     assert pressure.startswith(NEVER_STARTED_MEMORY_PREFIX)
     assert MEMORY_PRESSURE_NEVER_STARTED.startswith(pressure)
     assert not QUEUED_WAIT_EXPIRED_TEXT.startswith(pressure)
+
+
+def test_the_share_terminal_follows_the_opening_words_of_the_stored_sentence() -> None:
+    """A store row keeps the deferral sentence it was parked with, so a row
+    parked before a later rewording of the rest of the share's sentence still
+    ends with the share's terminal; any other sentence ends as memory."""
+    from kiro_crew.subagent_wait_reasons import (
+        LANE_SHARE_DETAIL,
+        LANE_SHARE_DETAIL_PREFIX,
+        LANE_SHARE_NEVER_STARTED,
+        QUEUED_WAIT_EXPIRED_TEXT,
+        queued_wait_expired_text,
+    )
+
+    reworded = f"{LANE_SHARE_DETAIL_PREFIX} other subagents go first"
+    assert reworded != LANE_SHARE_DETAIL
+    assert queued_wait_expired_text(reworded) == LANE_SHARE_NEVER_STARTED
+    assert queued_wait_expired_text(LANE_SHARE_DETAIL) == LANE_SHARE_NEVER_STARTED
+    for other in (
+        "",
+        "low memory: 1.0 GB free, needs 3.0 GB; close other apps to free some",
+        "waiting for its turn",  # the prefix without its colon is not the share's sentence
+    ):
+        assert queued_wait_expired_text(other) == QUEUED_WAIT_EXPIRED_TEXT, other
 
 
 def test_event_loop_spawns_validate_the_agent_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:

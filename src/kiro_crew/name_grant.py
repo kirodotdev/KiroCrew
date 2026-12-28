@@ -905,6 +905,13 @@ def _program_refusal(
         if _is_trusted_system_file(_model_basename(name), real):
             # Spelling the system program's own path out is still the system
             # program; it needs no witness.
+            if windows:
+                # Windows drops a trailing dot or space from the final name, so
+                # `...\cmd.exe.` runs the system cmd.exe while the name as written
+                # missed the dispatcher rule above. Ask it of the resolved file.
+                dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
+                if dispatched is not None:
+                    return dispatched
             return _interpreter_refusal(name, real, witness, depth)
         dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
         if dispatched is not None:

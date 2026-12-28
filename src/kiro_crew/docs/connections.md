@@ -4,17 +4,50 @@
 reach: the MCP servers this install runs, and the third-party services you have
 signed into. A curated vendor connects in a click and its tools appear in your next
 session; a server nobody curated is added by hand on the **MCP Servers** page
-(**Customize → MCP Servers**, `/mcp`) and behaves the same way afterwards. The page
+(beside this one in Settings, or **Customize → MCP Servers**, `/mcp`) and behaves the same way afterwards. The page
 also reports whether each one is actually answering, which is usually the question
 you came with.
 
-Open it from the sidebar: **Settings → Connections**. The older
+Open it from the sidebar: **Settings → Connections & MCP**. The older
 `/connections` address still works and redirects there.
 
 The gallery ships on. To remove every Connections surface from an install, set
 `connections_ui: false` in that instance's `config.json`. Config is read live, so
 neither direction needs a gateway restart, and with the gallery off chat is again
 the only place a sign-in is offered.
+
+## The page
+
+The page has two groups: **Your connections**, and **Available** for everything you
+can add. The search box filters both.
+
+- **Add.** Press **Connect**, sign in on the page that opens, and come back. If the
+  last page did not load, press **Last page didn't load?** and paste its address.
+- **See and change.** **Manage** opens a connection's details beside the cards: its
+  address, when it was last checked, where it is on, and what the agent may do with
+  each tool (**Always allow**, **Ask** or **Off**). Under **On in**, the **Kiro Crew**
+  switch is for every chat here, whichever agent harness runs it (Claude Code and Codex
+  included), and **Kiro CLI and IDE** is for those programs outside Kiro Crew. The page
+  does not list or change Claude Code's or Codex's own config files. A tool change
+  reaches a chat that is already open after **Restart open chats**. What Kiro CLI's own
+  file, `~/.kiro/settings/mcp.json`, switches off is turned on in that file: the details
+  name it.
+- **Remove.** **Disconnect** is in the **⋯** menu and in the details, whatever state
+  the connection is in. It deletes the sign-in here and links to the page where you
+  can end it at the provider too.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| **Connected** | It answers and lists its tools | nothing |
+| **Signed in** | You are signed in; a chat is the real check | nothing |
+| **Sign in needed** | Chats can use it after you sign in | press **Sign in**, or **Change token** if you connected with an access token |
+| **Can't connect** | It did not answer the last check | press **Reconnect**; the details show the error |
+| **Not checked** | It can't be checked from here; chats can still use it | nothing |
+| **Blocked by policy** | Your organization does not allow it | ask your admin |
+| **Off** | Chats do not get it | turn it on in the details |
+
+**Sign-ins**, at the bottom, holds one switch, **Remember sign-ins across sessions**:
+off, each new Kiro Agent chat asks you to sign in again.
 
 ## The vendor catalogue
 
@@ -29,7 +62,7 @@ Of those, the entries in the first two rows below render a card today:
 | Entry state | Card | Why |
 |---|---|---|
 | Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
-| Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
+| Needs an operator-registered OAuth app | **Connect**, with "Needs a one-time setup." behind the card's warning icon | The vendor refuses runtime client registration, so **Connect** first opens the steps: create the app there, paste its keys here, sign in. Google is one card: pick the products, copy the redirect addresses of all six at once and paste one set of keys. Slack needs both its Client ID and its Client Secret, and connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); the first two steps open these settings. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
 | Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
 | Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Three entries: Canva, Dropbox, Square |
 
@@ -43,7 +76,7 @@ has no card, you can still add its MCP endpoint by hand as an ordinary remote se
 — you give up the curated scopes, the revoke link and the **Sign in** control, and
 you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
 row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
-its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientId`
+its url reads **Sign in needed** and says the sign-in cannot finish, unless its `oauth` block names a `clientId`
 of your own. A confidential client's secret goes on that server's row on the
 **MCP Servers** page.
 
@@ -69,14 +102,15 @@ a channel turn, and only once per chat and provider while that card waits.
 A refresh that fails because the provider did not answer raises no card: the
 call fails with an error asking you to try again. A sign-in that fails while
 the chat is still loading the provider's tools, before any tool call, raises no
-card either: sign it in again under **Settings → Connections**.
+card either: sign it in again under **Settings → Connections & MCP**.
 A server you added by hand gets no such card: sign it in again on the **MCP
 Servers** page.
 
 ## Adding your own MCP server
 
 Anything not in the catalogue is added by hand on the **MCP Servers** page
-(**Customize → MCP Servers**, `/mcp`), not on Settings → Connections. A server takes
+(**Settings → Connections & MCP**, or **Customize → MCP Servers**, `/mcp`), not on
+the Connections page. A server takes
 one of two shapes, and exactly one:
 
 **stdio** — Kiro Crew launches a local process and talks to it over its pipes:
@@ -122,7 +156,7 @@ provider's own card. Minting is deliberately fenced to catalogue providers, so a
 hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
 to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
 harness, a row at the url of a vendor that admits clients by allowlist or waitlist
-reads **Sign-in unavailable** instead, unless its `oauth` block names a `clientId`
+reads **Sign in needed** and says the sign-in cannot finish, unless its `oauth` block names a `clientId`
 of your own (see [The vendor catalogue](#the-vendor-catalogue)).
 
 Two other ways to authorize a remote server:
@@ -241,8 +275,8 @@ To connect it:
 3. Run `kirocrew config set hooks.confirm_tools '["@redmine/manage_time_entry"]'`,
    keeping any patterns you already list there. A server added on MCP Servers is
    otherwise approved for every tool, so not even a time entry would ask first.
-4. Choose **Add Custom**, paste this block, and enable it. Do not install it from
-   **Add Server**: the registry's entry leaves out `REDMINE_MCP_TRANSPORT`, and
+4. Choose **Add → Add your own**, paste this block, and add it. Do not add it from
+   **Find a server**: the registry's entry leaves out `REDMINE_MCP_TRANSPORT`, and
    without it the server opens a network port on every interface instead of talking
    to Kiro Crew. Set `REDMINE_URL` to your Redmine, and `ATTACHMENTS_DIR` to an
    absolute path of an empty folder; otherwise the server makes an `attachments`
@@ -318,8 +352,22 @@ opens them.** For the KAS
 vault it checks whether the server's entry name is listed; it opens no key file and
 decrypts nothing. That is what the "Signed in" badge reports: a sign-in happened, not
 that the token is still valid. It also means Kiro Crew can tell you neither the
-granted scope nor the expiry, and there is no place in the product where a provider
-token can be printed.
+granted scope nor the expiry, and there is no place in the product where the token of
+such a sign-in can be printed.
+
+**An access token instead of a sign-in.** GitHub's server also accepts a personal access
+token, which needs no OAuth app. Kiro Crew asks GitHub whether it accepts the token
+before it saves anything, then keeps it in your Settings → Secrets vault as
+`CONNECTIONS_GITHUB_ACCESS_TOKEN` and writes only a reference to it into `mcp.json`. The
+page never shows it again. Like the client secret below, it is also written into the
+generated agent file that new chats read (`~/.kiro/agents/`, readable by your user only),
+so give the token only the access you need. What the agent can do on GitHub is what the
+token allows. **Disconnect** removes the token from this machine; it stays valid until you
+delete it on GitHub.
+
+If you decline a sign-in on the provider's page, the first Connect is undone: the server
+it had added is removed and the card is as it was. A declined **Reconnect** keeps the
+connection you had.
 
 One consequence worth knowing: **removing a server's config entry does not revoke its
 grant.** The token files are keyed on the URL, not on the entry, so a later reconnect
@@ -334,9 +382,11 @@ cards and Slack), the split is:
 | Client ID | `config.json`, under `connections.oauth_clients.<slug>.client_id` |
 | Client secret | the encrypted vault, as `CONNECTIONS_<SLUG>_CLIENT_SECRET` |
 
-Enter both under **Settings → Connections**, which also shows the exact redirect URI
-to register in the vendor console. The panel is write-only for the secret: it never
-reads one back, so a screenshot of it leaks nothing. An environment pair
+Enter both under **Settings → Connections & MCP → Connections**: **Connect** on the
+vendor's card opens the steps, with each value the vendor's form asks for, the exact
+redirect URI included, and a copy button beside it. **Change keys** in the card's **⋯** menu
+replaces or removes them later. The form is write-only for the secret: it never reads
+one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
 containers and CI. Only the gateway reads that environment secret: agent processes
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
@@ -370,7 +420,7 @@ Administration offers (from Atlassian's docs, not walked by Kiro Crew on a real
 organization).
 
 **1. The redirect address (Kiro Crew).** The Atlassian card shows the address
-this install signs in with, under the warning triangle beside **Connect**. Copy
+this install signs in with, behind the warning icon beside **Connect**. Copy
 it from there. Which address applies depends on what runs the sign-in:
 
 | What runs the sign-in | When | Redirect address | Domain entry the admin needs |
@@ -446,19 +496,19 @@ command or calls the URL and sends an MCP `initialize`.
 Results are cached, so a row you just fixed can keep reading stale until you re-probe
 it. The panel names that step.
 
-A remote server that answers with a challenge gets a second, separate badge about the
-sign-in: **Sign-in required** (a challenge was seen and neither `kiro-cli`'s cache
+A remote server that answers with a challenge shows its sign-in in the same status:
+**Sign in needed** (a challenge was seen and neither `kiro-cli`'s cache
 nor the KAS vault holds a grant), **Signed in** (either one holds it), or **Not
 verified** (the check could not tell). A server entry with `headers` reads **Not
 verified** unless `kiro-cli` holds its grant: Kiro Crew does not send those headers
 to the KAS engine as configured, so the vault entry's name cannot be worked out from
 the entry. The KAS vault name follows the engine's own key format; if a KAS upgrade
-changes that format, a signed-in server can read **Sign-in required** until Kiro Crew
+changes that format, a signed-in server can read **Sign in needed** until Kiro Crew
 catches up.
 
 ### Test
 
-A curated provider's card has an owner-only **Test** action, which is the only path
+A connection's details have an owner-only **Check now** action, which is the only path
 that asks the live runtime what the agent can actually see. It starts a promptless
 session under the real agent, reads the MCP manager's status and the final tool
 inventory, and answers one of three verdicts: **usable** (tools are exposed),
@@ -599,9 +649,10 @@ The **Sharing** view, beside **Servers** under the card, holds the rest. In
 the **Share** column, named **Enable MCP sharing** (`mcp_gateway.stub_servers`,
 which [MCP Apps](mcp-apps.md) calls routing). Turning it on reads the command the
 server runs and approves exactly that launch; the row's **Details** shows it, with
-env names only, never a secret value. A row's switch takes effect at the next
-Kiro Crew restart, and the page says so. Until then the server keeps running the
-way it did, even when you turn sharing on at the top. When a server's PATH
+env names only, never a secret value. A row's switch takes effect at once and can
+restart your open chats. A busy chat restarts when its reply ends, but its running
+calls to shared servers can fail before that. The page says so above the rows. If
+the change cannot go live, the page asks you to restart Kiro Crew. When a server's PATH
 changes, Details names the folders added and removed. A row's state is one of:
 
 | State | Meaning |

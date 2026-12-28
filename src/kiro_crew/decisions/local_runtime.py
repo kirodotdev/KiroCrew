@@ -647,6 +647,10 @@ class LocalModelRuntime:
                     self._set(run, state=STATE_RUNNING)
                     started = time.monotonic()
                     proc.wait()
+                    # The port is free now and another process may bind it, so the
+                    # status stops attesting it before anything slow (the log read
+                    # below) runs; the error text follows in the next ``_set``.
+                    self._set(run, state=STATE_STARTING)
                     # Only a server that stayed up a while clears the budget, so one
                     # that attests and then dies keeps counting towards MAX_FAILURES.
                     if time.monotonic() - started >= STABLE_RUN_SECS:
@@ -751,7 +755,20 @@ def _sandboxed_run(
 
 
 def _kill_and_reap(proc: "subprocess.Popen[str]") -> None:
-    proc.kill()
+    """End the installer *proc* runs, then collect its output within a bound.
+
+    On Linux *proc* is the sandbox launcher, which forks the installer and only
+    waits for it, so killing the handle alone leaves the installer writing. The
+    installer shares the gateway's process group, so its tree is ended by pid.
+    """
+    if platform_compat.IS_POSIX:
+        try:
+            platform_compat.terminate_popen_tree_pinned(proc)
+        except Exception:  # noqa: BLE001 - the stop must still end the child it holds
+            logger.warning("local decision model installer tree stop failed", exc_info=True)
+            proc.kill()
+    else:
+        proc.kill()
     try:
         proc.communicate(timeout=STOP_GRACE_SECS)
     except subprocess.TimeoutExpired:

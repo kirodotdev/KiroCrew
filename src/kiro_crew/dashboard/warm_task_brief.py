@@ -34,13 +34,13 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import crew_mode
 from kiro_crew import members as members_mod
 from kiro_crew.config.sections_limits import WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT
-from kiro_crew.dashboard import archived_prefix
+from kiro_crew.dashboard import archived_prefix, owed_tabs
 from kiro_crew.dashboard import warm_task_brief_facts as facts
 from kiro_crew.dashboard import warm_task_brief_inputs as inputs
 from kiro_crew.dashboard import warm_task_brief_welcome as welcome
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.slot_preparing import preparing_message
-from kiro_crew.dashboard.slot_retention import _MAX_FOREGROUND_KEY
+from kiro_crew.dashboard.slot_retention import _MAX_FOREGROUND_KEY, foreground_slot_keys
 from kiro_crew.dashboard.warm_task_brief_check import _scan_views, redact_whole
 from kiro_crew.dashboard.warm_task_brief_checking import checking_text
 from kiro_crew.dashboard.warm_task_brief_inputs import language_of as _language_of
@@ -147,6 +147,9 @@ class TaskSnapshot:
     # ``last_user_at`` (with the archived head when the live rows may not hold
     # the request); "" when not read, and ``_goal`` then reads ``turns``.
     newest_request: str = ""
+    # A Bot thread's goals as the Bot's Goals tab holds them, "" when it has none;
+    # ``None`` for a thread that is not a Bot's.
+    bot_goal: str | None = None
 
     def away_anchor(self, seen_at: float | None = None) -> float | None:
         """When the owner was last known present: the latest of *seen_at*
@@ -331,6 +334,19 @@ def handle_focus_frame(
     if isinstance(cached_anchor, float) and now - cached_anchor < away_secs:
         _skip(slot_key, "short_away")
         return
+
+    def _once_it_is_back() -> None:
+        if slot_key in foreground_slot_keys(state):
+            _start_brief(state, slot_key, seen_at)
+
+    if state.get_slot(slot_key) is None and owed_tabs.when_built(state, slot_key, _once_it_is_back):
+        _skip(slot_key, "still_loading")
+        return
+    _start_brief(state, slot_key, seen_at)
+
+
+def _start_brief(state: "DashboardState", slot_key: str, seen_at: float | None) -> None:
+    """Schedule the brief of thread *slot_key*, last seen at *seen_at*, unless one runs."""
     slot = state.get_slot(slot_key)
     if slot is None or not is_brief_thread(slot):
         _skip(slot_key, "not_member_thread")
@@ -756,6 +772,7 @@ def _snapshot_sync(
         last_claim_at=_claim_epoch(rows),
         user_fingerprint=user_fingerprint,
         newest_request=genuine[-1].text if genuine else "",
+        bot_goal=_bot_goal(slot),
         last_user_at=max(
             (
                 epoch
@@ -911,12 +928,32 @@ async def _settled(
             return current
 
 
+def _bot_goal(slot: "_ChatSlot") -> str | None:
+    """*slot*'s Bot goals joined, "" when it has none, ``None`` off a Bot thread."""
+    if getattr(slot, "mode", "") != members_mod.DM_SLOT_MODE:
+        return None
+    from kiro_crew import member_goals
+
+    name = str(getattr(slot, "agent", "") or "")
+    try:
+        rec = member_goals.read_goals(members_mod.member_slug(name), name)
+    except Exception:
+        # A goal is not a safety layer: an unreadable record or config reads as no goal.
+        logger.debug("warm task brief: goal record unreadable for %r", name, exc_info=True)
+        return ""
+    return "; ".join(goal["text"] for goal in rec["goals"])
+
+
 def _goal(snapshot: TaskSnapshot) -> str:
-    """What the thread is for now: the conductor goal, the session ledger's
-    goal, else the owner's newest genuine message."""
+    """What the thread is for now: the conductor goal, the session ledger's goal,
+    then a Bot thread's own goals; "" for a Bot with none of them. Off a Bot thread
+    the owner's newest genuine message stands in. A Bot thread is long-lived, so its
+    newest message is a reply in passing, not what the thread is for."""
     for value in ((snapshot.conductor or {}).get("goal"), snapshot.session_state.get("goal")):
         if isinstance(value, str) and value.strip():
             return _bounded_request(redact_whole(value.strip()))
+    if snapshot.bot_goal is not None:
+        return _bounded_request(redact_whole(snapshot.bot_goal.strip()))
     if snapshot.newest_request.strip():
         # Redacted whole before the bound cuts it.
         return _bounded_request(redact_whole(snapshot.newest_request))

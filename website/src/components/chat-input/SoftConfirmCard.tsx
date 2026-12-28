@@ -8,7 +8,9 @@ import { HighRiskLine } from '../HighRiskLine'
 import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
-import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineMenuRow } from '../../utils/offline'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem
 } from '../ui/dropdown-menu'
@@ -19,9 +21,9 @@ export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
 /** The lines under a soft-confirm card's buttons: the command cannot be undone,
  *  what the allow covers when that is this one call, the catalog's own reason, and
  *  the Settings link. `role="alert"` so a screen reader announces it with the card. */
-export function SoftConfirmWarning({ why, sessionAllow }: { why?: string; sessionAllow?: string }) {
+export function SoftConfirmWarning({ why, sessionAllow, className = 'px-3.5 pb-2.5 -mt-1 text-[12px]' }: { why?: string; sessionAllow?: string; className?: string }) {
   return (
-    <div role="alert" data-testid="soft-confirm-warning" className="px-3.5 pb-2.5 -mt-1 text-[12px] text-text select-text">
+    <div role="alert" data-testid="soft-confirm-warning" className={`${className} text-text select-text`}>
       <HighRiskLine why={why} session={!!sessionAllowLabel(sessionAllow)} />
       <a href={SOFT_CONFIRM_SETTINGS_URL} className="mt-0.5 inline-block text-accent hover:underline">{i18nT('components.softConfirm.manage_link')}</a>
     </div>
@@ -33,8 +35,11 @@ type Tier = SoftConfirmAllowScope | 'rule'
 /** One tier row: its label and the commands it allows. */
 function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string; detail: string; onSelect: () => void }) {
   const [attachDetail, detailEdges] = useScrollEdgesY<HTMLSpanElement>()
+  // A menu left open as an embedded pane went offline: the tier writes Settings
+  // and approves the call, so it is refused rather than saving half of that.
+  const online = usePaneOnline()
   return (
-    <DropdownMenuItem className="flex-col items-start" onSelect={onSelect} data-testid={`soft-confirm-always-${tier}`}>
+    <DropdownMenuItem className="flex-col items-start" {...offlineMenuRow(online, i18nT('utils.offline.change_approval_modes'), label, onSelect)} data-testid={`soft-confirm-always-${tier}`}>
       <span className="text-[12px]">{label}</span>
       {/* A whole rule can cover dozens of commands: the list scrolls, never cut short,
           and fades at the bottom while more of it is below (see MORE_BELOW_MASK). */}
@@ -76,11 +81,13 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   modal?: boolean
 }) {
   const queryClient = useQueryClient()
-  // The narrower tiers are the machine owner's alone (the route answers anyone
-  // else `owner_only`), so a teammate's view does not offer them. Display only.
-  const { notOwner } = useViewerIsNotOwner()
+  // Every tier writes a security setting, which the route keeps for the machine
+  // owner, so a teammate's view offers Allow once alone. Display only.
+  const ruleHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const [saving, setSaving] = useState(false)
+  const paneOnline = usePaneOnline()
   const allow = (tier: Tier) => {
+    if (!paneOnline) return
     setSaving(true)
     const write: Promise<SoftConfirmData> = tier === 'rule'
       ? api.setSoftConfirmRow(rule, false)
@@ -101,7 +108,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
       <Btn type="button" disabled={disabled || saving} className={`text-left ${className}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
         <CheckCircle size={12} className="shrink-0" />{allowLabel(sessionAllow)}
       </Btn>
-      {always && (
+      {always && !ruleHeld && (
         <DropdownMenu modal={modal}>
           <DropdownMenuTrigger asChild>
             <Btn type="button" disabled={disabled || saving} className={className} data-testid="soft-confirm-always">
@@ -111,8 +118,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="end" className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))]">
             {/* A tier runs this call now and saves the allow: each choice says both. */}
-            {exact && !notOwner && <TierItem tier="exact" label={i18nT('components.softConfirm.always_exact')} detail={exact} onSelect={() => allow('exact')} />}
-            {root && !notOwner && <TierItem tier="root" label={i18nT('components.softConfirm.always_root')} detail={root} onSelect={() => allow('root')} />}
+            {exact && <TierItem tier="exact" label={i18nT('components.softConfirm.always_exact')} detail={exact} onSelect={() => allow('exact')} />}
+            {root && <TierItem tier="root" label={i18nT('components.softConfirm.always_root')} detail={root} onSelect={() => allow('root')} />}
             <TierItem tier="rule" label={i18nT('components.softConfirm.always_rule')} detail={ruleLabel ?? ''} onSelect={() => allow('rule')} />
             {/* How to take a choice back, before the owner makes one. */}
             <p className="px-2 pb-1.5 pt-1 text-[11px] text-muted" data-testid="soft-confirm-always-undo">{i18nT('components.softConfirm.always_hint')}</p>

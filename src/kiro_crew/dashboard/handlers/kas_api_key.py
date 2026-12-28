@@ -22,7 +22,8 @@ machine owner's alone, as a sign-in is (``kas_login._require_machine_owner``).
 The config is written first and the ``.env`` second, with the config put back
 when the ``.env`` write fails, the order every channel saver uses
 (``handlers.messaging._write_env_or_roll_back``). Both routes hold the shared
-config lock. A launch-provided key prevents either route from writing ``.env``.
+config lock and the cross-process key-save lock the terminal saves take too
+(``key_save_txn``). A launch-provided key prevents either route from writing ``.env``.
 """
 
 from __future__ import annotations
@@ -51,6 +52,10 @@ _KEY_FORBIDDEN = frozenset("#\"'`\\")
 
 #: A setting the config file did not hold before a write.
 _ABSENT: Any = object()
+
+#: The refusals a save gives, shared with the terminal save (``kas_api_key_save``).
+HOST_UNSUPPORTED_TEXT = "Kiro Crew cannot install its KAS engine on this host."
+KEY_FROM_ENVIRONMENT_TEXT = "The key is set where Kiro Crew is started. Replace it there instead."
 
 
 def key_problem(key: str) -> str:
@@ -120,27 +125,53 @@ def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
     return any(config_path_locked(f"agent.{name}") for name in names)
 
 
+def settings_refusal_reason(
+    names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
+) -> tuple[str, str] | None:
+    """``(code, sentence)`` when the build or the local overlay holds a setting. Blocking."""
+    from kiro_crew.config.loader import overlay_pins
+
+    if _locked(names):
+        return "locked", "This build does not let these settings change."
+    if any(overlay_pins("agent", name) for name in names):
+        return (
+            "local_override",
+            "config.local.json overrides the key sign-in settings. "
+            "Change that override and try again.",
+        )
+    return None
+
+
 def _settings_refusal(
     names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
 ) -> web.Response | None:
     """Refuse settings held by the build or local overlay before writing. Blocking."""
-    from kiro_crew.config.loader import overlay_pins
+    reason = settings_refusal_reason(names)
+    if reason is None:
+        return None
+    return web.json_response({"error": reason[1], "code": reason[0]}, status=409)
 
-    if _locked(names):
-        return web.json_response(
-            {"error": "This build does not let these settings change.", "code": "locked"},
-            status=409,
-        )
-    if any(overlay_pins("agent", name) for name in names):
-        return web.json_response(
-            {
-                "error": "config.local.json overrides the key sign-in settings. "
-                "Change that override and try again.",
-                "code": "local_override",
-            },
-            status=409,
-        )
-    return None
+
+def sign_in_values(first: bool | None = None) -> dict[str, bool | str]:
+    """The ``agent`` settings a save writes: the engine, its harness, the key sign-in.
+
+    Enabling the bundle stops the loader remapping a stored CLI pick to KAS, so the
+    engine switch and its harness choice are written, and rolled back, together.
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    values: dict[str, bool | str] = {_BUNDLE: True, _BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
+    if isinstance(first, bool):
+        values[_FIRST] = first
+    return values
+
+
+def host_unsupported() -> bool:
+    """Kiro Crew's engine is neither installed nor installable on this host. Blocking."""
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.agent_sdk.backend_install import _engine_installable_here
+
+    return kas_bundle.installed_bundle() is None and not _engine_installable_here()
 
 
 def _write_agent_settings(values: dict[str, bool | str]) -> dict[str, Any]:
@@ -192,9 +223,11 @@ def _restore_agent_settings(before: dict[str, Any]) -> None:
 
 async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> web.Response | None:
     """Write config, then ``.env``; undo config on failure under the shared lock."""
+    from kiro_crew.dashboard.handlers import key_save_txn
     from kiro_crew.dashboard.handlers.messaging import _write_env_or_roll_back
 
     try:
+        await asyncio.to_thread(key_save_txn.begin, "agent", values, env)
         before = await asyncio.to_thread(_write_agent_settings, values)
     except Exception as exc:  # noqa: BLE001 - any failed write is the same answer
         logger.warning("could not save the sign-in settings (%s)", type(exc).__name__)
@@ -204,6 +237,7 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
 
     async def _rollback() -> None:
         await asyncio.to_thread(_restore_agent_settings, before)
+        await asyncio.to_thread(key_save_txn.end)
 
     if env:
         try:
@@ -216,17 +250,15 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
             return web.json_response(
                 {"error": "Could not save the key.", "code": "env_write_failed"}, status=500
             )
+        await asyncio.to_thread(key_save_txn.end)
     return None
 
 
 async def api_kas_api_key_save(request: web.Request) -> web.Response:
     """POST /api/kas-login/api-key {key?, first?} -- sign the engine in with a key."""
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.agent_sdk.backend_install import _engine_installable_here
     from kiro_crew.agent_sdk.engine_sign_in import engine_sign_in
     from kiro_crew.config.loader import CRED_KIRO_API_KEY
-    from kiro_crew.dashboard.handlers import agents, kas_login
+    from kiro_crew.dashboard.handlers import agents, kas_login, key_save_txn
 
     operation = "kas_api_key_save"
     denied = await kas_login._require_machine_owner(request, operation)
@@ -246,8 +278,10 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
             {"error": "key must be a string", "code": "invalid_key"}, status=400
         )
     key = (raw or "").strip()
-    async with agents._get_config_lock():
-        refusal = await asyncio.to_thread(_settings_refusal, (_SIGN_IN, _FIRST, _BUNDLE, _BACKEND))
+    values = sign_in_values(first if isinstance(first, bool) else None)
+    async with agents._get_config_lock(), key_save_txn.held_async():
+        # Only the settings this save writes: a pinned one it leaves alone refuses nothing.
+        refusal = await asyncio.to_thread(_settings_refusal, tuple(values))
         if refusal is not None:
             return refusal
         env: dict[str, str | None] = {}
@@ -257,11 +291,7 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
                 return web.json_response({"error": problem, "code": "invalid_key"}, status=400)
             if _launch_owns_key():
                 return web.json_response(
-                    {
-                        "error": "The key is set where Kiro Crew is started. "
-                        "Replace it there instead.",
-                        "code": "key_from_environment",
-                    },
+                    {"error": KEY_FROM_ENVIRONMENT_TEXT, "code": "key_from_environment"},
                     status=409,
                 )
             env[CRED_KIRO_API_KEY] = key
@@ -269,22 +299,11 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "No KIRO_API_KEY is set on this machine.", "code": "no_key"}, status=400
             )
-        if await asyncio.to_thread(
-            kas_bundle.installed_bundle
-        ) is None and not await asyncio.to_thread(_engine_installable_here):
+        if await asyncio.to_thread(host_unsupported):
             return web.json_response(
-                {
-                    "error": "Kiro Crew cannot install its KAS engine on this host.",
-                    "code": "host_unsupported",
-                },
-                status=409,
+                {"error": HOST_UNSUPPORTED_TEXT, "code": "host_unsupported"}, status=409
             )
         before = await asyncio.to_thread(engine_sign_in, warn=False)
-        # Enabling the bundle stops the loader remapping a stored CLI pick to KAS.
-        # Keep the engine switch and its harness choice in the same rollback snapshot.
-        values: dict[str, bool | str] = {_BUNDLE: True, _BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
-        if isinstance(first, bool):
-            values[_FIRST] = first
         failed = await _commit(values, env)
         after = await asyncio.to_thread(engine_sign_in, warn=False)
     if failed is not None:
@@ -311,13 +330,13 @@ async def api_kas_api_key_remove(request: web.Request) -> web.Response:
     """POST /api/kas-login/api-key/remove -- stop signing the engine in with a key."""
     from kiro_crew.agent_sdk.engine_sign_in import engine_sign_in
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
-    from kiro_crew.dashboard.handlers import agents, kas_login
+    from kiro_crew.dashboard.handlers import agents, kas_login, key_save_txn
 
     operation = "kas_api_key_remove"
     denied = await kas_login._require_machine_owner(request, operation)
     if denied is not None:
         return denied
-    async with agents._get_config_lock():
+    async with agents._get_config_lock(), key_save_txn.held_async():
         refusal = await asyncio.to_thread(_settings_refusal)
         if refusal is not None:
             return refusal

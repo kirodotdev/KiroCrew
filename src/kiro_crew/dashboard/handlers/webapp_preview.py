@@ -47,11 +47,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import mimetypes
+import os
 import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -59,10 +59,17 @@ from aiohttp import web
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactValidationError, get_default_store
 from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.origin import frame_ancestors_value, is_direct_local_request
+from kiro_crew.deploy.deployed_hosts import cloudfront_host, is_deployed_host
 from kiro_crew.deploy.handlers import WebAppRootError, resolve_webapp_public_dir
 from kiro_crew.hooks import safe_read_file_bytes_nolink
 from kiro_crew.http_proxy import resolve_proxy
-from kiro_crew.security import is_sensitive_path, redact, refuses
+from kiro_crew.security import (
+    is_sensitive_path,
+    redact,
+    redact_credentials,
+    redact_exfiltration_urls,
+    refuses,
+)
 from kiro_crew.sel import sel
 
 from .path_token import PathTokenSigner
@@ -135,7 +142,14 @@ def _resolve_webroot(slug: str) -> Path | None:
 # the (strictly validated) public CloudFront URL once and tell the card whether
 # a remote iframe would render. Any uncertainty answers "not framable" — the
 # card then shows its status hero with the plain link instead of a blank frame.
-_CF_HOST_RE = re.compile(r"^[a-z0-9]+\.cloudfront\.net\Z")
+#
+# The host must also be one THIS install deployed (``deploy.deployed_hosts``):
+# the ``*.cloudfront.net`` shape alone is any AWS account's, and the URL comes
+# from artifact metadata an agent can write. A hand-typed URL for a site this
+# install never deployed gets the status hero and a link, never a frame.
+# Deploys (and so every writer of the record) are POSIX-only, and native Windows
+# has no sandbox seal on the record, so nothing there proves a deploy.
+_REMOTE_FRAME_SUPPORTED = os.name != "nt"
 _FRAMABLE_CACHE: dict[str, tuple[float, bool]] = {}
 _FRAMABLE_CACHE_TTL = 300.0
 _FRAMABLE_CACHE_MAX = 128
@@ -144,17 +158,14 @@ _FRAMABLE_CACHE_MAX = 128
 def _probe_url_allowed(url: str) -> bool:
     """SSRF gate: only https URLs on an exact *.cloudfront.net host are ever
     probed (mirrors the frontend's framablePreviewUrl allow-list)."""
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    if parsed.scheme != "https" or parsed.username or parsed.password:
-        return False
-    return bool(parsed.hostname and _CF_HOST_RE.fullmatch(parsed.hostname))
+    return cloudfront_host(url) is not None
 
 
 async def _remote_framable(url: str) -> bool:
-    if not url or not _probe_url_allowed(url):
+    if not _REMOTE_FRAME_SUPPORTED:
+        return False
+    host = cloudfront_host(url) if url else None
+    if host is None or not await asyncio.to_thread(is_deployed_host, host):
         return False
     now = time.time()
     cached = _FRAMABLE_CACHE.get(url)
@@ -167,7 +178,9 @@ async def _remote_framable(url: str) -> bool:
             async with session.head(
                 url, allow_redirects=False, proxy=await asyncio.to_thread(resolve_proxy, url)
             ) as resp:
-                if "X-Frame-Options" not in resp.headers:
+                # A redirect is not framable: the browser would follow it to a
+                # host the deployed-hosts record never vetted.
+                if 200 <= resp.status < 300 and "X-Frame-Options" not in resp.headers:
                     csp = resp.headers.get("Content-Security-Policy", "")
                     fa = ""
                     for directive in csp.split(";"):
@@ -222,10 +235,18 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
         # its status hero.
         _audit("webapp_preview.mint", "denied", slug)
         public_url = await asyncio.to_thread(_public_url_for, slug)
-        return web.json_response({
-            "available": False,
-            "remote_framable": await _remote_framable(public_url),
-        })
+        # A URL the artifact API would mask (a credential in its query) is never
+        # handed back or probed: the card would get what the artifact API hides.
+        # The same two passes as the artifact serializer's `_redact_text`.
+        masked, _ = redact_exfiltration_urls(public_url)
+        masked, _ = redact_credentials(masked)
+        framable = masked == public_url and await _remote_framable(public_url)
+        body: dict[str, object] = {"available": False, "remote_framable": framable}
+        if framable:
+            # The card frames only this vetted URL, so a public_url rewritten
+            # after this answer was cached is never framed on its strength.
+            body["remote_url"] = public_url
+        return web.json_response(body)
     _audit("webapp_preview.mint", "allowed", slug)
     token = _signer.mint(slug, str(webroot), request.remote or "")
     return web.json_response({

@@ -565,10 +565,31 @@ _DISCLOSED_PERMISSIONS = (
     "pods",
     "pullRequests",
     "hosts",
+    "webhookConnections",
 )
 
 
 def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """:func:`_disclosed_grants`, plus the ``ownerActions`` rows the trust prompt lists.
+
+    Each row is ``{kind, performer, words, risk, entry}``
+    (``owner_actions_manifest.disclosed``): who does it, what it does and its class,
+    which says whether "Trust all tools" answers it.
+    """
+    disclosed = _disclosed_grants(entry)
+    try:
+        from kiro_crew.apps.owner_actions_manifest import disclosed as owner_action_rows
+
+        rows = owner_action_rows(entry)
+    except (TypeError, ValueError, AttributeError):
+        logger.debug("app %s: invalid ownerActions omitted", entry.get("name"), exc_info=True)
+        rows = []
+    if not rows:
+        return disclosed
+    return {**(disclosed or {}), "ownerActions": rows}
+
+
+def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
     """Project the explicit grants the trust prompt discloses before install.
 
     ``memberThreads`` rides along only with ``sessionApproval``, the grant it scopes.
@@ -601,7 +622,7 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
         disclosed[DESKTOP_CAPABILITIES_KEY] = desktop
     if browser := declared_browser_verbs(permissions.get(BROWSER_KEY)):
         disclosed[BROWSER_KEY] = browser
-    if launch := parse_chat_launch(permissions.get(CHAT_LAUNCH_KEY)):
+    if launch := parse_chat_launch(permissions.get(CHAT_LAUNCH_KEY), str(entry.get("name", ""))):
         disclosed[CHAT_LAUNCH_KEY] = launch.to_dict()
     # Deferred, like the grant registration: off an MCP server's pre-list budget.
     from kiro_crew.apps.kiro_operations import GRANT_FAMILY as KIRO_OPERATIONS_KEY

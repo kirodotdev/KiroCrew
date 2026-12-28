@@ -14,7 +14,12 @@ ends them. This module is the store both kinds share:
 * **The records.** One signed JSON file per kind (:data:`YOLO_RECORD`,
   :data:`CHATS_RECORD`), written by the owner that derives it from live state
   (``kept_yolo``, ``dashboard.chat_trust_restart``). :data:`WAKE_MARKS_RECORD` grants
-  nothing: it says in which chats nobody else wrote.
+  nothing: it says in which chats nobody else wrote. Nor does
+  :data:`INTERRUPTED_WAKES_RECORD`: it names the chats a stop left a turn to, with the
+  jobs that turn names (``dashboard.interrupted_job_turns``). A user stop leaves it,
+  since the next start of another build wakes them as after any other stop. A user stop
+  leaves :data:`CLOSED_CARDS_RECORD` too, which grants nothing either: it holds what agents
+  are to hear about the approval cards a stop closed (``dashboard.approval_news``).
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -51,7 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir
+from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config.loader import config_dir
 
@@ -71,6 +76,12 @@ CHAT_YOLO_RECORD = "chat_yolo.json"
 MIGRATION_RECORD = "yolo_migration.json"
 #: The chats nobody but their owner and creator wrote in (``dashboard.kept_wake_marks``).
 WAKE_MARKS_RECORD = "wake_marks.json"
+#: The idle chats a stop cut background jobs in, to wake at the next start
+#: (``dashboard.interrupted_job_turns``).
+INTERRUPTED_WAKES_RECORD = "interrupted_wakes.json"
+#: What agents are still to hear about the approval cards a stop closed
+#: (``dashboard.approval_news``).
+CLOSED_CARDS_RECORD = "closed_cards.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -84,6 +95,11 @@ _MAX_RECORD_BYTES = 256 * 1024
 #: key can be replayed as a record.
 _MAC_LABEL = b"kirocrew/kept-grants/v1"
 _MAC_HEX_LEN = 64
+#: Tries and the pause between them for a record rename or unlink that Windows refuses
+#: while another process (a scanner, an indexer) holds the file open for a moment:
+#: ``atomic_write.replace_with_retry``'s count and backoff, about 0.45 s in all.
+_HELD_TRIES = 10
+_HELD_PAUSE_S = 0.05
 
 _verdict_lock = threading.Lock()
 _verdict: str | None = None
@@ -297,7 +313,10 @@ def commit_then_publish(
     holds, does *publish* run. *on_rename* runs under *lock* with the rename or
     unlink itself, for an owner's own note of what the file holds (never a change a
     reader acts on). *lock* is held for a look at memory, one rename or unlink and
-    *publish*, never across a write or a sync.
+    *publish*, never across a write or a sync. On Windows, off the event loop, a rename
+    or unlink that another process's open handle refuses is tried again up to
+    :data:`_HELD_TRIES` times: each try checks *still* first under *lock*, and the
+    pause between two tries is spent with *lock* let go.
 
     Answers True once the record is durable and *publish* ran; False when the change
     cannot be kept (no data home, no persisted signing key, a write or a sync the disk
@@ -327,18 +346,31 @@ def commit_then_publish(
                 _remove(path)
                 return False
             tmp = _synced_tmp(path, _envelope_text(key, kind, payload))
-        with lock:
-            if not still():
-                if tmp is not None:
-                    _remove(tmp)
-                return STALE
-            if tmp is not None:
-                os.replace(tmp, path)
-                placed = _file_id(path)
-            else:
-                path.unlink(missing_ok=True)
-            if on_rename is not None:
-                on_rename()
+        # One try on POSIX (which renames and unlinks an open file) and on
+        # the event loop (which must not sleep).
+        tries = _HELD_TRIES if platform_compat.IS_WINDOWS and not on_event_loop() else 1
+        while True:
+            with lock:
+                if not still():
+                    if tmp is not None:
+                        _remove(tmp)
+                    return STALE
+                try:
+                    if tmp is not None:
+                        os.replace(tmp, path)
+                        placed = _file_id(path)
+                    else:
+                        path.unlink(missing_ok=True)
+                except PermissionError:
+                    tries -= 1
+                    if tries <= 0:
+                        raise
+                else:
+                    if on_rename is not None:
+                        on_rename()
+                    break
+            # Slept with *lock* let go: a reader of memory never waits behind it.
+            time.sleep(_HELD_PAUSE_S)
         try:
             _sync_dir(directory, best_effort=False)
         except Exception:

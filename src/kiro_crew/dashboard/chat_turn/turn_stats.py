@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.cache_rewrite import (
     CACHE_LIKELY,
     CACHE_REWRITE,
@@ -23,9 +24,9 @@ from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.cron_run_ending import record_continue_finished_run
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.turn_billed import _note_turn_billed
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
-    _sum_usage,
     engine_attributed_model,
     provider_active_model,
     usage_has_billing,
@@ -974,12 +975,14 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     if event.stop_reason == STOP_REASON_STALE_RECOVER:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._stale_recovery_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
         _turn_exhausted = (
             _prompt_depth > 0
+            or turn_credit_cap.ends_on_error(turn)
             or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
             or _stop_vetoes_stall_recovery(turn)
         )
@@ -1443,17 +1446,24 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
         logger.debug("TTFT metric emission failed", exc_info=True)
 
 
-def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
-    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once.
+def _unrecorded_usage(turn: _ChatTurn) -> TurnUsage:
+    """What the engine has billed *turn* and nothing has noted yet. Never raises.
 
-    Called where the turn's usage row is written, with the figures the row gets, so a
-    recovery turn on the same slot adds its own and no turn is counted twice.
+    The billing is left on the provider, and a turn that never took its snapshot of it
+    (``_turn_stats0``) sent no prompt.
     """
-    if turn._turn_usage_noted or not usage_has_billing(usage):
-        return
-    turn._turn_usage_noted = True
-    billed = turn.slot._billed_usage
-    turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
+    if turn._turn_usage_noted or turn._turn_stats0 is _NO_PRIOR_STATS:
+        return TurnUsage()
+    return provider_last_turn_usage(turn.client, since=turn._turn_stats0, consume=False)
+
+
+def _note_unrecorded_billing(turn: _ChatTurn) -> None:
+    """Note the billing of a turn whose ending wrote no usage row. Never raises.
+
+    An attempt that failed before its first token and queued its own retry is one: the
+    engine can still have billed it.
+    """
+    _note_turn_billed(turn, _unrecorded_usage(turn))
 
 
 class _AbnormalTurnEvent:

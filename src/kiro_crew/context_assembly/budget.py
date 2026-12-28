@@ -479,11 +479,14 @@ class ContextParts:
     ceiling) and the startup skill index (``_SKILLS_CAP``, applied by the skills
     loader before the block is appended). Those bounds are deliberately not shares
     of ``_CONTEXT_BUDGET_BASE``, so the blocks do not use up its pool either.
+
+    ``recalls`` says whether the session's agent has the memory tools.
     """
 
-    __slots__ = ("authored", "held_chars", "parts", "protected")
+    __slots__ = ("authored", "held_chars", "parts", "protected", "recalls")
 
-    def __init__(self) -> None:
+    def __init__(self, *, recalls: bool = True) -> None:
+        self.recalls = recalls
         self.parts: list[str] = []
         self.protected: set[int] = set()
         self.authored: set[int] = set()
@@ -493,6 +496,11 @@ class ContextParts:
         # User rules, preferences and steering are not disposable background.
         self.protected.add(len(self.parts))
         self.parts.append(text)
+
+    def append_memory_tools(self, text: str) -> None:
+        """Append the pointer to the memory tools, for an agent that has them."""
+        if self.recalls:
+            self.append_required(text)
 
     def charge_held(self, text: str) -> None:
         """Charge a protected block the session head carries instead of this message.

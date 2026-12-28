@@ -23,6 +23,7 @@ from kiro_crew import agent
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_sdk.tool_search import (
     CUSTOM_AGENT_JOB_TOOLS,
+    DESKTOP_CHAT_TOOLS,
     JOB_TOOLS,
     job_tool_ids,
     kas_never_defer_ids,
@@ -55,7 +56,8 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``spawn_run``'s ``task_kind`` argument, its four kinds and the ``tasks[]`` key
     # that overrides it (5,063 -> 5,143, the row's exact size); then cut by the
     # prompt diet (2026-12, -676 tokens: 5,104 -> 4,428, from the shorter spawn and
-    # core descriptions), set to that plus 5%, the next 50 up.
+    # core descriptions), set to that plus 5%, the next 50 up. ``search_chat_history``'s
+    # ``window`` argument (+14) fits inside that margin.
     "kirocrew": 4_650,
     # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
     # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
@@ -129,7 +131,12 @@ def _engine_tokens(tool_id: str) -> int:
     engine running.
     """
     server, _, name = tool_id.partition("::")
-    tool = _served_tools(server)[name]
+    return _schema_tokens(tool_id, _served_tools(server)[name])
+
+
+def _schema_tokens(tool_id: str, tool: dict[str, Any]) -> int:
+    """:func:`_engine_tokens` of a tool whose descriptor is at hand."""
+    server, _, name = tool_id.partition("::")
     listed_as = "mcp_" + server.replace("-", "_") + "_" + name
     schema = json.dumps(tool.get("inputSchema", {}), ensure_ascii=False, separators=(",", ":"))
     return -(-len(listed_as + tool.get("description", "") + schema) // 4)
@@ -196,6 +203,32 @@ def test_the_custom_agent_row_fits_its_budget():
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
     )
+
+
+#: The same bound for :data:`DESKTOP_CHAT_TOOLS`, in every request of a desktop agent chat
+#: beside its agent's row: 4,643 measured with :func:`_schema_tokens` (3,137 for the eleven
+#: Computer Use tools, 1,506 for the five the chat is given; ``computer_click`` 660,
+#: ``computer_drag`` 624, ``screen_draw`` 830), plus 5%, the next 50 up.
+DESKTOP_CHAT_TOOL_BUDGET = 4_900
+
+
+def test_the_desktop_chats_tools_are_the_real_ones_and_fit_their_budget():
+    """All of Computer Use and all that only this chat is given, no more. Both servers
+    hide them here (the feature is off, the chat is no desktop one), so they are read
+    from their declarations."""
+    from kiro_crew import mcp_computer
+    from kiro_crew.mcp_tools.catalog import desktop_screen, desktop_sessions
+
+    served = {
+        **{f"kirocrew-computer::{t['name']}": t for t in mcp_computer._tool_definitions()},
+        **{
+            f"kirocrew-core::{t['name']}": t
+            for t in (*desktop_sessions.schemas(), *desktop_screen.schemas())
+        },
+    }
+    assert sorted(served) == sorted(DESKTOP_CHAT_TOOLS)
+    cost = sum(_schema_tokens(tool_id, tool) for tool_id, tool in served.items())
+    assert cost <= DESKTOP_CHAT_TOOL_BUDGET, cost
 
 
 def test_the_default_chat_lists_the_spawn_that_waits():

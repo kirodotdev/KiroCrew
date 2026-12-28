@@ -156,6 +156,64 @@ class TestHostSandboxReadiness:
         repaired = await service.repair_agent_specs()
         assert repaired["sandbox_backend_available"] is available
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kind,appimage,expected,command",
+        [
+            ("no_backend", "", "apparmor_userns", None),
+            ("transient", "", "", None),
+            ("transient", "/opt/KiroCrew.AppImage", "", "doctor"),
+            (
+                "no_backend",
+                "/opt/KiroCrew.AppImage",
+                "apparmor_userns",
+                "sandbox install-profile --path /opt/KiroCrew.AppImage",
+            ),
+        ],
+    )
+    async def test_no_kiro_candidate_carries_the_detectors_remedy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        appimage: str,
+        expected: str,
+        command: str | None,
+    ) -> None:
+        """With no Kiro CLI the probe names no remedy, so the setup page's
+        sandbox card reads the host detector's; a transient failure names none.
+        An AppImage, with no `kirocrew` on the PATH, gets its own command, by the
+        launcher beside the interpreter: that launcher runs `python -m kiro_crew`."""
+        from kiro_crew import sandbox
+
+        launcher = tmp_path / "kc app" / "bin" / "kirocrew"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/bash\n", encoding="utf-8")
+        launcher.chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(launcher.with_name("python3.12")))
+        monkeypatch.setattr(sys, "argv", [str(Path(sandbox.__file__).with_name("__main__.py"))])
+        monkeypatch.setenv("APPIMAGE", appimage)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(sandbox, "unavailable_kind", lambda: kind)
+        monkeypatch.setattr(sandbox, "unavailable_remedy", lambda: "apparmor_userns")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(
+            platform_name="linux",
+            environ={"HOME": str(tmp_path), "PATH": ""},
+            home=tmp_path,
+            audit_writer=_no_audit,
+        )
+        status = await service.snapshot(force=True)
+        assert status["installed"] is False
+        assert status["sandbox_unavailable"] is False
+        assert status["sandbox_backend_available"] is False
+        assert status["sandbox_remedy"] == expected
+        assert status.get("sandbox_fix_command") == (
+            command and f"{shlex.quote(str(launcher))} {command}"
+        )
+
 
 class TestKiroPrerequisiteHelpers:
     def test_identity_file_lockdown_precedes_content(

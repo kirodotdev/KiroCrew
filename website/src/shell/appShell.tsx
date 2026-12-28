@@ -3,10 +3,14 @@ import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
-import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import type { RootState } from '../store'
+import { sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import { armSlotListFallback, showShortList } from '../store/shortList'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
-import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue } from '../surfaces/registry'
+import { noteFirstChatSettled } from '../lib/firstScreen'
+import { readsOffline } from '../lib/offlineReading'
+import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
 import { setNavIntentHandler as setAppNavIntentHandler } from '../utils/appPopout'
@@ -49,7 +53,6 @@ import { isNotSignedIn } from '../api/signInState'
 import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
@@ -314,6 +317,9 @@ export function useAppShell() {
   const offlineCoverKind = useHostOfflineCover(offlineCover({
     connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
     relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
+    // Only the chat reads offline; other routes (Settings) keep the cover, so no
+    // gateway write there can be queued and replayed on reconnect.
+    readingKept: readsOffline() && isChatRoute(location.pathname),
   }), connected)
   const relayRetrying = offlineCoverKind === 'relay'
   const contentCovered = offlineCoverKind !== null
@@ -391,8 +397,10 @@ export function useAppShell() {
   // Notifications (notifications slice), Secretary
   // (attention slice), etc. App badges (dynamic, via `mc:app:badge` and the
   // global-approvals query below) are added below since they live outside
-  // the Redux store and outside the registry.
-  const builtinAttention = useAppSelector(selectAllSurfacesAttention)
+  // the Redux store and outside the registry. The inputs from outside the store
+  // (the Smart notification setting) are subscribed, so a flip re-counts at once.
+  const surfaceCountInputs = useSurfaceCountInputs()
+  const builtinAttention = useAppSelector(useCallback((s: RootState) => selectAllSurfacesAttention(s, surfaceCountInputs), [surfaceCountInputs]))
   const approvalCount = useGlobalApprovalCount()
   const terminalEnabled = useTerminalRestoreProbe()
   // True while the terminal panel lives in its own popped-out window: the
@@ -847,8 +855,8 @@ export function useAppShell() {
   const quickSearchLauncher = commandBarOn || Boolean(slotOwners['quick-search'])
   const queryClient = useQueryClient()
   const refreshAppNav = useCallback((attempt = 0, joinPending = false) => {
-    // Cancel any pending retry up-front so external triggers (the reconnect
-    // effect, the mc:apps-changed handler) or a just-fired retry can never run
+    // Cancel any pending retry up-front so external triggers (the
+    // mc:apps-changed handler) or a just-fired retry can never run
     // overlapping fetch chains — exactly one chain is ever active.
     if (appNavRetryRef.current) { clearTimeout(appNavRetryRef.current); appNavRetryRef.current = null }
     const gen = ++appNavGenRef.current
@@ -954,7 +962,7 @@ export function useAppShell() {
         // `kirocrew update`, or the cold apps-dir scan) used to be swallowed
         // here, leaving the Apps rail empty until a manual reload or an app
         // enable/disable. Retry with bounded exponential backoff so it
-        // self-heals. The reconnect effect below covers the WS-drop case.
+        // self-heals. A dropped socket reads again when it is back (mc:apps-changed).
         if (attempt >= APP_NAV_MAX_RETRIES) return
         appNavRetryRef.current = setTimeout(() => refreshAppNav(attempt + 1), APP_NAV_RETRY_BASE_MS * 2 ** attempt)
       })
@@ -1026,20 +1034,6 @@ export function useAppShell() {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [refreshAppNav, queryClient])
-  // Refetch the Apps nav when the gateway connection is *re*-established after a
-  // drop — e.g. a `kirocrew update` restart disconnects then reconnects the
-  // WebSocket. Only fires on a connected→disconnected→connected cycle, NOT the
-  // initial connect (the mount fetch already covers that), so a normal load
-  // never double-fetches.
-  const appNavConnStateRef = useRef<'init' | 'up' | 'down'>('init')
-  useEffect(() => {
-    if (connected) {
-      if (appNavConnStateRef.current === 'down') refreshAppNav()
-      appNavConnStateRef.current = 'up'
-    } else if (appNavConnStateRef.current === 'up') {
-      appNavConnStateRef.current = 'down'
-    }
-  }, [connected, refreshAppNav])
 
   const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
@@ -1112,13 +1106,9 @@ export function useAppShell() {
   useFullScreenExitHint()
 
   useEffect(() => {
-    dispatch(fetchSlots()).then(action => {
-      // Run localStorage GC after we know which sessions are alive
-      if (fetchSlots.fulfilled.match(action)) {
-        const liveIds = new Set((action.payload as Array<{ key: string }>).map(s => s.key))
-        gcOrphanedStorage(liveIds)
-      }
-    })
+    // The session list is the socket's to send; the short list shows the rows until then.
+    const stopShortList = showShortList(dispatch, queryClient)
+    const disarmSlotListFallback = armSlotListFallback(dispatch)
     // The boot notifications fetch is owned by the WebSocket first-connect
     // handler (its snapshot is taken after socket registration, so nothing
     // can fall between snapshot and push -- see notificationsSlice). This
@@ -1128,8 +1118,8 @@ export function useAppShell() {
     const disarmNotificationsFallback = armBootNotificationsFallback(() => dispatch(fetchNotifications()))
     // Fetch status immediately to sync YOLO state (WS status push is periodic)
     api.status().then(s => { dispatch(sseStatus(s)); noteSignInCommand(s.sign_in_command); recordSessionStart(s) }).catch(() => {})
-    return disarmNotificationsFallback
-  }, [dispatch])
+    return () => { stopShortList(); disarmSlotListFallback(); disarmNotificationsFallback() }
+  }, [dispatch, queryClient])
   const { subscribeLogs, subscribeSubagents, forceReconnect } = useWebSocket()
   useDashboardHealthProbe(forceReconnect)
 
@@ -1201,6 +1191,9 @@ export function useAppShell() {
   const closeMobileNav = isMobile ? closeMobileNavDrawer : undefined
   const { activePath, libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive } =
     useRouteActiveModel(location.pathname, location.search, advertisedNavItems)
+  // A load that has left the chat page, by a link the app opened or a press, has no chat to
+  // wait for: what the page on screen reads goes out.
+  useEffect(() => { if (!isChat) noteFirstChatSettled() }, [isChat])
   // Browser tab title and history label: see `ShellTabTitle`. The active
   // session's title is read there, not here: this hook renders the whole
   // shell, and a session switch would re-render all of it only to retitle the tab.

@@ -6,10 +6,10 @@ which has no desktop: the window list there is empty and nothing the agent sends
 reaches a screen anyone sees. Session 1 and above are signed-in desktop sessions. An
 id that cannot be read is treated as no desktop, so the answer fails closed.
 
-Two readers ask the session fact, so both drivers refuse on the same fact in the same
-words: ``windows_driver.WindowsBackend.session_refusal`` (the dispatch chokepoint asks
-it before any desktop read) and ``desktop_session.detect_windows`` (setup, and the
-downloaded driver's own refusal). Outside computer use, the file manager check
+Two readers ask the session fact, so the driver and setup refuse on the same fact in
+the same words: ``windows_driver.WindowsBackend.session_refusal`` (the dispatch
+chokepoint asks it before any desktop read) and ``desktop_session.detect_windows``
+(setup). Outside computer use, the file manager check
 (``platform_compat_trust.desktop_launcher_available``) and ``kirocrew open``
 (``cli_open.open_url``) ask :func:`refusal_reason` too, so a Session 0 gateway offers
 no file manager and ``kirocrew open`` names the missing desktop.

@@ -96,8 +96,14 @@ def live_mapped_candidates(
     project_dir: str | Path | None,
     app_gates: AppGates | None,
     match_inputs: MappingMatchInputs,
+    loader_roots: list[Path],
+    real_roots: list[str],
 ) -> Iterator[_ScopedSkillEntry]:
-    """Yield every live selected copy; the caller chooses one admitted copy per key."""
+    """Yield every live selected copy; the caller chooses one admitted copy per key.
+
+    *loader_roots* and *real_roots* are the caller's loader roots and their
+    validated resolves, checked once per turn rather than once per selected row.
+    """
     for entry in entries:
         if id(entry) not in chosen:
             continue
@@ -108,6 +114,8 @@ def live_mapped_candidates(
             project_dir,
             app_gates=app_gates,
             match_inputs=match_inputs,
+            loader_roots=loader_roots,
+            real_roots=real_roots,
         ):
             continue
         yield entry
@@ -121,9 +129,10 @@ def mapped_entry_still_allowed(
     *,
     app_gates: AppGates | None,
     match_inputs: MappingMatchInputs,
+    loader_roots: list[Path],
+    real_roots: list[str],
 ) -> bool:
     """Whether selected mapped *entry* still passes its live path and applicable gates."""
-    from kiro_crew import skills as sk
     from kiro_crew.skill_runtime import catalog
 
     if app_gates is not None:
@@ -134,8 +143,6 @@ def mapped_entry_still_allowed(
     heads, canonicals, globs = match_inputs
     if catalog._matches_any(str(entry.path), globs):
         return True
-    loader_roots = [loader._dir, *loader._extra_paths]
-    real_roots = [real for root in loader_roots if (real := sk.validate_file_path(str(root)))]
     return bool(
         catalog._alias_selected([entry], [], only, heads, canonicals, loader_roots, real_roots)
     )

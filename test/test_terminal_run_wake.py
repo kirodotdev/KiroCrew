@@ -114,13 +114,14 @@ def test_an_ended_run_starts_one_turn_that_has_the_output(tmp_path, monkeypatch)
     chat = _run(tmp_path, monkeypatch, scenario)
     [(prompt, context, kwargs)] = chat.turns
     assert prompt == wake.PROMPT and "built in 3s" in context
+    [row] = [m for m in chat.slot.messages if m["role"] == "inject"]
     # The gateway's words: no user authority, and the chat's own approval mode.
     assert kwargs == {
         "_turn_actor": "gateway",
         "_synthetic_payload": True,
         "_text_injected": True,
+        "_current_message": row,
     }
-    [row] = [m for m in chat.slot.messages if m["role"] == "inject"]
     assert row["meta"]["injectKind"] == "terminal_run"
 
 

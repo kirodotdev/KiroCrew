@@ -515,7 +515,7 @@ async def test_a_held_wake_stays_for_the_typed_prompt_that_takes_it_over(wake, m
     async def _review(channel):
         return True  # review mode: the wake would post nothing itself
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     ask = LLMEvent(kind="permission_request", title="rm -rf build", request_id="req-h")
     provider = _Provider([ask, LLMEvent(kind="text_chunk", text="job result")])
     w = wake.start(provider)
@@ -846,7 +846,7 @@ async def test_a_stopped_held_wake_that_compacted_rearms_context_for_the_typed_p
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider(
         [
             LLMEvent(kind="compaction_status", text="completed"),
@@ -955,7 +955,7 @@ async def test_in_a_review_channel_the_wake_waits_for_the_next_message(wake, mon
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="unreviewed")])
     w = wake.start(provider)
     await w.fire()
@@ -1075,7 +1075,7 @@ async def test_a_switch_to_review_while_the_runner_waits_posts_nothing(wake, mon
     async def _review(channel):
         return next(reads)
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="unreviewed")])
     w = wake.start(provider)
     await w.fire()
@@ -1090,7 +1090,7 @@ async def test_review_and_off_channels_hold_the_wake(monkeypatch, activation, he
 
     cfg = SimpleNamespace(channel_config=lambda channel: SimpleNamespace(activation=activation))
     monkeypatch.setattr(handler, "_orch_cfg", cfg)
-    assert await wake_turns._hold_now("C1") is held
+    assert await wake_turns.hold_now("C1") is held
 
 
 @pytest.mark.asyncio
@@ -1117,7 +1117,7 @@ async def test_a_held_wake_spends_no_slot_of_the_thread_cap(wake, monkeypatch):
     async def _hold(channel):
         return held.pop(0) if held else False
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     w = wake.start(_Provider([LLMEvent(kind="text_chunk", text="held")]))
     w.count_on(cap=1)
     await w.fire()
@@ -1187,9 +1187,9 @@ async def test_a_channel_the_policy_no_longer_admits_holds_the_wake(monkeypatch)
     cfg = SimpleNamespace(channel_config=lambda channel: SimpleNamespace(activation="mention"))
     monkeypatch.setattr(handler, "_orch_cfg", cfg)
     monkeypatch.setattr(channel_policy, "channel_refusal", lambda channel, **kw: "not allowed")
-    assert await wake_turns._hold_now("C1") is True
+    assert await wake_turns.hold_now("C1") is True
     monkeypatch.setattr(channel_policy, "channel_refusal", lambda channel, **kw: "")
-    assert await wake_turns._hold_now("C1") is False
+    assert await wake_turns.hold_now("C1") is False
 
 
 @pytest.mark.asyncio
@@ -1207,9 +1207,9 @@ async def test_slack_removed_from_the_channels_policy_holds_the_wake(monkeypatch
         return permitted[0]
 
     monkeypatch.setattr(handler, "channel_inbound_permitted", _permitted)
-    assert await wake_turns._hold_now("C1") is True
+    assert await wake_turns.hold_now("C1") is True
     permitted[0] = True
-    assert await wake_turns._hold_now("C1") is False
+    assert await wake_turns.hold_now("C1") is False
 
 
 @pytest.mark.asyncio
@@ -1492,7 +1492,7 @@ async def test_a_stop_while_a_wake_is_held_still_drops_it_later(wake, monkeypatc
     async def _hold(channel):
         return held[0]
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     provider = _Provider([LLMEvent(kind="text_chunk", text="after the stop")])
     w = wake.start(provider)
     await w.fire()  # review mode: the runner leaves the wake pending
@@ -1725,7 +1725,7 @@ async def test_a_stopped_held_wake_drained_before_a_prompt_takes_its_origin(wake
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     taken: list[str] = []
     monkeypatch.setattr(bt.STORE, "take_wake", lambda sid: taken.append(sid))
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
@@ -1744,7 +1744,7 @@ async def test_a_stop_after_admission_held_a_wake_still_drops_it_later(wake, mon
     async def _hold(channel):
         return held.pop(0) if held else False
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     provider = _Provider([LLMEvent(kind="text_chunk", text="after the stop")])
     w = wake.start(provider)
     await w.fire()
@@ -1763,7 +1763,7 @@ async def test_a_retired_sessions_stop_count_never_drops_its_successors_wake(wak
     async def _hold(channel):
         return held[0]
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _hold)
+    monkeypatch.setattr(wake_turns, "hold_now", _hold)
     old = _Provider([LLMEvent(kind="text_chunk", text="old result")])
     w = wake.start(old)
     await w.fire()  # held: the old wake stays pending with its hand-off count
@@ -1782,7 +1782,7 @@ async def test_a_stopped_held_wake_that_failed_compaction_is_owed_a_reset(wake, 
     async def _review(channel):
         return True
 
-    monkeypatch.setattr(wake_turns, "_hold_now", _review)
+    monkeypatch.setattr(wake_turns, "hold_now", _review)
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
     real = provider.stream_unsolicited

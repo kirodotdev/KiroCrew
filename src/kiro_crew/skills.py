@@ -28,7 +28,7 @@ import sys as _sys
 import threading
 from collections import OrderedDict
 from collections.abc import Collection
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
 
@@ -58,7 +58,11 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401
 from kiro_crew.cron import referenced_skill_names  # noqa: F401
 from kiro_crew.dep_sync import normalize as normalize_distribution_name  # noqa: F401
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import (  # noqa: F401
+    SKILL_LOADER,
+    invocation_disabled,
+    parse_frontmatter,
+)
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     safe_read_file,
@@ -97,6 +101,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import scoped_memo as _scoped_memo
 from kiro_crew.skill_runtime import search as _search
+from kiro_crew.skill_runtime import served as _served  # noqa: F401
 from kiro_crew.skill_runtime import shared_walk as _shared_walk  # noqa: F401
 from kiro_crew.skill_runtime import versions as _versions
 from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
@@ -301,6 +306,9 @@ _DIR_FD_SUPPORTED = pinned_fs.supports_pinned_walk() and {
 }.issubset(os.supports_dir_fd)
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
 def _unlink_clearing_readonly(path: str, stuck: list[str]) -> bool:
     """Unlink *path*, clearing read-only as rmtree_force does; False (in *stuck*) if it stays."""
     try:
@@ -484,11 +492,18 @@ class SkillsLoader:
         #: ``(deadline, apps root as spelled, (resolved apps root, resolved builtins
         #: root))``; see ``skill_runtime.catalog._owner_roots``.
         self._owner_roots_cache: tuple[float, str, tuple[Path, Path]] | None = None
-        #: ``id(catalog list) -> (that list, (disabled apps, released apps), visible
-        #: rows)``; see ``skill_runtime.catalog._iter_visible``.
+        #: ``id(catalog list) -> (that list, (disabled apps, released apps), all
+        #: first-per-key rows, visible rows, all first-row ``SKILL.md`` identities)``;
+        #: see ``skill_runtime.catalog._iter_visible``.
         self._visible_memo: dict[
             int,
-            tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
+            tuple[
+                list[tuple[str, Path, str | None]],
+                tuple[frozenset[str], frozenset[str]],
+                list[tuple[str, Path, str | None]],
+                list[tuple[str, Path, str | None]],
+                tuple[tuple[int, int, int] | tuple[()] | None, ...],
+            ],
         ] = {}
         #: ``id(catalog list) -> what skill scoping keeps for it``; see
         #: ``skill_runtime.scoped_memo``.
@@ -527,6 +542,10 @@ class SkillsLoader:
             _discovery._read_edition_paths(self._extra_paths) or []
         )
         self._extra_paths.extend(self._edition_extra_paths)
+        # The edition roots an installed agent owns, read on first use and at each
+        # edition refresh (``skills_discovery._agent_owned_keys``).
+        self._agent_owned_roots: list[Path] | None = None
+        self._agent_owned_keys_memo: tuple[object, list[Path], set[str]] | None = None
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -609,6 +628,8 @@ class SkillsLoader:
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
     _refresh_edition_paths = _discovery._refresh_edition_paths
+    _agent_owned_keys = _discovery._agent_owned_keys
+    _agent_owned_path = _discovery._agent_owned_path
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -616,6 +637,8 @@ class SkillsLoader:
     _cached_frontmatter = _body_reads._cached_frontmatter
     _confined_frontmatter_and_size = _body_reads._confined_frontmatter_and_size
     load_skill = _body_reads.load_skill
+    load_selected_skill = _body_reads.load_selected_skill
+    load_visible_skill = _body_reads.load_visible_skill
     _read_global_skill_text = _body_reads._read_global_skill_text
     _emit_lazy_load_metric = staticmethod(_body_reads._emit_lazy_load_metric)
     read_scoped_skill = _body_reads.read_scoped_skill
@@ -843,6 +866,8 @@ class SkillsLoader:
             and not PurePosixPath(name).is_absolute()
             and not PureWindowsPath(name).is_absolute()
             and not PureWindowsPath(name).drive
+            # Windows drops a trailing dot or space, so "foo." would name skill "foo".
+            and not (_IS_WINDOWS and any(p.endswith((".", " ")) for p in PurePosixPath(name).parts))
         )
 
     def create_skill(self, name: str, content: str) -> bool:
@@ -1073,7 +1098,12 @@ class SkillsLoader:
 
         Contract and rationale: ``skill_runtime.authoring.set_inject_on_trigger``.
         """
-        return _authoring.set_inject_on_trigger(self, name, inject)
+        with ExitStack() as held:
+            try:
+                held.enter_context(_builtin_sync.inject_switch_lock(self._dir))
+            except OSError:
+                return False
+            return _authoring.set_inject_on_trigger(self, name, inject)
 
     def _archive_root(self) -> Path:
         return _auto_skills._archive_root(self)
@@ -1233,6 +1263,7 @@ class SkillsLoader:
         version: int,
         pinned: bool = False,
         pointer_only: bool = False,
+        user_only: bool = False,
     ) -> str:
         """Rebuild an update candidate's body as the new live SKILL.md."""
         return _versions._rewrite_update_frontmatter(
@@ -1242,6 +1273,7 @@ class SkillsLoader:
             version=version,
             pinned=pinned,
             pointer_only=pointer_only,
+            user_only=user_only,
         )
 
     def _versions_root(self, target_slug: str) -> Path:

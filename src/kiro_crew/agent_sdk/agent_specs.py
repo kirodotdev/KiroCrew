@@ -162,6 +162,14 @@ def session_mcp_server_is_disabled(
     )
 
 
+def disabled_tools_for(agent: str | None) -> frozenset[tuple[str, str]]:
+    """The ``(server, tool)`` pairs switched off for a session as *agent*:
+    ``acp.session_mcp.session_mcp_disabled_tools``. Blocking."""
+    from kiro_crew.acp import session_mcp
+
+    return session_mcp.session_mcp_disabled_tools(agent)
+
+
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
     """The ``(server, tool)`` pairs switched off in *spec* or the global MCP settings.
 

@@ -903,7 +903,7 @@ class CompactionCoordinator:
         if harness_managed is not None and background_compaction_scope.applies(
             key, provider, self.effective_autocompact_pct(key)
         ):
-            # The background_compaction preview covers this chat: its summary is
+            # Background compaction covers this chat: its summary is
             # written in the background and the chat switches between two turns
             # (``dashboard/chat_turn/background_compaction.py``), so neither the
             # threshold nor the idle trigger compacts it here.
@@ -1036,7 +1036,7 @@ class CompactionCoordinator:
         rotation only for a session that can rotate). It reads the gate's own
         ladder (:meth:`_gate_rung`) and changes nothing. False when a rung
         declines the session, not one reading: ``cc_managed``;
-        ``background_compaction``, which declines a KAS chat its preview covers;
+        ``background_compaction``, which declines a KAS chat background compaction covers;
         or ``compact_unsupported``, which declines for example a harness-managed
         backend (KAS) at the global threshold, because the harness summarizes on
         its own. False too when :meth:`_compact_session` takes its Claude arm,

@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Mapping, NamedTuple
 from urllib.parse import unquote
 
 from aiohttp import web
@@ -159,6 +159,14 @@ _PROXY_ROOM_POST_ROUTE: tuple[str, tuple[str, ...]] = (
 )
 
 
+# The decision on a coordinator approval, whose target and body
+# `api_instances_proxy` also vets: the one call the bell showed, never a session.
+_PROXY_APPROVAL_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("POST", ("api", "approvals", _PROXY_ROUTE_ANY_SEGMENT, "approve")),
+    ("POST", ("api", "approvals", _PROXY_ROUTE_ANY_SEGMENT, "reject_once")),
+)
+
+
 # The peer routes the proxy forwards for ONE method each, as exact
 # (method, shape) rows: the shape must match the whole canonical path, segment
 # for segment. This is the hub's list, read and post in a connected crew's rooms
@@ -167,10 +175,24 @@ _PROXY_ROOM_POST_ROUTE: tuple[str, tuple[str, ...]] = (
 # nothing else under `api/channels` — closing a room, member changes, a room
 # approval and the WhatsApp and Weixin setup routes — stays on the crew's own
 # dashboard, which is why these are exact rows and never a prefix grant.
+#
+# The rest is the crew's Smart notification inbox, gathered in the hub's own
+# (`dashboard.smart_notification_remote_crews`): its read, and the routes that
+# read names as the answer to an item or that take one off the list. A native
+# tool approval and a chat's choice are answered under the `api/chat` prefix.
+# Listing, approving for a session or changing anything else of the crew's
+# approvals, questions, notifications and jobs stays on its own dashboard.
 _PROXY_ALLOWED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("GET", ("api", "channels")),
     ("GET", ("api", "channels", _PROXY_ROUTE_ANY_SEGMENT)),
     _PROXY_ROOM_POST_ROUTE,
+    ("GET", ("api", "notifications", "inbox")),
+    ("POST", ("api", "notifications", "inbox", "dismiss")),
+    ("POST", ("api", "notifications", "ack")),
+    ("DELETE", ("api", "notifications")),
+    ("POST", ("api", "ask-question", _PROXY_ROUTE_ANY_SEGMENT, "answer")),
+    *_PROXY_APPROVAL_ROUTES,
+    ("POST", ("api", "crons", _PROXY_ROUTE_ANY_SEGMENT, "ack")),
 )
 
 
@@ -221,6 +243,18 @@ def _proxy_room_post_body(body: bytes) -> tuple[bytes, str]:
     if payload.get("thread_id") is not None:
         return b"", "a thread reply is outside the proxied room post"
     return json.dumps(payload).encode(), ""
+
+
+def _proxy_approval_target_ok(params: Mapping[str, str]) -> bool:
+    """Whether a proxied approval decision names the one request its card showed.
+
+    By id alone the decision could meet a later request that reuses the id, so the
+    crew's targeted form is required (``api_approval_resolve``). Its ``slot`` is
+    empty for an approval no chat owns.
+    """
+    return (
+        params.get("origin") == "coordinator" and "slot" in params and bool(params.get("instance"))
+    )
 
 
 def _proxy_canonical_path(raw: str, method: str) -> tuple[str, str]:
@@ -937,6 +971,12 @@ async def read_peer_slots(
         async with mgr.proxy_request(
             instance_id, "GET", "api/chat/slots", params={"crew": CREW_VIEW_ALL}
         ) as upstream:
+            if upstream.status == 409:
+                # The list's only 409 (``tab_waits.sessions_loading``): the crew stops before
+                # its saved chats are back. One that goes on answers once they are.
+                raise PeerSlotsUnavailable(
+                    "proxy_peer_restarting", "the crew is restarting", 503, "peer still loading"
+                )
             if not 200 <= upstream.status < 300:
                 raise PeerSlotsUnavailable(
                     "peer_slots_refused",
@@ -1289,6 +1329,21 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
                 {"error": reason, "code": "proxy_thread_reply_denied"}, status=400
             )
         content_type = "application/json"
+    elif any(
+        _proxy_route_matches(row, request.method.upper(), path.split(_URL_PATH_SEP))
+        for row in _PROXY_APPROVAL_ROUTES
+    ):
+        if not _proxy_approval_target_ok(params):
+            _audit("proxy", "denied", request_id=instance_id, error="approval target missing")
+            return web.json_response(
+                {
+                    "error": "a proxied approval must name its request",
+                    "code": "proxy_approval_denied",
+                },
+                status=400,
+            )
+        # The client's body is never forwarded: it can ask for the whole session.
+        body, content_type = b"{}", "application/json"
 
     try:
         async with mgr.proxy_request(

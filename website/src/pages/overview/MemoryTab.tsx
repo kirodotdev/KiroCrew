@@ -28,6 +28,7 @@ import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryFailuresCard from './MemoryFailuresCard'
+import LessonSweepNoticeToggle from './LessonSweepNoticeToggle'
 import { lessonDedupedText } from './lessonDedupedText'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
@@ -1031,6 +1032,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                 </div>
               </div>
             )}
+            <LessonSweepNoticeToggle />
             {/* No hand-off, for the same unsaved drafts as the notice below. */}
             <ErrorNotice
               className="basis-full"

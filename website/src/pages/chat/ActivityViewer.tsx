@@ -350,9 +350,11 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   const neverStarted = neverStartedKind(a.error)
   const errorMessage = neverStarted === 'memory_pressure'
     ? i18nT('pages.chat.activityViewer.never_started_memory_pressure_reason')
-    : neverStarted === 'low_memory'
-      ? i18nT('pages.chat.activityViewer.never_started_low_memory_reason')
-      : a.error
+    : neverStarted === 'lane_share'
+      ? i18nT('pages.chat.activityViewer.never_started_lane_share_reason')
+      : neverStarted === 'low_memory'
+        ? i18nT('pages.chat.activityViewer.never_started_low_memory_reason')
+        : a.error
   // The rewording is for the reader; "Ask the agent" still hands off the
   // backend terminal, so the agent sees what the gate actually reported.
   const errorReport: ErrorReport | undefined = neverStarted && a.error

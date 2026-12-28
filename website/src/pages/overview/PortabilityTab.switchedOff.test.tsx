@@ -51,6 +51,7 @@ describe('PortabilityTab switched-off lines', () => {
   const UNRUNNABLE = 'Cron jobs imported paused that cannot run on Windows because they run a shell command: nightly and sync. Recreate each one as a script cron or a message cron.'
   const HOOKS = 'Hooks imported disabled because they run a shell command: nightly and sync. Check each one, then enable it on the Hooks page.'
   const SERVERS = 'MCP servers imported disabled because they can run a command or connect to a URL: nightly and sync. Review each server on the MCP Servers page.'
+  const LEFT_ON = 'MCP servers still on, with the same settings as before: nightly and sync. The archive may have replaced a file that one of them runs. Review each server on the MCP Servers page.'
   const MERGE_RULE = 'Cron jobs from the archive that run a command or script arrive paused. A job already here by the same name was left as it is. Check each one on the Schedule page before you resume it.'
   const MERGE_UNRUNNABLE = 'Of these, jobs that run a shell command cannot run on Windows. Recreate each new one as a script or message cron instead of resuming it.'
 
@@ -59,6 +60,7 @@ describe('PortabilityTab switched-off lines', () => {
     ['unrunnable_crons', UNRUNNABLE, null, null],
     ['disabled_hooks', HOOKS, 'Hooks', '/hooks'],
     ['disabled_mcp_servers', SERVERS, 'MCP Servers', '/capabilities?tab=mcp-servers'],
+    ['mcp_servers_left_on', LEFT_ON, 'MCP Servers', '/capabilities?tab=mcp-servers'],
   ])('a Replace names the items of %s and links the page that turns them on', async (key, line, page, href) => {
     await importWith({ mode: 'replace', items: ['full replace'], [key]: ['nightly', 'sync'] })
 
@@ -93,7 +95,7 @@ describe('PortabilityTab switched-off lines', () => {
 
   it.each([
     ['no list at all, as an older server answers', {}],
-    ['empty lists', { paused_crons: [], unrunnable_crons: [], disabled_hooks: [], disabled_mcp_servers: [] }],
+    ['empty lists', { paused_crons: [], unrunnable_crons: [], disabled_hooks: [], disabled_mcp_servers: [], mcp_servers_left_on: [] }],
     ['lists that are not lists or hold no name', { paused_crons: 'nightly', unrunnable_crons: null, disabled_hooks: [3, '', null], disabled_mcp_servers: { a: 1 } }],
   ])('adds no line for %s', async (_case, lists) => {
     for (const mode of ['merge', 'replace']) {

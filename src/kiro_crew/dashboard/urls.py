@@ -19,6 +19,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 import socket
 import string
 import sys
@@ -34,6 +35,10 @@ logger = logging.getLogger(__name__)
 DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
 
 _DEFAULT_PORT = 5476
+
+#: The Session Manager document that forwards a port. Here because a start names it in the
+#: lines it prints before the rest of the gateway is loaded; ``cloud.ssm`` runs it.
+SSM_PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
 
 _BIND_LOCAL = "127.0.0.1"
 _BIND_ALL = "0.0.0.0"
@@ -730,10 +735,7 @@ def format_dashboard_urls(
     if _is_ssm and not _is_ssh:
         # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
         # user may have no SSH access at all). Point at the localhost link plus
-        # both ways to forward the port. The port-forward document name is owned
-        # by the cloud SSM module; import it rather than spelling it here.
-        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
-
+        # both ways to forward the port.
         if has_custom_host:
             # A configured dashboard.url or non-loopback host is reachable
             # directly, so keep the working URL main printed; the forward hint
@@ -753,7 +755,7 @@ def format_dashboard_urls(
             lines.append(f"           (this machine calls itself {mh_ssm})")
         lines += [
             (
-                f"           or Session Manager: {_PORT_FORWARD_DOC} "
+                f"           or Session Manager: {SSM_PORT_FORWARD_DOC} "
                 f"(localPortNumber={port}, portNumber={port})"
             ),
             "           see docs/guides/cloud-instance-ssm-vs-ssh.md",
@@ -947,8 +949,13 @@ def _governed_origins(
     return (origins - set(extras)) | {stored_origin(o) for o in approved}
 
 
-def pod_link_origin(port: int) -> str:
+def pod_link_origin(port: int, tag: str = "") -> str:
     """The origin a browser opens the pod on *port* at: ``http://kc-pod-<port>.localhost:<port>``.
+
+    With a *tag* (1 to 16 of ``a-z0-9``), ``http://kc-pod-<port>-<tag>.localhost:<port>``:
+    the name an app's host pod opens at, tagged with its host's job id, so a pod of the
+    same name, and so the same port, on another host has a cookie jar of its own. A pod
+    gateway serves every tag on its own port (:func:`untagged_pod_link_origin`).
 
     Every pod link a person opens is built from this. Browsers scope cookies by
     host, not port, so a link on ``127.0.0.1`` would send the pod the dashboard's
@@ -961,7 +968,40 @@ def pod_link_origin(port: int) -> str:
     not resolve ``*.localhost`` (Safari) fails to open the link rather than
     sending the cookie.
     """
-    return f"http://kc-pod-{port}.localhost:{port}"
+    name = f"kc-pod-{port}-{tag}" if tag else f"kc-pod-{port}"
+    return f"http://{name}.localhost:{port}"
+
+
+_TAGGED_POD_LINK = re.compile(
+    r"http://kc-pod-([1-9][0-9]{0,4})-[a-z0-9]{1,16}\.localhost(?::([0-9]{1,5}))?\Z"
+)
+
+
+def untagged_pod_link_origin(origin: str) -> str:
+    """The port-only link origin a tagged one (``kc-pod-<port>-<tag>``) stands for, or ``""``.
+
+    The port written after the name must be the name's own; port 80 may also go
+    unwritten, as a browser sends HTTP's default port.
+    """
+    match = _TAGGED_POD_LINK.match(origin)
+    if not match:
+        return ""
+    port, written = match.group(1), match.group(2)
+    if written != port and not (written is None and port == "80"):
+        return ""
+    return pod_link_origin(int(port))
+
+
+def served_pod_link_tag(origin: str, port: int) -> bool:
+    """Whether *origin* is a tag of the link this gateway serves on *port*.
+
+    Only a pod gateway serves its link (:func:`_served_pod_link`), and it admits every tag
+    of it: each name is ``*.localhost`` on the same port, so whatever serves one serves
+    them all, and admitting a tag lets no other server in. An extra origin an operator
+    added that names a pod link admits no tag of it.
+    """
+    untagged = untagged_pod_link_origin(origin)
+    return bool(untagged) and untagged in _served_pod_link(port)
 
 
 def _served_pod_link(port: int) -> tuple[str, ...]:

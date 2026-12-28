@@ -55,14 +55,21 @@ FOLLOWUP_SLOT = "followup-guidance"
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
-#: The slot of what the ``[APPROVAL MODE]`` note says beside its first line, which
-#: goes out on every turn the mode is on.
-APPROVAL_SLOT = "approval-mode-rules"
+#: The slot of a caller's standing guidance at the head of its request prefix
+#: (a Bot conversation's reply-first paragraph).
+PREFIX_GUIDANCE_SLOT = "prefix-guidance"
 #: The slot of the ``[SLACK THREAD CONTEXT]`` block that only names the thread.
 THREAD_SLOT = "slack-thread-ids"
 #: Every send-once slot ``build_message`` binds beside a member's essentials.
 SEND_ONCE_SLOTS = frozenset(
-    {RULES_SLOT, FOLLOWUP_SLOT, RUNTIME_SLOT, PROJECT_SLOT, APPROVAL_SLOT, THREAD_SLOT}
+    {
+        RULES_SLOT,
+        FOLLOWUP_SLOT,
+        RUNTIME_SLOT,
+        PROJECT_SLOT,
+        PREFIX_GUIDANCE_SLOT,
+        THREAD_SLOT,
+    }
 )
 
 #: Kept beside the receipts, never acknowledged: the files the conversation's last full
@@ -138,7 +145,7 @@ class EssentialDelivery:
 
     Each candidate sits in its own slot (:data:`ESSENTIALS_SLOT`,
     :data:`RULES_SLOT`, :data:`FOLLOWUP_SLOT`, :data:`RUNTIME_SLOT`,
-    :data:`PROJECT_SLOT`, :data:`APPROVAL_SLOT`, :data:`THREAD_SLOT`), with its own
+    :data:`PROJECT_SLOT`, :data:`PREFIX_GUIDANCE_SLOT`, :data:`THREAD_SLOT`), with its own
     acknowledgment, so a member turn can carry its essentials, the reply-format rules and
     the context lines and the conversation is sent each once. A forced bind drops only
     its own slot's acknowledgment, and :meth:`forget` only the slots it names; anything
@@ -240,9 +247,7 @@ class EssentialDelivery:
         content is unchanged carries none of it, and a changed one goes out as a
         warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below):
         the resume's own header stands for it instead (``build_message`` binds it
-        with *stands_for*). The approval note's is not either, so a resumed chat is
-        told in full what it may do without asking. Returns whether anything was
-        adopted.
+        with *stands_for*). Returns whether anything was adopted.
         """
         with self._lock:
             if self._conversation is None:
@@ -255,7 +260,7 @@ class EssentialDelivery:
                 # header names the resume's own surface: an adopted digest from the
                 # earlier provider would strip the next turn's line when that turn
                 # is back on the earlier surface.
-                if slot in (RUNTIME_SLOT, APPROVAL_SLOT, LEFT_OUT_SLOT):
+                if slot in (RUNTIME_SLOT, LEFT_OUT_SLOT):
                     continue
                 if slot not in self._acknowledged:
                     self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)

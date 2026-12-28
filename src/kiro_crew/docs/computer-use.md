@@ -21,21 +21,15 @@ setup dialog walks you through what this computer needs, one step at a time:
 1. **Give Kiro Crew access to your computer.** Turn on Computer Use switches the feature on.
    Your open chats restart so they pick up the new tools; your messages stay.
    Not now closes the dialog and changes nothing.
-2. **Install the driver**, when this computer uses the open-source driver (see
-   [The driver](#the-driver)).
-3. **The desktop session check**, with the open-source driver on Windows and
-   Linux. On macOS the built-in driver needs no install or session step; its two
-   privacy permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify**, with the open-source driver and with the built-in Linux and macOS
-   drivers. Kiro Crew lists your windows, reads one window's controls and takes
-   one picture. The check never clicks or types. The built-in drivers check only a
-   window they may use and keep no picture (see
+2. **Verify**, on Linux and macOS. Kiro Crew lists your windows, reads one
+   window's controls and takes one picture. The check never clicks or types. It
+   checks only a window it may use and keeps no picture (see
    [The built-in Linux driver](#the-built-in-linux-driver) and
-   [The desktop check on macOS](#the-desktop-check-on-macos)).
-5. **Ready.** With the open-source driver and the built-in Linux and macOS
-   drivers, the dialog says Ready only after the check passed. With the built-in
-   Windows driver, Ready means Computer Use is on and Kiro Crew runs in a desktop
-   session it supports. No desktop check runs there yet.
+   [The desktop check on macOS](#the-desktop-check-on-macos)). On macOS its two
+   privacy permissions show on the Setup card (see [macOS](#macos)).
+3. **Ready.** On Linux and macOS the dialog says Ready only after the check
+   passed. On Windows, Ready means Computer Use is on and Kiro Crew runs in a
+   desktop session it supports. No desktop check runs there yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -43,11 +37,10 @@ setup is not finished, the chat shows a **Set up Computer Use** button under tha
 call, which opens the same dialog.
 
 The **Setup** card on the same Settings page shows the state at a glance: whether
-Computer Use is on, the driver and its version, each permission (on macOS until the
-desktop check passed) and the desktop session. It offers one
-button for whatever is missing, **Restart driver** when the driver is installed,
-**Run check** once Computer Use is ready or after a failed check (with the
-open-source driver and the built-in Linux and macOS drivers), and a folded **Diagnostics**
+Computer Use is on, the driver, each permission (on macOS until the desktop check
+passed) and the desktop session. It offers one button for whatever is missing,
+**Run check** once Computer Use is ready or after a failed check (on Linux and
+macOS), and a folded **Diagnostics**
 list to include when you report a problem, which also lists anything that works
 differently on this computer.
 
@@ -62,22 +55,51 @@ settings API that names it is refused, and so is a hand edit of it under
 
 ## The driver
 
-Kiro Crew has two drivers: the **built-in driver** (its own, on macOS, Windows
-and Linux) and the **open-source driver** (the MIT-licensed cua-driver project).
-On Windows and Linux it uses the built-in driver
-unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
-folder; the setup dialog then installs the open-source driver. On Linux the
-open-source driver stays available this way for now, as a way back if the
-built-in driver does not work for you, until a coming release removes it (see
-[Linux](#linux)). On macOS Kiro Crew
-uses the built-in driver; the open-source driver is not offered on macOS, and choosing it there
-shows as not supported. The open-source driver is not bundled: the install
-downloads one pinned release from the project's official GitHub releases, and
-Kiro Crew checks its size and checksums before it
-runs anything. A file that does not match is never run, and the check repeats
-every time the driver starts. The driver's telemetry and update checks are
-turned off, and the agent never talks to the driver directly: every call still
-goes through Kiro Crew's own checks first.
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. Nothing is downloaded and there is no driver to choose. The agent never
+talks to the driver directly: every call still goes through Kiro Crew's own
+checks first.
+
+### If you used the downloaded driver
+
+Earlier releases could download the open-source driver and run it on Windows and
+Linux when `computer_use.json` held `"driver": "upstream"`. Kiro Crew no longer
+runs the downloaded driver, and it no longer reads `driver` in
+`computer_use.json`. The setting stays in the file and does nothing.
+
+- **Windows:** Computer Use now runs the built-in Windows driver. A key press
+  takes your keyboard focus, and the result says so. A click at a point presses
+  the control Windows reports there, or it is refused. A drag, a right or middle
+  click and a click where Windows reports no control work only as a real-cursor
+  gesture the agent asks for by name, which moves your cursor (see
+  [Windows](#windows)).
+- **Linux:** the built-in Linux driver has been the default for two releases,
+  and it is now the only one. A key press takes your keyboard focus. On a Wayland
+  desktop, apps under XWayland get no key presses, no clicks at a point and no
+  screenshots. A `DISPLAY` that names a network X server (such as `ssh -Y`) or a
+  socket path is refused. A window that another window covers is not captured. See
+  [Linux](#linux) for the rest.
+- **macOS:** `"driver": "upstream"` used to keep Computer Use off with a reason.
+  Computer Use now runs the built-in macOS driver once you turn it on.
+
+The setup dialog no longer has **Install driver**, **Restart driver** or
+**Use the built-in driver**. **Reset setup** now forgets only the desktop check's
+result, so setup asks for the check again.
+
+At the next start, Kiro Crew removes the downloaded driver's files from
+`computer-use/` in its data folder (`~/.kiro/crew` by default) and logs one line
+that says so. Nothing else is touched: `computer_use.json` and the desktop check's
+result stay, and a `driver` folder that holds a file of your own stays whole. A file that is in use, such as one an old driver process
+still holds on Windows, is removed at a later start. A link in place of one of
+those files or folders is left as it is and never followed.
+
+If a later Kiro Crew no longer removes them, you can delete them yourself while
+Kiro Crew is stopped. In `computer-use/` in Kiro Crew's data folder, delete the
+folder `driver/0.47.8`, every folder in `driver` whose name starts with
+`.staging-`, the `home` folder, and the files `install.json`, `install.tmp`,
+`setup-state.json` and `setup-state.tmp`. Delete `driver` itself only if it is
+then empty. Leave `desktop-check.json` and `computer_use.json` as they
+are.
 
 ## macOS
 
@@ -195,13 +217,17 @@ When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
 front as they finish starting.
 
-macOS often ignores a Cmd shortcut sent to an app in the background, so the agent
-cannot press one there that belongs to one of the app's menus, such as Cmd+S for
-File > Save: it is refused before anything is sent, and the agent is told the menu
-item so it can use the app's own controls instead. Browsers, Electron apps and the
-app you have in front still get the shortcut. A shortcut the agent does send to an
-app in the background goes as a key press whose release carries no Cmd, because an
-iPad-style app that is not in front would otherwise keep repeating it.
+A Cmd shortcut that belongs to one of an app's menus, such as Cmd+S for File > Save, works
+while the app is in the background: it goes to the window the agent works in, and the app
+you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
+window are refused there. Browsers, Electron apps and the app you have in front still get
+the shortcut. Some apps, Finder and TextEdit for example, do not name what their menu items
+do: there only the usual editing shortcuts are sent, such as Save, Undo, Copy and Paste. If
+you gave Close one of exactly those shortcuts in such an app, the agent cannot tell, and
+sending it closes the window; the app still asks about unsaved changes as it does when you
+press it. A shortcut the agent does send to an app in the background goes as a key press
+whose release carries no Cmd, because an iPad-style app that is not in front would otherwise
+keep repeating it.
 
 Keys follow your keyboard layout: a shortcut such as Cmd+A is pressed as your
 current keyboard layout types it, so on a French layout it is the key marked A, not
@@ -233,15 +259,45 @@ front of that one, such as the app you are using, covers it, and it disappears
 when that window closes or leaves the screen. The same setting draws it on Windows.
 
 The agent reads and acts in one window at a time. When that window has just
-closed, is minimized or is on another Space, the call is refused and the agent
-lists the apps again, instead of reading or clicking in another window of the
-same app.
+closed, or on Windows and Linux is minimized, the call is refused and the agent lists the
+apps again, instead of reading or clicking in another window of the same app.
+
+On a Mac the app can be on another desktop, or in full screen on its own. The agent
+reads it, presses, types and clicks there, while your screen, your pointer and the app
+in front of you stay as they are. Two things need the desktop you are looking at: a
+click with the real pointer, and a drawing over the app. Both are refused with that
+reason. A web page there is not redrawn until you look at it, so the agent gets no screenshot
+of it and its text comes some seconds late; the agent is told so and still types and
+clicks in it. A few apps do not hand out their window while it is on another desktop, and the
+agent then asks you to switch to it. If the app also has a window on the desktop you are
+looking at, the agent uses that one. A window there with Kiro Crew in its title is never
+read or used; the app's other windows are.
+
+On a Mac the agent can also pick the window. When an app has several, the agent's list of
+apps names each one, and the agent works in the one you mean, also while another one of that
+app is in front. If that window is closed meanwhile, nothing is done in another one.
+
+On a Mac it also does not matter whether an app is hidden or its window is in the Dock. The
+agent reads it, presses its buttons and fills its fields there, and you see nothing of it.
+It takes no screenshot of such a window and works from its text. Two things work only on a
+window that is on the screen: a click at a point, and typing into a window that is in the
+Dock or into a page the app draws, such as a slide. For these the agent shows the window for
+a moment and puts it back, and once for the first press on a web page. The app does not
+come to the front. If you go to its window meanwhile, it stays open, and the agent says so. A
+click with the real pointer and a drawing over such a window are refused. An app that is
+open without any window is in the agent's list too, with that said.
 
 A window with only a few controls in an app built on Electron (such as Slack or
 VS Code) can take about two seconds to read the first time, while computer use
 checks whether the app needs its accessibility turned on. When that check finds
 nothing more, the same app's small windows are read without the wait for the next
 minute. A small window of any other app, such as an alert, is read at once.
+
+On a Mac, the agent's first press on a web page takes about four seconds in Chrome and in
+apps built on Electron. The page ignores such a press until the app's full accessibility
+support is on, so Kiro Crew turns it on first. It stays on until you quit that app, which
+costs the app some extra work on large pages. Reading a page does not turn it on, except in
+a Chrome window that shows the agent no page at all.
 
 ### The desktop check on macOS
 
@@ -305,10 +361,8 @@ hand.
 
 ## Windows
 
-Windows has no permission screen for this. With the built-in driver, setup only
-checks that Kiro Crew runs in your signed-in desktop session; no desktop check
-runs yet. With the open-source driver, setup installs it when needed, checks the
-session, then verifies.
+Windows has no permission screen for this. Setup only checks that Kiro Crew runs
+in your signed-in desktop session; no desktop check runs yet.
 
 Every computer-use call needs your signed-in Windows desktop. Kiro Crew started as
 a service, or over SSH, runs in Session 0, which has no desktop, so every call is
@@ -317,15 +371,7 @@ refused as not supported on this platform, with the reason. That includes
 when Kiro Crew cannot read which session it runs in, and setup then says no
 desktop session was found.
 
-With the open-source driver, clicks, typing and scrolling are delivered to the
-window in the background, so your pointer does not move. Some windows (browsers,
-some toolkits) refuse background input. The agent can then click the control
-itself rather than a point in the window; a refused drag, key press, typing or
-scroll is reported. The agent cannot have this driver bring a window forward
-instead: input sent that way could land in a window kept on top, Kiro Crew's own
-included.
-
-Kiro Crew's own Windows driver has no per-process input delivery, so a keystroke
+The Windows driver has no per-process input delivery, so a keystroke
 takes your keyboard focus. A click at a point on the screen presses the control
 Windows reports there (a button, check box, radio button, list or tree item, menu
 item, tab or link) if the agent last read it there, without moving your cursor, or it is
@@ -354,19 +400,18 @@ way. The agent cannot press the
 Windows shortcuts that act on your whole desktop instead of in its app (show the
 desktop, switch apps or virtual desktops, start a taskbar app, open Start, Search,
 Run, Task Manager, File Explorer, Settings or another system panel, or lock the
-screen): with either driver they are
-refused before anything is sent. Because a key press takes your keyboard focus, the Setup card's
-Diagnostics list shows clicking and typing without taking focus as No on the
-built-in driver.
+screen): they are refused before anything is sent. Because a key press takes
+your keyboard focus, the Setup card's Diagnostics list shows clicking and typing
+without taking focus as No.
 
-When the agent opens an app, with either driver, Windows is asked to show the
+When the agent opens an app, Windows is asked to show the
 app's window without making it the active one, so your keyboard focus stays in
 your window. The new window still opens on top of yours. An app can still come
 forward: one that starts through a small launcher, as Microsoft Store apps do,
 opens its window from another process, and any app can bring itself forward
 later.
 
-The built-in driver never takes a picture of a layered window, such as a
+The driver never takes a picture of a layered window, such as a
 see-through overlay or a floating widget, because asking one to draw itself for a
 picture can crash its app. The agent still reads the window's controls, and the
 result says why there is no picture.
@@ -377,35 +422,7 @@ Linux uses Kiro Crew's built-in driver (see
 [The built-in Linux driver](#the-built-in-linux-driver)). Setup installs nothing:
 it checks your desktop session, then runs the desktop check.
 
-For now the open-source driver is still available as a way back, until a coming
-release removes it: set `"driver": "upstream"` in `computer_use.json` in
-Kiro Crew's data folder (`~/.kiro/crew` by default). Where Kiro Crew's sandbox
-protects that file, a hand edit is held for review and is not in effect until you
-apply it: the bell shows a note, and **Settings → Security** or
-`kirocrew config pending` applies it. If you need it, please also file an issue
-saying what the built-in driver could not do.
-
-With the open-source driver, setup installs it, then detects your desktop:
-an X11 session, or a Wayland desktop with XWayland, plus the accessibility
-(AT-SPI) bus that apps use to describe their controls. On Wayland only apps that
-run under XWayland are visible; native Wayland windows are not listed or
-captured, and a Wayland session with no X server at all is reported as not
-supported. On Wayland your desktop may ask you to approve screen sharing the
-first time the agent takes a picture: choose **Allow**. Some compositors let no
-app move the pointer or read other windows, and those actions are refused rather
-than faked.
-
-Clicking a control, typing into a field and setting a value happen in the
-background. Background key presses, scrolling and coordinate clicks or drags
-need a virtual input device (write access to `/dev/uinput`); when it is missing
-they are refused by name rather than faked, and the agent can click the control
-itself instead (a drag has no such route). The Setup card's **Diagnostics** list says
-what is not available on your desktop.
-
 ### The built-in Linux driver
-
-Kiro Crew's own Linux driver runs with the setting `auto`, the default, and with
-`"driver": "native"` in `computer_use.json`.
 
 The built-in driver drives an X11 desktop session, and it always needs the
 accessibility (AT-SPI) bus. It treats the session as Wayland when
@@ -429,8 +446,8 @@ window as the one capability.
   and the native Wayland windows together. An XWayland app that
   publishes no accessibility tree, such as a Tk, Java or Wine app, is still
   listed, and reading it says it has no tree, since nothing else reaches it
-  there. For screenshots of XWayland apps, set `"driver": "upstream"` to use
-  the open-source driver. If you run an X server of its own (such as Xvfb) inside
+  there. For screenshots of XWayland apps, log in with an X11 session. If you
+  run an X server of its own (such as Xvfb) inside
   a Wayland session, start Kiro Crew without the Wayland variables to drive that
   X server with input; this does not help on XWayland, which Kiro Crew recognises
   without them.
@@ -448,7 +465,8 @@ Close windows you do not need, then list again.
 
 A `DISPLAY` that names an X server over the network, such as an `ssh -Y` one, or
 by a socket path is refused as on an X11 desktop, because Kiro Crew does not use
-such a server. The refusal names the way back to the open-source driver.
+such a server. The refusal says to run Kiro Crew on the computer whose desktop it
+should control, with a local `DISPLAY` such as `:0`.
 
 When Kiro Crew runs as a service (the installed Linux service, or a systemd user
 unit), it does not inherit `DISPLAY` or `XAUTHORITY` from your desktop login. The
@@ -579,7 +597,7 @@ all of these hold:
   long `KIROCREW_HOME` is refused with the length it needs.
 
 Only you turn it on, in Settings > Computer Use on the computer that runs it: Start
-sets the built-in Linux driver and turns the private desktop on, and Stop turns it
+turns the private desktop on, and Stop turns it
 off again, even where your organization's policy turns Computer Use off. While a
 change made outside Kiro Crew to `computer_use.json` waits for review in Settings >
 Security, Start and Stop change nothing until you apply or discard it. Start does
@@ -626,9 +644,6 @@ While it is off on such a computer, the agent's Computer Use calls answer that n
 screen is attached and that you can start a private desktop in
 Settings > Computer Use (or that it needs programs installed first). The agent tells
 you so once rather than retrying, and never starts a display of its own.
-The private desktop is offered only with the built-in driver. While the open-source
-driver is selected, Settings shows no private desktop and its calls answer as they
-always have.
 While it is on, Computer Use uses only the private desktop, never another display of
 your account. It does not open Flatpak or Snap apps; open an app installed from your
 system's own packages. A desktop check you passed on it stays valid when it starts
@@ -836,21 +851,45 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
 Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held a small
 **Ask Kiro Crew** app, and an update takes it away.
 
-- **The panel.** It rests as a small round button with the Kiro ghost, at the top
-  of the screen under the middle of the menu bar. Click the ghost to type. The panel
-  grows to the right and down from the ghost, and the ghost never moves.
+- **The panel.** It is one small round icon with the Kiro ghost, at the top
+  of the screen under the middle of the menu bar, and shows nothing else until you
+  point at it, click it or press your shortcut. Then it grows to the right and down from
+  the ghost, which never moves, and it is the icon again as you leave. Click the ghost to type.
+  The icon tells you what goes on:
+
+  | You see | It means |
+  |---|---|
+  | The ghost floats and blinks | Nothing runs |
+  | A ring that turns | Your request runs |
+  | A bell, and the ghost waves | It waits for your answer |
+  | A microphone, or a speaker | It listens, or reads a reply aloud |
+  | Two bars | The run is paused |
+  | A check, a square or a red triangle | The run is done, stopped or not done |
+  | An amber triangle | Something is wrong: point at it to read what |
+  | A dot | The field keeps words you did not send |
+
+  To close it, point at the ghost and click the small **x** beside it, or choose
+  **Hide Ask Kiro Crew** from the menu bar icon. While you type or it listens, the
+  **x** is at the end of the row, and ends the listening too. Rest the pointer on the
+  **x** to read what it does and how to open the panel again. When you come from another
+  app, the first click on the panel only brings you to it, except on the **x**, which
+  closes it at once. Escape closes it too while the panel has the
+  keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
+  panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
+  You can stop a run without the panel: press your shortcut, or choose **Stop** from the
+  menu bar icon. With neither turned on, point at the ghost and click **Stop**.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
-     works, and **Stop** stays beside it, in the same place for the whole run. A
-     small arrow after it says a click opens the run.
-  2. Each new step shows next to Stop for a few seconds. Point at the panel to see
-     the newest step. **Pause** is in the open run.
+     works.
+  2. Point at the panel, or move the keyboard focus to it with Tab, to see **Stop** and the newest step. A
+     small arrow after it says a click opens the run. **Pause** is in the open run.
   3. Click it, or press the Down Arrow while the panel has the keyboard, to open the steps, Pause, Stop and the field, where you can type to
      guide the run while it works. Click the ghost, or the top row with the small arrow pointing up, or press Escape to
-     fold it back.
+     fold it back; it folds by itself as you leave it.
      The steps and the reply keep their newest line in view, and fade at the top
      when there is more above; scroll up to read it.
-  4. A permission or a question opens a small card under the ghost by itself, with
-     Stop still beside it. A long request scrolls, with **Allow** at its end and
+  4. When it needs a permission or asks a question, the ghost waves with a bell until you
+     answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
+     Stop beside it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
      Submit stay in view under it. A choice that says more shows it under its name.
      Dismiss lets the agent go on without your answers.
@@ -863,26 +902,58 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      they turn away leaves the button as it was, so click it again. **Stop**, **Deny**,
      **Dismiss** and **Choose how to allow** always take a click. If an answer does not go
      through, two lines under the card say why; point at them to read all of it.
-  5. When the run is done, the panel shows a check and the reply for a few seconds,
-     then goes away. Point at it, or move the keyboard focus to it, to keep it longer.
-     A run you have open as it ends stays open until you close it.
-     A run that did not get done shows a warning triangle and what failed, with the
-     error under it when there is one, and it stays until you open it or ask again.
+  5. When the run is done, the icon shows a check. Point at it to read the reply. A run
+     that did not get done shows a red triangle; point at it to read what failed, with the
+     error under it when there is one. Either mark stays until you looked, and then the icon rests.
+     A square says that you stopped it, for a few seconds.
 
-  Leave the field empty and click elsewhere, and the panel goes back to the ghost,
-  unless a permission is still off: then it stays open with its Permissions card.
+  Click elsewhere, and the panel goes back to the ghost. Words you did not send stay in
+  the field, and a dot on the icon says so. When a permission is still off the icon shows an amber
+  triangle, and its Permissions card comes as you point at it.
   With the keyboard, the focus stays in the panel when a button you press goes
   away: Pause in the open run passes it to Resume, and a card's buttons pass it to
   the ghost once the card goes, never to Allow or Submit.
-  With reduced motion on, it changes at once, the ring holds still and a word says
-  the state.
+  With reduced motion on, it changes at once and nothing on the icon moves; its ring,
+  its pose and its mark still say the state.
 - **Asking.** The panel names the app in front, other than Kiro Crew. What you type
   goes to the desktop agent's own chat, which you also find in the dashboard and in
   History, so you can read it there, follow up, or approve a tool call. What you
   type while it works goes into the run it is doing. When the agent asks you a
-  question or needs a permission, you answer it in the panel, as in the chat. If
+  question or needs a permission, you answer it in the panel, as in the chat.
+  Reading a window or the list of apps never asks you. In the Normal approval mode a
+  click or a keystroke does.
+  Opening the panel wakes the agent of the chat in use when it was idle, so its first step
+  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  chat you leave frees its memory sooner: its idle timeout is the shorter of
+  `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
+  It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
+- **"This".** Select some text or have a document open, and say "rewrite this" or "what
+  is in this file?". A small chip under the field says what goes along: **Selected
+  text**, or the name of the file, folder or web site. Click its **x** to leave it out.
+  From then on nothing new is added to that request until you send it, clear the field or press
+  **New**. Words that come back after a reload come back without chips.
+  Both go along only once you saw them: when you just speak, with the pointer elsewhere, the
+  agent looks at the window instead. Point at the ghost first to send them with what you say.
+  Kiro Crew reads them only as you open the panel, come back to it or ask, sends them with that one
+  request, and forgets them, also a few seconds after you leave the panel without a word. A selected password is never read, and a web address goes
+  without the part after the question mark. A file is read as it was last saved. Not
+  every app says both. TextEdit, Preview and Chrome do, but a single word selected on a
+  web page stays out, since it can be a password. VS Code names the file and
+  mostly not the selection. Kiro Crew does not see what stands beside a
+  text you select on a web page, so do not send a password or passphrase of several words that way: take
+  its chip away. Word and Excel name the
+  file but not what you selected in it, so say which part you mean. Safari names the page
+  but not the selected text, and only while the page, not the address field, has the
+  keyboard. Finder names neither the folder nor the files: say their names. With no chip,
+  the agent looks at the window itself.
+- **The shortest way.** The agent uses a connector when you have one for the job, then
+  files or a command, then the browser, and clicks in the app only when nothing shorter
+  does it. It leaves a message as a draft unless you said to send it, and moves files
+  to the Trash. These are instructions to the agent, not locks: your approval mode
+  decides what asks you first. **Pause** holds what it does in your apps, not a file change or a
+  command; **Stop** ends those too.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
@@ -901,7 +972,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   and does not run AI Cleanup on it, so before that choice what it hears goes
   only to the speech recognizer. Speech it ignores, also speech that repeats what it
   just said, is not kept, logged or sent to the chat; the ghost pulses once, and
-  for 8 seconds a **Send** button with what you said in quotes shows on a row of its
+  for 8 seconds, as you point at it, a **Send** button with what you said in quotes shows on a row of its
   own at the bottom, with **Not sent** and when the words go away over it, and a line under it that runs
   out (not with reduced motion on): clicking it sends those words, and otherwise they are dropped.
   Clicking anywhere else on the panel only opens the run. If
@@ -909,9 +980,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   stops working for that session; the shortcut still stops it. What it takes while
   the agent works guides it, as typed words do; if listening ends before a request
   it takes has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears.
-  During a run the ring turns and the newest step shows as it lands; between steps
-  only the ring shows, or the word Working with reduced motion on, and a pause and a
+  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  the menu bar icon.
+  During a run the ring turns and the panel shows the newest step as you point at it; a pause and a
   Stop say Paused and Stopping. The run's **Stop** (a
   red square and its word) is at its start and **Stop listening** at its far end. While the
   run is paused, once it is over, and under an approval or a question, **Stop listening**
@@ -920,7 +991,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   aloud, it says Reading aloud.
   Listening ends with Stop or **Stop listening** (a small button with a stop sign
   in a circle and its name, beside the ghost; while it reads a reply aloud it is
-  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open), the **x** (which also closes the panel),
   your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides
@@ -938,6 +1009,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
+- **Live conversation.** Kiro Crew ships no service for this, so you see the row only
+  when your edition adds one. Such a service both listens and speaks in the hands-free
+  session. Under **Live conversation** on the Computer Use page, press **Use** with its
+  name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
+  from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
+  listening** or listening ends in another way above, also during replies, and other people
+  near the microphone too. It speaks the replies, in place of the voice in Settings > Voice.
+  The sentence under that is the service's own: where the sound goes and what it keeps,
+  with **Learn more** to its page when it has one.
+  With **Speak replies** off, it only listens, and you read the replies. The service reads plain
+  sentences; one with an amount, a time, a path or brackets, for example, is read by the
+  voice in Settings > Voice. If the service fails or stops, the listening ends, your words stay
+  in the field, and the panel says so; start listening again, and the speech-to-text in
+  Settings > Voice listens until you change the service or load the page again. With
+  Computer Use or voice input turned off, the listening ends too. **Turn
+  off** ends it at once, also in a session, and **Use** of another service switches. A change
+  that a policy or an edited file makes ends it within about 2 seconds, or up to about 7 while
+  your disk does not answer. A
+  service that is gone shows as **Not available** and hears nothing; it turns back on if it
+  returns. **Turn off** takes it off the list.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
@@ -959,7 +1050,23 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   chat, and cannot open it for you. With
   `session.semantic_search` on, it also finds a session by what it was about. The
   panel itself looks the same: no list is added to it.
+- **Short tasks, fast.** A short task in one app, such as "pause the music in Music" or
+  "open Notes and write hello", can be done in seconds, without waiting for the agent. Turn
+  on **Do short desktop tasks without asking at each step** for **Desktop: short tasks done fast**, on the
+  Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers within half a second;
+  Kiro Crew comes with none set up. The model then gets your request, the app's name and the
+  text of the window. To have it work in an app that is not in front, write the app's name as
+  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause, or taking the app back, ends it too: the agent takes over and
+  waits until you resume. It types only words from your request. If you ask to send, buy,
+  delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
+  window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
+  System Settings. A request it is not sure about goes to the agent as usual, about a second
+  later at most. If it gets stuck, the agent goes on from there. It looks at the
+  window once more right before each step: when that shows something else by then, such as the next song or another
+  chat, it does not act and decides anew.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
+  A step outside an app says only its kind, such as **Read a file**, **Search the web**
+  or **Use Jira**; what it read or ran is in the chat.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step
@@ -1000,23 +1107,35 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   only in the desktop app when it started Kiro Crew itself; otherwise the Computer
   Use card's own steps stay.
 - **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
-  action; Stop also ends its turn, and the panel says Stopping until it has. Your
+  action; Stop also ends its turn and every sub-agent it started, and the panel says
+  Stopping until it has; until then it takes no new request, and a
+  message you send from the chat page waits. A request from the panel never waits: when
+  its chat cannot take it at once, the panel says why and your words are back in the
+  field. Words you send to guide a request that finishes before it reads them become an
+  ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
+  job that the request started: those go on until you stop them where they are listed. Your
   shortcut during a run and the menu bar's Stop stop it too. Once you stop the
   run, no permission or question it was waiting on is left in the panel, and a
-  permission also goes once the run ends. Once the
-  request has ended, the agent changes nothing more on the Mac, its sub-agents
-  included, until you ask again from the panel; a chat page or channel message to
-  the desktop agent's chat cannot drive the Mac either. Click or type in the app it
-  is using and the run pauses until you resume it; clicks and typing in the panel
-  itself do not pause it. While you use the mouse or keyboard, the agent does not
+  permission also goes once the run ends. A request lasts
+  until the sub-agents it started are done: you can ask for something else meanwhile,
+  and it joins the same run. Once the
+  request has ended, the agent changes nothing more on the Mac until you ask again from
+  the panel; a chat page or channel message to
+  the desktop agent's chat cannot drive the Mac then either. Click or type in any app it
+  has worked in and the whole run pauses until you resume it; clicks and typing in the
+  panel itself do not pause it. If Kiro Crew cannot tell whether work still goes on, it
+  ends the request and says so. While you use the mouse or keyboard, the agent does not
   move the pointer; it presses controls through the accessibility layer instead, or
-  waits. Reading the screen goes on while it is paused. If the panel closes or
-  crashes during a run, Kiro Crew stops the run, and the menu bar's Stop stays until
-  it has.
-- **The menu bar icon.** It shows how a run ended while the panel is out of sight:
-  a small check for done or a small triangle for not done. Each badge has its own
+  waits. In an app behind the one in front, it has to try a click that leaves your
+  pointer and your windows alone before it may single-click or double-click with your
+  left mouse button. Right clicks and drags are not held back like that. Reading the
+  screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
+  Crew stops the run, and the menu bar's Stop stays until it has.
+- **The menu bar icon.** It shows what you should not miss: a small bell when the panel
+  waits for your answer, a small microphone while it listens, and how a run ended that you did
+  not look at yet, a small check for done or a small triangle for not done. Each badge has its own
   shape, and the icon's tooltip says the same in words. While a run goes, the panel
-  stays on screen and shows it. A badge stays until you open the panel or ask again.
+  stays on screen and shows it. The check and the triangle stay until you look at the panel or ask again.
   When voice fails, the icon shows no badge: the panel shows the failure.
 - **Only you.** The panel answers only this computer's owner on this computer. A
   Shared Crew teammate, an app and the agent's own tools are refused, and on Windows
@@ -1033,23 +1152,6 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 macOS applies a new permission only to a freshly started process: quit and
 reopen the app the card names (the one that started Kiro Crew). Make sure the
 switch you turned on is for that app.
-
-**macOS says the open-source driver is not supported.** It is not offered on
-macOS, and it will be removed from Kiro Crew. Choose **Use the built-in driver**
-in the setup dialog, or set the driver to **auto** or **native**.
-
-**Setup says the open-source driver will be removed.** You chose it with
-`"driver": "upstream"`. It stays available for now, but a coming release removes
-it. Set the driver back to **auto** to use the built-in driver, and report
-anything it cannot do for you. On Linux, the Setup card also says when the
-built-in driver refuses your session (a `DISPLAY` over the network, such as an
-`ssh -Y` one, or a socket path) or only reads it (a Wayland desktop with
-`DISPLAY` set, where XWayland apps get no key presses, clicks at a point or
-screenshots).
-
-**The driver is not answering.** Choose **Restart driver** on the dialog or the
-Setup card. If it keeps happening, include the **Diagnostics** list when you
-report it.
 
 **An app stopped responding while the agent used it.** On Windows, Kiro Crew
 checks that the app's window answers before each action into it. When it does
@@ -1072,20 +1174,6 @@ the app takes but does not answer within about 2 seconds, such as one that opens
 an alert, ends there: the agent is told it may have landed and checks the window
 before it clicks again, and it does not try another way to click the same
 control.
-
-**The driver download failed.** Nothing was installed. A network that blocks
-GitHub downloads stops the install: allow `github.com` and
-`objects.githubusercontent.com`, then choose **Try the install again**.
-
-**Setup says the driver was stopped.** The download and
-every check passed, but the system stopped the driver the moment it ran (on
-Linux this shows as "signal 9", on Windows as "access denied" or "blocked by
-policy"). On a managed computer this is usually endpoint security software that
-has not been told to allow it. Ask your IT team to allow the open-source driver. Until then,
-on Linux or Windows choose **Use the built-in driver**, which sets the driver back to
-**auto**: Computer Use keeps working on the built-in driver. Kiro Crew tries the
-open-source driver once per install, **Restart driver** or Kiro Crew restart,
-and never tries to get around the block.
 
 **The desktop session reads Background service (Session 0).** Kiro Crew is
 running as a background service, which has no desktop. Start Kiro Crew from your
@@ -1144,8 +1232,7 @@ start a private desktop instead (see
 keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
 reads windows and acts on their controls. On a session with no `DISPLAY`, log in
 with an X11 session for keystrokes, clicks at a point and window capture. With
-`DISPLAY` set, or on XWayland, set `"driver": "upstream"` to use the
-open-source driver, which captures XWayland apps, or log in with an X11 session.
+`DISPLAY` set, or on XWayland, log in with an X11 session too.
 If the display it names is an X server of its own, such as Xvfb, start Kiro Crew
 without `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`.
 
@@ -1157,9 +1244,7 @@ itself, rather than at a point or with a key press.
 **The built-in Linux driver says an XWayland app publishes no accessibility
 tree.** Tk, Java without its accessibility bridge and Wine apps publish none, and
 on a Wayland desktop the built-in driver reaches a window only through its tree.
-Log in with an X11 session, where Kiro Crew can click such a window at a point,
-or set `"driver": "upstream"` to use the open-source driver, which captures
-XWayland apps.
+Log in with an X11 session, where Kiro Crew can click such a window at a point.
 
 **The built-in Linux driver says an app was started with `NO_AT_BRIDGE` set.**
 That environment variable, set to `1`, turns off the accessibility bridge of
@@ -1170,8 +1255,13 @@ cause. Close the app, then start it again without the variable, or ask the agent
 to launch it. An app Kiro Crew launches never gets the variable, even when Kiro
 Crew itself was started with it, so its controls can be read.
 
-**Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
-and starts the walk over. It does not remove any permission you granted.
+**Setup keeps failing.** Press **Run check** again after you fix what the dialog
+names. Where setup offers **Reset setup**, it forgets the desktop check's result and
+starts the walk over. It does not remove any permission you granted.
+
+**Setup no longer offers Install driver or Restart driver.** Kiro Crew no longer
+runs the downloaded driver, so there is nothing to install or restart (see
+[If you used the downloaded driver](#if-you-used-the-downloaded-driver)).
 
 ## What is off limits
 
@@ -1196,15 +1286,13 @@ and starts the walk over. It does not remove any permission you granted.
   Store package folder, Kiro Crew asks Windows directly whether your account could
   change it, without changing anything. A
   per-user install, a copy in another folder or on another drive, a gateway running
-  with administrator rights or as 32-bit Python on 64-bit Windows, and the
-  downloaded driver are refused with a reason that says what to do: install the app
-  for all users, fix the permissions of the folder the reason names, restore the
-  default permissions of the system program that shows a window such as Settings,
-  start the app from its install folder rather than through a link, run the gateway
-  as a standard user on 64-bit Python, use the built-in driver, or empty
-  `allowed_apps` and block apps with `extra_denied_apps` instead. Under a non-empty
-  list the downloaded driver on Windows starts no app. When the built-in driver
-  cannot load, the refusal says so rather than suggesting another driver. On a
+  with administrator rights or as 32-bit Python on 64-bit Windows are refused with
+  a reason that says what to do: install the app for all users, fix the
+  permissions of the folder the reason names, restore the default permissions of
+  the system program that shows a window such as Settings, start the app from its
+  install folder rather than through a link, run the gateway as a standard user on
+  64-bit Python, or empty `allowed_apps` and block apps with `extra_denied_apps`
+  instead. When the built-in driver cannot load, the refusal says so. On a
   32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
   listed under their host's name rather than their title, whatever the list holds.
   On macOS and Linux an entry still matches the app's name for now.
@@ -1294,15 +1382,20 @@ On macOS the outline leaves out two actions that nearly every control on a web p
 offers, opening its context menu and scrolling it into view, which makes a page's
 outline about a third shorter. The agent can still ask for either by name.
 
-A very long window, such as a web page with thousands of controls, is shown up to
-the size one answer can carry, and the outline says where it stops. The agent
-cannot act on a control past that point until it reads the window again with a
-smaller outline.
+A very long window, such as a mail program or a web page with thousands of controls,
+is shown up to the size one answer can carry. The agent then gets the focused and
+selected items, what is in view and the first rows of each list, and the outline
+counts what it left out and where. The agent cannot act on a control that was left out
+until it scrolls it into view or reads the window again with shorter texts.
 
 When the outline stops early, it says why on macOS and Windows: the agent asked for
 fewer controls than the window has, the app was too slow to answer the whole read, or
 one list was longer than a single read takes. The agent asks for a longer outline only
 in the first case; an app too slow to answer is read again once it is idle.
+
+Apple Notes can be slow to list the notes that are scrolled out of view. The agent then reads the
+notes in view and the open one, and is told how many are not shown. It scrolls the list when it
+needs another one.
 
 On macOS, an app that stops answering costs one read of about two seconds: the outline
 stops at the first control that did not answer, without a picture of the window, and

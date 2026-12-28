@@ -1113,6 +1113,39 @@ def test_a_python_change_reaches_a_vitest_spec_only_through_its_path(tmp_path, m
     assert targets == ["src/test/doctorSource.test.ts"]
 
 
+def test_a_changed_spec_outside_vitests_roots_is_not_handed_to_vitest(
+    tmp_path, monkeypatch
+) -> None:
+    """A Playwright or Electron spec the diff touches is not a vitest test: handed to
+    vitest as a filter it collects nothing, and vitest fails the run."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "cross_surface_targets", lambda surface: ())
+    website = tmp_path / "repo" / "website"
+    diff = []
+    for rel in (
+        "src/test/Widget.test.tsx",
+        "playwright/widget.spec.ts",
+        "electron/test/app.test.js",
+    ):
+        (website / rel).parent.mkdir(parents=True, exist_ok=True)
+        (website / rel).write_text("it('runs', () => {})\n", encoding="utf-8")
+        diff.append(f"website/{rel}")
+    targets, _verdict = selector.related_targets("frontend", diff, root=tmp_path / "repo")
+    assert targets == ["src/test/Widget.test.tsx"]
+
+
+def test_frontend_spec_roots_are_vitests_include_roots() -> None:
+    """The selector's frontend roots are the roots of ``vite.config.ts``'s
+    ``test.include``; a root added there and not here would go unselected."""
+    selector = importlib.import_module("run_scoped_tests")
+    config = (_REPO_ROOT / "website" / "vite.config.ts").read_text(encoding="utf-8")
+    match = re.search(r"^\s*include: \[([^\]]*\.test\.[^\]]*)\]", config, re.MULTILINE)
+    assert match, "vite.config.ts's test.include line was not found"
+    globs = re.findall(r"'([^']+)'", match.group(1))
+    roots = {f"website/{glob.split('/')[0]}" for glob in globs}
+    assert roots == set(selector._FRONTEND_SPEC_ROOTS)
+
+
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
 
 # Every case that needs an interpreter without site-packages is answered by this

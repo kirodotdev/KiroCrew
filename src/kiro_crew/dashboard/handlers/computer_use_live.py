@@ -9,9 +9,9 @@ settings):
    and an agent must not be able to claim it watches.
 2. :func:`require_owner_dashboard_request` refuses an app token, an anonymous caller
    and any session that is not an owner with 403 ``owner_only``.
-3. A Shared Crew teammate passes that gate elsewhere, but these paths are
-   ``teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES``, so the same gate refuses them
-   ``owner_only`` too.
+3. A Shared Crew teammate passes that gate elsewhere, but these paths are the
+   ``desktop.watch`` row of ``teammate_rules.OWNER_RULES``, so the same gate refuses
+   them ``owner_only`` too.
 4. The body is capped at 4 KiB before it is parsed.
 5. ``session_key`` must name a slot this dashboard owns, else 404 ``unknown_session``.
 6. A malformed field gets 400 (``invalid_visible``, ``invalid_client``,

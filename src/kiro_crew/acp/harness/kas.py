@@ -108,6 +108,7 @@ from kiro_crew.acp.kas_tool_limits import (
     with_switched_off_tools,
 )
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
+from kiro_crew.acp.kas_user_only_skills import as_subagent_parent
 from kiro_crew.acp.kas_withheld_notice import (
     names_withheld_server,
     withheld_credentials_notice,
@@ -200,6 +201,19 @@ def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
         return any(binary.is_relative_to(root.resolve()) for root in roots if root)
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _with_reply_limit(element: Any) -> Any:
+    """*element* told this engine's answer limit, when it is one of Crew's own local servers."""
+    from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
+    from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, REPLY_LIMIT_ENV
+    from kiro_crew.providers.mirrors.identity import with_env
+
+    if not isinstance(element, dict) or not element.get("command"):
+        return element
+    if element.get("name") not in MANAGED_MCP_SERVER_NAMES:
+        return element
+    return with_env(element, {REPLY_LIMIT_ENV: str(KAS_ANSWER_LIMIT)})
 
 
 class KasHarness(MembershipHarness):
@@ -933,8 +947,16 @@ class KasHarness(MembershipHarness):
             # The session's own agent only: a sub-agent target's drops are not its.
             dropped: dict[str, str] = {}
             prompt_unread: list[Path] = []
+            # Set when a skill is held back for the user, which its sub-agents would lose.
+            took: list[str] = []
             scope_rules, skill_copies = _skill_scope(
-                agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
+                agent,
+                spec,
+                prompt_dir,
+                work_dir,
+                spec_notices,
+                session_dir=session_cwd,
+                took_out=took,
             )
             if required is not None:
                 # The spec rules again, on the spec object this session projects: an
@@ -1091,6 +1113,24 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                as_parent=(
+                    (
+                        lambda entry: as_subagent_parent(
+                            entry,
+                            scope_rules,
+                            _skill_scope(
+                                agent,
+                                spec,
+                                prompt_dir,
+                                work_dir,
+                                session_dir=session_cwd,
+                                kas_subagent=True,
+                            ),
+                        )
+                    )
+                    if took
+                    else None
+                ),
                 # A required run gets no engine-mounted tool on its own entry,
                 # whatever the preview and ``engine_subagents_on`` say.
                 mount_nothing=required is not None,
@@ -1381,9 +1421,15 @@ class KasHarness(MembershipHarness):
         accepts every transport Crew injects. The same object comes back,
         byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
         this session's pointers would reach Crew's loopback site.
+
+        Crew's own local servers are also told how long an answer this engine passes on
+        whole (:mod:`kiro_crew.mcp_reply_limit`).
         """
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
+        limited = [_with_reply_limit(element) for element in requested]
+        if any(new is not old for new, old in zip(limited, requested)):
+            requested = limited
         if not loopback.harness_marks_pointers(self):
             return requested
         return loopback.mark_control_plane_pointers(requested)

@@ -68,6 +68,8 @@ class TestClosedAttributes:
             (None, "ok"),
             (gate_mod.ERROR_TIMEOUT, "timeout"),
             (gate_mod.ERROR_PROVIDER, "provider"),
+            ("provider:busy", "provider"),
+            ("provider:unreachable", "provider"),
             (gate_mod.ERROR_INVALID_RESULT, "invalid"),
             (gate_mod.ERROR_REFUSED_PREFIX + "cooldown", "refused"),
             (gate_mod.ERROR_REFUSED_PREFIX + "unspecified", "refused"),
