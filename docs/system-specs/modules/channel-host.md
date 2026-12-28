@@ -1704,6 +1704,9 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  An older build may have saved the chat with `dashboard_` once or twice more in the file name.
+  While such a file holds this conversation, or cannot be read, the chat is not gone.
+  Its wake-up comes once the tab is opened from that file.
   When the chat is gone, its repeating schedules are removed too, but one-shots are kept; if
   Session Storage has the transcript in Trash, only the event is dropped.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
