@@ -34,13 +34,25 @@ def budget_steering_documents(
     out, never cut: one that would pass the character budget is left out and a
     later, smaller one may still fit. Every document past the document budget is
     left out. When any is left out, the last part is the omission notice, naming
-    each left-out key as ``str(key)``, and the documents are chosen again within the
-    budget less the longest notice, so the joined text still fits the budget.
+    each left-out key as ``str(key)``. When the documents and that notice together
+    pass the budget, the documents are chosen again within the budget less the
+    longest notice, so the joined text always fits the budget.
     """
     kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS)
     if len(kept) == len(documents):
         return [body for _key, body in documents], []
-    kept = _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE)
+    parts, omitted = _with_notice(documents, kept)
+    if len("\n".join(parts)) > STEERING_RESOURCES_MAX_CHARS:
+        parts, omitted = _with_notice(
+            documents, _fit(documents, STEERING_RESOURCES_MAX_CHARS - _NOTICE_RESERVE)
+        )
+    return parts, omitted
+
+
+def _with_notice(
+    documents: Sequence[tuple[_K, str]], kept: list[int]
+) -> tuple[list[str], list[_K]]:
+    """The *kept* bodies with the notice naming the rest, and the rest's keys."""
     held = set(kept)
     omitted = [documents[i][0] for i in range(len(documents)) if i not in held]
     notice = _omission_notice([str(k) for k in omitted[:_OMISSION_NAMES]], len(omitted))

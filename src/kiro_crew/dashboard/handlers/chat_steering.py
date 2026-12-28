@@ -117,7 +117,7 @@ def _plan_blocking(
     from kiro_crew.steering_budget import loader_budget_omitted
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
     from kiro_crew.steering_off import steering_off_for
-    from kiro_crew.steering_plan import chat_steering_plan
+    from kiro_crew.steering_plan import chat_steering_plan, claude_user_memory_files
 
     # A crewmate's essentials envelope decides the steering of every chat whose turns
     # carry it: its DM (``prompt_assembly``'s ``member=``), and any chat a crewmate owns.
@@ -195,13 +195,17 @@ def _plan_blocking(
         for path, resolved, body in documents
     ]
     # The budget the turn's load applies, over the documents it sends: without the
-    # files this chat switched off (where honoured) and those the harness loads.
+    # files this chat switched off (where honoured) and those the harness loads. With
+    # no session yet, those are the user rules a session starting now would load,
+    # the same prediction the plan makes.
+    honoured = steering_off_honoured(provider_type)
+    native = (
+        harness_loaded
+        if harness_loaded is not None
+        else (claude_user_memory_files(project) if honoured else frozenset())
+    )
     loader_omitted = loader_budget_omitted(
-        documents,
-        [
-            *(steering_off if steering_off_honoured(provider_type) else ()),
-            *(harness_loaded or ()),
-        ],
+        documents, [*(steering_off if honoured else ()), *native]
     )
     return chat_steering_plan(
         listed=listed,

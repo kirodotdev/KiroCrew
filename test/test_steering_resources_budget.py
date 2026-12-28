@@ -107,3 +107,13 @@ def test_a_steering_set_within_budget_is_unchanged(steering_home):
     (steering_home / "b.md").write_text("TWO", encoding="utf-8")
 
     assert _load() == "ONE\nTWO"
+
+
+def test_a_document_that_fits_beside_the_real_notice_is_kept(steering_home):
+    (steering_home / "a.md").write_text("A" * 64_000, encoding="utf-8")
+    (steering_home / "b.md").write_text("B" * 66_000, encoding="utf-8")
+
+    loaded = _load()
+
+    assert len(loaded) <= STEERING_RESOURCES_MAX_CHARS
+    assert loaded.startswith("A" * 64_000 + "\n[STEERING RESOURCES OMISSION: 1 steering")
