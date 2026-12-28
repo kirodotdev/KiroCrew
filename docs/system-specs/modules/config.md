@@ -6175,8 +6175,14 @@ script-based), and stores it on the slot (`_ChatSlot.reply_language`, persisted
 with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
-Hangul as Korean), else "Reply in the language of the user's latest request,
-unless the user asked for another language."
+Hangul as Korean), else, on a turn that answers at least three words the person
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
+or asks for, a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. Every other turn (a wake, a
+worker report, a channel's message, a button's label, words too few or not surely the
+person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
+latest request, unless the user asked for another language.", since the English line
+beside an English wake turned German and French chats to English.
 Cyrillic, Devanagari and Bengali script each belong to several languages, so
 they take the follow-user line and give hidden turns no tag. A fixed setting renders
 exactly as above and clears the stored value, so a switch back to Auto judges
