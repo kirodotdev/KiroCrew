@@ -1,6 +1,6 @@
 # Configuration Reference
 
-<!-- docs-lint: wrong-on-purpose secrets_vault, usage_limit_windows -->
+<!-- docs-lint: wrong-on-purpose secrets_vault -->
 
 Everything Kiro Crew remembers about how it should behave lives in one JSON file,
 `~/.kiro/crew/config.json`, created automatically on the first `kirocrew gateway`
@@ -674,6 +674,8 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `dashboard.shared_crew.containment_enabled` | While fair admission is on, start each person's agent runtimes in that person's own systemd slice so their CPU, memory and process counts are bounded together. Linux with cgroup v2 delegation only. Needs Shared Crew turned on in Feature Previews; without it this reads as its default. | `true` |
 | `dashboard.shared_crew.tailnet_direct` | The Direct Tailnet Link. On: while Tailscale runs, the dashboard also listens on this machine's own Tailscale addresses (100.x and fd7a:) on the dashboard port and lets in every person Tailscale names, with no dashboard token; the tailnet ACL and device sharing decide who can reach it. It never binds any other address. Off adds no listener and leaves the dashboard's own bind as it is (loopback by default). A value that is not `true` or `false` reads as off. Needs Shared Crew turned on in Feature Previews; without it this reads as its default. | `false` |
 | `dashboard.shared_crew.tailnet_direct_https_port` | With the Direct Tailnet Link on, also listen at this port over HTTPS on this machine's own Tailscale addresses, with the certificate Tailscale issues for its MagicDNS name (`tailscale cert`; HTTPS must be enabled for the tailnet). People are admitted exactly as on the plain listener, on macOS, Linux and Windows alike. Open `https://<machine>.<tailnet>.ts.net:<port>/`. `0` is off; a port from 1024 to 65535 turns it on, and any other value reads as off. A port equal to the dashboard's own port, one that cannot be bound, or one `tailscale serve` already uses leaves it off. On Linux `tailscale cert` needs root or `tailscale set --operator=$USER`. Needs Shared Crew turned on in Feature Previews; without it this reads as its default. | `0` |
+
+<!-- docs-lint: wrong-on-purpose usage_limit_windows -->
 
 ### Slack
 
