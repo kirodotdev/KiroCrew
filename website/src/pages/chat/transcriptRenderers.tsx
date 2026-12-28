@@ -58,7 +58,7 @@ import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
 import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
-import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn, resourceWakeLayoutId } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
@@ -551,7 +551,8 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const parsed = resolveInjectCard(m)
         if (!parsed || selectErrorRuns(ctx.messages).folded.has(m)) return null
-        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
+        // A steered resource wake's steer row turns into this card, as one element.
+        return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} layoutId={resourceWakeLayoutId(m, ctx.messages, ctx.index)} />)
       },
     },
     {

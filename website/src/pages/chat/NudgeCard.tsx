@@ -1,11 +1,12 @@
 import { memo } from 'react'
+import { motion } from 'framer-motion'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import type { ChatMessage } from '../../types'
 
 import { i18nT } from '../../i18n/t'
 import { useRowDisclosure } from './rowDisclosure'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
-import { isResourceSteerNudge } from './groupDisplayItems'
+import { isResourceSteerNudge, resourceWakeLayoutId } from './groupDisplayItems'
 /** Matches the `[auto-nudge cycle N]` prefix the gateway prepends to nudge turns. */
 const NUDGE_TAG_RE = /^\[auto-nudge cycle (\d+)\]\n?/
 
@@ -97,7 +98,12 @@ export default memo(function NudgeCard({
     : i18nT('pages.chat.nudgeCard.expand')
 
   return (
-    <div
+    // A steered resource wake the turn leaves turns into its `inject` row: one
+    // `layoutId` across the two, so it reads as this row changing, not vanishing
+    // (`resourceWakeLayoutId`). Undefined, and so no layout animation, for every
+    // other nudge.
+    <motion.div
+      layoutId={resourceWakeLayoutId(message)}
       className="self-center w-full max-w-full min-w-0 text-muted animate-scale-in"
       data-testid="nudge-card"
       data-cycle={cycle ?? ''}
@@ -156,6 +162,6 @@ export default memo(function NudgeCard({
           {body}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 })

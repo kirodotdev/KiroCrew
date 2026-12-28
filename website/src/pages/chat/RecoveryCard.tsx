@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { motion } from 'framer-motion'
 import { Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
@@ -596,7 +597,13 @@ export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' &&
  * virtualized, so a scrolled-away row remounts collapsed. Same behaviour as
  * NudgeCard.
  */
-export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: ParsedRecovery; disclosureKey?: string }) {
+export default memo(function RecoveryCard({ parsed, disclosureKey, layoutId }: {
+  parsed: ParsedRecovery
+  disclosureKey?: string
+  /** A steered resource wake's shared `layoutId` (`resourceWakeLayoutId`): the
+   *  card it drains as is the same element as its steer row. */
+  layoutId?: string
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
   const { kind, title, detail, chip, body } = parsed
@@ -637,7 +644,8 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
               : TriangleAlert
 
   return (
-    <div
+    <motion.div
+      layoutId={layoutId}
       className="self-center w-full max-w-full min-w-0 rounded-md ring-1 ring-inset forced-colors:border ring-border bg-card text-muted animate-scale-in"
       data-testid="recovery-card"
       data-kind={kind}
@@ -686,6 +694,6 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           {body}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 })

@@ -9,6 +9,7 @@ import { quoteBlock } from '../../chat-core/composer/messageQuote'
 import { isUnsafeKey, queueEntryAttachments, queueEntryBanner, queueEntryDecisionStrip, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, queueEntryRelay, queueEntrySendId, safeKey, type QueueEntryAttachments, type SlotQueueItem } from './wire'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { secureRandomId } from '../../utils/secureId'
+import { resourceSteerRowMid } from '../../pages/chat/groupDisplayItems'
 
 /** A queued row's paste blocks (`queueEntryPastes` put them there): what the
  *  user row the entry drains into receives. */
@@ -334,7 +335,17 @@ export const queueReducers = {
       // `durable: false` too: the card's "won't survive a restart" label, and
       // `written`, so a requeued send whose row is written offers only Send now.
       const tags = (meta ?? {}) as Record<string, unknown>
-      appendCorrelatedQueue(msgs, { role: 'queued', content, cls: 'msg msg-queued', ts, meta: { queueId, ...(typeof tags.kind === 'string' && tags.kind ? { kind: tags.kind } : {}), ...(typeof tags.appLabel === 'string' && tags.appLabel ? { appLabel: tags.appLabel } : {}), ...(typeof tags.webhookLabel === 'string' && tags.webhookLabel ? { webhookLabel: tags.webhookLabel } : {}), ...(tags.requeuedSteer === true ? { requeuedSteer: true } : {}), ...(tags.automationSteer === true ? { automationSteer: true } : {}), ...(tags.durable === false ? { durable: false } : {}), ...(tags.written === true ? { written: true } : {}), ...(tags.withdrawable === true ? { withdrawable: true } : {}), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntrySendId(meta), ...queueEntryKnowledgeEnvelope(meta), ...queueEntryAuthor(meta), ...queueEntryPastes(content, queueEntrySendId(meta).sendId) } })
+      // Client-only, like `landedFromSteer`, never read from the frame: the card of
+      // a resource steer the turn left names that steer's row. While the row is
+      // still drawn (`awaitingInject`, `sseChatMessagePatchByTs`) and nothing else
+      // waits ahead of the card, the wake drains at once, so the card is not drawn
+      // (`heldByRow`, `splitPaneMessages`): the row itself becomes the `inject` row.
+      // shortcut: a held card that does not drain stays undrawn while its row is
+      // shown; a server-sent drain state would let the card take over instead.
+      const steerRowMid = tags.requeuedSteer === true && tags.kind === 'resource_wake' ? resourceSteerRowMid(msgs, msgs.length, content) : undefined
+      const steerRow = steerRowMid ? msgs.find(m => m.role === 'nudge' && m.meta?.mid === steerRowMid) : undefined
+      const heldByRow = steerRow?.meta?.awaitingInject === true && !msgs.some(m => m.role === 'queued')
+      appendCorrelatedQueue(msgs, { role: 'queued', content, cls: 'msg msg-queued', ts, meta: { queueId, ...(steerRowMid ? { steerRowMid } : {}), ...(heldByRow ? { heldByRow: true } : {}), ...(typeof tags.kind === 'string' && tags.kind ? { kind: tags.kind } : {}), ...(typeof tags.appLabel === 'string' && tags.appLabel ? { appLabel: tags.appLabel } : {}), ...(typeof tags.webhookLabel === 'string' && tags.webhookLabel ? { webhookLabel: tags.webhookLabel } : {}), ...(tags.requeuedSteer === true ? { requeuedSteer: true } : {}), ...(tags.automationSteer === true ? { automationSteer: true } : {}), ...(tags.durable === false ? { durable: false } : {}), ...(tags.written === true ? { written: true } : {}), ...(tags.withdrawable === true ? { withdrawable: true } : {}), ...queueEntryAttachments(meta), ...queueEntryQuote(meta), ...queueEntryBanner(meta), ...queueEntrySendId(meta), ...queueEntryKnowledgeEnvelope(meta), ...queueEntryAuthor(meta), ...queueEntryPastes(content, queueEntrySendId(meta).sendId) } })
     },
     prepare(payload: { slot: string; content: string; ts: string; queue_id?: string; meta?: unknown }) {
       return { payload: { ...payload, queueId: payload.queue_id || secureRandomId() } }
