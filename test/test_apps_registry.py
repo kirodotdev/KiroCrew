@@ -1553,3 +1553,41 @@ class TestCatalogFailureNeverBreaksTheStore:
         with caplog.at_level("DEBUG", logger=registry.logger.name):
             assert registry._catalog_installable_rows() == {}
         self._assert_one_line_with_the_cause(caplog, "install coordinates")
+
+
+@pytest.mark.asyncio
+async def test_wsl_windows_npm_on_appended_path_is_not_used_for_the_build(tmp_path, monkeypatch):
+    """#60916: on WSL, ``/mnt/c/.../npm`` starts Windows node.exe outside the sandbox."""
+    from kiro_crew import sandbox_probe
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    captured = _build_cmds_for(tmp_path, monkeypatch, {"package.json": "{}"})
+    monkeypatch.setattr(
+        registry.shutil, "which", lambda name, *a, **k: "/mnt/c/Program Files/nodejs/npm"
+    )
+    monkeypatch.setattr(backend, "_find_npm_binary", lambda: None)
+    log_lines: list[str] = []
+
+    await registry._run_app_build(
+        tmp_path, "x", log_lines, manifest=AppManifest.from_dict({}), self_managed=False
+    )
+
+    assert captured == [], f"no build command may run the Windows npm, got {captured}"
+    assert any("npm not found" in line for line in log_lines), log_lines
+
+
+def test_wsl_windows_mount_is_skipped_by_the_backend_node_lookup(monkeypatch):
+    from kiro_crew import sandbox_probe
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    monkeypatch.setattr(backend, "_resolve_nvm_path", lambda name: None)
+    monkeypatch.setattr(backend.shutil, "which", lambda name: f"/mnt/c/Program Files/nodejs/{name}")
+    from kiro_crew import env
+
+    monkeypatch.setattr(env, "augmented_path", lambda base: "")
+
+    assert backend._find_node_tool("npm") is None
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    assert backend._find_node_tool("npm") == "/mnt/c/Program Files/nodejs/npm"

@@ -45,7 +45,7 @@ from kiro_crew.apps.gateway_origin import loopback_gateway_origin as _loopback_g
 from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched, resolve_app_python
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
-from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry import is_wsl_windows_mount_path, minimal_env
 from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
@@ -238,14 +238,14 @@ def _find_node_tool(name: str) -> str | None:
     if nvm_path:
         return nvm_path
     found = shutil.which(name)
-    if found:
+    if found and not is_wsl_windows_mount_path(found):
         return found
     from kiro_crew import env, soffice_discovery
 
     for directory in env.augmented_path("").split(os.pathsep):
         if directory and os.path.isabs(directory):
             hit = soffice_discovery.which_within(os.path.join(directory, name), directory)
-            if hit:
+            if hit and not is_wsl_windows_mount_path(hit):
                 return hit
     return None
 

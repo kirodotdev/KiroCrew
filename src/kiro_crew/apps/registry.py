@@ -44,6 +44,7 @@ import importlib.metadata
 import importlib.util
 import json
 import logging
+import re
 import shutil
 import sys as _sys
 import tempfile as _tempfile
@@ -153,6 +154,20 @@ def _write_gateway_ranges() -> str:
     return path
 
 
+
+def is_wsl_windows_mount_path(path: str) -> bool:
+    """True when *path* is on a Windows drive mounted into WSL (``/mnt/c/...``).
+
+    WSL appends the Windows PATH, so ``shutil.which("npm")`` can answer with the
+    Windows Node.js launcher, which starts ``node.exe`` outside the Linux sandbox.
+    shortcut: only the default ``/mnt/<letter>`` automount root; upgrade when
+    ``[automount] root`` in wsl.conf must be honoured.
+    """
+    from kiro_crew.sandbox_probe import is_wsl
+
+    return is_wsl() and re.match(r"/mnt/[a-zA-Z]/", path) is not None
+
+
 async def _run_app_build(
     build_dir: Path,
     app_name: str,
@@ -207,6 +222,8 @@ async def _run_app_build(
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
         npm = shutil.which("npm")
+        if npm and is_wsl_windows_mount_path(npm):
+            npm = None  # WSL's appended Windows PATH: Windows npm/node.exe, outside the sandbox
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the
