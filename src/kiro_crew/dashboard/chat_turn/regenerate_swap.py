@@ -306,7 +306,7 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if isinstance(variants, list):
         swapped["variants"] = variants
         swapped["variant_idx"] = len(variants) - 1
-    files = carried_file_changes(target.rows, reply)
+    files = carried_file_changes(target.rows, reply, slot.project or "")
     if files:
         swapped["meta"] = {**(reply.get("meta") or {}), **files}
     # No front trim from here until memory shows the swap: a trim would credit a

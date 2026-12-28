@@ -153,6 +153,15 @@ describe('FileChangeChips', () => {
     expect(screen.queryByLabelText('Show or hide the diff for /large.ts')).not.toBeInTheDocument()
   })
 
+  it.each(['expanded', 'minimal'] as const)('says a change kept only in the snapshot store is too large, not unchanged (%s)', (style) => {
+    // Two runs' changes joined by their stored sides carry no text at all.
+    const file = { ...change('/large.ts', '', ''), truncated: true, snapshot_limit_chars: 200_000, before_blob: 'b-first', after_blob: 'b-last' }
+    render(<FileChangeChips fileChanges={[file]} style={style} />)
+    expect(screen.getByText('Diff unavailable: file is too large to compare (over 200,000 characters).')).toBeInTheDocument()
+    expect(screen.queryByText('no changes')).not.toBeInTheDocument()
+    expect(screen.queryByText(/addition|removal/)).not.toBeInTheDocument()
+  })
+
   const TURN_SENTENCE = "This turn's changes were too large to keep every file's diff (over 400,000 characters total)."
   const OPEN_HINT = 'Click a file name to open it.'
   /* The per-file marker names what a demoted row still offers: the file,

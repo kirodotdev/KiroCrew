@@ -645,39 +645,83 @@ def _apply_turn_snapshot_budget(
     return ordered, demoted, len(dropped)
 
 
-def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
-    """Two runs' changes to one path as one entry.
+def _whole_sides(change: dict[str, Any]) -> tuple[str, str, str] | None:
+    """``(kind, before, after)``: what proves *change*'s two whole sides, or None.
 
-    A last write that failed, or that changed nothing, leaves the first run's change
-    standing. Two whole changes that touch, the last starting where the first ended,
-    are one: the first before, the last after. Otherwise the last stands alone: what
-    someone else wrote between the runs is not the agent's change.
+    Their ids when it names both in the snapshot store, else its own texts when those
+    are the whole file: not cut, not left out, no windows, and no replaced span. Two
+    changes can be compared only by one kind.
     """
-    from kiro_crew.dashboard.session_files import change_pair, pair_is_excerpt
+    from kiro_crew.dashboard.session_files import change_blobs, pair_is_excerpt
 
+    stored = change_blobs(change)
+    if stored is not None:
+        return "stored", *stored
+    partial = change.get("truncated") or change.get("content_omitted") or pair_is_excerpt(change)
+    if partial or change.get("before_fragment") is not False:
+        return None
+    return "text", change["before"], change["after"]
+
+
+def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
+    """Two runs' changes to one file as one entry, by what their whole sides prove.
+
+    A last write that failed, or that is proven to have changed nothing, leaves the
+    first run's change standing. Two changes proven to touch, the last starting where
+    the first ended, are one: the first before, the last after. Otherwise the last
+    stands alone: what someone else wrote between the runs is not the agent's change,
+    and a side that is not known whole proves nothing.
+    """
     failed = "unverified_write"
-    idle = last.get("before") == last.get("after") and not last.get("truncated")
+    one, two = _whole_sides(first), _whole_sides(last)
+    idle = two is not None and two[1] == two[2]
     if first.get("omitted_reason") != failed and (idle or last.get("omitted_reason") == failed):
         return first
-    whole = all(change_pair(entry) and not pair_is_excerpt(entry) for entry in (first, last))
-    if whole and first["after"] == last["before"]:
+    if one is None or two is None or (one[0], one[2]) != (two[0], two[1]):
+        return last
+    if one[0] == "text":
         return {**last, "before": first["before"]}
-    return last
+    # The ids alone: each entry's text is a cut, or the lines around its own run's edit,
+    # so one run's before and the other's after are no pair to show.
+    joined = {key: last[key] for key in ("path", "after_read") if key in last}
+    joined.update(before="", after="", before_fragment=False)
+    joined.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
+    return {**joined, "before_blob": one[1], "after_blob": two[2]}
 
 
-def carried_file_changes(replaced: list[dict[str, Any]], reply: dict[str, Any]) -> dict[str, Any]:
+def _file_named(path: str, project: str) -> str:
+    """The file a recorded *path* names, as the Files tab tells one file from another.
+
+    ``session_files._resolve`` against the chat's *project*, without letter case on
+    Windows; *path* itself when it has no absolute form. Lexical, so it may run on the
+    event loop: a link is not followed, and ``~user`` is left as it is, since expanding
+    it is an account lookup.
+    """
+    from kiro_crew.dashboard.session_files import _resolve
+
+    if path.startswith("~") and path[1:2] not in ("", "/", "\\"):
+        return path
+    resolved = _resolve(path, project)
+    return path if resolved is None else os.path.normcase(resolved)
+
+
+def carried_file_changes(
+    replaced: list[dict[str, Any]], reply: dict[str, Any], project: str = ""
+) -> dict[str, Any]:
     """The file fields for a *reply* that takes the place of the *replaced* rows.
 
     A Regenerate retires those rows, not the edits they record: the files stay
     changed on disk. So the row that keeps the old reply as a version lists the files
     of every run, whichever version it shows. Empty when no replaced row has any.
+    Two spellings of one file (:func:`_file_named`, read against the chat's *project*)
+    are one entry, under the spelling its change was recorded with.
     A side read back from a transcript line meets the per-file cap here; the turn
     budget is then spent once over all, on the newest run's files first.
     """
-    by_path: dict[str, dict[str, Any]] = {}
+    by_file: dict[str, dict[str, Any]] = {}
     omitted = 0
     for row in (*replaced, reply):
-        if row is reply and not by_path:
+        if row is reply and not by_file:
             return {}
         meta = row.get("meta") if row.get("role") == "assistant" else None
         fields = meta if isinstance(meta, dict) else {}
@@ -698,9 +742,10 @@ def carried_file_changes(replaced: list[dict[str, Any]], reply: dict[str, Any]) 
                 )
                 if cut:
                     entry.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
-            first = by_path.pop(path, None)
-            by_path[path] = _joined_change(first, entry) if first else entry
-    kept, _demoted, dropped = _apply_turn_snapshot_budget(list(by_path.values()))
+            file = _file_named(path, project)
+            first = by_file.pop(file, None)
+            by_file[file] = _joined_change(first, entry) if first else entry
+    kept, _demoted, dropped = _apply_turn_snapshot_budget(list(by_file.values()))
     omitted += dropped
     return {"file_changes": kept, **({"file_changes_omitted_files": omitted} if omitted else {})}
 

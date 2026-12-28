@@ -2666,11 +2666,16 @@ no longer destroy older turns.
   changed belong to the row, not to a version: they stay changed on disk whichever
   text is shown. A switch moves no files. The swap carries the retired rows'
   `file_changes` onto the reply that takes their versions
-  (`file_changes.carried_file_changes`): one entry per path, the per-file cap on each
-  side, and one turn budget over all, the newest run's files first. Two whole changes
-  to one path join when the second starts where the first ended; a second write that
-  failed or changed nothing leaves the first; otherwise the newest stands alone, so
-  what someone else wrote between the runs is not shown as the agent's. A refused
+  (`file_changes.carried_file_changes`): one entry per file, the per-file cap on each
+  side, and one turn budget over all, the newest run's files first. Two spellings are
+  one file when the Files tab resolves them to one (`session_files._resolve`; on Windows
+  letter case does not count). Two changes to one file join when their whole sides prove
+  that the second starts where the first ended: by their snapshot-store ids when both
+  name them, else by their texts when both hold the whole file. A joined pair of ids
+  carries no text, since each run's text is a cut or the lines around its own edit. A
+  second write that failed, or is proven the same way to have changed nothing, leaves
+  the first. Otherwise the newest stands alone, so what someone else wrote between the
+  runs is not shown as the agent's. A refused
   swap carries nothing. The Files tab lists a carried edit at the row's time. A stored
   alternation placeholder keeps its own rule, checked first:
   it is the target only when its turn has no other reply. A turn whose replies

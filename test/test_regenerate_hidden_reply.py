@@ -1149,6 +1149,27 @@ def test_two_runs_changes_to_one_file_are_one_entry():
 
 
 @pytest.mark.asyncio
+async def test_a_file_named_two_ways_is_one_entry_after_regenerate(state):
+    from kiro_crew.dashboard.session_files import latest_change
+
+    slot = state.get_or_create_slot("s1")
+    slot.project = "/p"
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _REPLY, meta={"file_changes": [_change("/p/notes.md", "A", "B")]})
+    slot.drain()
+
+    def _rerun(slot) -> None:
+        _rerun_reply(slot, _NEW, {"file_changes": [_change("notes.md", "B", "C")]})
+
+    await _press_and_rerun(state, slot, _rerun)
+
+    row = slot.messages[-1]
+    assert set(_files(row)) == {"notes.md"}
+    shown = latest_change([row], os.path.normpath("/p/notes.md"), slot.project)
+    assert shown is not None and (shown["before"], shown["after"]) == ("A", "C")
+
+
+@pytest.mark.asyncio
 async def test_a_refused_swap_carries_no_files_over(state):
     slot = state.get_or_create_slot("s1")
     slot.append("user", _PROMPT)
