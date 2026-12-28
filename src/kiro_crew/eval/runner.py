@@ -1138,10 +1138,10 @@ def format_results(results: list[ScenarioResult]) -> str:
                     snippet = tr.agent_response[:200].replace("\n", " ")
                     snippet, _ = redact_exfiltration_urls(snippet)
                     snippet, _ = redact_credentials(snippet)
-                    # A credential the cut split is whole in the response read as one
-                    # line. Where that reading first differs from the cut line, the line
-                    # ends there in the tag, so every character printed is one the cut
-                    # line already held and the whole reading also prints, or a tag.
+                    # The line ends in the tag where the response read as one line first
+                    # differs from the cut line, so a credential the cut split prints none
+                    # of itself. No text from past the cut moves in when a tag is shorter
+                    # than what it hides, which ``redact_and_truncate`` (redact, cut) lets in.
                     whole = _redacted(tr.agent_response.replace("\n", " "))
                     kept = len(os.path.commonprefix([snippet, whole]))
                     if kept < len(snippet):

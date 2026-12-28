@@ -1,10 +1,8 @@
 """``kirocrew eval``: a credential across the cut of a failed turn's ``Response:`` line.
 
-``format_results`` prints the first 200 characters of a failed turn's response, cut
-first and redacted second, so a credential across character 200 printed its first half.
-The cut line is now compared with the redaction of the whole response read as one line;
-where the two first differ, the line ends in a tag. ``_as_before`` below is the cut-first
-order: every line is a start of the line it gives, plus at most one tag.
+``format_results`` cuts a failed turn's response to 200 characters and redacts the cut
+line. That line is compared with the redaction of the whole response read as one line;
+where the two first differ, the line ends in a tag. ``_as_before`` below is the cut line.
 """
 
 from __future__ import annotations
@@ -54,19 +52,14 @@ CLASSES = dict(zip("udAbh", (ALNUM + "-_", "0123456789", ALNUM[26:], B64, "01234
 
 def _report(response: str) -> str:
     """The report of one scenario whose only turn failed with *response*."""
-    turn = TurnResult(
-        user_message="q",
-        agent_response=response,
-        assertion_results=[(Assertion(type=AssertionType.CONTAINS, value="never"), False)],
-    )
-    return format_results(
-        [ScenarioResult(name="s", sessions=[SessionResult(name="s1", turns=[turn])])]
-    )
+    failed = [(Assertion(type=AssertionType.CONTAINS, value="never"), False)]
+    turn = TurnResult(user_message="q", agent_response=response, assertion_results=failed)
+    sessions = [SessionResult(name="s1", turns=[turn])]
+    return format_results([ScenarioResult(name="s", sessions=sessions)])
 
 
 def _printed(response: str) -> str:
-    """What the report prints after ``Response:``. Split on the newline alone: the
-    line may hold a character ``str.splitlines`` would also break at."""
+    """What the report prints after ``Response:`` (``splitlines`` breaks at more than a newline)."""
     found = [line for line in _report(response).split("\n") if line.startswith(PREFIX)]
     assert len(found) == 1, found
     return found[0][len(PREFIX) :]
@@ -202,6 +195,13 @@ def test_a_token_inside_the_value_of_a_key_on_its_own_line_ends_the_line(
     before = _as_before(response)
     assert before.endswith(field + TOKEN[:before_cut])
     assert _printed(response) == before[: len(before) - before_cut] + TAG
+
+
+def test_no_text_from_past_the_cut_moves_in_behind_a_token() -> None:
+    head, past = "note " + TOKEN + " ", "NEXT-PART-OF-THE-ANSWER and more"
+    line = _printed(head + "x" * (CUT - len(head)) + past)
+    assert line == "note " + TAG + " " + "x" * (CUT - len(head))
+    assert past[:4] not in line and TOKEN[:4] not in line
 
 
 @pytest.mark.parametrize(
