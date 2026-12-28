@@ -40,7 +40,7 @@ import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
 import { fuzzyMatch } from '../../utils/fuzzyMatch'
 import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
-import { i18next } from '../../i18n'
+import { activeLocale } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
@@ -416,8 +416,9 @@ export function scoreSettingEntry(
   const kws = SETTINGS_KEYWORDS[entry.id]
   // Non-English newcomer words for the active language. Read at query time (not
   // memoized with a provider) so a language switch cannot leave the previous
-  // locale's vocabulary in the corpus; English intentionally adds nothing.
-  const localeKws = SETTINGS_SEARCH_TERMS[entry.id]?.[i18next.language]
+  // locale's vocabulary in the corpus; English intentionally adds nothing. The
+  // resolved locale, not the requested tag, so it matches the catalog in use.
+  const localeKws = SETTINGS_SEARCH_TERMS[entry.id]?.[activeLocale()]
   const synonymKws = localeKws ? [...(kws ?? []), ...localeKws] : kws
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
