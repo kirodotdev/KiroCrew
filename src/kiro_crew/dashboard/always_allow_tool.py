@@ -364,7 +364,7 @@ def list_grants() -> list[str]:
     return list(dict.fromkeys(e for e in entries if is_tool_grant(e)))
 
 
-def _audit(
+def audit(
     request: Any, operation: str, outcome: str, *, resources: str = "", error: str = ""
 ) -> None:
     """One SEL record for a grant write or its refusal. Best-effort: never changes the answer."""
@@ -389,7 +389,7 @@ def refuse(
     """Audit a refused grant change (``denied``, ``error=code``), then answer it."""
     from aiohttp import web
 
-    _audit(request, operation, "denied", resources=ref, error=code)
+    audit(request, operation, "denied", resources=ref, error=code)
     return web.json_response({"error": message, "code": code}, status=status)
 
 
@@ -414,7 +414,7 @@ async def save_grant(
         # Audited by the worker that commits it: a cancelled HTTP wait after the write
         # still leaves the record of who saved it.
         write_grant(ref, add=add, launches=launches, still=lambda: teammate_still_acting(request))
-        _audit(request, operation, "success", resources=ref)
+        audit(request, operation, "success", resources=ref)
 
     async with _get_config_lock():
         try:
@@ -429,7 +429,7 @@ async def save_grant(
         except GrantRefused as exc:
             return refuse(request, operation, exc.code, str(exc), 409, ref=ref)
         except (ConfigReadError, OSError):
-            _audit(request, operation, "error", resources=ref, error="write_failed")
+            audit(request, operation, "error", resources=ref, error="write_failed")
             return web.json_response(
                 {"error": "failed to write config file", "code": "write_failed"}, status=500
             )

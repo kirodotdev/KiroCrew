@@ -12,7 +12,8 @@ which builds every child the gateway loop starts, every pool
 notification log's and member event log's single writers, which a loop-side
 notification delivery and member row submit to, and the two thread pools inside the
 path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
-pipe reads use, and those of cron tool calls, sub-agent replays and chat searches.
+pipe reads use, and those of cron tool calls, sub-agent replays, chat searches and
+crew-log primes.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -38,6 +39,7 @@ import pytest
 from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew import taskq
+from kiro_crew.crew_log import slot_prime
 from kiro_crew.dashboard import chat_history_cached, cron_tools_pool, subagent_replay_scope
 from kiro_crew.dashboard.state_parts import notification_log
 from kiro_crew.subprocess_pool import executor as subprocess_pool
@@ -162,7 +164,9 @@ async def test_member_event_log_appends_run_while_another_thread_holds_the_pool_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pool", ["mc-crontools", "mc-replay", "chat-search-cache"])
+@pytest.mark.parametrize(
+    "pool", ["mc-crontools", "mc-replay", "chat-search-cache", "crew-log-slot-prime"]
+)
 async def test_a_loop_call_waits_for_no_worker_start(
     pool: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -175,10 +179,25 @@ async def test_a_loop_call_waits_for_no_worker_start(
         replays = await subagent_replay_scope.replay_pool()
         return await asyncio.get_running_loop().run_in_executor(replays, work)
 
+    primed: list[str] = []
+
+    async def prime() -> str:
+        count = len(primed)
+        assert slot_prime.schedule(f"chat-{count}", "work", for_reader=True)
+        await async_wait_until(lambda: len(primed) > count, describe=lambda: "no prime ran")
+        return primed[-1]
+
+    def read(key: tuple[str, str, str], *_cell: str) -> None:
+        slot_prime._state.pop(key)  # settled, as after a real read
+        primed.append(work())
+
+    monkeypatch.setattr(slot_prime, "_state", {})
+    monkeypatch.setattr(slot_prime, "_run", read)
     module, attr = {
         "mc-crontools": (cron_tools_pool, "_pool"),
         "mc-replay": (subagent_replay_scope, "_replay_pool"),
         "chat-search-cache": (chat_history_cached, "_executor"),
+        "crew-log-slot-prime": (slot_prime, "_executor"),
     }[pool]
     monkeypatch.setattr(module, attr, None)
     store = SimpleNamespace(dir="cache", update=work)
@@ -186,6 +205,7 @@ async def test_a_loop_call_waits_for_no_worker_start(
         "mc-crontools": lambda: cron_tools_pool.run_cron_tool_call(work),
         "mc-replay": replay,
         "chat-search-cache": lambda: chat_history_cached._update_task(store, None, "chat-1"),
+        "crew-log-slot-prime": prime,
     }[pool]
     starting, loop_went_on = threading.Event(), threading.Event()
     went_on: list[bool] = []
@@ -202,6 +222,7 @@ async def test_a_loop_call_waits_for_no_worker_start(
         with _held_pool_lock() as held:
             first = asyncio.ensure_future(ask())
             await async_wait_until(starting.is_set, describe=lambda: "no worker was started")
+            slot_prime.is_priming("another", "work")  # asked on the loop meanwhile, under a lock
             loop_went_on.set()
             assert (await finished(first, "the first call")).startswith(pool)
             assert (await finished(ask(), "the second call")).startswith(pool)
@@ -215,6 +236,40 @@ async def test_a_loop_call_waits_for_no_worker_start(
         atexit.unregister(made.shutdown)  # the cron pool's, which would keep it to the exit
         await _end(made)
     assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_loop", [False, True])
+async def test_a_prime_that_cannot_be_queued_is_asked_for_again(
+    on_loop: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its worker cannot start or, on the loop, nothing takes the hand-over."""
+    ran: list[str] = []
+
+    def read(key: tuple[str, str, str], slot: str, _name: str) -> None:
+        slot_prime._state.pop(key)  # settled, as after a real read
+        ran.append(slot)
+
+    monkeypatch.setattr(slot_prime, "_executor", None)
+    monkeypatch.setattr(slot_prime, "_state", {})
+    monkeypatch.setattr(slot_prime, "_run", read)
+    monkeypatch.setattr(slot_prime, "on_event_loop", lambda: False)
+    chats = ["chat-1", "chat-2", "chat-3"]
+    try:
+        with monkeypatch.context() as refusing:
+            _refuse_starts(refusing, "crew-log-slot-prime")
+            refusing.setattr(slot_prime, "on_event_loop", lambda: on_loop)
+            refusing.setattr(executors, "subprocess_executor", lambda: None)
+            assert not slot_prime.schedule("chat-1", "work", for_reader=True)
+            with slot_prime.batched():
+                for chat in chats[1:]:
+                    slot_prime.schedule(chat, "work", for_reader=True)
+        waiting = [chat for chat in chats if slot_prime.is_priming(chat, "work")]
+        assert not waiting, "never asked for again"
+        assert all(slot_prime.schedule(chat, "work", for_reader=True) for chat in chats)
+    finally:  # end the pool this test made, before monkeypatch puts the old one back
+        await _end(slot_prime._pool())
+    assert ran == chats
 
 
 @pytest.mark.asyncio
@@ -313,10 +368,14 @@ async def test_the_booted_task_store_runs_its_first_call_without_starting_a_thre
 
 
 def _refuse_writer_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    _refuse_starts(monkeypatch, "taskq-writer")
+
+
+def _refuse_starts(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
     real_start = threading.Thread.start
 
     def refusing_start(thread: threading.Thread) -> None:
-        if thread.name.startswith("taskq-writer"):
+        if thread.name.startswith(prefix):
             raise RuntimeError("can't start new thread")
         real_start(thread)
 
