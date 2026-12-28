@@ -88,6 +88,31 @@ class SubscriptionMeta:
     #: in the same write as the instruction and the right; ``""`` until known. Stored only
     #: when set, as :attr:`grant` is.
     to: str = ""
+    #: The owed window the last charge counted, with its day: ``"<day>:<created>:<seq>"``
+    #: (the Event row's next send), so a retry or a restart of that window that day is
+    #: not charged again. Stored only when set.
+    charged_window: str = ""
+
+    def charged(self, day: str, window: str) -> bool:
+        """Whether *window* was charged on UTC *day* already: the one key matches whole, so
+        yesterday's charge never matches today."""
+        return bool(window) and self.charged_window == f"{day}:{window}"
+
+    def charge(self, day: str, limit: int, window: str = "") -> bool:
+        """Count one wake on UTC *day* under *limit*. False when the limit is reached, or
+        when *window* was charged on *day* already (:meth:`charged`): granted, not
+        counted. A charge with no window (the direct path) leaves the key alone."""
+        if self.charged(day, window):
+            return False
+        used = self.wakes if self.wake_day == day else 0
+        if used >= limit:
+            return False
+        if self.wake_day != day:
+            self.wake_day, self.wakes = day, 0
+        self.wakes += 1
+        if window:
+            self.charged_window = f"{day}:{window}"
+        return True
 
     def to_json(self) -> dict[str, Any]:
         raw: dict[str, Any] = {
@@ -97,7 +122,7 @@ class SubscriptionMeta:
             "wakes": self.wakes,
             "budget_reported_day": self.budget_reported_day,
         }
-        for name in ("grant", "to"):
+        for name in ("grant", "to", "charged_window"):
             if getattr(self, name):
                 raw[name] = getattr(self, name)
         return raw
@@ -113,6 +138,7 @@ class SubscriptionMeta:
         if not isinstance(wakes, int) or isinstance(wakes, bool) or wakes < 0:
             return None
         grant, to = raw.get("grant", ""), raw.get("to", "")
+        window = raw.get("charged_window", "")
         return cls(
             id=raw["id"],
             instruction=raw.get("instruction", ""),
@@ -121,6 +147,7 @@ class SubscriptionMeta:
             budget_reported_day=raw.get("budget_reported_day", ""),
             grant=grant if isinstance(grant, str) else "",
             to=to if isinstance(to, str) else "",
+            charged_window=window if isinstance(window, str) else "",
         )
 
 

@@ -4808,7 +4808,15 @@ answers `tools/list` from):
   and read by a wake from the record `charge_wake` returns; a re-subscribe always
   replaces both, and a turn stopped before the commit stores no right. A record from
   before is bound once to the own chat's inbox and keeps waking, with no right; a
-  tab that now holds another conversation is not woken for the old one
+  tab that now holds another conversation is not woken for the old one. Each owed
+  window is charged once: the record that holds the day's count also holds the one
+  key of the window it last charged, with its day (`SubscriptionMeta.charged_window`,
+  `<day>:<created>:<seq>` of the row's next send), so a retry that day after a store
+  error, a missing address or a restart before the send is written is not charged
+  again, a retry on a later day is charged to that day, and the next window is
+  charged. A holder pause marks the row held with the holder's current reason, also at
+  each start before an older send is replayed: an older send answered or refused
+  meanwhile keeps it, until the next send is written. A daily-limit pause ends at the next charged send the new day allows
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
   servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page;
