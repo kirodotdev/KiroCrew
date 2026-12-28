@@ -8789,6 +8789,20 @@ and person proof before sending. A missing/mismatched record, unsupported server
 ambiguous legacy home stops the round. A 401/403 never replays a memory under another
 sign-in.
 
+**A registration the service has not enrolled** (`service._enrolls`). The service refuses
+item writes with a 403 (`forbidden`) under a registration made before it published
+snapshots, and enrolls that registration when its owner writes it again. The registry
+record is otherwise written after the pass, so a pass with anything to send never
+reached that write and the round stopped as `forbidden` every hour. When `PutMemory` or
+`DeleteMemory` of an item is refused as `forbidden` and the round read and
+owner-verified its registration (it holds the revision to write over), the round writes
+the registry record once and runs the pass once more. A second refusal stops the round
+as before, and the next round tries once again. No record is written for a request this
+Crew's own controls stopped (`SyncRefused`, which is never sent), for a refused read or
+listing, or in the round that made the registration. The client cannot tell this 403
+from another refusal of the caller, so an account that refuses for another reason gets
+one registry write per round, an hour apart.
+
 **Which sign-in a round is** (`cloud.identity_pin`). One definition, used for the
 unfinished registration (`instance.load_or_create`) and for every request of a pass
 (`UploadSession.call`): the vault's sign-in generation, the endpoint, and the signed headers

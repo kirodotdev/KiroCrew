@@ -25,6 +25,14 @@ server-derived owner binding before exchanging memory. A registration the servic
 did not finish is finished only by the sign-in that began it; its token may have
 been renewed since. A restored home verifies its source before registering its own
 fresh instance.
+
+**A registration the service has not enrolled.** The service refuses item writes
+(``forbidden``) under a registration made before it published snapshots, and enrolls
+that registration when its owner writes it again. The record is otherwise written
+after the pass, so a pass with anything to send would never reach that write. When an
+item write is refused that way and the round read and owner-verified its registration,
+the round writes the record once and runs the pass once more (:func:`_enrolls`). A
+second refusal stops the round as before.
 """
 
 from __future__ import annotations
@@ -77,6 +85,8 @@ INSTANCE_RECORD_SECS = 24 * 3600.0
 STATUS_FILE = sync_instance_id.STATUS_FILE
 # What the status keeps about this instance's registry record, carried from round to round.
 _RECORD_KEYS = ("instance_record_at", "instance_record_name")
+#: The operations that write an item of the instance's namespace.
+_ITEM_WRITES = frozenset(("PutMemory", "DeleteMemory"))
 _REFUSED_KINDS = frozenset((KIND_SIGN_IN, KIND_ACCOUNT_UNVERIFIED, KIND_DISABLED, KIND_FORBIDDEN))
 
 
@@ -192,7 +202,17 @@ async def _sync(
         state.sign_in = sign_in
         await asyncio.to_thread(state.save)
 
-    result = await sync_instance(InstanceLocal(stores), CloudMemory(namespace, session.call), state)
+    local, memory = InstanceLocal(stores), CloudMemory(namespace, session.call)
+    try:
+        result = await sync_instance(local, memory, state)
+    except CloudError as exc:
+        if update_revision is None or not _enrolls(exc):
+            raise
+        # Once a round: a second refusal is raised and stops it.
+        logger.info("cloud sync %s: an item write was refused; writing the registration", namespace)
+        await _put_instance_record(instance, registry, status, expected_revision=update_revision)
+        update_revision = None
+        result = await sync_instance(local, memory, state)
     written = status.get("instance_record_at")
     stale = not isinstance(written, (int, float)) or time.time() - written >= INSTANCE_RECORD_SECS
     if update_revision is not None and (
@@ -200,6 +220,20 @@ async def _sync(
     ):
         await _put_instance_record(instance, registry, status, expected_revision=update_revision)
     return result
+
+
+def _enrolls(exc: CloudError) -> bool:
+    """Whether *exc* is the service refusing an item write, which a registration write may end.
+
+    Not a request this Crew's own controls stopped (:class:`.cloud.SyncRefused`):
+    that one was never sent, and no registration is written for it. Not a refused
+    read or listing either, which the service answers under any registration.
+    """
+    return (
+        not isinstance(exc, SyncRefused)
+        and exc.kind == KIND_FORBIDDEN
+        and exc.operation in _ITEM_WRITES
+    )
 
 
 async def _verify_registration(

@@ -853,6 +853,154 @@ def test_heartbeat_never_recreates_a_registration_removed_since_verification(
     assert account.bff.calls == [("GetMemory", account.iid)]
 
 
+# ── a registration the service has not enrolled ──────────────────────────────
+
+
+class UnenrolledBff(FakeBff):
+    """An account that refuses item writes under a registration it has not enrolled.
+
+    A registration made before the service published snapshots is one. The service
+    enrolls it when its owner writes it again; ``enrolls`` says whether this one does.
+    """
+
+    def __init__(self, *, enrolls: bool) -> None:
+        super().__init__()
+        self.enrolls = enrolls
+        self.enrolled = True
+
+    async def __call__(self, operation: str, payload: dict) -> dict:
+        registry = payload["namespace"] == records.INSTANCES_NAMESPACE
+        if not registry and not self.enrolled and operation in ("PutMemory", "DeleteMemory"):
+            self.calls.append((operation, payload.get("clientToken") or payload["memoryId"]))
+            raise bff_error(403, "AccessDeniedException")
+        answer = await super().__call__(operation, payload)
+        if registry and operation == "PutMemory" and self.enrolls:
+            self.enrolled = True
+        return answer
+
+
+def _registered_with_one_item_to_send(home, monkeypatch, *, enrolls: bool) -> SimpleNamespace:
+    """A registered, owner-verified instance that then has one fact to send."""
+    from kiro_crew.memory_cloud_sync import engine
+    from kiro_crew.memory_provider.contract import NewItem
+
+    bff = UnenrolledBff(enrolls=enrolls)
+    sign_in = signed_login(monkeypatch, bff)
+    local = FakeInstance()
+    monkeypatch.setattr(service, "targets", lambda: [])
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
+    first = asyncio.run(service.run_round())
+    assert first["stopped"] == "" and "error" not in first, first
+    iid = first["instance"]["id"]
+    local.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
+    bff.calls.clear()
+    return SimpleNamespace(
+        bff=bff, sign_in=sign_in, iid=iid, namespace=records.namespace_for_instance(iid)
+    )
+
+
+def _puts(bff: FakeBff, iid: str) -> list[str]:
+    """Each ``PutMemory`` sent, in order: the registration's, or an item's."""
+    return ["registration" if rid == iid else "item" for op, rid in bff.calls if op == "PutMemory"]
+
+
+def test_an_item_write_refused_under_an_old_registration_rewrites_it_and_sends_the_item(
+    home, monkeypatch
+) -> None:
+    """The record is written after the pass, which a pass with something to send never reached."""
+    crew = _registered_with_one_item_to_send(home, monkeypatch, enrolls=True)
+    crew.bff.enrolled = False
+
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == "" and "error" not in status, status
+    assert _puts(crew.bff, crew.iid) == ["item", "registration", "item"]
+    assert crew.bff.calls[0] == ("GetMemory", crew.iid), "the owner was verified first"
+    assert status["pass"]["pushed"] == 1
+    assert crew.bff.contents(crew.namespace) == ["Eastern time"]
+    crew.bff.calls.clear()
+    again = asyncio.run(service.run_round())
+    assert again["stopped"] == "" and _puts(crew.bff, crew.iid) == []
+
+
+def test_an_account_that_keeps_refusing_item_writes_stops_the_round_after_one_retry(
+    home, monkeypatch
+) -> None:
+    crew = _registered_with_one_item_to_send(home, monkeypatch, enrolls=False)
+    crew.bff.enrolled = False
+
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == status["error"] == cloud.KIND_FORBIDDEN
+    assert _puts(crew.bff, crew.iid) == ["item", "registration", "item"]
+    assert status["next_round_at"] - status["finished_at"] == service.REFUSED_RETRY_SECS
+    assert crew.bff.contents(crew.namespace) == []
+    crew.bff.calls.clear()
+    # The next round is a round of its own: one retry again, and no more.
+    assert asyncio.run(service.run_round())["stopped"] == cloud.KIND_FORBIDDEN
+    assert _puts(crew.bff, crew.iid) == ["item", "registration", "item"]
+
+
+def test_a_refused_item_write_in_the_round_that_registers_writes_no_second_registration(
+    home, monkeypatch
+) -> None:
+    """That round holds no revision to write over: the registration is its own, just made."""
+    from kiro_crew.memory_cloud_sync import engine
+    from kiro_crew.memory_provider.contract import NewItem
+
+    bff = UnenrolledBff(enrolls=False)
+    bff.enrolled = False
+    signed_login(monkeypatch, bff)
+    local = FakeInstance()
+    local.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
+    monkeypatch.setattr(service, "targets", lambda: [])
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
+
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == cloud.KIND_FORBIDDEN
+    assert _puts(bff, status["instance"]["id"]) == ["registration", "item"]
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_an_item_write_this_crews_own_controls_stop_writes_no_registration(
+    home, monkeypatch, how
+) -> None:
+    """Sync is turned off while the listing is asked for: nothing is sent after it."""
+    from kiro_crew.apps import kiro_calls
+
+    crew = _registered_with_one_item_to_send(home, monkeypatch, enrolls=True)
+    crew.bff.enrolled = False
+    reach_service = kiro_calls.call_kiro_as_crew
+    codes: list[str] = []
+
+    async def turn_off_then_reach(operation, payload, **how_sent):
+        if operation == "ListMemoryChanges" and not codes:
+            codes.append(refuse_sync(monkeypatch, home, how))
+        return await reach_service(operation, payload, **how_sent)
+
+    monkeypatch.setattr(kiro_calls, "call_kiro_as_crew", turn_off_then_reach)
+
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == codes[0] and "error" not in status
+    assert _puts(crew.bff, crew.iid) == [], "neither the item nor the registration was sent"
+    assert crew.bff.calls[-1][0] == "ListMemoryChanges"
+
+
+def test_a_refused_listing_writes_no_registration(home, monkeypatch) -> None:
+    """Only a refused item write is what a registration write may end."""
+    crew = _registered_with_one_item_to_send(home, monkeypatch, enrolls=True)
+    crew.bff.fail_next["ListMemoryChanges"] = bff_error(403, "AccessDeniedException")
+
+    status = asyncio.run(service.run_round())
+
+    assert status["stopped"] == cloud.KIND_FORBIDDEN
+    assert _puts(crew.bff, crew.iid) == []
+
+
 def test_legacy_home_without_credential_proof_does_not_register(rounds, home) -> None:
     directory = home / "memory_cloud_sync"
     directory.mkdir()
