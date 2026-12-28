@@ -6996,6 +6996,8 @@
       "attach_original_too": "Anexar também o original",
       "draw_something_first": "Desenhe algo primeiro",
       "loading": "Carregando o bloco de esboços…",
+      "loading_image": "Abrindo a imagem…",
+      "image_removed": "A imagem não está mais na tela — desfaça para recuperá-la",
       "export_failed": "Não foi possível exportar o esboço — tente novamente",
       "insert_hint": "Anexa a imagem e um arquivo-fonte editável que sua crew pode ler como dados",
       "attach_to_message": "Anexar à mensagem",

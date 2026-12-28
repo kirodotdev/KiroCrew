@@ -6996,6 +6996,8 @@
       "attach_original_too": "Adjuntar también el original",
       "draw_something_first": "Dibuja algo primero",
       "loading": "Cargando el bloc de bocetos…",
+      "loading_image": "Abriendo la imagen…",
+      "image_removed": "La imagen ya no está en el lienzo: deshaz para recuperarla",
       "export_failed": "No se pudo exportar el boceto; inténtalo de nuevo",
       "insert_hint": "Adjunta la imagen y un archivo fuente editable que tu crew puede leer como datos",
       "attach_to_message": "Adjuntar al mensaje",

@@ -23,7 +23,12 @@ type Seeded = { elements?: Array<Record<string, unknown>>; files?: Record<string
 const pad = vi.hoisted(() => ({
   seeded: null as Seeded,
   /** What the canvas holds; the background element is always first. */
-  scene: [] as Array<{ id: string }>,
+  scene: [] as Array<Record<string, unknown>>,
+  /** The UIOptions the dialog hands the canvas. */
+  ui: null as { canvasActions?: Record<string, unknown> } | null,
+  scrollToContent: vi.fn(),
+  /** Tells the dialog the canvas changed, as Excalidraw's onChange does. */
+  fireChange: (() => {}) as () => void,
   exportToBlob: vi.fn(async () => new Blob(['png-bytes'], { type: 'image/png' })),
   serializeAsJSON: vi.fn(() => '{}'),
 }))
@@ -35,14 +40,18 @@ vi.mock('@excalidraw/excalidraw', async () => {
     onChange?: () => void
     renderTopRightUI?: () => React.ReactNode
     initialData?: (() => Seeded) | Seeded
+    UIOptions?: { canvasActions?: Record<string, unknown> }
   }) => {
     pad.seeded = typeof props.initialData === 'function' ? props.initialData() : props.initialData ?? null
+    pad.ui = props.UIOptions ?? null
+    pad.fireChange = () => props.onChange?.()
     React.useEffect(() => {
       props.excalidrawAPI?.({
         getSceneElements: () => pad.scene,
         getAppState: () => ({ viewBackgroundColor: '#ffffff' }),
         getFiles: () => pad.seeded?.files ?? {},
         resetScene: () => {},
+        scrollToContent: pad.scrollToContent,
       })
       props.onChange?.()
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,8 +71,10 @@ vi.mock('@excalidraw/excalidraw/index.css', () => ({}))
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
 
 const IMAGE = { dataURL: 'data:image/png;base64,iVBORw0KGgo=', mimeType: 'image/png', width: 800, height: 600 }
-const BACKGROUND_ONLY = [{ id: 'background' }]
-const WITH_A_CIRCLE = [{ id: 'background' }, { id: 'circle-1' }]
+// The locked image as the canvas holds it: the seeded skeleton, converted.
+const BACKGROUND = { id: 'background', type: 'image', fileId: 'annotate-background', locked: true }
+const BACKGROUND_ONLY = [BACKGROUND]
+const WITH_A_CIRCLE = [BACKGROUND, { id: 'circle-1', type: 'ellipse' }]
 const PAD_MOUNT = { timeout: 10_000 }
 
 function open(onInsert = vi.fn(), onOpenChange = vi.fn()) {
@@ -78,8 +89,10 @@ describe('SketchDialog annotating an image', () => {
   beforeEach(() => {
     pad.seeded = null
     pad.scene = WITH_A_CIRCLE
+    pad.ui = null
     pad.exportToBlob.mockClear()
     pad.serializeAsJSON.mockClear()
+    pad.scrollToContent.mockClear()
     localStorage.removeItem('mc-sketch-scene')
   })
 
@@ -109,7 +122,7 @@ describe('SketchDialog annotating an image', () => {
     expect(screen.getByText('Draw something first')).toBeInTheDocument()
   })
 
-  it('attaches one annotated PNG, cut to the image, with no .excalidraw sidecar, and replaces the original by default', async () => {
+  it('attaches one annotated PNG with no padding and no .excalidraw sidecar, and replaces the original by default', async () => {
     const { onInsert, onOpenChange } = open()
     await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
     const attach = screen.getByRole('button', { name: 'Attach to message' })
@@ -173,6 +186,66 @@ describe('SketchDialog annotating an image', () => {
     expect(attach).toBeDisabled()
     fireEvent.click(attach)
     expect(onInsert).not.toHaveBeenCalled()
+  })
+})
+
+describe('SketchDialog keeping the image in the annotation', () => {
+  beforeEach(() => {
+    pad.seeded = null
+    pad.ui = null
+    pad.scene = WITH_A_CIRCLE
+    pad.exportToBlob.mockClear()
+    pad.scrollToContent.mockClear()
+  })
+
+  it('zooms the image to fit the pad once it is on the canvas, not just centres it', async () => {
+    open()
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    await waitFor(() => expect(pad.scrollToContent).toHaveBeenCalledTimes(1))
+    const [target, opts] = pad.scrollToContent.mock.calls[0] as [Array<{ id: string }>, Record<string, unknown>]
+    expect(target.map(e => e.id)).toEqual(['background'])
+    expect(opts).toMatchObject({ fitToViewport: true, animate: false })
+  })
+
+  it('offers no "Reset the canvas", which would delete the image with the strokes', async () => {
+    open()
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    expect(pad.ui?.canvasActions?.clearCanvas).toBe(false)
+  })
+
+  it('holds Attach and says why when the image is no longer on the canvas', async () => {
+    const { onInsert } = open()
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    const attach = screen.getByRole('button', { name: 'Attach to message' })
+    await waitFor(() => expect(attach).not.toBeDisabled())
+    // "Unlock all" in the canvas menu, then a delete: only strokes are left.
+    pad.scene = [{ id: 'circle-1', type: 'ellipse' }, { id: 'arrow-1', type: 'arrow' }]
+    act(() => { pad.fireChange() })
+    expect(attach).toBeDisabled()
+    expect(screen.getByText(/The image is no longer on the canvas/)).toBeInTheDocument()
+    fireEvent.click(attach)
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('closes on Escape from an idle canvas, attaching nothing', async () => {
+    const { onInsert, onOpenChange } = open()
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    fireEvent.keyDown(screen.getByTestId('sketch-dialog'), { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+})
+
+describe('SketchDialog while the image to annotate is still being read', () => {
+  it('opens on a busy status, titled as an annotation, with no pad and Attach held', async () => {
+    pad.seeded = null
+    render(<SketchDialog open onOpenChange={() => {}} onInsert={() => {}} background={null} backgroundLoading />)
+    const status = await screen.findByRole('status')
+    expect(status).toHaveAttribute('aria-busy', 'true')
+    expect(status).toHaveTextContent('Opening the image…')
+    expect(screen.getByRole('heading', { name: 'Annotate image' })).toBeInTheDocument()
+    expect(screen.queryByTestId('annotate-pad')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Attach to message' })).toBeDisabled()
   })
 })
 

@@ -6760,6 +6760,8 @@
       "attach_original_too": "元の画像も添付",
       "draw_something_first": "まず何か描いてください",
       "loading": "スケッチパッドを読み込み中…",
+      "loading_image": "画像を開いています…",
+      "image_removed": "画像がキャンバスにありません。元に戻すと復元できます",
       "export_failed": "スケッチを書き出せませんでした。もう一度お試しください",
       "insert_hint": "画像と、クルーがデータとして読める編集可能なソースファイルを添付します",
       "attach_to_message": "メッセージに添付",

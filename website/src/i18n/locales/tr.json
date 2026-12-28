@@ -7615,9 +7615,11 @@
       "draw_something_first": "Önce bir şey çizin",
       "export_failed": "Taslak dışa aktarılamadı — yeniden deneyin",
       "image_load_failed": "Bu görsel açılamadı — kaldırıp yeniden ekleyin",
+      "image_removed": "Görsel artık tuvalde değil — geri getirmek için son işlemi geri alın",
       "insert_hint": "Görseli ve ekibinizin veri olarak okuyabileceği düzenlenebilir bir kaynak dosyayı ekler",
       "load_failed": "Taslak defteri yüklenemedi — bağlantınızı kontrol edip sayfayı yeniden yükleyin",
       "loading": "Taslak defteri yükleniyor…",
+      "loading_image": "Görsel açılıyor…",
       "new_sketch": "Yeni taslak",
       "title": "Taslak defteri"
     },

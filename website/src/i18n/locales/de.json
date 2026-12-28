@@ -6878,6 +6878,8 @@
       "attach_original_too": "Original auch anhängen",
       "draw_something_first": "Zeichne zuerst etwas",
       "loading": "Skizzenblock wird geladen…",
+      "loading_image": "Bild wird geöffnet…",
+      "image_removed": "Das Bild ist nicht mehr auf der Zeichenfläche – mach den letzten Schritt rückgängig, um es zurückzuholen",
       "export_failed": "Skizze konnte nicht exportiert werden – bitte erneut versuchen",
       "insert_hint": "Fügt das Bild plus eine bearbeitbare Quelldatei an, die deine Crew als Daten lesen kann",
       "attach_to_message": "An Nachricht anhängen",

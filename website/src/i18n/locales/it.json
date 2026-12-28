@@ -6996,6 +6996,8 @@
       "attach_original_too": "Allega anche l'originale",
       "draw_something_first": "Disegna prima qualcosa",
       "loading": "Caricamento del blocco schizzi…",
+      "loading_image": "Apertura dell'immagine…",
+      "image_removed": "L'immagine non è più sulla tela: annulla per recuperarla",
       "export_failed": "Impossibile esportare lo schizzo: riprova",
       "insert_hint": "Allega l’immagine e un file sorgente modificabile che la tua crew può leggere come dati",
       "attach_to_message": "Allega al messaggio",

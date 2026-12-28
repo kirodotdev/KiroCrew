@@ -6996,6 +6996,8 @@
       "attach_original_too": "Joindre aussi l'original",
       "draw_something_first": "Dessinez d’abord quelque chose",
       "loading": "Chargement du bloc de croquis…",
+      "loading_image": "Ouverture de l'image…",
+      "image_removed": "L'image n'est plus sur le canevas — annule pour la récupérer",
       "export_failed": "Impossible d’exporter le croquis — réessayez",
       "insert_hint": "Joint l’image et un fichier source modifiable que votre crew peut lire comme des données",
       "attach_to_message": "Joindre au message",

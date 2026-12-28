@@ -6760,6 +6760,8 @@
       "attach_original_too": "同时附加原图",
       "draw_something_first": "先画点什么吧",
       "loading": "正在加载草图板…",
+      "loading_image": "正在打开图片…",
+      "image_removed": "图片已不在画布上——撤销即可恢复",
       "export_failed": "草图导出失败，请重试",
       "insert_hint": "同时附上图片和可编辑源文件，团队可将其作为结构化数据读取",
       "attach_to_message": "附加到消息",

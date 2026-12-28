@@ -6760,6 +6760,8 @@
       "attach_original_too": "원본도 첨부",
       "draw_something_first": "먼저 무언가를 그려 보세요",
       "loading": "스케치 패드 불러오는 중…",
+      "loading_image": "이미지를 여는 중…",
+      "image_removed": "이미지가 캔버스에서 사라졌습니다. 실행 취소로 되돌리세요",
       "export_failed": "스케치를 내보내지 못했습니다. 다시 시도해 주세요",
       "insert_hint": "이미지와 함께 크루가 데이터로 읽을 수 있는 편집 가능한 원본 파일을 첨부합니다",
       "attach_to_message": "메시지에 첨부",

@@ -2973,6 +2973,8 @@
       "attach_original_too": "Attach original too",
       "draw_something_first": "Draw something first",
       "loading": "Loading sketch pad…",
+      "loading_image": "Opening the image…",
+      "image_removed": "The image is no longer on the canvas — undo to bring it back",
       "export_failed": "Couldn't export the sketch — try again",
       "insert_hint": "Attaches the image plus an editable source file your crew can read as data",
       "attach_to_message": "Attach to message",
