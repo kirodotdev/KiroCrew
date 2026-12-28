@@ -466,6 +466,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         REMEDY_NO_USER_NS,
         REMEDY_USERNS_CAP_ZERO,
         REMEDY_USERNS_DENIED,
+        REMEDY_WSL1_NO_USER_NS,
         _close_fd_ranges,
         _close_probe_fds,
         _fd_sweep_ranges,

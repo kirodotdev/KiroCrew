@@ -371,6 +371,12 @@ function remedySteps(remedy: string): React.ReactNode {
           {i18nT('components.kiroPrerequisiteGate.remedy_no_user_ns')}
         </p>
       )
+    case 'wsl1_no_user_ns':
+      return (
+        <p className="mt-2 text-sm leading-relaxed text-muted">
+          {i18nT('components.kiroPrerequisiteGate.remedy_wsl1_no_user_ns')}
+        </p>
+      )
     default:
       return null
   }

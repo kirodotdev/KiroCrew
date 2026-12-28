@@ -152,6 +152,9 @@ REMEDY_MAX_USER_NAMESPACES = "max_user_namespaces"  # the cap, or momentary pres
 #: probe parent (``_probe_parent_sequence``), never by ``_remedy_for_step``.
 REMEDY_USERNS_CAP_ZERO = "userns_cap_zero"
 REMEDY_NO_USER_NS = "no_user_ns"  # kernel built without CONFIG_USER_NS
+#: WSL host whose kernel refuses user namespaces: WSL 1 (no real kernel), or a
+#: WSL 2 custom kernel built without CONFIG_USER_NS.
+REMEDY_WSL1_NO_USER_NS = "wsl1_no_user_ns"
 REMEDY_USERNS_DENIED = "userns_denied"  # userns creation refused outright
 REMEDY_MOUNT_DENIED = "mount_denied"  # namespaces work; mount(2) refused inside them
 
@@ -185,7 +188,9 @@ def _remedy_for_step(label: str, err: int) -> str:
     if err in (errno.ENOSPC, errno.EUSERS):
         return REMEDY_MAX_USER_NAMESPACES
     if err in (errno.EINVAL, errno.ENOSYS):
-        return REMEDY_NO_USER_NS
+        # shortcut: is_wsl() cannot tell WSL 1 from a WSL 2 custom kernel; the
+        # guidance covers both in one clause. Split if a reliable probe appears.
+        return REMEDY_WSL1_NO_USER_NS if is_wsl() else REMEDY_NO_USER_NS
     if err == errno.EPERM:
         return REMEDY_USERNS_DENIED
     return ""
@@ -228,6 +233,13 @@ _LINUX_REMEDY_GUIDANCE = {
         "The kernel rejected the user namespace outright, which means it was "
         "built without CONFIG_USER_NS. There is no host-level fix short of a "
         "different kernel. "
+    ),
+    REMEDY_WSL1_NO_USER_NS: (
+        "This is WSL and its kernel rejected the user namespace. WSL 1 has no "
+        "user namespace support: switch the distro to WSL 2 by running `wsl "
+        "--set-version <distribution name> 2` in Windows (back up your files "
+        "first, as Microsoft advises). A WSL 2 distro on a custom kernel built "
+        "without CONFIG_USER_NS needs a kernel that has it. "
     ),
     REMEDY_USERNS_DENIED: (
         "User namespace creation was refused. On Debian-family hosts check "

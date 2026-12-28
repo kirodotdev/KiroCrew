@@ -1354,7 +1354,7 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
 `apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
-`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+`no_user_ns`, `wsl1_no_user_ns` or `mount_denied`, which is the row of the table above that applies
 to you.
 
 ## Troubleshooting
