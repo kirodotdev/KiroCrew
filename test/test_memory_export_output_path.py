@@ -6,7 +6,8 @@ path that still cannot be written is one ``Error:`` line on stderr, exit 1, no
 success line, never a traceback. A newline or terminal control in the path
 cannot split that line or reach the terminal live. A new export file is created
 owner-only (the payload is the raw store) while an existing one keeps its mode
-and inode, because the write is an in-place open as before.
+and inode, because the write is an in-place open as before. A trailing slash or
+``/.`` after an existing file's name still writes that file, as ``Path`` names it.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def _seed_default_store() -> None:
         store.close()
 
 
-def _export(out: Path) -> None:
+def _export(out: Path | str) -> None:
     try:
         cc._memory_cmd(argparse.Namespace(mem_action="export", output=str(out), store=None))
     except OSError as exc:
@@ -93,3 +94,17 @@ def test_a_new_export_is_owner_only_and_an_existing_one_keeps_its_mode(tmp_path:
     assert existing.stat().st_mode & 0o777 == 0o640
     assert existing.stat().st_ino == inode
     assert len(json.loads(existing.read_text(encoding="utf-8"))["episodic"]) == 1
+
+
+# `Path` drops these tails before the open, so the file before them is written;
+# the raw string would reach `open` as a folder spelling and be refused.
+@pytest.mark.parametrize("tail", ["/", "//", "/."])
+def test_a_trailing_slash_or_dot_still_refreshes_an_existing_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tail: str
+) -> None:
+    _seed_default_store()
+    existing = tmp_path / "backup.json"
+    existing.write_text("old", encoding="utf-8")
+    _export(f"{existing}{tail}")
+    assert len(json.loads(existing.read_text(encoding="utf-8"))["episodic"]) == 1
+    assert f"Exported to {existing}{tail}" in capsys.readouterr().out

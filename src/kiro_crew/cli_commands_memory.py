@@ -1507,13 +1507,17 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     try:
                         # A missing parent folder is created, as `perf` and
                         # `manifest` do for their own output path.
-                        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
+                        # One `Path` for both calls: it drops a trailing slash, a
+                        # `/.` tail and doubled slashes from the name before the
+                        # open, so `backup.json/` writes backup.json.
+                        target = Path(out_file)
+                        target.parent.mkdir(parents=True, exist_ok=True)
                         # The payload is the raw memory store, so a new file is
                         # created 0600 from its first byte. Otherwise this is
                         # `write_text`'s own open, in place: an existing file keeps
                         # its mode and inode, and a link at the name is followed.
                         with open(
-                            out_file,
+                            target,
                             "w",
                             encoding="utf-8",
                             opener=lambda name, flags: os.open(name, flags, OWNER_ONLY_FILE_MODE),
