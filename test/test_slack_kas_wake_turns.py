@@ -120,7 +120,7 @@ class _Provider:
             if i == 1 and self.gate is not None:
                 await self.gate.wait()
             yield event
-        yield LLMEvent(kind="complete", stop_reason="end_turn")
+        yield LLMEvent(kind="complete", stop_reason="cancelled" if self.cancelled else "end_turn")
 
     #: Reads ``withdraw_if`` right before it writes, as the ACP transport does.
     approval_withdrawable = True

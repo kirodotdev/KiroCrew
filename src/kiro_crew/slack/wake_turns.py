@@ -926,6 +926,8 @@ async def _drain(
             turn._wake_compacted = True
         elif event.kind == h.EVENT_COMPLETE:
             await _recover_unacked_cancel(turn, event)
+            # The turn may end by itself while the cancel is on its way.
+            cut = cut and not h.stop_reason_landed(event.stop_reason or "")
             break
     return cut and not stop_pressed(turn)
 
