@@ -813,8 +813,10 @@ async def tier_labels(event: Any, allowed: frozenset[str] = frozenset()) -> dict
     offered; the exact tier is left out unless the line pins it (:func:`_pinnable`).
     """
     hit = await _held_hit(event, allowed)
-    if hit is None or not hit.grants:
+    if hit is None:
         return {}
+    if not hit.grants:
+        return {"soft_confirm": hit.row.id, "soft_confirm_once": "1"}
     # The row id lets the caller check these labels name the row its card holds.
     labels = {
         "soft_confirm": hit.row.id,

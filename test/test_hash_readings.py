@@ -7,7 +7,14 @@ import random
 import pytest
 
 from kiro_crew.acp import batch_guard
-from kiro_crew.security import deny_gate, exfil_bash, hash_readings, readonly_bash, soft_confirm
+from kiro_crew.security import (
+    deny_gate,
+    deny_waiver,
+    exfil_bash,
+    hash_readings,
+    readonly_bash,
+    soft_confirm,
+)
 from kiro_crew.security.shell_commands import read_commands
 
 DOUBTFUL = [
@@ -80,7 +87,11 @@ def test_the_deciders_are_wrapped():
         assert decider.__wrapped__
 
 
-def test_an_added_card_hit_keeps_the_first_hits_and_allows_nothing(monkeypatch):
+def test_the_added_answer_names_no_rule_key():
+    assert deny_waiver.deny_reason_key(hash_readings.REFUSAL) is None
+
+
+def test_an_added_card_hit_keeps_the_first_hits_and_grants_nothing(monkeypatch):
     first, added = soft_confirm.catalog().rows[:2]
 
     def match(text, depth):
@@ -101,7 +112,7 @@ def test_a_failed_extra_reading_adds_no_card_hit(monkeypatch):
     assert soft_confirm._extra_rows(r"echo a\ #b", ()) == ()
 
 
-def test_the_approved_call_is_a_write_when_any_reading_writes(monkeypatch):
+def test_the_judged_call_is_a_write_when_any_reading_writes(monkeypatch):
     class Event:
         pass
 
@@ -115,3 +126,15 @@ def test_the_approved_call_is_a_write_when_any_reading_writes(monkeypatch):
         lambda text, extra: batch_guard.WRITE if _sees_next(text) else batch_guard.READ,
     )
     assert batch_guard._approval_class(Event(), ()) == batch_guard.WRITE
+
+
+@pytest.mark.asyncio
+async def test_a_card_for_an_added_hit_offers_no_lasting_choice(monkeypatch):
+    row = soft_confirm.catalog().rows[0]
+
+    async def held(event, allowed=frozenset()):
+        return soft_confirm.Hit(row, ("echo",), (), grants=False)
+
+    monkeypatch.setattr(soft_confirm, "_held_hit", held)
+    labels = await soft_confirm.tier_labels(object())
+    assert labels == {"soft_confirm": row.id, "soft_confirm_once": "1"}

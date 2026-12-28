@@ -16,8 +16,9 @@ _BREAKS = " \t\n;&|()<>`"
 #: Doubtful ``#`` that also get a text of their own, which bounds the readings.
 _SINGLES = 4
 
+#: Not ``DENY_REASON_PREFIX``: it names no rule key, so no card offers to waive it.
 REFUSAL = (
-    "Blocked by security policy: a '#' in this command can be read as a comment or as text,"
+    "Blocked: a '#' in this command can be read as a comment or as text,"
     " and one reading is refused. Rewrite the command without that '#'."
 )
 
