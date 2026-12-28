@@ -129,7 +129,8 @@ nothing changes.
 With ``KIROCREW_FAKE_ACP_RATE_DIR`` naming a directory, every prompt first spends
 a request limit that every fake process sharing the directory counts, and fails
 with Kiro's per-user limit frame when it runs out
-(:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs).
+(:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs). An
+interpreter that cannot import ``kiro_crew`` ignores the directory.
 
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
@@ -1325,17 +1326,20 @@ def _handle(msg: dict[str, Any]) -> None:
         _TURN = None
         if os.environ.get(RATE_DIR_ENV):
             # A shared per-user request limit (fake_acp_rate_limit): the turn's calls
-            # spend it first, and an empty bucket fails the prompt as Kiro does. Run
-            # as a script, this file's directory is first on the path.
+            # spend it first, and an empty bucket fails the prompt as Kiro does. The
+            # limit needs kiro_crew, so an interpreter without it ignores the directory.
             try:
                 from kiro_crew.testing import fake_acp_rate_limit
             except ImportError:
-                import fake_acp_rate_limit  # type: ignore[no-redef]
-
-            refused = fake_acp_rate_limit.run_turn(session_id, text)
-            if refused is not None:
-                _send({"jsonrpc": "2.0", "id": req_id, "error": refused})
-                return
+                sys.stderr.write(
+                    f"fake ACP backend: {RATE_DIR_ENV} ignored: "
+                    "kiro_crew is not importable by this interpreter\n"
+                )
+            else:
+                refused = fake_acp_rate_limit.run_turn(session_id, text)
+                if refused is not None:
+                    _send({"jsonrpc": "2.0", "id": req_id, "error": refused})
+                    return
         if _resume_on() and not text.lstrip().startswith(NAMING_PROMPT_OPENING):
             _TURN = {"sid": session_id, "prompt": text, "reply": []}
         store = _native_store()

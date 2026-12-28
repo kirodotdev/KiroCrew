@@ -57,3 +57,36 @@ def test_its_frame_is_read_as_the_per_user_limit(rate_dir):
 def test_off_without_a_directory(monkeypatch):
     monkeypatch.delenv(rl.RATE_DIR_ENV, raising=False)
     assert rl.run_turn("s", "hi") is None
+
+
+def test_a_backend_that_cannot_import_the_limit_still_replies(tmp_path, monkeypatch, capsys):
+    # An interpreter without kiro_crew cannot load the limit. A None entry makes the
+    # import raise as it does there; the prompt still gets its reply, and stderr says
+    # the directory was ignored.
+    import io
+
+    import kiro_crew.testing as testing_pkg
+    from kiro_crew.testing import fake_acp_backend as fab
+
+    monkeypatch.setenv(rl.RATE_DIR_ENV, str(tmp_path))
+    monkeypatch.delattr(testing_pkg, "fake_acp_rate_limit")
+    monkeypatch.setitem(sys.modules, "kiro_crew.testing.fake_acp_rate_limit", None)
+    monkeypatch.setattr(fab, "_SESSIONS", {})
+    out = io.StringIO()
+    monkeypatch.setattr(fab.sys, "stdout", out)
+
+    def request(req_id, method, params):
+        out.seek(0)
+        out.truncate()
+        fab._handle({"id": req_id, "method": method, "params": params})
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    new = request(1, "session/new", {"cwd": str(tmp_path), "mcpServers": []})
+    sid = new[0]["result"]["sessionId"]
+    frames = request(
+        2, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "hi"}]}
+    )
+    reply = [f for f in frames if f.get("id") == 2]
+    assert len(reply) == 1 and "result" in reply[0]
+    assert not (tmp_path / "requests.jsonl").exists()
+    assert f"{rl.RATE_DIR_ENV} ignored" in capsys.readouterr().err
