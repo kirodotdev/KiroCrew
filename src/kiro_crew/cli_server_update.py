@@ -696,6 +696,16 @@ def _update(force: bool = False, release: str | None = None) -> None:
         return
     if verdict == "diverged":
         if not force:
+            at_release = _release_tag_checkout(proj, _git_env)
+            if at_release is not None:
+                # The commits ahead are the release's own, not work done here.
+                print(f"  ⚠️  This checkout is on release {', '.join(at_release[1])}, and")
+                print(f"      {ahead} of that release's commit(s) are not on {upstream}.")
+                print("  To move to a newer release:")
+                print("      kirocrew update --release VERSION")
+                print(f"  To follow {upstream} instead (the release tag stays in the checkout):")
+                print("      kirocrew update --force")
+                sys.exit(1)
             print(f"  ⚠️  This checkout has diverged from {upstream}:")
             print(f"      {ahead} local commit(s) not on {upstream}, {behind} behind.")
             print("  A hard reset would discard the local commits. Reconcile instead:")
