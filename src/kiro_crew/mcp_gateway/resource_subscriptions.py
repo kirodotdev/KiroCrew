@@ -198,6 +198,8 @@ class SubscribeRefused(Exception):
         self.code = code
 
 
+_NO_BROKER = "no MCP server is routed through the gateway now; it resumes when the gateway starts"
+
 #: §4.11: a session's url entry for a server, ``None`` when that server is not one.
 RemoteEntryLookup = Callable[[str, str], Awaitable[Optional[RemoteEntry]]]
 
@@ -243,22 +245,6 @@ def _refusal_for_pause(code: str) -> str:
     if code == PAUSED_SIGN_IN_REQUIRED:
         return REFUSED_NOT_SIGNED_IN
     return code or REFUSED_GATEWAY_UNAVAILABLE
-
-
-def _sign_in_or_retry(entry: RemoteEntry, server: str) -> str:
-    """*entry*'s sign-in key; a provider lookup that fails is a retry, never the helper."""
-    from kiro_crew.mcp_gateway.resource_holder_http import entry_sign_in
-    from kiro_crew.platform.context import PlatformCompositionError
-
-    try:
-        return entry_sign_in(entry)
-    except PlatformCompositionError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - an edition provider that cannot be read now
-        raise SubscribeRefused(
-            f"{server!r}'s sign-in provider cannot be read right now; subscribe again shortly",
-            REFUSED_GATEWAY_UNAVAILABLE,
-        ) from exc
 
 
 def pin_id(record: HolderRecord) -> str:
@@ -393,10 +379,16 @@ class ResourceSubscriptionService:
         remote_connector: Optional[Callable[[str], Awaitable[Any]]] = None,
         remote_still_admitted: Optional[Callable[[HolderRecord], Awaitable["bool | str"]]] = None,
         revive_interval_secs: float = REVIVE_INTERVAL_SECS,
+        remote_only: bool = False,
+        pending_stdio: "frozenset[str] | set[str]" = frozenset(),
     ) -> None:
         self._store = store
         #: The one close of this service's holders, once :meth:`close` took them.
         self._closing: Optional[asyncio.Future[None]] = None
+        #: No broker runs: stored stdio records are kept unstarted, taking no pin.
+        self._remote_only = remote_only
+        #: Routed stdio servers whose broker has not started: a name here is retryable.
+        self._pending_stdio = pending_stdio
         #: How often dormant remote records are asked again (:meth:`revive_dormant`).
         self._revive_interval = revive_interval_secs
         #: ``remote_enabled`` as it read when this service started: a switch turned
@@ -532,6 +524,8 @@ class ResourceSubscriptionService:
             # its session still has the entry (§4.11): otherwise it is kept, takes
             # no pin, and nothing dials out until the session subscribes again.
             dormant = await self._dormant_remote_keys(records, settings)
+            if self._remote_only:  # no broker: a stdio record is kept, pinless
+                dormant.update({r.key: _NO_BROKER for r in records if not r.remote})
             for loaded in records:
                 record = loaded if shared else _unshared(loaded)
                 if (
@@ -724,6 +718,9 @@ class ResourceSubscriptionService:
             for uri, meta in record.subscriptions.items()
             if uri in record.uris or uri in record.paused_uris
         ]
+
+    def dormant_reasons(self) -> dict[tuple[str, str], str]:
+        return {k: r.dormant_reason for k, r in list(self._records.items()) if r.dormant_reason}
 
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         """Whether the holder or this URI is paused, excluding the daily wake budget."""
@@ -1599,6 +1596,16 @@ class ResourceSubscriptionService:
             return remote
         path = self._socket_path()
         if path is None:
+            if self._remote_only:  # no broker: only url entries and routed-later servers match
+                if server in self._pending_stdio:
+                    msg = "its MCP gateway is still starting; subscribe again shortly"
+                    code = REFUSED_GATEWAY_UNAVAILABLE
+                else:
+                    msg, code = (
+                        "is not a remote server of this session",
+                        REFUSED_SERVER_NOT_ATTACHED,
+                    )
+                raise SubscribeRefused(f"{server!r} {msg}", code)
             raise SubscribeRefused("the MCP gateway is not running", REFUSED_GATEWAY_UNAVAILABLE)
         try:
             reply = await describe_session(path, session_key, server)
@@ -1681,6 +1688,8 @@ class ResourceSubscriptionService:
                 f"this session no longer has the remote server {server!r} it subscribed on",
                 REFUSED_SERVER_NOT_ATTACHED,
             )
+        from kiro_crew.mcp_gateway.resource_remote_admission import _sign_in_or_retry
+
         if _sign_in_or_retry(entry, server) != current.sign_in:
             self._cut_remote(session_key, server)
             raise SubscribeRefused(

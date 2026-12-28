@@ -442,6 +442,29 @@ def test_the_guards_reading_names_each_sessions_engine():
     ]
 
 
+def test_an_engine_only_a_subagents_claim_holds_is_one_the_guard_reads():
+    """With the principal's session gone, the claim alone names the process."""
+    from kiro_crew import runtime_ownership as ro
+
+    class _Engine:
+        pid = 4242
+
+        def is_alive(self) -> bool:
+            return True
+
+    held = _Engine()
+    boundary = SimpleNamespace(session_runtime_pids=lambda: [])
+    manager = SimpleNamespace(_cleanup_boundary=lambda: boundary, _companion_runtimes=lambda: [])
+    ro._reset_for_tests()
+    try:
+        handle = ro.claim_runtime_tenancy(held, holder="subagent:x", session_key="sub-1")
+        assert session_memory_guard_hold.session_engines(manager) == [("", held, 4242)]
+        ro.release_runtime_tenancy(handle)
+        assert session_memory_guard_hold.session_engines(manager) == []
+    finally:
+        ro._reset_for_tests()
+
+
 def test_engines_that_cannot_be_read_are_none(monkeypatch):
     def broken(_manager: Any) -> Any:
         raise RuntimeError("no sessions")

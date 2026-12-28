@@ -170,6 +170,7 @@ class _ChatSlot:
         "_credit_stopped",
         "_request_credits",
         "_request_error",
+        "_request_unstarted_row",
         "_created_by",
         "_sandboxed_opener",
         "_attribution",
@@ -396,6 +397,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -579,6 +581,7 @@ class _ChatSlot:
     _credit_stopped: bool
     _request_credits: float
     _request_error: str | None
+    _request_unstarted_row: str | None
     _created_by: str
     _sandboxed_opener: str
     _attribution: Any
@@ -654,6 +657,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None

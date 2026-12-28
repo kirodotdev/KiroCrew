@@ -1362,7 +1362,9 @@ async def _run(
                     if not kept and request.get(_STARTED) is not None:
                         # A turn answered ``queued`` reads as ended, never as gone: a
                         # reply that cannot be kept keeps a short failed record instead.
-                        response = answering.response("failed", error="the reply was not kept")
+                        response = backgrounds.short_end(
+                            response, answering.response("failed", error="the reply was not kept")
+                        )
                         kept = await _record(store, response, items, None, caller)
                 # The end event tells what a read finds; none when nothing can be read.
                 ended_as = response["status"] if kept else None
@@ -1416,17 +1418,24 @@ async def _run(
                 return await _stream(
                     request, state, slot, task, answering, _keep, stream_of_turn, result, hold
                 )
-            final = await _answer_turn(
-                # No caller waits on a background turn: there is no reader to lose.
-                None if background is not None else request,
-                state,
-                slot,
-                task,
-                answering,
-                None,
-                stream_of_turn,
-                result,
-            )
+            try:
+                final = await _answer_turn(
+                    # No caller waits on a background turn: there is no reader to lose.
+                    None if background is not None else request,
+                    state,
+                    slot,
+                    task,
+                    answering,
+                    None,
+                    stream_of_turn,
+                    result,
+                )
+            except Refusal as raised:
+                final = answering.reply("failed", error=raised.message)
+                # A turn its grant's stop ended by raising ran: its caller is told that.
+                if hold is None or not hold.raised(raised, final):
+                    raise
+                answering.kept.update(final)
             if hold is not None:
                 hold.mark(answering.kept, final)
             # The record keeps the reply alone: the tool items are the live answer's.
@@ -1443,10 +1452,10 @@ async def _run(
             # A turn answered ``queued`` that failed before its record reads as ended,
             # never as gone: it keeps a short failed record, once (``_keep``), while it
             # still holds its conversation, so no continuation or delete runs between.
+            failed = answering.response("failed", error="the turn did not finish")
+            backgrounds.raised_unverified(store.live.get(response_id), failed)
             try:
-                await asyncio.shield(
-                    _keep(answering.response("failed", error="the turn did not finish"), None)
-                )
+                await asyncio.shield(_keep(failed, None))
             except (Exception, asyncio.CancelledError):  # the shutdown step marks it lost
                 logger.warning("Crew API response %s: no failed record kept", response_id)
         cancelled: asyncio.CancelledError | None = None
@@ -1533,7 +1542,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CallerGone,
         _as_data,
         _client_gone,
+        _look_secs,
         _settled,
+        _stop_pressed,
         _stop_took_effect,
     )
 

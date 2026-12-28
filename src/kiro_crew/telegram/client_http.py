@@ -421,7 +421,7 @@ async def _api_request(
                     retry_after = 1.0
                     try:
                         retry_after = float((data.get("parameters") or {}).get("retry_after", 1.0))
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):  # an int past float range
                         pass
                     if not math.isfinite(retry_after):
                         # JSON NaN parses, survives the clamp and would sleep forever.

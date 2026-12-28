@@ -336,8 +336,11 @@ def target_may_be_driven(window_id: int, pid: int) -> "bool | None":
 
 
 def owner_may_be_read(element: Any, app: AppRef) -> bool:
-    """Is *element* in a window that is known, and may be read?"""
+    """Is *element* in a window that is known, and may be read? When the call names one window
+    of several, in that one."""
     with _window_of(element, AX_WINDOW) as window:
+        if app.named and (window is None or macos_ffi.ax_window_id(window) != app.window_id):
+            return False
         title = None if window is None else title_now(window)
         if title:
             return _allowed(title) is True

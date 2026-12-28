@@ -11,15 +11,14 @@ assistant service, with Bots, chats and memory. This package holds:
 - the host-local helpers (`kirocrew_client.host_local`), standard-library copies
   of the Backend SDK helpers an app's own process can run without importing
   `kiro_crew`: process-tree kills, pid liveness, link-safe opens, fixed-folder
-  tool lookup, a thread pool and git hook disabling. They call no gateway. They
-  are not in `1.0.0a1`.
+  tool lookup, a thread pool and git hook disabling. They call no gateway.
 
 ## Preview
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -28,7 +27,7 @@ Releases are pre-releases. Pin the version, so pip takes the pre-release of
 this package only:
 
 ```bash
-pip install kirocrew-client==1.0.0a1
+pip install kirocrew-client==1.0.0a2
 ```
 
 Python 3.10 or newer.
@@ -319,5 +318,10 @@ the status.
 - `stream_events` follows `GET /v1/crew/events`, for one conversation with
   `conversation=` or, for the machine owner, one dashboard chat with `chat=`;
   `resume_response` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `api.create_chat_message` sends a message
+  to an existing dashboard chat, `stream_chat` follows its turn and
+  `api.cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+  stop a turn when `features.chat_cancel` is true in the answer of
+  `api.get_capabilities`.
 - The source and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/kirocrew-client-py).

@@ -623,7 +623,7 @@ def _forget_enterprise_profile_pin():
 
 @per_test_guard
 def _forget_pinned_gateway_spec_path():
-    """Forget the gateway ``PATH`` part a broker start or gatewayd pins for its life."""
+    """Forget the gateway ``PATH`` part a broker start or gatewayd pins, and found Node trees."""
     import sys
 
     def forget() -> None:
@@ -631,6 +631,7 @@ def _forget_pinned_gateway_spec_path():
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
             module._RESCANNED_NODE_DIRS = ()
+            module._NODE_TREES_FOUND = {}
 
     forget()
     yield

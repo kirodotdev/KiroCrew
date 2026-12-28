@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
@@ -752,6 +753,37 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     )
 
 
+#: The hand-unpacked Node trees found per home. Only ever replaced as a whole.
+_NODE_TREES_FOUND: dict[str, tuple[str, ...]] = {}
+
+
+def look_for_node_trees(home: str = "") -> tuple[str, ...]:
+    """Ask the disk which :data:`_NODE_TREE_DIRS` hold an executable ``node``, and keep the answer.
+
+    Blocking: a gateway asks at its start and at "Check again", each in a thread beside
+    the loop. Any caller meanwhile reads the answer before it (:func:`_node_tree_bin_dirs`).
+    """
+    global _NODE_TREES_FOUND
+    home = home or os.path.expanduser("~")
+    # Until the first answer it is "neither", so on a drive that does not answer no second
+    # caller, such as the MCP broker's worker at a gateway's start, looks too and hangs.
+    _NODE_TREES_FOUND = {home: (), **_NODE_TREES_FOUND}
+    dirs = (os.path.normpath(d.format(home=home)) for d in _NODE_TREE_DIRS)
+    found = tuple(d for d in dirs if _validated_bin_dir(d) and _has_node(Path(d)))
+    _NODE_TREES_FOUND = {**_NODE_TREES_FOUND, home: found}
+    return found
+
+
+def _node_tree_bin_dirs(home: str) -> tuple[str, ...]:
+    """The kept answer. Before any look began, a caller on an event loop gets no folder and
+    asks no disk; any other caller, such as a CLI command, looks itself.
+    """
+    found = _NODE_TREES_FOUND.get(home)
+    if found is None:
+        return () if on_event_loop() else look_for_node_trees(home)
+    return found
+
+
 #: What the last :func:`rescan_node_all_bin_dirs` found, in a restart's order; empty when
 #: the remembered list names all of it. Only the install check searches it.
 _RESCANNED_NODE_DIRS: tuple[str, ...] = ()
@@ -763,7 +795,8 @@ def rescan_node_all_bin_dirs() -> None:
     """Note the Node versions installed since :func:`node_all_bin_dirs` first scanned.
 
     For one explicit user action ("Check again"), never a poll. Blocking filesystem
-    work: run it in a worker thread. Does nothing on Windows.
+    work: run it in a worker thread. Does nothing on Windows. A Node tree unpacked by
+    hand since then is searched at once, as it follows every other folder.
     """
     global _RESCANNED_NODE_DIRS
     if platform_compat.IS_WINDOWS:
@@ -775,6 +808,11 @@ def rescan_node_all_bin_dirs() -> None:
         # A dir holding ``os.pathsep`` would split into two PATH entries, the second relative.
         found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
         _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
+        # Deliberate: no release is checked for what is found here. The install check treats
+        # these folders like any on the PATH, where an old Pi also reads as installed, and
+        # the start of a chat refuses it and names the release it needs. "Check again" waits
+        # for this look as for the scan above, which reads the same home with no limit.
+        look_for_node_trees(home)
 
 
 @contextlib.contextmanager
@@ -1083,6 +1121,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     On Windows the nodejs.org installer's folder is the last extra, behind every
     version manager's dirs.
 
+    A Node tree unpacked by hand (:func:`look_for_node_trees`) follows a *base_path* that is
+    passed: a coding agent installed with it is found, and nothing in it replaces a program
+    found ahead of it.
+
     The interpreter's own dir and its console-scripts dir (they differ only on
     the Windows desktop backend, ``python.exe`` at the root and scripts in
     ``Scripts\\``) are appended LAST so the ``kirocrew`` wrappers and bundled
@@ -1175,6 +1217,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     for i, p in enumerate(entries):
         parts.append(p)
         parts.extend(after.get(i, ()))
+    if base_path:  # without one, as in the search for ``coder`` and ``boxd``, nothing is added
+        parts.extend(_node_tree_bin_dirs(resolved_home))
     parts.extend(_interpreter_script_dirs())
     return os.pathsep.join(parts)
 

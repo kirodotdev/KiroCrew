@@ -1047,6 +1047,14 @@ def wrap_argv(
     #
     # The passthrough tiers above return before this point, which is deliberate: with no
     # sandbox at all Crew claims no seal, so there is nothing here to be bypassed.
+    #
+    # The warning is this spawn's first read under the data home, so the bounded check the
+    # launchers make runs first: a data home or hooks folder on a share that stopped
+    # answering refuses the spawn here instead of holding it with no deadline.
+    from kiro_crew import sandbox_seals  # call time: the data home as the warning reads it
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(sandbox_seals.config_dir()))
     _warn_aliased_strict_leaves()
 
     # macOS sandbox mutual exclusion: kiro-cli >= 2.13's internal sandbox cannot

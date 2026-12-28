@@ -173,6 +173,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
         macos_ffi, "all_windows", lambda titles=True: [*([staged.window()] * staged.open), mail]
     )
     monkeypatch.setattr(macos_skylight, "on_other_spaces", lambda ids: frozenset())
+    monkeypatch.setattr(macos_skylight, "on_no_space", lambda _ids: frozenset())
     monkeypatch.setattr(macos_skylight, "on_current_space", frozenset)
     monkeypatch.setattr(macos_ffi, "ax_application", application)
     monkeypatch.setattr(other_space_macos, "handed_windows", handed)
