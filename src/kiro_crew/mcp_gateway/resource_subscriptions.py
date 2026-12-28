@@ -745,9 +745,13 @@ class ResourceSubscriptionService:
         *,
         day: str,
         limit: int,
+        window: str = "",
     ) -> Optional[tuple[int, SubscriptionMeta]]:
         """Count one wake on UTC *day* before delivery; return the day's count and the
         subscription as it was charged.
+
+        *window* names the owed window: charged again, it is granted and not counted
+        (:meth:`SubscriptionMeta.charge`).
 
         ``None`` means the expected subscription is gone or the service is closed.
         A count of zero means its daily budget is exhausted. The deciding check and
@@ -758,19 +762,13 @@ class ResourceSubscriptionService:
         """
 
         def _charge(meta: SubscriptionMeta) -> bool:
-            if meta.id != subscription_id:
-                return False
-            used = meta.wakes if meta.wake_day == day else 0
-            if used >= limit:
-                return False
-            if meta.wake_day != day:
-                meta.wake_day, meta.wakes = day, 0
-            meta.wakes += 1
-            return True
+            return meta.id == subscription_id and meta.charge(day, limit, window)
 
         meta, changed = await self._update_meta_if((session_key, server), uri, _charge)
         if meta is None or meta.id != subscription_id:
             return None
+        if not changed and meta.charged(day, window):
+            return max(meta.wakes, 1), meta  # Charged already: granted, not counted again.
         return (meta.wakes if changed else 0), meta
 
     async def bind_address(
@@ -1138,6 +1136,7 @@ class ResourceSubscriptionService:
                                 budget_reported_day=(
                                     kept.budget_reported_day if kept is not None else ""
                                 ),
+                                charged_window=kept.charged_window if kept is not None else "",
                             )
                             budget.allowance("the durable subscribe commit")
                             try:
