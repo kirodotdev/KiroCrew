@@ -617,6 +617,11 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),
     "ax_pid": (lambda: macos_ffi.ax_pid(_d()), 0),
+    "ax_visible_run": (
+        lambda: macos_ffi.ax_visible_run(_d(), "AXRows", "AXVisibleRows"),
+        None,
+    ),
+    "ax_array_part": (lambda: macos_ffi.ax_array_part(_d(), "AXRows", 0, 5), (0, [])),
     "retain": (lambda: macos_ffi.retain(_d()), _UNGRANTED),
     "ax_attr_error": (
         lambda: macos_ffi.ax_attr_error(_d(), "AXWindows"),

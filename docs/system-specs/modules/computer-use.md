@@ -2928,6 +2928,30 @@ duplicated row is worse than a missing one, because the model would address two
 indices believing they are two different rows. `MAX_CHILDREN_PER_NODE` bounds the
 **merged** list, so three collections cannot together exceed what one was allowed to.
 
+**The list of notes in Apple Notes is read in view only when it is slow** (`item_list_macos.py`).
+Notes builds a list row when it is read: hidden, a row out of view took 560 ms and one in view
+6 ms, so a walk of every row spent all of `MAX_WALK_SECS` on the list and never reached the open
+note. `ITEM_LISTS` names the lists that this holds for, by bundle id and role, and has this one.
+A list belongs there when each row is an item of its own, so that what tells that a text of it is
+a credential stands in the same row, and when its rows out of view were measured to be slow. Rows
+that are lines of one text are not. Every other list, in any app, is read whole, with no read more
+than before. So is a table that is part of a note: the list has to be right in a scroll area, with
+no text area above it.
+
+The rows in view are read alone when the list says which those are, as one unbroken part of it
+(`AXVisibleRows`), and two of three others took more than `SLOW_SECS` and at least `SLOW_TIMES`
+times as long as one in view, each read to its end (`_is_slow`). The row right beside the view is
+not looked at, since Notes builds it ahead. The rows are listed and searched for credentials as
+any other. The tree ends with how many are not shown and that they can be scrolled to
+(`walk_stop.ROWS_NOTE`), and counts as truncated, so there is no screenshot.
+
+The first read decides, and later walks follow it: two walks that decided on their own could
+differ, since the app is quick by then or the list was scrolled. The service keeps the rows on
+`walk_budget` (`ListRows`: a digest of the list's role, title and `AXIdentifier`, which rows, and
+how many there were). The lookup for an action and the two readings that typing compares read the
+same rows and measure nothing. With a row more or less, or another list, the index names nothing
+and the action is refused as for any index that is not there. A fresh read decides anew.
+
 **A container's later children keep rows** (`SIBLING_ROWS_HELD`). The macOS walk is
 depth-first, so a window whose first child is a deep subtree (a long sidebar, a table)
 would spend the whole `max_tree_nodes` budget on it, leaving the toolbar buttons and
@@ -3758,7 +3782,8 @@ what lifts the cut first: a full node budget (`nodes`); the walk's `MAX_WALK_SEC
 time limit before the budget was full (`time`, with `Snapshot.walk_pending`, the
 branches of the tree it had not read: macOS stack entries, or Windows elements whose
 children it had not read); a child list at `MAX_CHILDREN_PER_NODE` (`children`); on
-Windows, a provider that did not list an element's children (`unread`); and on
+Windows, a provider that did not list an element's children (`unread`); on macOS, a list
+whose rows were read in view only (`rows`, whose own note stands after that of any other cut); and on
 Windows the depth limit alone (`depth`, which `DEPTH_NOTE` already explains, so no
 truncation line is added). A full budget comes first because the rows shown end there
 even when the macOS walk's secure-field scan past it then runs out of time. A Windows
@@ -12447,6 +12472,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
 | `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
