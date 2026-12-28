@@ -1677,13 +1677,13 @@ pending_ids = rig.source._events.pending_ids
 
 # WRONG: accepts fewer arguments than the product passes
 def looked() -> list[str]:
-    armed.set()
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
     return pending_ids()
 
 # RIGHT: a wrapper forwards whatever it is called with, so a new parameter reaches the
 # real function
 def looked(*args: Any, **kwargs: Any) -> list[str]:
-    armed.set()
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
     return pending_ids(*args, **kwargs)
 ```
 
