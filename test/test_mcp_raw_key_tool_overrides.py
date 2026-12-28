@@ -437,6 +437,24 @@ async def test_server_switch_off_passes_a_modifier_only_store_entry(
 
 
 @pytest.mark.asyncio
+async def test_server_switch_off_mutes_a_store_registry_pointer_not_the_raw_key(
+    home: SimpleNamespace,
+) -> None:
+    """A store registry pointer installs its server under the name, so the switch
+    mutes that pointer and leaves the raw Kiro global key as it was."""
+    _write(home.store, {ALIAS: {"type": "registry"}})
+    _write(home.kiro_global, {RAW: {"command": home.commands["raw"]}})
+    before = home.kiro_global.read_bytes()
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    assert home.kiro_global.read_bytes() == before
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: {"type": "registry", "disabled": True}}
+
+
+@pytest.mark.asyncio
 async def test_switching_on_a_store_server_copies_no_raw_sibling_into_its_mount(
     home: SimpleNamespace,
 ) -> None:

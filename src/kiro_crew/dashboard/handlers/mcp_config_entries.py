@@ -483,8 +483,8 @@ def _kiro_global_key_for_row(servers: Any, name: str, *, server: bool = False) -
 
     A tool switch defers on any entry under *name* (:func:`_name_held_elsewhere`,
     the rule the session's ``disabledTools`` reader follows). A *server* switch
-    defers only to a store entry that declares a launch, since a modifier-only one
-    mounts nothing, and raises :class:`SwitchTargetAmbiguous` when a provider global
+    defers only to a store entry that installs a server (a launch or a registry
+    pointer), since a modifier-only one mounts nothing, and raises :class:`SwitchTargetAmbiguous` when a provider global
     declares *name* beside a raw key: a stub under *name* would sit in front of the
     provider's declaration in the rebuild.
     """
@@ -493,11 +493,13 @@ def _kiro_global_key_for_row(servers: Any, name: str, *, server: bool = False) -
     if not server:
         return None if _name_held_elsewhere(name) else _config_key_for(servers, name)
 
+    from kiro_crew.mcp_cleanup import mcp_entry_installs_server  # noqa: PLC0415
+
     def declared(paths: list[Path]) -> bool:
         for path in paths:
             held = _load_json_or_empty(path).get("mcpServers")
             entry = held.get(name) if isinstance(held, dict) else None
-            if isinstance(entry, dict) and _declares_server(entry):
+            if mcp_entry_installs_server(entry):
                 return True
         return False
 

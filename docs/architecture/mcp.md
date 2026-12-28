@@ -1748,7 +1748,7 @@ with it, or the Kiro Crew store or a provider global holds the alias as its own 
 When the store or a provider global holds the row's name itself, that entry is the mount
 and the raw key mounts beside it as `playwright-mcp-2`, so the route writes the list
 under the row's name instead. `POST /api/mcp/toggle` leaves such a raw key as it was
-too: a name the store declares with a launch is switched in the store, and a name a
+too: a name the store installs (a launch or a registry pointer) is switched in the store, and a name a
 provider global declares beside the raw key is refused with `409`
 `mcp_server_name_ambiguous`, since a Kiro global stub under the name would sit in front
 of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
