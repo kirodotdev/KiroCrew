@@ -19,7 +19,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -125,14 +124,12 @@ def test_a_reply_where_the_message_came_from_goes_out_and_a_post_elsewhere_asks(
         SecretVault(home).set_many_sync({"probe-bot": fake.token, "probe-app": fake.token})
 
     def posts(conversation: str) -> list[str]:
-        log = json.loads(
-            urllib.request.urlopen(fake.base + "/log", timeout=FALLBACK_TIMEOUT_SECS).read()
-        )
-        return [
-            m["text"]
-            for m in log["messages"]
-            if m["channel"] == conversation and m["user"] == "UBOT"
-        ]
+        with fake.cv:  # the fake runs in this process: read what it stored
+            return [
+                m["text"]
+                for m in fake.messages
+                if m["channel"] == conversation and m["user"] == "UBOT"
+            ]
 
     def step(step: str, label: str) -> dict[str, Any] | None:
         return next(
