@@ -42,6 +42,10 @@ describe('useInterruptedRowLabel', () => {
     expect(label({ resume_waiting: true })).toBe('Turn interrupted · Waiting to resume')
   })
 
+  it('keeps naming the sign-in on a held row that ended on a sign-in error', () => {
+    expect(label({ resume_waiting: true, interrupted_by_sign_in: true })).toBe('Turn interrupted · Sign in, then Resume')
+  })
+
   it('says it is waiting while a Resume-all run is about to reach it', () => {
     act(() => setResumeAllWaiting(['chat-1']))
     try {
