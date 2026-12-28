@@ -15,10 +15,11 @@ import functools
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 from aiohttp import web
 
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
 from kiro_crew.dashboard.handlers.prompts_caller_gates import (
     _audit_unread,
     _prompt_local_project,
@@ -27,7 +28,7 @@ from kiro_crew.dashboard.handlers.prompts_caller_gates import (
 from kiro_crew.dashboard.handlers.prompts_paths import _local_prompt_scan_root, _plain_stem_ok
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
-from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
+from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter, split_frontmatter
 from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.security import (  # noqa: F401 - pinned by test_prompts_handler_facade.py
     redact_credentials,
@@ -36,6 +37,9 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_prompts_handler_
 from kiro_crew.user_json import wide_bom_reason
 
 from ._shared import _read_session_key
+
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
 
 
 def _list_aim_prompts(project_dir=None):
@@ -64,6 +68,12 @@ def _description_from_text(text: str) -> str:
     Uses the same ``SKILL_LOADER`` grammar ``SkillsLoader._parse_frontmatter``
     uses — that method is a one-line path wrapper over this parser — so a
     block-scalar description resolves identically on both paths.
+
+    The scan starts after the closing fence's line (``--- # end of front matter``); lines
+    end where ``str.splitlines`` ends them. In the first 900 characters it skips ``#`` lines
+    a CommonMark parse puts in code and ``# comment`` lines four columns into a paragraph. A
+    ``#`` line the parse does not reach counts: it skips blocks nested seven levels deep (a list
+    counts two), and a list that deep can end it early. An unclosed block is not front matter.
     """
     try:
         meta = parse_frontmatter(text, SKILL_LOADER)
@@ -71,11 +81,72 @@ def _description_from_text(text: str) -> str:
         meta = {}
     if meta.get("description"):
         return meta["description"]
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
-            return re.sub(r"^#+\s*", "", stripped).strip()
-    return ""
+    try:
+        body = split_frontmatter(text, SKILL_LOADER)[1]
+    except ValueError:
+        body = text
+    if "#" not in body:
+        return ""
+    split_off = body != text  # a block was split off: the body starts on its closer's line
+    body = body.replace("\r\n", "\n") if "\r" in body else body  # one ``\n`` per line break
+    if not body.isascii() or any(brk in body for brk in "\r\v\f\x1c\x1d\x1e"):
+        body = re.sub(r"[\r\v\f\x1c-\x1e\x85\u2028\u2029]", "\n", body)
+    body = body.partition("\n")[2] if split_off else body
+    line = _heading_line(body)
+    return "" if line is None else re.sub(r"^#+\s*", "", line.strip()).strip()
+
+
+def _heading_line(body: str) -> str | None:
+    """The first ``#`` line of *body* not in code or deep in a paragraph; past the head, any one."""
+    cut = body.rfind("\n", 0, _STRUCTURE_CHARS) + 1 if len(body) > _STRUCTURE_CHARS else len(body)
+    leaves = None
+    at, line_no, seen = -1, 0, 0
+    for offset, line in _hash_lines(body):
+        if offset >= cut:
+            return line  # past the parsed head
+        if leaves is None:  # the first ``#`` line in the head
+            lead = line.expandtabs(4)
+            if len(lead) - len(lead.lstrip(" ")) < 4 and all(
+                body.find(mark, 0, offset) < 0 for mark in ("```", "~~~")
+            ):
+                return line  # too shallow for code, and no fence before it
+            head = body[:cut]  # whole lines: a line cut short can change how lines above it parse
+            tokens = _code_parser().parse(head)
+            leaves = [(t.map, t.type) for t in tokens if t.map and t.type in _LEAF_BLOCKS]
+        line_no, seen = line_no + body.count("\n", seen, offset), offset
+        while at + 1 < len(leaves) and leaves[at + 1][0][0] <= line_no:
+            at += 1  # the last leaf block starting at or before this line
+        (_, end), kind = leaves[at] if at >= 0 else ((0, 0), "")
+        if line_no >= end or kind == "heading_open":
+            return line
+        if kind == "paragraph_open" and not re.match(r"#{1,6}(?:[ \t]|$)", line.lstrip(" \t")):
+            return line  # ``#hashtag``; a heading-shaped line in a paragraph is four columns in
+    return None  # every ``#`` line is in code or deep in a paragraph
+
+
+def _hash_lines(body: str) -> Iterator[tuple[int, str]]:
+    """``(offset, line)`` for each line of *body* whose first mark is ``#``, in order."""
+    offset = 0
+    for line in body.split("\n"):  # main's scan, plus offsets: a regex reads blanks 10x slower
+        if line.lstrip()[:1] == "#":
+            yield offset, line
+        offset += len(line) + 1
+
+
+@functools.cache
+def _code_parser() -> MarkdownIt:
+    """Block-level CommonMark parser, 7 levels deep, built on first use: the import takes 35 ms."""
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark", {"maxNesting": 7}).disable("inline")
+    parser.parse("x")  # fill its rule caches before threads share it: a half-filled one hangs
+    return parser
+
+
+# The blocks the scan tells apart: a ``#`` line in any other (raw HTML), or unparsed, is taken.
+_LEAF_BLOCKS = ("code_block", "fence", "heading_open", "paragraph_open")
+# A prompt's parsed head, in whole lines: the slowest found take about 15 ms, 1.5 s for 100 files.
+_STRUCTURE_CHARS = 900
 
 
 def _extract_sop_description(path: Path) -> str:
@@ -199,7 +270,9 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
     description the by-name read gave it, and would make one oversized file the
     listing's problem rather than that prompt's.
     """
-    raw = safe_read_file_bytes_nolink(str(path), within_root=str(root_real), allow_truncate=True)
+    raw = safe_read_file_bytes_nolink(
+        _share_as_drive(str(path)), within_root=str(root_real), allow_truncate=True
+    )
     if raw is None:
         _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
         return ""

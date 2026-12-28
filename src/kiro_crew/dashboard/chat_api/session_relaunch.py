@@ -746,6 +746,30 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if project:
+        from kiro_crew.hooks import unc_root_refused
+
+        # Lexical, before probe_project_dir resolves it: on Windows, resolving
+        # a share spelling contacts the named host. A NUL makes expanduser
+        # raise; probe_project_dir refuses that text below.
+        try:
+            expanded = os.path.expanduser(project)
+        except ValueError:
+            expanded = project
+        if await asyncio.to_thread(unc_root_refused, expanded):
+            sel().log_api_access(
+                caller=request.get("user", "dashboard"),
+                operation="chat_slot_project",
+                outcome="denied",
+                resources=f"slot={name} project={project}",
+                error="network share",
+            )
+            return web.json_response(
+                {
+                    "error": "Project must be a local directory, not a network share",
+                    "code": "unc_path_refused",
+                },
+                status=400,
+            )
         probed = await asyncio.to_thread(probe_project_dir, project)
         if probed is None:
             return web.json_response(
@@ -758,7 +782,8 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         if not is_dir:
             from kiro_crew.dashboard.chat_folders_paths import wsl_spelling_hint
 
-            hint = wsl_spelling_hint(typed)
+            # Off the loop: the WSL probes read /proc and binfmt_misc, which can automount.
+            hint = await asyncio.to_thread(wsl_spelling_hint, typed)
             return web.json_response(
                 {"error": f"Not a directory. {hint}" if hint else "Not a directory"}, status=400
             )

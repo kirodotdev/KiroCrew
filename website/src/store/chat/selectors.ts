@@ -3,7 +3,7 @@
  *  Continue / Resume predicates that mirror the backend's `_is_interrupted` /
  *  `is_turn_interrupted`. */
 import type { RootState } from '../index'
-import type { ChatMessage, ToolActivity } from '../../types'
+import type { ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
 import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -13,7 +13,8 @@ import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
 import { rowSendIds } from '../../utils/rowSendIds'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
-import { isPendingCoordinatorApproval } from './coordinatorApprovals'
+import { cardOutlivesTurn } from './coordinatorApprovals'
+import { unconfirmedSendOf } from './transcript'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
 import { gatewayStripStart, isGatewaySpace } from '../../app-sdk/protocol/gatewayText'
@@ -87,21 +88,38 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 /** Per-slot pending tool-approval (unresolved permission after the slot's last
  *  user message) — slot-aware version of ChatInput's old selectPendingApproval,
  *  so each grid pane's approval bar reflects ITS slot, not the global active one.
- *  A coordinator-registry card counts wherever it sits: it waits on the
- *  registry, not on the chat's turn, so a later send does not end it. */
+ *  A card that outlives its turn (`cardOutlivesTurn`) counts wherever it sits,
+ *  also when it is older than the loaded page: the chat's row then names it. */
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null => {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
-  // turn, so they must not hide a pending approval bar (#1667).
+  // turn, so they must not hide a pending approval bar (#1667). Nor does a send
+  // the gateway never received (`unconfirmedSendOf`).
   let lastUserIdx = -1
-  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend) { lastUserIdx = i; break } }
+  for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend && !unconfirmedSendOf(msgs[i])) { lastUserIdx = i; break } }
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     if (i > lastUserIdx
       ? m.role === 'permission' && !m.meta?.resolved && m.meta?.approval_id
-      : isPendingCoordinatorApproval(m)) return m
+      : cardOutlivesTurn(m)) return m
   }
-  return null
+  return slot ? cardAbovePage(slotRowByKey(state.dashboard?.slots ?? NO_ROWS, slot)?.pending_approval_info, msgs) : null
+}
+
+const NO_ROWS: ChatSlot[] = []
+const cardsAbovePage = new WeakMap<PendingApproval, ChatMessage>()
+/** The open card the chat's row names, when no loaded row is that card. One object
+ *  per row snapshot, so a selector that returns it stays stable. */
+function cardAbovePage(info: PendingApproval | null | undefined, msgs: readonly ChatMessage[]): ChatMessage | null {
+  if (!info || info.outlives_turn !== '1' || !info.request_mid) return null
+  if (msgs.some(m => m.meta?.mid === info.request_mid)) return null
+  let card = cardsAbovePage.get(info)
+  if (!card) {
+    const { tool, request_id, request_mid } = info
+    card = { role: 'permission', content: tool, cls: '', meta: { ...info.card, approval_id: request_id, mid: request_mid } }
+    cardsAbovePage.set(info, card)
+  }
+  return card
 }
 
 /** Whether `slot`'s own turn is running, sub-agents aside. A composer send
@@ -162,6 +180,10 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   automation_notice: true,
   workflow: true,
   heartbeat: true,
+  subagent_health: true,
+  terminal_run: true,
+  approval_answered: true,
+  webhook: true,
 }
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
@@ -202,11 +224,13 @@ export const selectActiveSlotProject = (state: RootState): string | undefined =>
  * a stop in flight, an optimistic local turn, a running subagent, or a queued
  * message the runner is about to pick up itself.
  *
- * Computed locally on purpose: `messages`, `slotRunning`, `slotStopping` and the
- * queue are all already in this store, so no server field is needed to decide
- * what to SHOW. The server re-checks under the slot lock when the button is
- * actually pressed — this view is a lagging WS snapshot, so it cannot be the
- * authority for dispatching a turn.
+ * Computed locally: `messages`, `slotRunning`, `slotStopping` and the queue are
+ * all already in this store. One case needs the server: when the loaded rows hold
+ * no floor (a long turn's tool rows fill them), the slot row's `has_conversation`
+ * decides, since the server's guard reads rows this tab has not loaded. The
+ * server re-checks under the slot lock when the button is actually pressed —
+ * this view is a lagging WS snapshot, so it cannot be the authority for
+ * dispatching a turn.
  *
  * An empty transcript returns false, which keeps a brand-new chat's send button
  * disabled exactly as it is today.
@@ -271,7 +295,10 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       return true
     }
   }
-  return false
+  // The loaded rows hold no floor: a long turn's tool rows can fill every row
+  // this tab loaded, or the server's whole window. The server's own guard has
+  // seen more of the transcript, so its answer decides.
+  return dashSlot?.has_conversation === true
 }
 
 /** First whitespace-separated token by PYTHON's splitting rule, or undefined

@@ -128,7 +128,12 @@ async def test_a_message_during_the_hard_threshold_compaction_is_queued() -> Non
     d.handle_message = _replay  # type: ignore[method-assign]  # the drain's replay
     sessions._busy = True  # the answered turn still holds the session for its notice
     notice = asyncio.create_task(
-        d._maybe_notice(_inbound("hello"), d._session_key(_EMAIL), provider)
+        d._maybe_notice(
+            _inbound("hello"),
+            d._session_key(_EMAIL),
+            provider,
+            gen=d._conv.current_gen(_EMAIL),
+        )
     )
     try:
         await await_until(provider.running, what="the hard-threshold compaction to start")

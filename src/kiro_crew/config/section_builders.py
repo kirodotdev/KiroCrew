@@ -44,6 +44,7 @@ from kiro_crew.config.fields import (
     _safe_float,
     _safe_int,
     _safe_list,
+    _safe_nonnegative_float,
     _safe_nonnegative_int,
     _safe_str,
     field_default,
@@ -52,6 +53,7 @@ from kiro_crew.config.integration_sections import (
     ComputerUseConfig,
     InstancesConfig,
     McpConfig,
+    McpEventSubscriptionsConfig,
     McpGatewayConfig,
     McpResourceSubscriptionsConfig,
     PublishConfig,
@@ -73,6 +75,7 @@ from kiro_crew.config.memory_sections import (
     SkillsConfig,
     _coerce_embedding_provider,
     _read_auto_add_documents,
+    consolidation_selection_mode_from,
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
@@ -104,6 +107,7 @@ from kiro_crew.config.sections import (
     SWEEP_CHUNK_BUDGET_MAX,
     THRESHOLD_PCT_MIN,
     CodeChannelDefaultsConfig,
+    ComputerUseDesktopAgentConfig,
     ComputerUseLiveConfig,
     DiscordConfig,
     FeishuConfig,
@@ -135,6 +139,8 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CRON_MAX_WORKERS_MAX,
+    CRON_MAX_WORKERS_MIN,
     CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
@@ -144,6 +150,7 @@ from kiro_crew.config.service_sections import (
     TaskRunnerConfig,
     WatchdogConfig,
     WorkLedgerConfig,
+    normalize_low_battery_pct,
     normalize_on_battery,
 )
 from kiro_crew.effort import is_valid_effort
@@ -177,8 +184,8 @@ def _build_taskrunner_config(taskrunner_data: dict) -> TaskRunnerConfig:
     section = SectionReader(TaskRunnerConfig, taskrunner_data)
     argv = section.get("test_command")
     return TaskRunnerConfig(
-        # Only a literal false turns it off: Task Runner shipped on.
-        enabled=section.get("enabled") is not False,
+        # Only a literal true turns it on: Task Runner ships off on a new install.
+        enabled=section.get("enabled") is True,
         max_parallel_steps=section.get("max_parallel_steps"),
         workspace_dir=str(section.get("workspace_dir")),
         # All or nothing: dropping one bad element would run a different command.
@@ -217,7 +224,12 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
-    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+    return CronConfig(
+        sign_in_notice=section.read("sign_in_notice", _safe_bool),
+        max_workers=section.read(
+            "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
+        ),
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
@@ -254,17 +266,45 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
 
 def _build_power_config(power_data: dict) -> PowerConfig:
     section = SectionReader(PowerConfig, power_data)
-    return PowerConfig(on_battery=normalize_on_battery(section.get("on_battery")))
+    return PowerConfig(
+        on_battery=normalize_on_battery(section.get("on_battery")),
+        low_battery_pct=normalize_low_battery_pct(section.get("low_battery_pct")),
+    )
+
+
+def _positive_window(value: object, default: float) -> float:
+    """A watchdog probe window: a positive number, else the field default.
+
+    Unlike the silence timers below, these windows have no "0 = off" reading:
+    the dispatch loop keeps waiting only while the idle time is within the
+    window, so a stored 0 or negative is a zero-second window that probes
+    (``session/cancel``) every silent model wait once ``check_after_secs``
+    passes, instead of disabling the probe the way 0 does for its sibling
+    fields. Fall back to the shipped default rather than clamp to a floor,
+    so an operator who meant "off" gets the documented window, not an
+    immediate probe. ``SectionReader.read`` reports the substitution because
+    the caller passes ``unclamped=_safe_float``.
+    """
+    result = _safe_float(value, default)
+    return result if result > 0 else default
 
 
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
     section = SectionReader(WatchdogConfig, watchdog_data)
     return WatchdogConfig(
         check_after_secs=section.read("check_after_secs", _safe_float),
-        stale_window_secs=section.read("stale_window_secs", _safe_float),
-        tool_stall_suspect_secs=section.read("tool_stall_suspect_secs", _safe_float),
-        tool_stall_hard_cap_secs=section.read("tool_stall_hard_cap_secs", _safe_float),
-        model_silent_probe_secs=section.read("model_silent_probe_secs", _safe_float),
+        stale_window_secs=section.read(
+            "stale_window_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_suspect_secs=section.read(
+            "tool_stall_suspect_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_hard_cap_secs=section.read(
+            "tool_stall_hard_cap_secs", _positive_window, unclamped=_safe_float
+        ),
+        model_silent_probe_secs=section.read(
+            "model_silent_probe_secs", _positive_window, unclamped=_safe_float
+        ),
         remote_flat_probe_secs=section.read("remote_flat_probe_secs", _safe_float),
         builtin_tool_silence_secs=section.read("builtin_tool_silence_secs", _safe_float),
         mcp_network_silence_secs=section.read("mcp_network_silence_secs", _safe_float),
@@ -395,6 +435,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             "consolidation_write_child_process", _safe_bool
         ),
         repeated_failures_notice=section.read("repeated_failures_notice", _safe_bool),
+        show_lesson_sweep_notice=section.read("show_lesson_sweep_notice", _safe_bool),
         recall_pool_processes=section.read("recall_pool_processes", _safe_int, 0, 8),
         recall_pool_worker_max_mb=section.read(
             "recall_pool_worker_max_mb", _safe_int, 256, 1024 * 1024
@@ -447,6 +488,9 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
         dream=dream_mode_from(section.get("dream")),
+        consolidation_selection=consolidation_selection_mode_from(
+            section.get("consolidation_selection")
+        ),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
@@ -684,8 +728,28 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
         resource_subscriptions=McpResourceSubscriptionsConfig(
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
+            event_service=subscriptions_data.get("event_service") is True,
+            wake_window_secs=subscriptions.read(
+                "wake_window_secs",
+                # One day: a larger value (nanoseconds typed for seconds) overflows the
+                # wake timer's deadline, so it falls back to the default like a negative.
+                lambda value, default: _safe_nonnegative_float(value, default, hi=86400.0),
+            ),
+            # 0 means no daily limit, so a negative falls back to the default
+            # instead of clamping to 0 and lifting the limit.
+            wakes_per_day=subscriptions.read("wakes_per_day", _safe_nonnegative_int),
+            remote_enabled=subscriptions_data.get("remote_enabled") is True,
+        ),
+        event_subscriptions=McpEventSubscriptionsConfig(
+            enabled=_section_dict(mcp_gateway_data, "event_subscriptions").get("enabled") is True,
         ),
     )
+
+
+def _section_dict(data: dict, name: str) -> dict:
+    """*data*'s sub-section *name*, or ``{}`` when it is not an object."""
+    value = data.get(name)
+    return value if isinstance(value, dict) else {}
 
 
 def _build_instances_config(
@@ -864,6 +928,9 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False for the same reason: an unreadable value sends the whole tree.
         refresh_diff=section.read("refresh_diff", _safe_bool),
         live=ComputerUseLiveConfig.from_raw(computer_use_data.get("live")),
+        desktop_agent=ComputerUseDesktopAgentConfig.from_raw(
+            computer_use_data.get("desktop_agent")
+        ),
     )
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.registry_git_preflight import per_user_git
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.clone_metadata import (
     _HEAD_READ_LIMIT,
@@ -41,6 +43,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _GIT_NO_REDIRECTS_PAIR,
     _git_network_failure_hint,
     _git_output_is_auth_shaped,
+    _git_output_is_no_read_access,
     _git_output_is_redirect,
     _git_output_is_ssh_name_unresolved,
     _git_target_is_unsupported,
@@ -52,6 +55,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_url_text,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.process_wait import _communicate_while_progressing
 from kiro_crew.apps.registry_pipeline.recovery import (
     _app_sources_dir,
     _move_checkout_aside,
@@ -66,6 +70,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_NETWORK_ENV_KEYS,
     _found_agent_socket,
     _git_network_step_env,
+    _index_tls_config,
     _proxy_env_has_credentials,
     _uses_http_proxy,
     _with_windows_longpaths,
@@ -73,6 +78,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     minimal_env,
     transfer_home,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.owner_only_files import ensure_directory as _ensure_directory
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
@@ -263,39 +269,6 @@ async def _mkdtemp_settled(prefix: str) -> str:
         raise
 
 
-async def _communicate_with_timeout(
-    proc: asyncio.subprocess.Process,
-    timeout: float,
-) -> tuple[bytes, bytes]:
-    """Communicate with a subprocess, killing its whole process tree on timeout.
-
-    A timed-out ``git clone`` or ``/bin/sh -c <probe>`` can have descendants
-    (SSH, a version-probe binary, ...). Killing only the immediate child with
-    ``proc.kill()`` re-parents those grandchildren, so repeated timeouts leak
-    processes. We instead signal the child's entire process group via
-    ``platform_compat.kill_process_tree_async`` (killpg on POSIX, ``taskkill
-    /T`` on Windows) and then reap the direct child. Callers MUST spawn the
-    child with ``start_new_session`` (POSIX) / ``CREATE_NEW_PROCESS_GROUP``
-    (Windows) so the group signal targets the child's own group and not the
-    gateway's — every registry caller does. If the group kill fails
-    (e.g. the child already exited, or it was never made a group leader) we
-    fall back to a pid-scoped ``proc.kill()`` so the child is never left
-    un-reaped. The reap itself goes through the shared
-    ``platform_compat.kill_and_reap``, which drains the pipes via
-    ``communicate()`` under a bound so a killed child blocked writing into a
-    full pipe cannot hang the caller.
-
-    A cancelled wait abandons the child exactly as a timeout does, and the
-    child leads its own session, so nothing else stops it: the cancel arm
-    kills and reaps the tree too before re-raising.
-    """
-    try:
-        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
-        await platform_compat.kill_and_reap(proc)
-        raise
-
-
 def _resolved_clone_commit(clone_root: Path) -> str:
     """Return the commit SHA checked out in *clone_root*, or ``""`` if unknown.
 
@@ -351,10 +324,13 @@ def _exists_sync(path: Path) -> bool:
     return path.exists()
 
 
-async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[bool, bool]:
+async def _probe_settled(
+    probe: Callable[[Path], Any], path: Path, *, executor: Any = None
+) -> tuple[Any, bool]:
     """Run ``probe(path)`` off the loop; return ``(answer, cancelled)``.
 
-    For a cleanup that must finish: a cancel landing during the probe is held
+    For work that must finish, a probe, a restore or a registration: it runs in the
+    caller's context, as ``asyncio.to_thread`` would. A cancel landing meanwhile is held
     until the worker settles and reported as ``cancelled`` instead of raised, so
     the caller can finish its restore and re-raise afterwards. A probe error is
     re-raised as it is, or, when a cancel was held, as ``CancelledError`` chained
@@ -364,7 +340,8 @@ async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[boo
     task (``asyncio.run`` teardown) would otherwise cancel it too, and the
     caller's restore would never run.
     """
-    worker = asyncio.get_running_loop().run_in_executor(None, probe, path)
+    context = contextvars.copy_context()
+    worker = asyncio.get_running_loop().run_in_executor(executor, context.run, probe, path)
     cancelled = False
     try:
         await asyncio.shield(worker)
@@ -381,6 +358,43 @@ async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[boo
             raise asyncio.CancelledError() from error
         raise error
     return worker.result(), cancelled
+
+
+def _put_checkout_back(moved_aside: Path, dest: Path) -> list[str]:
+    """Remove a failed clone at *dest* and rename *moved_aside* back; the log lines.
+
+    Runs in a worker, which must not append to a streaming log itself.
+    """
+    _rmtree_force_waiting(dest)
+    messages: list[str] = []
+    # If dest still exists the removal genuinely could not finish: `rmtree_force`
+    # clears the read-only bit, but a file another process holds OPEN still refuses to
+    # unlink on Windows. Move IT aside so the restore rename cannot collide. Keep the
+    # path inside app-sources.
+    if _exists_sync(dest):
+        partial_aside = dest.with_name(f"{dest.name}.partial-{uuid.uuid4().hex[:8]}")
+        try:
+            rename_with_retry(dest, partial_aside)
+        except OSError as move_exc:
+            return [
+                f"Cannot remove or move partial clone at {dest}: "
+                f"{move_exc}; old checkout remains at {moved_aside}"
+            ]
+        messages.append(
+            f"Undeletable partial clone moved to {partial_aside}; "
+            "remove it manually when the lock is released"
+        )
+        # Refresh mtime so the retention clock starts now (best-effort).
+        with contextlib.suppress(OSError):
+            os.utime(partial_aside)
+    try:
+        rename_with_retry(moved_aside, dest)
+    except OSError as exc:
+        messages.append(
+            f"Cannot restore moved-aside checkout at {moved_aside}: {exc}; "
+            f"recover your files from {moved_aside}"
+        )
+    return messages
 
 
 async def _clone_origin_url(dest: Path) -> str | None:
@@ -431,7 +445,7 @@ async def _clone_origin_url(dest: Path) -> str | None:
 def _trusted_git() -> str:
     """The ABSOLUTE git a registry/app-repo spawn runs, or ``""``.
 
-    The ``git`` on ``PATH``, as these spawns have always run, resolved to an
+    The ``git`` on ``PATH``, else :func:`per_user_git`'s, resolved to an
     absolute path so execvp does not re-resolve it at spawn time. A miss returns
     ``""`` and the caller refuses the spawn. Uncached, so a git installed after
     boot is found. Every spawn that uses it goes through the sandbox wrap. The
@@ -439,7 +453,7 @@ def _trusted_git() -> str:
     (see :func:`_git_fetch_ref`), and the owner config read, which runs outside
     the sandbox, uses only the system-folder git (see :func:`_transfer_env`).
     """
-    found = shutil.which("git")
+    found = shutil.which("git") or per_user_git()
     return os.path.abspath(found) if found else ""
 
 
@@ -595,21 +609,19 @@ async def _transfer_env(
     *,
     owner_designated: bool,
     forward_applied: list[bool],
+    git_bin: str = "",
 ) -> dict[str, str]:
     """Environment for a network TRANSFER (``clone --no-checkout`` / ``fetch``).
 
-    Isolated base (:func:`_git_network_step_env` -- system and global config off,
-    plus the empty HOME/XDG the caller layers on with :func:`isolated_git_home`),
-    the gateway's own transport credential rewrite (:func:`_git_transport_env`),
-    and -- for an OWNER-designated fetch only -- a vetted subset of the operator's
-    real config (:func:`_read_owner_transfer_config`). Index-originated fetches get
-    no subset. ``LC_ALL`` is pinned for the classifier.
+    Isolated base (:func:`_git_network_step_env`; the caller layers on the home),
+    the gateway's own credential rewrite (:func:`_git_transport_env`), and -- for an
+    OWNER-designated fetch only -- a vetted subset of the operator's real config
+    (:func:`_read_owner_transfer_config`). Any other fetch gets only what
+    :func:`_index_tls_config` says for *git_bin*, the git that runs it; the ``gh``
+    sign-in fetch is one of these. ``LC_ALL`` is pinned for the classifier.
 
-    *forward_applied* is the list the caller gave ``wrap_argv_async`` as
-    ``forward_ssh_auth_sock_out`` for the same spawn: the transfer keeps (and
-    repairs) the operator's ssh-agent socket only when the wrap actually applied
-    the forward, and starts with neither ``SSH_AUTH_SOCK`` nor ``SSH_AGENT_PID``
-    otherwise.
+    *forward_applied* is the ``forward_ssh_auth_sock_out`` list of the same spawn's
+    wrap: without an applied forward the transfer gets no ssh-agent variable.
     """
     base = clone_env
     if owner_designated:
@@ -631,6 +643,8 @@ async def _transfer_env(
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)
+    else:
+        base = _append_git_config_pairs(base, await _index_tls_config(git_bin, git_url))
     base = _git_transport_env(credential_target, git_url, base)
     env = await _git_network_step_env(base, git_url, forward_applied=forward_applied)
     env["LC_ALL"] = _GIT_CLONE_LOCALE
@@ -651,8 +665,8 @@ async def _local_checkout(
     The transfer ran ``clone --no-checkout`` so the working tree is empty; this
     materialises it and runs the Git LFS smudge and any filter driver, which
     resolve from the operator's config because this step keeps *clone_env* rather
-    than the isolated transfer env. The LFS endpoint pin keeps a smudge on
-    *git_url*'s own host. Returns ``(exit_code, loggable_output)``.
+    than the isolated transfer env. The LFS endpoint pin keeps the smudge's API
+    request on *git_url*'s host. Returns ``(exit_code, loggable_output)``.
     """
     checkout_cmd = [
         git_bin,
@@ -735,23 +749,22 @@ async def _clone_origin_matches(dest: Path, git_url: str) -> bool:
 _KILL_GRACE_PERIOD = 5  # seconds to wait after SIGTERM before SIGKILL
 
 
-async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
-    """Send SIGTERM to the process group, escalate to SIGKILL if needed.
+def _kill_group_members(pid: int) -> None:
+    if platform_compat.pgroup_exists(pid):
+        with contextlib.suppress(OSError, ValueError, OverflowError):
+            platform_compat.kill_process_group(pid, platform_compat.SIGKILL)
 
-    Routed through platform_compat (killpg on POSIX, taskkill /T on Windows) so
-    the app-build timeout path doesn't AttributeError on win32.
-    """
-    # Async variants offload Windows taskkill to subprocess_executor so this
-    # The build timeout path never blocks the event loop on taskkill.exe.
-    # POSIX branch stays inline (os.killpg is non-blocking).
-    try:
-        await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGTERM)
-    except OSError:
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_PERIOD)
-    except asyncio.TimeoutError:
-        await platform_compat.kill_and_reap(proc)
+
+async def _kill_process_group(
+    proc: asyncio.subprocess.Process, *, grace: float | None = None
+) -> None:
+    """SIGTERM, then after *grace* SIGKILL, *proc*'s group; a reaped leader's members skip SIGTERM."""
+    if proc.returncode is not None:
+        _kill_group_members(proc.pid)
+    await platform_compat.terminate_and_reap(
+        proc, grace=_KILL_GRACE_PERIOD if grace is None else grace
+    )
+    _kill_group_members(proc.pid)
 
 
 async def _git_fetch_ref(
@@ -768,6 +781,7 @@ async def _git_fetch_ref(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Materialise *dest* from one remote ref. Returns None on success.
 
@@ -823,6 +837,13 @@ async def _git_fetch_ref(
     step, not only the network one, runs the git :func:`_resolve_gh_git` validated,
     and none runs without it. It never combines with embedded credentials or an
     index-originated fetch.
+
+    *wait_on_progress* runs the network step with ``--progress`` and keeps it going
+    while git reports progress (:func:`_communicate_while_progressing`) instead of
+    stopping it ``_CLONE_TIMEOUT`` after it started. It also keeps the fetched pack,
+    as a clone does: git unpacks a pack of under 100 objects instead, and reports
+    nothing until a whole object is in. :func:`_git_clone_or_pull` and an install's
+    :func:`_fetch_app_manifest` set it; every other caller keeps the fixed wait.
     """
     transport_target = credential_target or git_url
     if _git_target_is_unsupported(transport_target):
@@ -873,12 +894,10 @@ async def _git_fetch_ref(
         if not git_bin:
             return 128, "no trusted git executable for the registry fetch"
         argv = [git_bin, *argv[1:]]
-        # Prepend the hooks/fsmonitor neutralizer to EVERY git spawn (network or
-        # not): the init/checkout steps run with *clone_env*, which carries no such
-        # override, so without this a repo-shipped ``post-checkout`` executes during
-        # checkout. The ``-c`` overrides go right after the executable so they
-        # precede the subcommand. The LFS pin keeps a smudge in the checkout on
-        # *git_url*'s host whatever the repository's ``.lfsconfig`` names.
+        # EVERY git spawn gets the neutralizer: *clone_env* carries no such override,
+        # so without it a repo-shipped ``post-checkout`` executes during checkout.
+        # The LFS pin keeps a smudge in the checkout on *git_url*'s host whatever
+        # the repository's ``.lfsconfig`` names.
         argv = [
             argv[0],
             *_HOOKS_NEUTRALIZER_ARGV,
@@ -909,19 +928,15 @@ async def _git_fetch_ref(
         )
         sandboxed = cgroup_scope_argv(sandboxed)
         if network:
-            # TRANSFER env: isolated, plus the owner-config subset for an
-            # owner-designated fetch (never for an index-originated one, and never
-            # for the fetch that signs in through ``gh``, which reads no system or
-            # global git config at all, as on base). The ssh
-            # agent socket is kept and repaired only when the wrap actually applied
-            # the forward (``forward_applied``). The LOCAL steps below keep
-            # *clone_env* so Git LFS and filter drivers still run.
+            # The fetch that signs in through ``gh`` gets no owner-config subset: only
+            # the TLS backend its own git's system config names, as an index fetch does.
             process_env = await _transfer_env(
                 clone_env,
                 git_url,
                 credential_target,
                 owner_designated=not index_originated and not gh_path,
                 forward_applied=forward_applied,
+                git_bin=git_bin,
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
@@ -932,15 +947,8 @@ async def _git_fetch_ref(
                 token_env = keyring.gh_keyring_token_env
                 process_env.update(await asyncio.to_thread(token_env, "github.com", process_env))
         elif mask_local_git_config:
-            # Prewarm only. The local steps (init, checkout, branch) need no
-            # credential helper, so they run with system and global git config
-            # disabled. A repository selects filter drivers by name through
-            # ``.gitattributes``; the PROGRAM behind that name comes from the
-            # operator's global/system config, and with those files out of scope no
-            # ``filter.<name>.smudge`` resolves, so a checkout can execute nothing a
-            # repository chose. The network step keeps the operator's config for
-            # its credential helpers. Installs do NOT take this branch: the same
-            # masking disables Git LFS and would check out pointer files.
+            # Prewarm only, never an install (see the docstring): with these files
+            # off, a filter driver the repository selects resolves to no program.
             process_env = _with_windows_longpaths(
                 {
                     **clone_env,
@@ -950,15 +958,12 @@ async def _git_fetch_ref(
             )
         else:
             process_env = clone_env
-        # The network step reads none of the user's git config: an empty temp
-        # HOME/XDG (removed when this block exits) on top of the system/global
-        # disable in ``_git_network_env``. The local init/checkout steps keep
-        # *clone_env* so a legitimate install still resolves the operator's filter
-        # drivers and Git LFS.
+        # The local init/checkout steps keep *clone_env*, HOME included, so an install
+        # still resolves the operator's filter drivers and Git LFS.
         with contextlib.ExitStack() as home_stack:
             if network:
                 # Owner-designated keeps the real HOME (its credential store and
-                # .netrc still work); an index-originated transfer gets the empty
+                # .netrc still work); an index-originated transfer gets an empty temp
                 # HOME. Global/system config is off either way via _git_network_env.
                 process_env = {
                     **process_env,
@@ -974,7 +979,10 @@ async def _git_fetch_ref(
                 env=process_env,
             )
             try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                if network and wait_on_progress:
+                    out = await _communicate_while_progressing(proc, timeout)
+                else:
+                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
                 await _kill_process_group(proc)
                 return 124, "timed out"
@@ -1073,9 +1081,11 @@ async def _git_fetch_ref(
                 [
                     "git",
                     *hardening,
+                    *(["-c", "fetch.unpackLimit=1"] if wait_on_progress else []),
                     "fetch",
                     "--no-auto-maintenance",
                     "--no-tags",
+                    *(["--progress"] if wait_on_progress else []),
                     "--depth",
                     "1",
                     git_url,
@@ -1230,11 +1240,12 @@ async def _git_fetch_commit(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Materialise *dest* at exactly *commit*. Returns None on success.
 
-    *index_originated* and *gh_path* are forwarded to :func:`_git_fetch_ref`; see
-    there.
+    *index_originated*, *gh_path* and *wait_on_progress* are forwarded to
+    :func:`_git_fetch_ref`; see there.
     """
     return await _git_fetch_ref(
         git_url,
@@ -1247,6 +1258,7 @@ async def _git_fetch_commit(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         index_originated=index_originated,
         gh_path=gh_path,
+        wait_on_progress=wait_on_progress,
     )
 
 
@@ -1263,6 +1275,7 @@ async def _git_fetch_branch(
     forward_ssh_auth_sock: bool = False,
     index_originated: bool = True,
     gh_path: str = "",
+    wait_on_progress: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch and check out *branch* without exposing credentials to checkout.
 
@@ -1270,7 +1283,8 @@ async def _git_fetch_branch(
     is for the pre-install store-art prewarm only and stays off for installs.
     *forward_ssh_auth_sock* is forwarded the same way and reaches the network step
     only; a caller sets it when the owner designated *git_url*. *index_originated*
-    is forwarded too; an owner-designated caller passes ``False``.
+    is forwarded too; an owner-designated caller passes ``False``. So is
+    *wait_on_progress*.
     """
     return await _git_fetch_ref(
         git_url,
@@ -1285,6 +1299,7 @@ async def _git_fetch_branch(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         index_originated=index_originated,
         gh_path=gh_path,
+        wait_on_progress=wait_on_progress,
     )
 
 
@@ -1669,6 +1684,7 @@ async def _git_clone_or_pull(
                 forward_ssh_auth_sock=forward_sock,
                 index_originated=index_originated,
                 gh_path=gh_path,
+                wait_on_progress=True,
             )
             if result is not None:
                 return result
@@ -1686,6 +1702,7 @@ async def _git_clone_or_pull(
                 sandbox_mode=sandbox_mode,
                 index_originated=index_originated,
                 gh_path=gh_path,
+                wait_on_progress=True,
             )
             if result is not None:
                 return result
@@ -1710,11 +1727,13 @@ async def _git_clone_or_pull(
             *_HOOKS_NEUTRALIZER_ARGV,
             "clone",
             "--no-checkout",
+            "--progress",
             "--depth",
             "1",
             "--branch",
             branch,
             "--single-branch",
+            "--",
             git_url,
             str(dest),
         ]
@@ -1735,6 +1754,7 @@ async def _git_clone_or_pull(
             credential_target,
             owner_designated=not index_originated,
             forward_applied=clone_applied,
+            git_bin=git_bin,
         )
         # `rmtree_force`, never `shutil.rmtree(..., ignore_errors=True)`: what a
         # half-finished `git clone` leaves at *dest* is a git checkout, and git
@@ -1772,7 +1792,7 @@ async def _git_clone_or_pull(
                 env=transport_env,
             )
             try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_CLONE_TIMEOUT)
+                stdout = await _communicate_while_progressing(proc, _CLONE_TIMEOUT)
                 clone_output = _loggable_git_transport_output(
                     stdout.decode(errors="replace").strip(),
                     credentialed=credentialed_transport,
@@ -1781,7 +1801,11 @@ async def _git_clone_or_pull(
             except asyncio.TimeoutError:
                 await _kill_process_group(proc)
                 await _rmtree_force_settled(dest)
-                return {"ok": False, "name": dest.name, "error": "git clone timed out"}
+                return {
+                    "ok": False,
+                    "name": dest.name,
+                    "error": _with_network_hint("git clone failed", "timed out"),
+                }
             except asyncio.CancelledError:
                 await _kill_process_group(proc)
                 await _rmtree_force_settled(dest)
@@ -1850,13 +1874,12 @@ async def _git_clone_or_pull(
                         )
                         + ".",
                     }
+            if _git_output_is_no_read_access(clone_output):
                 return {
                     "ok": False,
                     "name": dest.name,
                     "code": "git_clone_failed",
-                    "error": _with_redirect_hint(
-                        _with_network_hint("git clone failed", clone_output), clone_output
-                    ),
+                    "error": "Git clone failed: this account has no read access to the repository.",
                 }
             return {
                 "ok": False,
@@ -1899,48 +1922,13 @@ async def _git_clone_or_pull(
                 if moved_aside_is_restorable and restorable_stale is not None:
                     restorable_stale.append(moved_aside)
             else:
-                # Clone did NOT succeed — remove any partial dest and restore
-                # the old checkout so the user's code is not stranded.
-                await _rmtree_force_settled(dest)
-                # If dest still exists the removal genuinely could not finish:
-                # `rmtree_force` clears the read-only bit, but a file another
-                # process holds OPEN still refuses to unlink on Windows. Move IT
-                # aside so the restore rename cannot collide. Keep the path inside
-                # app-sources. A cancel landing on this probe is held until the
-                # restore below has run.
-                still_there, cancel_owed = await _probe_settled(_exists_sync, dest)
-                if still_there:
-                    partial_name = f"{dest.name}.partial-{uuid.uuid4().hex[:8]}"
-                    partial_aside = dest.with_name(partial_name)
-                    try:
-                        await asyncio.to_thread(dest.rename, partial_aside)
-                        log_lines.append(
-                            f"Undeletable partial clone moved to {partial_aside}; "
-                            "remove it manually when the lock is released"
-                        )
-                    except OSError as move_exc:
-                        log_lines.append(
-                            f"Cannot remove or move partial clone at {dest}: "
-                            f"{move_exc}; old checkout remains at {moved_aside}"
-                        )
-                        # Cannot restore — bail out of the restore attempt.
-                        moved_aside = None  # skip the rename below
-                    else:
-                        # Refresh mtime so the retention clock starts now
-                        # (best-effort — harmless if it fails).
-                        try:
-                            await asyncio.to_thread(os.utime, partial_aside)
-                        except OSError:
-                            pass
-                if moved_aside is not None:
-                    try:
-                        await asyncio.to_thread(moved_aside.rename, dest)
-                    except OSError as exc:
-                        log_lines.append(
-                            f"Cannot restore moved-aside checkout at "
-                            f"{moved_aside}: {exc}; recover your files from "
-                            f"{moved_aside}"
-                        )
+                # Clone did NOT succeed: put the old checkout back, all of it in one
+                # worker, so a cancel (or a second one) cannot stop it halfway and
+                # leave the slot empty. The cancel is passed on once it has ended.
+                messages, cancel_owed = await _probe_settled(
+                    lambda slot: _put_checkout_back(moved_aside, slot), dest
+                )
+                log_lines.extend(messages)
                 if cancel_owed:
                     raise asyncio.CancelledError()
 

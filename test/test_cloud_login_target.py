@@ -834,6 +834,12 @@ class TestHandlerBoundary:
     async def test_identity_endpoint_is_owner_only_and_suggests_target(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_cloud as hc
 
+        # The kiro-cli whoami path: a host whose default harness is not KAS.
+        async def _not_kas() -> bool:
+            return False
+
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._vault_owns_usage", _not_kas)
+
         async def fake_bin():
             return "/bin/kiro-cli"
 
@@ -904,6 +910,12 @@ class TestHandlerBoundary:
         wrapper keeps its ``{}`` contract."""
         from kiro_crew.dashboard import handlers_cloud as hc
         from kiro_crew.dashboard.handlers import sessions as sessions_mod
+
+        # The kiro-cli whoami path: a host whose default harness is not KAS.
+        async def _not_kas() -> bool:
+            return False
+
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._vault_owns_usage", _not_kas)
 
         async def a_bin():
             return "/bin/kiro-cli"
@@ -1126,6 +1138,10 @@ class TestCliResolution:
         import subprocess
 
         from kiro_crew.cloud import login_target as lt
+
+        # The kiro-cli whoami path, reached only where Crew's own vault does not
+        # answer (an unreadable config); this build owns the Kiro sign-in otherwise.
+        monkeypatch.setattr("kiro_crew.auth.whoami.vault_owns_sign_in", lambda: False)
 
         def timed_out(*a, **kw):
             raise subprocess.TimeoutExpired(cmd=a[0], timeout=kw.get("timeout", 0))

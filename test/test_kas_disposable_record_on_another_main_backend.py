@@ -50,7 +50,7 @@ async def _end_chat(
             await asyncio.Event().wait()  # until the test cancels the shutdown
         if fails and method == _DELETE:
             raise TimeoutError(method)
-        return {}
+        return {"success": True} if method == _DELETE else {}
 
     async def _kill(**_kwargs) -> None:
         order.append("kill")

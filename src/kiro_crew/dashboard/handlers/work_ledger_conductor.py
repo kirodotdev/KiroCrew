@@ -38,12 +38,9 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _own_ledger,
     _readmit_caller,
     _refuse_non_internal,
+    _refuse_unattested,
 )
-from kiro_crew.dashboard.handlers.work_ledger_read import (
-    _MAX_EVENT_TAIL,
-    _published_payload,
-    worker_holds_open_item,
-)
+from kiro_crew.dashboard.handlers.work_ledger_read import _MAX_EVENT_TAIL, _published_payload
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
@@ -82,7 +79,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_RECORD_SCHEMA, ValidationError, validate_tool_args
-from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_ledger import WorkLedgerError, worker_holds_open_item
 from kiro_crew.work_vocab import (
     WORK_CONDUCTOR_FIELDS,
     WORK_MAX_ARTIFACT_VALUE_CHARS,
@@ -544,6 +541,8 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     second write (``session_control_replay``).
     """
     refused = _refuse_non_internal(request, "work_ledger_record")
+    if refused is None:
+        refused = _refuse_unattested(request, "work_ledger_record")
     if refused is not None:
         return refused
     return await session_control_replay.once(
@@ -808,8 +807,8 @@ async def _dispatch_guidance(
 
     Adds the server's ``{name, path, hash}`` record to *cleaned* under ``guidance``
     when the item runs with guidance, after keeping the body by its hash. A refusal
-    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_unresolved``)
-    creates nothing. With the preview off and no
+    (``guidance_off_in_lts``, ``guidance_wrong_agent``, ``guidance_unresolved``)
+    creates nothing. In an LTS build with no
     ``guidance`` in the call, nothing is read.
     """
     from kiro_crew import worker_guidance

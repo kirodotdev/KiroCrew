@@ -194,6 +194,13 @@ _FILE_CHANGE_RIGHTS = 0x00000002 | 0x00000004 | 0x00010000 | 0x00040000 | 0x0008
 _DIRECTORY_CHANGE_RIGHTS = (
     0x00000002 | 0x00000004 | 0x00000040 | 0x00010000 | 0x00040000 | 0x00080000
 )
+#: The privileges that let a token change a file or folder whatever its DACL says, by the
+#: LUIDs Windows fixes for them: ``SeTakeOwnershipPrivilege`` (9) and
+#: ``SeRelabelPrivilege`` (32) give ``WRITE_OWNER``, and ``SeRestorePrivilege`` (18) gives
+#: write, delete, ``WRITE_DAC`` and ``WRITE_OWNER`` to an open with backup intent.
+#: ``AccessCheck`` asked for ``MAXIMUM_ALLOWED`` counts none of them, and
+#: ``SeBackupPrivilege`` gives read rights only.
+_PRIVILEGES_THAT_CHANGE_ANY_FILE = frozenset({9, 18, 32})
 #: ``FILE_WRITE_ATTRIBUTES``. Not a change right in itself, but an open can be refused by a
 #: read-only attribute for a right the ACL grants, and this right clears that attribute, so
 #: it is asked too when the rights are asked by opening (:func:`_change_rights_granted`).
@@ -287,6 +294,9 @@ _REFUSED_EXECUTABLES: frozenset[str] = frozenset(
         "openconsole.exe",
         "bash.exe",
         "sh.exe",
+        "git-bash.exe",
+        "git-cmd.exe",
+        "mintty.exe",
         "wsl.exe",
         "wscript.exe",
         "cscript.exe",
@@ -459,6 +469,11 @@ def installed_program_verdict(path: str, *, identity: bool = False) -> "ProgramV
     answered by opening the path with each right (:func:`_change_rights_granted`), and any
     other unreadable answer refuses, for a folder as for the file.
 
+    A token that holds a privilege in :data:`_PRIVILEGES_THAT_CHANGE_ANY_FILE`, enabled or
+    not, can change every file and folder inside a root, since a process may enable any
+    privilege its token holds; the file's own folder is then named without any read. So is
+    a privilege list that cannot be read.
+
     ``identity=True`` also accepts a file whose parent is exactly the Windows folder
     (:func:`_system_windows_folder`), under the same walk and file checks. File Explorer
     lives there. It is not a launch root, because the launch path resolves names through
@@ -482,6 +497,9 @@ def installed_program_verdict(path: str, *, identity: bool = False) -> "ProgramV
             under = windows_folded
     if under is None:
         return ProgramVerdict(VERDICT_OUTSIDE_ROOTS)
+    held = windows_rights_by_open.held_privileges()
+    if held is None or held & _PRIVILEGES_THAT_CHANGE_ANY_FILE:
+        return ProgramVerdict(VERDICT_CHANGEABLE, os.path.dirname(real))
     changeable = _first_writable_directory(os.path.dirname(real), under)
     if changeable is None and _file_is_replaceable(real):
         changeable = real

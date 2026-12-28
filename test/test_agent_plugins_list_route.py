@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from agent_plugins_helpers import install, mcp, skill
+from agent_plugins_helpers import HOOKS_SCHEMA_1_1, PLUGIN_SCHEMA_1_1, install, mcp, skill
 
 from kiro_crew.agent_plugins import manifest as manifest_module
 from kiro_crew.agent_plugins import mcp_config as mcp_config_module
@@ -180,6 +180,7 @@ def test_every_state_is_listed_and_nothing_is_loaded(powers):
     good = by_name["good"]
     assert (good["state"], good["reason"], good["legacy_power"]) == ("off", None, False)
     assert (good["version"], good["description"]) == ("1.2.0", "A valid plugin.")
+    assert good["display_name"] is None
     assert good["skills"] == [{"name": "good-skill", "description": "Helps."}]
     assert sorted(good["servers"], key=lambda s: s["name"]) == [
         {"name": "local", "type": "stdio", "command": "node"},
@@ -192,6 +193,78 @@ def test_every_state_is_listed_and_nothing_is_loaded(powers):
     assert by_name["old"]["legacy_power"] is True
     assert {p["name"]: p["failed"] for p in body["plugins"]} == dict.fromkeys(by_name, False)
     assert body["index_error"] is None
+
+
+@pytest.mark.parametrize(
+    "display_name, shown", [("Lint Tools", "Lint Tools"), ("  ", None), ("", None)]
+)
+def test_a_11_display_name_is_listed_unless_blank(powers, display_name, shown):
+    install(
+        powers, "lint", {"$schema": PLUGIN_SCHEMA_1_1, "name": "lint", "displayName": display_name}
+    )
+    status, body = _list(_req())
+    assert status == 200
+    (rec,) = body["plugins"]
+    assert (rec["state"], rec["display_name"]) == ("off", shown)
+
+
+def test_a_10_display_name_is_an_unknown_field_not_listed(powers):
+    install(
+        powers,
+        "lint",
+        {
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": "lint",
+            "displayName": "Lint Tools",
+        },
+    )
+    (rec,) = _list(_req())[1]["plugins"]
+    assert rec["display_name"] is None
+    assert rec["issues"] == [
+        {
+            "component": "manifest",
+            "entry": None,
+            "message": "unknown field ignored: displayName",
+            "failed": False,
+        }
+    ]
+
+
+def test_a_plugin_with_hooks_is_listed_as_invalid_with_its_reason(powers):
+    hooks = {"$schema": HOOKS_SCHEMA_1_1, "hooks": {"PreToolUse": [{"command": "node"}]}}
+    install(
+        powers,
+        "guard",
+        {"$schema": PLUGIN_SCHEMA_1_1, "name": "guard", "displayName": "Guard"},
+        **{"hooks.json": json.dumps(hooks), "skills__s__SKILL.md": skill("s")},
+    )
+    bad = {"$schema": HOOKS_SCHEMA_1_1, "hooks": {"Nope": [{"command": "node"}]}}
+    install(
+        powers,
+        "typo",
+        {"$schema": PLUGIN_SCHEMA_1_1, "name": "typo"},
+        **{"hooks.json": json.dumps(bad)},
+    )
+    by_name = {p["name"]: p for p in _list(_req())[1]["plugins"]}
+
+    guard = by_name["guard"]
+    reason = "the plugin declares hooks, which Kiro Crew does not run yet"
+    assert (guard["state"], guard["reason"], guard["failed"]) == ("invalid", reason, False)
+    assert guard["skills"] == [] and guard["display_name"] is None
+    assert guard["issues"] == [
+        {"component": "plugin", "entry": None, "message": reason, "failed": False}
+    ]
+
+    typo = by_name["typo"]
+    assert (typo["state"], typo["reason"]) == ("invalid", "hooks.json is not valid")
+    assert typo["issues"] == [
+        {
+            "component": "hooks",
+            "entry": "Nope",
+            "message": "is not an Agent Plugins hook event",
+            "failed": False,
+        }
+    ]
 
 
 def test_a_failed_read_is_marked_and_a_broken_rule_is_not(powers, monkeypatch):

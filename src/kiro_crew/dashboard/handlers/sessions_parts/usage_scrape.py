@@ -1,12 +1,12 @@
 """Reading the credit-pill numbers out of ``kiro-cli``: the parse, the identity checks, the spawns.
 
-Everything the usage refresh in :mod:`kiro_crew.dashboard.handlers.sessions` needs that
+Everything the usage refresh in ``usage_refresh`` needs that
 holds no state of its own: parsing the ``/usage`` table and its bonus grants, normalising a
 text scrape, comparing two ``whoami`` identities, redacting the payload before it is cached,
 the sandboxed argv the ``whoami`` and ``/usage`` spawns run under (pinned to the engine that
-answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh loop, the cache it
-publishes and the usage routes stay in the facade, which resolves ``kiro-cli`` through the
-ACP layer. New parsing or identity rules for the usage reading go here.
+answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh, the cache it
+publishes and the usage routes are ``usage_refresh``'s. New parsing or identity rules for
+the usage reading go here.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from kiro_crew.sandbox import (
     scrub_agent_subprocess_env,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_wrap
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -492,6 +493,22 @@ def _account_type_only(identity: dict[str, object]) -> bool:
     )
 
 
+def _windows_reading_is_current(prev: dict[str, object], identity: dict[str, object]) -> bool:
+    """Whether a cached plan-limit reading is the signed-in account's.
+
+    Plan limits are for individual accounts, and a Builder ID or social whoami carries
+    no ``start_url``, which :func:`_same_identity` needs: here the e-mail and the
+    account type must be equal, and a ``start_url`` both carry must not differ.
+    """
+    email = _redact_strings(identity.get("email"))
+    if not email or prev.get("email") != email:
+        return False
+    if prev.get("account_type") != _redact_strings(identity.get("account_type")):
+        return False
+    issuer = _redact_strings(identity.get("start_url"))
+    return not (issuer and prev.get("start_url") and prev.get("start_url") != issuer)
+
+
 def _text_scrape_regresses_api_value(
     prev: object,
     new: dict[str, object],
@@ -518,12 +535,20 @@ def _text_scrape_regresses_api_value(
       * it is the SAME billing cycle — BOTH ``resets`` dates present, non-empty
         and equal; a missing or changed date lets the lower scrape win, AND
       * it reports strictly more usage than the overage-blind scrape can see.
+    A cached plan-limit reading (``windows``) of the current identity is kept whatever
+    the scrape says: it has no monthly numbers to compare.
     Text-only environments (no API prior) update normally, and a genuine
     billing-cycle reset is reported by the primary API path, which runs first
     every cycle, so this never pins a stale-high value once the API recovers.
     """
     if not isinstance(prev, dict) or prev.get("source") != "api":
         return False
+    # A plan-limit reading: the scrape knows only the monthly numbers, which the
+    # window view never shows. Kiro ending the windows arrives through the API.
+    if prev.get("windows"):
+        return _windows_reading_is_current(prev, identity) and not (
+            prev_user_id and user_id and prev_user_id != user_id
+        )
     if not _same_identity(prev, identity, cached_user_id=prev_user_id, user_id=user_id):
         return False
     # Preserve ONLY within the same, provable billing cycle: both reset dates
@@ -716,11 +741,12 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # credit numbers with. The explicit Kiro classification also lets the
         # default Windows tier delegates through Kiro's internal sandbox.
         # Off the loop: see _wrap_argv_at_configured_tier for the two blocking reads.
-        argv, cleanup = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _wrap_argv_whoami, kiro_bin
+        (argv, cleanup), launch = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), held_wrap, _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
         env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
+        await asyncio.to_thread(launch.record)
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(

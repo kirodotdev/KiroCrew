@@ -12,6 +12,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { Hash, Pen, Columns2 } from 'lucide-react'
 import DiffPanel from '../../components/DiffPanel'
+import PagedFileDiff from '../../components/largeDiff/PagedFileDiff'
 import DetailPanel from '../../components/DetailPanel'
 import MarkdownPanel, { type MarkdownPanelHandle } from '../../components/MarkdownPanel'
 import ArtifactPanel, { type ArtifactPanelHandle } from '../../components/ArtifactPanel'
@@ -27,8 +28,10 @@ import { usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePanelTabDescriptors, useInstalledApps, panelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { isPermissionRefusal } from '../../api/apiError'
 import AppHost from '../../components/AppHost'
+import ErrorBoundary from '../../components/ErrorBoundary'
 import { scrollMemoryKeyFor } from '../../hooks/useScrollMemory'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useGatewayConnecting } from '../../hooks/useConnected'
 import { ContentSkeleton } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
@@ -62,13 +65,25 @@ const DashboardPreviewPanel = lazyRetry(() => import('./DashboardPreviewPanel'),
  *  query and mounts the app's declared `entry` through the ESM `AppHost` — the
  *  same in-process host `ui.pages` use, so no app code crosses the boundary and
  *  no iframe is involved. Renders nothing while the app is absent (disabled /
- *  uninstalled); `active` is forwarded so a hidden body can pause work. */
+ *  uninstalled); `active` is forwarded so a hidden body can pause work.
+ *
+ *  An edition tab (`registerPanelTabs`) carries its own `component` and has no
+ *  app record: it renders that component in its own ErrorBoundary instead. The
+ *  side panel mounts it from the active chat's own loop, not the cross-slot list. */
 function AppPanelTabBody({ kind, active, slot }: { kind: string; active: boolean; slot: string }) {
   const descriptors = usePanelTabDescriptors()
   // The shared, guarded `['apps']` observer rather than a second inline `useQuery`:
   // see `useInstalledApps` for why a hand-rolled copy breaks an unrelated consumer.
   const { apps } = useInstalledApps()
   const d = panelTabDescriptor(kind, descriptors)
+  if (d?.component) {
+    const Body = d.component
+    return (
+      <ErrorBoundary scope={`edition-panel-tab-${d.tabId}`} retryOnly>
+        <Body active={active} slot={slot} />
+      </ErrorBoundary>
+    )
+  }
   const app = d ? apps.find(a => a.name === d.appName) : undefined
   if (!d || !app) return null
   // The OWNING slot, not the active one: with cross-slot hosting this body may belong
@@ -119,12 +134,23 @@ function AppPanelTabsErrorNotice() {
  *  read as a broken render, so say what happened instead. (A page reload cannot
  *  reach this: `serializeBucket` drops app tabs precisely because the payload
  *  never persists.) */
-function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
+function McpAppTabBody({ tab, slot, mayStart = false }: {
+  tab: PanelTab
+  slot: string
+  /** The host lets this chat's apps start now. Only a tab bound to one render
+   *  (`appSpoolId`, the Bots page's) asks: a frame it already runs goes on. */
+  mayStart?: boolean
+}) {
   const sk = tab.slot || slot
   const payload = useAppSelector(s =>
     tab.appToolCallId && sk ? s.chat.mcpApps?.[mcpAppKey(sk, tab.appToolCallId)] : undefined,
   )
-  if (!payload) {
+  // A later render under the call id waits until the host opens the tab on it.
+  const [running, setRunning] = useState<string>()
+  const runs = !!payload && (!tab.appSpoolId || (tab.appSpoolId === payload.spool_id && (mayStart || running === payload.spool_id)))
+  const next = runs ? payload.spool_id : undefined
+  if (next !== running) setRunning(next)
+  if (!runs) {
     return (
       <div className="flex items-center justify-center h-full px-6">
         <div className="text-[13px] text-muted text-center max-w-[280px]">
@@ -146,7 +172,7 @@ function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
  * and file-open host it stays mounted through tree-read failures so its notice,
  * toggle, and Refresh escape hatch remain reachable.
  */
-function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, onRevealConsumed }: {
+function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContentChange, onDiskContent, onDiffModeChange, onFileSave, onFileOpen, onFolderOpen, onAddToContext, onClose, onPanelHandle, onSubmitComments, connected = true, connecting = false, onRevealConsumed }: {
   tab: PanelTab
   /** Is this the visible tab? Background file tabs stay mounted, so the panel
    *  needs this to keep its Cmd+F handler off a document the user cannot see. */
@@ -174,6 +200,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
   onPanelHandle?: (tabId: string, handle: MarkdownPanelHandle | null) => void
   onSubmitComments?: (m: string, count?: number) => void | boolean | Promise<void | boolean>
   connected?: boolean
+  connecting?: boolean
   onRevealConsumed: () => void
 }) {
   const [railOpen, setRailOpen] = usePersistedBool('mc-files-rail-open', false)
@@ -208,6 +235,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       liveWatch
       onSubmitComments={tab.kind === 'wtdiff' ? undefined : onSubmitComments}
       connected={connected}
+      connecting={connecting}
       revealLine={tab.revealLine}
       onRevealConsumed={onRevealConsumed}
       onFolderOpen={onFolderOpen}
@@ -367,6 +395,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
   // `app` kind, its body renders from the cross-slot `allAppTabs` list so a chat
   // switch cannot remount its `AppHost`. The tab loop in `SidePanel.tsx` returns null for both.
   const terminalsPending = usePanelTerminalsPending()
+  const connecting = useGatewayConnecting()
   const tabId = tab.id
   const setArtifactRef = useCallback((handle: ArtifactPanelHandle | null) => { onPanelHandle?.(tabId, handle) }, [onPanelHandle, tabId])
   // A restored shell may be gone: connecting before the ruling would spawn a new one.
@@ -405,6 +434,7 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
         onPanelHandle={onPanelHandle}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         onRevealConsumed={onRevealConsumed}
       />
     )
@@ -444,10 +474,29 @@ function TabBody({ tab, active, slot, browserFollowKeys, browserFollowTitles, pr
         onClose={onClose}
         onSubmitComments={onSubmitComments}
         connected={connected}
+        connecting={connecting}
         ref={setArtifactRef}
       />
       )}
       </DocumentPanelTabs>
+    )
+  }
+  if (tab.kind === 'diff' && tab.snapshotSlot) {
+    // A chat edit held as stored whole sides: the gateway's paged diff against
+    // that chat's snapshot, whose own header names the file, counts the change
+    // and opens the editor.
+    return (
+      <div className="w-full h-full flex flex-col overflow-hidden" data-testid="snapshot-diff-tab">
+        <PagedFileDiff
+          path={tab.path || ''}
+          slot={tab.snapshotSlot}
+          change={tab.snapshotChange}
+          initialBase="snapshot"
+          options={{ diffStyle: diffSideBySide ? 'split' : 'unified', disableLineNumbers: !diffLineNumbers }}
+          autoLineByLine={active}
+          className="flex-1"
+        />
+      </div>
     )
   }
   if (tab.kind === 'diff') {

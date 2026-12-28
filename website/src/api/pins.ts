@@ -14,7 +14,7 @@
 
 import { apiTransport } from './apiTransport'
 
-const { get, post, del, j } = apiTransport
+const { get, getWithSignal, post, del, j } = apiTransport
 
 // Keep transport bounded while leaving ample look-ahead beyond the 200-character
 // stored preview for server-side credential and URL redaction.
@@ -38,9 +38,11 @@ export interface PinMessageBody {
   preview: string
 }
 
+const pinsPath = (slotKey: string) => `/api/chat/pins?slot=${encodeURIComponent(slotKey)}`
+
 export const pinsApi = {
-  list: (slotKey: string): Promise<{ pins: ChatPin[] }> =>
-    get(`/api/chat/pins?slot=${encodeURIComponent(slotKey)}`).then(j) as Promise<{ pins: ChatPin[] }>,
+  list: (slotKey: string, signal?: AbortSignal): Promise<{ pins: ChatPin[] }> =>
+    (signal ? getWithSignal(pinsPath(slotKey), signal) : get(pinsPath(slotKey))).then(j) as Promise<{ pins: ChatPin[] }>,
 
   create: (body: PinMessageBody): Promise<ChatPin> =>
     post('/api/chat/pins', body).then(j) as Promise<ChatPin>,

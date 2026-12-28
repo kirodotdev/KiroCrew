@@ -62,7 +62,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 |---|---|---|---|---|---|---|---|---|---|---|
 | R-LAU-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | shared degrade path; `test_harness_parity.py::test_unselectable_backend_degrades_to_default` |
 | R-LAU-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test_acp_launch_goldens.py` |
-| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.61.x, codex-acp 2.x, claude-agent-acp 0.113.x, pi-acp 0.0.35, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
+| R-LAU-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | range table `acp/client_turn_control.py` (goose 1.63.x, codex-acp 2.x, claude-agent-acp 0.115.x, pi-acp 0.0.35, dsh 0.2.x read from its npm manifest because dsh-acp reports 0.0.1, kiro-cli 2.27.0 to 3.x, held to the kiro and KAS captures by `test_real_adapter_fixture_pins.py`; a KAS relay is read by the kiro-cli it runs under, the bundle is pinned); opencode major `acp/harness/opencode.py`; copilot exact pin `acp/client_copilot.py`, `agent_sdk/backends_launch.py` |
 | R-LAU-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `agent_sdk/backend_install.py` probe per harness |
 | R-LAU-5 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | `test/test_real_adapter_fixture_pins.py` pins codex, opencode, claude, pi, copilot, goose, deepseek; kiro/KAS floor tests in the same file |
 | R-LAU-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | direct client `acp/client_start.py` (initialize OSError/AcpError with stderr); runtime `acp/runtime_liveness.py` (#30533); doctor (#27562) |
@@ -84,7 +84,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-APP-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-2 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-APP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Trust leaves the override card to a person) |
+| R-APP-4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | marked: `DIRECT_CLIENT_CHILD_CALLS_MARKED` `agent_sdk/backends_routing.py`, `SHARED_RUNTIME_CHILD_CALLS_MARKED`; others fail closed (Approve for me leaves the override card to a person) |
 | R-APP-5 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-1 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
 | R-SPEC-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Crew fires: `CREW_FIRES_SPEC_HOOKS` `agent_sdk/backends_routing.py`; others named in card `ineffective` (hooks / hooks_pre_tool_use) |
@@ -103,7 +103,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-MCP-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | card `crew_tools` all Y |
 | R-MCP-2 | ➖ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | card `member_thread_tools`; kiro-cli is not a member host by decision |
 | R-MCP-3 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | 🔒 | tracked privately |
-| R-MCP-4 | ✅ | ✅ | ❓ | ❓ | ❓ | ✅ | ❓ | ✅ | ✅ | `ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP` `agent_sdk/backends_mcp.py`; kiro/KAS notice (#32527, #30643) |
+| R-MCP-4 | ✅ | ✅ | ❓ | ❓ | ❓ | ✅ | ❓ | ✅ | ✅ | `ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP` `agent_sdk/backends_mcp.py`; a server that is slow or dead after it starts: the relay's stand-in (`ACP_BACKENDS_MCP_FAILURE_ENDS_START`, `ACP_BACKENDS_MCP_SILENCE_HOLDS_START`); kiro/KAS notice (#32527, #30643) |
 | R-MCP-5 | ✅ | ✅ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | `MCP_CONFIG_HOT_RELOAD` {kiro} `backends_mcp.py`, `MCP_WIRE_REINJECT` {kas}; others not measured |
 | R-MCP-6 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | card `mcp.per_tool_deny` / `costs_whole_server` declared for every harness |
 | R-MCP-7 | ✅ | ✅ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | ❓ | `acp/client_mcp_array.py` declares wait servers only on kiro-cli; KAS #30898 |

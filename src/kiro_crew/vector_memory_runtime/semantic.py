@@ -25,19 +25,24 @@ from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_schema, memory_v2
 from kiro_crew.config.memory_sections import relevance_rule_mode_from
+from kiro_crew.context_assembly.markers import neutralize_semantic_frame
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_INTERACTIVE, stop_if_abandoned
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_relevance
 from kiro_crew.memory_index import recall_rows as _index_rows
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
 from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.vector_memory import SemanticRejectCode, VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -448,9 +453,30 @@ def validate_semantic(
             vm.SemanticRejectCode.VALUE_SIZE,
             f"Value too large ({vj_bytes} bytes, max {_MAX_VALUE_BYTES})",
         )
-    if vm._contains_injection(vj):
+    if vm._contains_injection(vj) or _leaf_has_injection(value, vm._contains_injection):
         return vm.SemanticRejectCode.INJECTION, "Value contains blocked content patterns"
     return None
+
+
+def _leaf_has_injection(value: object, contains: Callable[[str], bool]) -> bool:
+    """Screen each string leaf (and mapping key) of ``value`` as stored text.
+
+    The JSON dump writes a newline, tab or CR as a two-character escape, so a
+    pattern's ``\\s`` between two words never sees it there; the decoded
+    string does, which is what a prompt reader gets back.
+    """
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if contains(item):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
 
 
 def log_reject_event(
@@ -659,10 +685,12 @@ def write_value(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    proposals: list[tuple[int, bool]] | None = None,
 ) -> tuple[SemanticRejectCode, str] | None:
     """Write a semantic memory entry with full validation pipeline.
 
-    Returns None if written, (code, message) if rejected.
+    Returns None if written, (code, message) if rejected. A write kept as a review
+    proposal also appends ``(proposal id, the row is removed)`` to *proposals*.
 
     *facets* stamps the crew lineage's carve axes and is ignored on v1. It is
     applied only on a SUCCESSFUL write, so a rejected value leaves no axis
@@ -716,6 +744,7 @@ def write_value(
         retirement_embedding=retirement_embedding,
         retirement_embedding_resolved=retirement_embedding_resolved,
         retirement_value_json=retirement_value_json,
+        _proposals=proposals,
     )
     if conflict is not None:
         logger.info("Semantic write rejected for %r: %s", key, conflict)
@@ -879,8 +908,9 @@ def delete_semantic(
 def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
     """Search semantic memory by key prefix."""
     rows = store._fetch_all_locked(
-        "SELECT * FROM semantic_memory WHERE key LIKE ? AND is_deleted = 0 ORDER BY key",
-        (prefix.rstrip("*").rstrip(".") + "%",),
+        "SELECT * FROM semantic_memory WHERE key LIKE ? ESCAPE '\\' AND is_deleted = 0 "
+        "ORDER BY key",
+        (_episodic_search._like_literal(prefix.rstrip("*").rstrip(".")) + "%",),
     )
     return [dict(r) for r in rows]
 
@@ -905,7 +935,7 @@ def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
             for row in rows
         }
 
-    kept = _count_cache.cached_count(store, "fact_identities", read)
+    kept = _count_cache.cached_count(store, "fact_identities", read, single_flight=True)
     return {key: dict(identity) for key, identity in kept.items()}
 
 
@@ -991,12 +1021,8 @@ def semantic_candidates_v1(
             key_words = hits.matched(2 * i)
             val_words = hits.matched(2 * i + 1)
         else:
-            key_words = row_tokens(key_text)
+            key_words = _text_scoring._semantic_key_words(label, row_tokens)
             val_words = row_tokens(_scoring_value_text(raw["value_json"]))
-        key_overlap = len(query_words & key_words)
-        val_overlap = len(query_words & val_words)
-        kw_raw = key_overlap * 3 + val_overlap
-        kw_score = _text_scoring._keyword_score(kw_raw)
 
         # Vector score (when a stored vector is present). The mixed
         # population is real — legacy rows stay NULL until the backfill
@@ -1008,7 +1034,9 @@ def semantic_candidates_v1(
         # keyword-only floor a merely-dissimilar row should get.
         vec_score = max(0.0, cosines[i] if cosines is not None else similarity(raw))
 
-        score = _text_scoring._hybrid_score(kw_score, vec_score, query_has_vector=query_has_vector)
+        score = _text_scoring._semantic_row_score(
+            query_words, key_words, val_words, vec_score, query_has_vector=query_has_vector
+        )
 
         if score > 0:
             # Copy only the rows returned: a resident row is shared state.
@@ -1065,7 +1093,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     When *cap* is exceeded the rows are ordered by lexical overlap with
     *query_text* — the same ranking the lesson tiers use, so a preference that
     speaks to this request survives ahead of one that does not — and kept
-    whole until the next one would cross the cap. The omission notice is never
+    whole, skipping any row that would cross the cap. The omission notice is never
     dropped: a block that silently lost rows would read as "this user has
     fewer preferences", which is the failure the cap introduces and must
     therefore report. Below the cap the rendering is byte-identical to the
@@ -1084,7 +1112,9 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
         rendered = (
             json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
         )
-        lines.append(f"{row['key']}: {rendered}")
+        # Scrubbed before the cap is measured: a value cannot close this block or
+        # the memory block that holds it.
+        lines.append(neutralize_semantic_frame(f"{row['key']}: {rendered}"))
     if not lines:
         return ""
     header = (
@@ -1108,7 +1138,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     for text in ranked:
         cost = len(text) + (1 if kept else 0)
         if spent + cost > room:
-            break
+            continue
         kept.append(text)
         spent += cost
     omitted = total - len(kept)
@@ -1270,7 +1300,9 @@ def _fact_line(store: VectorMemoryStore, r) -> str:
     # as written, as in the preferences block: an escaped "\uac00" costs six
     # characters of the cap for one the model reads.
     val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
-    return f"{store._fact_label(dict(r))}: {val_str}"
+    # Scrubbed here, so the cap is measured on the line as shown: a label or value
+    # cannot close the facts block or the memory block that holds it.
+    return neutralize_semantic_frame(f"{store._fact_label(dict(r))}: {val_str}")
 
 
 def _fact_lines(
@@ -1424,7 +1456,9 @@ def semantic_candidates_v2(
     rows = _index_rows.fact_rows(store, found)
     identities = store._fact_identities()
     selected = []
-    for scanned, raw in enumerate(store._eligible_rows(rows, "fact")):
+    for scanned, raw in enumerate(
+        store._eligible_rows(rows, "fact", whole_population=not found.answers)
+    ):
         stop_if_abandoned(scanned)
         row = dict(raw)
         blob = row.get("embedding")
@@ -1535,8 +1569,17 @@ def publish_committed_write(
     else:
         embed_generation = store._space_generation
         vec = None
-    if vec and not already_embedded:
-        blob = struct.pack(f"{len(vec)}f", *vec)
+    blob = struct.pack(f"{len(vec)}f", *vec) if vec and not already_embedded else None
+    # The lesson readers' rule: a NaN, an infinity or all zeros reads as no vector, and
+    # stored it would read as embedded for good. Left NULL, the row stays pending and the
+    # repair sweep embeds it again.
+    if blob is not None and unit_vector(blob, len(blob) // 4) is None:
+        logger.warning(
+            "Semantic embedding for %s is unusable (a NaN, an infinity or all zeros); left NULL",
+            key,
+        )
+        blob = None
+    if blob is not None:
         with store._vector_commit(vec, best_effort=True) as current:
             if current and store._space_generation == embed_generation:
                 store.db.execute(

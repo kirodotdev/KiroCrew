@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 #: The provider's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.providers.acp")
 
+_COMPACT_PROMPT_CONTEXT_MAX_CHARS = 4000
+
 
 def _to_llm_event(e: Any) -> LLMEvent:
     return LLMEvent(
@@ -58,8 +60,13 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_purpose=e.tool_purpose,
         context_usage_pct=e.context_usage_pct,
         stop_reason=e.stop_reason,
+        # What the engine itself said and offered, for the owner's Crew API.
+        engine_stop_reason=e.engine_stop_reason,
+        engine_options=e.engine_options,
+        tool_facts=e.tool_facts,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        tool_interrupted=getattr(e, "tool_interrupted", False),
         # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
         # warning from every consumer that reads the stream through the provider.
         stale_idle_secs=e.stale_idle_secs,
@@ -103,6 +110,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # consumer never reads a contradicted call as an ordinary one.
         tool_call_id_reused=e.tool_call_id_reused,
         shell_classified=e.shell_classified,
+        # Dropping this refuses a codex read that breaks an owner's rule with no card.
+        stated_commands=e.stated_commands,
+        stated_input=e.stated_input,
+        judged_as=e.judged_as,
         # Dropping this would let a KAS spawn reach the prompt unvetted
         # against the spawn policy on this surface.
         spawn_target=e.spawn_target,
@@ -132,6 +143,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # spec-write-allowlist row reads this.
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
+        session_cwd=e.session_cwd,
+        asking_session=e.asking_session,
+        # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
+        scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.
         spec_denied_grant=e.spec_denied_grant,
         # Dropping this would let a Bot worker run a command its spec's unjudged
@@ -288,6 +303,9 @@ async def stream(
                 send,
                 lambda: self.context_incarnation,
                 cancel_keeps_history=lambda: self.capabilities.keeps_history_on_cancel,
+                unanswered_failure_keeps_history=lambda: (
+                    self.capabilities.keeps_history_on_unanswered_failure
+                ),
             )
         ) as events:
             async for e in events:
@@ -386,7 +404,8 @@ async def stream_unsolicited(
     """Yield the events of the turn the agent started on its own, sending nothing.
 
     Yields nothing when no such turn is pending or a prompt took its frames. No
-    prompt is sent, so the essential-context receipts are left as they are.
+    prompt is sent, so no essential-context receipt is earned; a compaction in the
+    turn voids them all, on each layer that keeps its own.
     """
     client = self._client
     if not isinstance(client, AcpClient):
@@ -395,6 +414,7 @@ async def stream_unsolicited(
         if isinstance(client, AcpSessionProvider):
             async with aclosing(client.stream_unsolicited(timeout)) as shared_events:
                 async for e in shared_events:
+                    self.essential_delivery.note_event(e)
                     yield self._to_llm_event(e)
         return
     try:
@@ -402,6 +422,7 @@ async def stream_unsolicited(
         unsolicited = cast("AsyncGenerator[Any, None]", client.stream_unsolicited(timeout))
         async with aclosing(unsolicited) as events:
             async for e in events:
+                self.essential_delivery.note_event(e)
                 yield self._to_llm_event(e)
     finally:
         await record_live_children_after_turn(client)
@@ -418,6 +439,7 @@ async def stream_observe(self: AcpProvider) -> AsyncIterator[LLMEvent]:
         raise AcpError("This session cannot observe an engine-started turn.")
     async with aclosing(self._client.stream_observe()) as events:
         async for e in events:
+            self.essential_delivery.note_event(e)
             yield self._to_llm_event(e)
 
 
@@ -433,8 +455,7 @@ async def compact(self: AcpProvider, context: str = "") -> None:
     await self._ready_confirmed_session()
     self.essential_delivery.invalidate()
     if context:
-        # Truncate to avoid overwhelming the compact prompt
-        prompt = context[:4000] if len(context) > 4000 else context
+        prompt = context[:_COMPACT_PROMPT_CONTEXT_MAX_CHARS]
         message = f"/compact Preserve this session context in the summary:\n{prompt}"
     else:
         message = "/compact"

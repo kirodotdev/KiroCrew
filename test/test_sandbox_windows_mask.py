@@ -1,6 +1,6 @@
-"""The Windows harness mask: Codex, OpenCode and Copilot CLI behind a credential mask.
+"""The Windows harness mask: Codex, OpenCode, Copilot CLI and Strands behind a credential mask.
 
-Native Windows has no sandbox backend, so an enforced harness was refused there. Three
+Native Windows has no sandbox backend, so an enforced harness was refused there. Four
 harnesses now start through ``kiro_crew.sandbox_windows_launcher``: a standard user at
 Low integrity, with the credential mask labelled unreadable from below Medium. These
 tests pin the launcher's plan and label rules, the predicate every surface reads, the
@@ -29,7 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import platform_compat, sandbox, sandbox_argv, sandbox_spawn, sandbox_windows
+from kiro_crew import platform_compat, sandbox, sandbox_run_dir, sandbox_spawn, sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp._dispatch_parts import permission_requests
@@ -42,8 +42,10 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway import session_confinement
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -64,8 +66,10 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, windows: bool, verdict: str | None
 # ── Which harnesses, and the predicate every surface reads ──
 
 
-def test_the_three_harnesses_are_the_ones_driven_live() -> None:
-    assert MASKED == sorted([ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE])
+def test_the_four_harnesses_are_the_ones_driven_live() -> None:
+    assert MASKED == sorted(
+        [ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS]
+    )
     assert all(gate.is_enforced(backend) for backend in MASKED)
 
 
@@ -166,7 +170,7 @@ def test_the_program_folder_is_left_unlabelled(tmp_path) -> None:
 def test_other_state_is_every_masked_harness_but_this_one() -> None:
     other = gate.windows_mask_other_state(ACP_BACKEND_CODEX)
     assert not any(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_CODEX])
-    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE):
+    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS):
         assert all(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[backend])
 
 
@@ -248,7 +252,12 @@ def test_a_masked_harness_child_is_started_through_the_launcher(monkeypatch, tmp
 
     monkeypatch.setattr(sandbox_windows, "mask_argv", mask_argv)
     calls, wrap = _wrap_recorder()
-    hidden = (str(tmp_path / ".aws"), str(tmp_path / "data" / "browser-harness"))
+    hidden = (
+        str(tmp_path / ".aws"),
+        str(tmp_path / "data" / "browser-harness"),
+        # Strands loads its gate from here at Low; a persisted label would stop it.
+        str(tmp_path / "data" / "pi-gate"),
+    )
     result = asyncio.run(
         launch_mod.wrap_harness_child(
             wrap,
@@ -429,7 +438,7 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert name.startswith(f"kirocrew_sandbox_{os.getpid()}_")
     assert any(
         name.startswith(prefix) and name.endswith(suffixes)
-        for prefix, suffixes in sandbox_argv._RUN_DIR_ARTIFACTS.items()
+        for prefix, suffixes in sandbox_run_dir._RUN_DIR_ARTIFACTS.items()
     ), "the run-directory sweep would not reclaim the plan"
     plan = launcher.load_plan(plan_path)
     assert plan["hide"] == [os.path.realpath(hidden[0])]
@@ -437,7 +446,56 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert plan["data_home"] == os.path.realpath(str(tmp_path / "data"))
     assert os.path.realpath(os.path.dirname(launcher.__file__)) in plan["program"]
     assert os.path.realpath(sys.prefix) in plan["program"]
+    # The unlabelled data-home leaves hold programs: a write folder in one is refused,
+    # under the active data home and under every known spelling of it.
+    data = os.path.realpath(str(tmp_path / "data"))
+    home = plan["home"]
+    for leaf in gate.WINDOWS_MASK_UNHIDDEN_LEAVES:
+        assert os.path.join(data, leaf) in plan["program"]
+        for prefix in (".kiro/crew", ".kirocrew"):
+            assert os.path.realpath(os.path.join(home, prefix, leaf)) in plan["program"]
+    venv = os.path.join(data, "pi-gate", "strands", ".venv")
+    assert "Kiro Crew program" in launcher.project_refusal(
+        venv, plan["home"], plan["data_home"], program=plan["program"]
+    )
     assert plan["set_env"]["KIROCREW_SANDBOX_ACTIVE"] == "1"
+
+
+def _mask_plan(monkeypatch, tmp_path) -> dict:
+    """The plan ``mask_argv`` writes for the launcher, which reads nothing else."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(sandbox_windows, "_ensure_run_dir", lambda: str(run_dir))
+    monkeypatch.setattr(sandbox_windows, "config_dir", lambda: tmp_path / "data")
+    _argv, plan_path = sandbox_windows.mask_argv(
+        ["codex"], mode="auto", hidden=[str(tmp_path / "home" / ".aws")], state=()
+    )
+    return launcher.load_plan(plan_path)
+
+
+def test_an_unpacked_update_is_the_program_too(monkeypatch, tmp_path) -> None:
+    """What waits in ``.0`` to ``.9`` of the desktop install runs after the next restart,
+    so the plan names those folders and no session gets one as its project folder."""
+    from kiro_crew.platform import desktop_installer_update as desktop
+
+    install = tmp_path / "Programs" / "App"
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: install)
+    plan = _mask_plan(monkeypatch, tmp_path)
+    folders = [os.path.realpath(install / f".{n}") for n in range(10)]
+    assert [path for path in plan["program"] if path in folders] == folders
+
+    def refusal(folder: Path) -> str:
+        return launcher.project_refusal(
+            str(folder), plan["home"], plan["data_home"], program=plan["program"]
+        )
+
+    for folder in (install / ".3", install / ".9" / "resources" / "backend-dist"):
+        assert "Kiro Crew program" in refusal(folder)
+    assert not refusal(tmp_path / "Programs" / "Other")
+
+    monkeypatch.setattr(desktop, "install_dir", lambda start=None: None)
+    program = _mask_plan(monkeypatch, tmp_path)["program"]
+    assert not set(program) & set(folders), "not a desktop install"
 
 
 def test_a_plan_that_cannot_be_written_is_not_left_half_written(monkeypatch, tmp_path) -> None:
@@ -495,6 +553,9 @@ def _plan(tmp_path: Path, **over: object) -> str:
         {"hide": ["relative"]},
         {"write": ["relative"]},
         {"program": ["relative"]},
+        {"ceiling": ["relative"]},
+        {"kiro_cli": ["relative"]},
+        {"kiro_home": ["relative"]},
         {"home": "relative"},
         {"project": "relative"},
         {"state": [{"env": "X", "home": ["..", "up"], "leaf": ""}]},
@@ -527,6 +588,14 @@ def test_state_folders_follow_the_harness_own_variables(tmp_path) -> None:
         moved,
         os.path.join(home, ".local", "share", "opencode"),
         os.path.join(home, ".cache", "opencode"),
+    ]
+
+
+def test_strands_state_is_the_strands_home(tmp_path) -> None:
+    home = str(tmp_path / "home")
+    recipes = gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_STRANDS]
+    assert launcher.state_folders(recipes, {"USERPROFILE": home}, home) == [
+        os.path.join(home, ".strands")
     ]
 
 
@@ -610,8 +679,8 @@ def test_exposure_is_read_from_the_plans_never_from_a_label(tmp_path) -> None:
     (run / "other.json").write_text(json.dumps({"expose": [str(tmp_path / "x")]}), "utf-8")
     assert launcher.exposed_by_plans(str(run)) == {os.path.normcase(mine), os.path.normcase(theirs)}
     assert launcher.exposed_by_plans(str(tmp_path / "absent")) == set()
-    assert launcher.PLAN_PREFIX == sandbox_argv._SANDBOX_ARTIFACT_PREFIX
-    assert launcher.PLAN_SUFFIX == sandbox_argv._WINDOWS_MASK_PLAN_SUFFIX
+    assert launcher.PLAN_PREFIX == sandbox_run_dir._SANDBOX_ARTIFACT_PREFIX
+    assert launcher.PLAN_SUFFIX == sandbox_run_dir._WINDOWS_MASK_PLAN_SUFFIX
 
 
 def test_an_access_list_round_trips_and_a_user_grant_is_found() -> None:
@@ -812,7 +881,7 @@ def test_a_live_launcher_keeps_its_plan_out_of_the_run_folder_sweep(monkeypatch,
     """The gateway's sweep removes a run file an hour old, whoever still uses it. The
     other launchers read what a harness is exposed from its plan, so a live launcher
     stamps its own plan; the plan of one that is gone is still reclaimed by age."""
-    assert launcher.PLAN_REFRESH_S * 2 <= sandbox_argv._LAUNCHER_MAX_AGE_SECONDS
+    assert launcher.PLAN_REFRESH_S * 2 <= sandbox_run_dir._LAUNCHER_MAX_AGE_SECONDS
     mask, _written, _home = _keeper(monkeypatch, tmp_path, refuse=set())
     own = Path(mask._plan_path)
     gone = own.with_name(f"{launcher.PLAN_PREFIX}{os.getpid()}_gone{launcher.PLAN_SUFFIX}")
@@ -820,7 +889,7 @@ def test_a_live_launcher_keeps_its_plan_out_of_the_run_folder_sweep(monkeypatch,
     own.write_text("{}", encoding="utf-8")
     # One timestamp for both files, in whole seconds: every file system keeps those
     # exactly, and the check below compares against the value this file was given.
-    stale = int(own.stat().st_mtime) - 2 * sandbox_argv._LAUNCHER_MAX_AGE_SECONDS
+    stale = int(own.stat().st_mtime) - 2 * sandbox_run_dir._LAUNCHER_MAX_AGE_SECONDS
     os.utime(own, (stale, stale))
     gone.write_text("{}", encoding="utf-8")
     os.utime(gone, (stale, stale))
@@ -828,7 +897,7 @@ def test_a_live_launcher_keeps_its_plan_out_of_the_run_folder_sweep(monkeypatch,
     assert own.stat().st_mtime == stale, "the plan was stamped before its interval"
     mask._clock.now += launcher.PLAN_REFRESH_S
     assert mask.keep() is False
-    sandbox_argv.cleanup_stale_sandbox_profiles(
+    sandbox.cleanup_stale_sandbox_profiles(
         data_home=tmp_path / "data", legacy_dir=str(tmp_path / "no-legacy")
     )
     assert own.exists(), "a live session's plan was swept"
@@ -968,6 +1037,30 @@ def test_the_child_s_temp_folder_and_environment_block(monkeypatch, tmp_path) ->
     launcher._remove_temp(str(project))
     assert not project.exists()
     assert launcher._environment_block({"b": "2", "A": "1"}) == "A=1\x00b=2\x00\x00"
+
+
+@pytest.mark.parametrize("held_for", [0.0, 0.1, 60.0])
+def test_a_temp_folder_an_ended_process_still_holds_goes_too(
+    monkeypatch, tmp_path, held_for
+) -> None:
+    """Windows refuses to delete a folder until every process that had it open is torn
+    down, and the launcher ends the harness's own processes right before."""
+    folder = tmp_path / "kirocrew-mask-x"
+    folder.mkdir()
+    clock = ManualClock()
+    clock.install(monkeypatch, launcher)
+    began, real = clock.monotonic(), shutil.rmtree
+
+    def rmtree(path: str, ignore_errors: bool) -> None:
+        assert ignore_errors
+        if clock.monotonic() - began >= held_for:
+            real(path)
+
+    monkeypatch.setattr(launcher, "shutil", SimpleNamespace(rmtree=rmtree))
+    launcher._remove_temp(str(folder))
+    assert folder.exists() is (held_for == 60.0)
+    assert clock.monotonic() - began <= launcher._LET_GO_SECS + 0.1
+    launcher._remove_temp(None)
 
 
 def test_one_busy_entry_does_not_leave_the_rest_unvisited(monkeypatch, tmp_path) -> None:
@@ -1314,6 +1407,7 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
     )
     lines = dict(line.split(" ", 1) for line in out.splitlines())
     left = [int(value) for value in lines.values() if value.isdigit()]
+    gone = False
     try:
         assert code == 0, err
         assert lines["running"] == "True" and lines["background"].isdigit(), out
@@ -1321,9 +1415,12 @@ def test_nothing_the_harness_started_outlives_the_launcher(masked_home, tmp_path
             lambda: not any(platform_compat.pid_exists(pid) for pid in left),
             timeout=FALLBACK_TIMEOUT_SECS,
         )
+        gone = True
     finally:
-        for pid in left:
-            with contextlib.suppress(OSError):  # Gone already, as it should be.
+        # Never once they are gone: Windows gives a free number to the next process, and
+        # that can be another test's launcher.
+        for pid in () if gone else left:
+            with contextlib.suppress(OSError):
                 platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
 
 

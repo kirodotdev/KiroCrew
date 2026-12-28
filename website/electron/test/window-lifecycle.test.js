@@ -501,7 +501,7 @@ require("./window-lifecycle-source-contracts").register({
 
 describe("main window frame-load diagnostics", () => {
   it("journals frame loads on the dashboard webContents", () => {
-    const createWindow = SOURCE.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+    const createWindow = SOURCE.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
     assert.ok(createWindow, "createWindow missing");
     assert.match(
       createWindow[1],
@@ -621,8 +621,12 @@ describe("dashboard window wiring order", () => {
       // trackFontSizeChrome: a replaced renderer reads the font size captured
       // in webPreferences, so the stored size is re-pushed on every load.
       "view.on:did-finish-load",
+      // relayPaneLoadFailures: a pane's failed load reaches the dashboard.
+      "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
+      // The resize settle's timers are cleared at teardown.
+      "win.on:closed",
       "win.on:closed",
       "win.on:enter-full-screen",
       "win.on:leave-full-screen",
@@ -695,9 +699,31 @@ describe("dashboard window wiring order", () => {
     assert.equal(ask(), true, "an unreadable store still answers, as remote");
   });
 
+  it("a frameless Linux window answers the preload's frameless ask with true", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, true);
+  });
+
+  it("a framed Linux window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: false });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+  it("a macOS window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin" });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+
   it("a frameless Linux window injects caption controls after the drag band", async (t) => {
     const { wiring, onLoad, win } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
-    assert.equal(wiring[0], "new WebContentsView:[\"--kc-linux-frameless\"]");
+    assert.equal(wiring[0], "new WebContentsView:[]");
     assert.ok(!wiring.includes("view.on:zoom-changed"), "zoom tracking is macOS/Windows only");
     assert.deepEqual(onLoad, [
       "view.send:fullscreen-changed",

@@ -1,7 +1,8 @@
 """Setting values, scrolling and named actions on one element, for the built-in Linux driver.
 
 Each runs over AT-SPI inside the target app, against the element re-read live, so neither
-the pointer nor the keyboard focus moves. The ``LinuxBackend`` members here are bound in
+the pointer nor the keyboard focus moves. A write read back through the element it wrote
+reports that readback as its ``EffectFact``. The ``LinuxBackend`` members here are bound in
 its one class body in ``linux_driver``, the import path.
 """
 
@@ -33,9 +34,13 @@ from kiro_crew.computer_use.linux_driver_texts import (
 from kiro_crew.computer_use.types import (
     MAX_SCROLL_PAGES,
     MIN_SCROLL_PAGES,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
     SCROLL_DIRECTIONS,
+    SURFACE_WEB,
     AppRef,
     DriverResult,
+    EffectFact,
     ElementRec,
     SnapshotRequest,
 )
@@ -69,14 +74,19 @@ def set_value(
         label = _label(app)
         deadline = self._deadline()
         with self._client(deadline) as client:
-            _refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
+            refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
+            surface = refs.surfaces[rec.index]
             if IFACE_EDITABLE_TEXT in node.interfaces and STATE_EDITABLE in node.states:
                 if STATE_READ_ONLY in node.states:
                     return _fail(_ERR_READ_ONLY.format(index=rec.index, app=label))
                 if atspi_actions.set_text(
                     client, ref, value, index=rec.index, app_label=label, deadline=deadline
                 ):
-                    return DriverResult(ok=True, text=_RESULT_SET.format(index=rec.index))
+                    return DriverResult(
+                        ok=True,
+                        text=_RESULT_SET.format(index=rec.index),
+                        effect=EffectFact(READBACK_MATCHED, same_handle=True, surface=surface),
+                    )
                 return _fail(_ERR_READS_DIFFERENTLY.format(index=rec.index, app=label))
             if IFACE_VALUE in node.interfaces:
                 try:
@@ -90,8 +100,12 @@ def set_value(
                 actual = atspi_actions.set_number(
                     client, ref, number, index=rec.index, app_label=label, deadline=deadline
                 )
+                # A value the app clamped or rounded reads back as one not written.
+                readback = READBACK_MATCHED if actual == number else READBACK_INCONCLUSIVE
                 return DriverResult(
-                    ok=True, text=_RESULT_SET_NUMBER.format(index=rec.index, actual=actual)
+                    ok=True,
+                    text=_RESULT_SET_NUMBER.format(index=rec.index, actual=actual),
+                    effect=EffectFact(readback, same_handle=True, surface=surface),
                 )
         return _fail(_ERR_NO_VALUE.format(index=rec.index, app=label))
 
@@ -139,9 +153,14 @@ def scroll(
             return _fail(_ERR_NO_SCROLL.format(index=rec.index, app=label))
         if not result.moved:
             return _fail(_ERR_AT_EDGE.format(index=rec.index, app=label, edge=result.edge))
+        fact = None
+        if result.readback:
+            surface = SURFACE_WEB if result.web else refs.surfaces[rec.index]
+            fact = EffectFact(result.readback, same_handle=True, surface=surface)
         return DriverResult(
             ok=True,
             text=_RESULT_SCROLLED.format(index=rec.index, direction=direction, pages=pages),
+            effect=fact,
         )
 
     return _guarded("scroll", _named("scroll", run))

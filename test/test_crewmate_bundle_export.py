@@ -21,6 +21,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from conftest import requires_symlinks
 from kiro_crew import crewmate_bundle as reader
 from kiro_crew import crewmate_bundle_export as ex
 from kiro_crew import member_goals
@@ -36,8 +37,10 @@ from kiro_crew.config.loader_locations import workspace_dir_from_entry
 from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
 from kiro_crew.cron import CronJob, CronSchedule, CronStoreUnreadable
 from kiro_crew.dashboard.handlers import member_export
+from kiro_crew.dashboard.handlers import usage as usage_mod
 from kiro_crew.portability_archive import EXPORT_EXCLUDE
 from kiro_crew.portability_templates import AGENT_TEMPLATE_SECRET_PLACEHOLDER
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: Credential-shaped values that must never reach the file.
@@ -356,7 +359,7 @@ def test_skills_come_from_the_mates_own_kiro_skills_folder_never_the_shared_one(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     ws.mkdir()
-    (ws / ".kiro").symlink_to(elsewhere, target_is_directory=True)
+    make_dir_link(ws / ".kiro", elsewhere)
     assert member_export._skills_root(cfg, SimpleNamespace(workspace="mine")) is None
 
 
@@ -549,7 +552,7 @@ def test_the_extended_spelling_of_a_cron_script_travels(monkeypatch: pytest.Monk
     assert isinstance(refused, ex.LeftOut) and refused.reason == ex.REASON_SCRIPT_REFUSED
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_a_linked_script_and_a_script_holding_a_credential_stay_home() -> None:
     root = _crons_root()
     target = root.parent / "real.py"
@@ -685,7 +688,7 @@ def test_a_sub_folder_or_an_oversized_skill_is_left_out(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_a_linked_skill_folder_file_or_root_is_never_followed(tmp_path: Path) -> None:
     secret_dir = tmp_path / "elsewhere"
     secret_dir.mkdir()
@@ -1319,7 +1322,11 @@ def _draft(slug: str, who: str, sessions: _Sessions, member: str = MEMBER):
                 json={"member": member},
                 headers={"X-Test-Auth": who},
             )
-            return r.status, await r.json()
+            status, body = r.status, await r.json()
+            # The draft's usage row is appended off the turn's path: let it land
+            # before this loop closes, as a running gateway's loop would.
+            await asyncio.gather(*usage_mod._ROW_APPENDS)
+            return status, body
         finally:
             await client.close()
 
@@ -1419,7 +1426,18 @@ def test_the_draft_runs_one_tool_less_turn_and_stores_nothing(
     assert sessions.conversations == {}
     # Its native transcript too: it holds the lessons and the draft.
     assert sessions.transcripts_removed == [f"sid-{key}"]
-    assert _tree(config_dir()) == before
+    # Nothing of the draft is kept: the turn's usage row is its one write, and it
+    # carries no lesson text.
+    tokens = config_dir() / "usage" / "tokens"
+
+    def _outside_tokens(tree: dict[str, float]) -> dict[str, float]:
+        return {path: m for path, m in tree.items() if not Path(path).is_relative_to(tokens)}
+
+    assert _outside_tokens(_tree(config_dir())) == _outside_tokens(before)
+    shards = "".join(f.read_text(encoding="utf-8") for f in sorted(tokens.glob("*.jsonl")))
+    rows = [json.loads(line) for line in shards.splitlines()]
+    assert [row["surface"] for row in rows if row["slot"] == key] == ["bg:lessons_draft"]
+    assert "Check first" not in shards and "check the release branch" not in shards
 
 
 def test_two_drafts_for_two_mates_share_no_conversation(

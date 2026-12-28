@@ -31,6 +31,7 @@ from kiro_crew.subagent_parts import run_surface as _run_surface
 from kiro_crew.subagent_parts import terminal_surface as _terminal_surface
 from kiro_crew.subagent_parts.run_limits import (
     _MAX_CONCURRENT,
+    _MAX_CREDITS,
     _STALL_IDLE_SECS,
     _TIMEOUT_SECS,
     _TURN_LIMIT,
@@ -148,6 +149,8 @@ class SubagentManager:
         memory_mode_for_session: Callable[[str], str] | None = None,
         defer_queue_dispatch: bool = False,
         hold_orphan_notices: bool = False,
+        default_max_credits: float = _MAX_CREDITS,
+        on_health_notice: Callable[..., Awaitable[bool]] | None = None,
     ):
         self._sessions = sessions
         # Run ids a parent-end teardown stopped, read by the delivery gate. Keyed by
@@ -191,6 +194,14 @@ class SubagentManager:
         self._orphan_notice_gate: asyncio.Event | None = (
             asyncio.Event() if hold_orphan_notices else None
         )
+        #: By run id, the pid record of each orphan whose process the boot sweep did not
+        #: judge, identify or end: it holds the run's conversation until the
+        #: continuation gate (``_leaked_process_holding``) finds the process gone.
+        self._held_orphans: dict[str, dict[str, Any]] = {}
+        #: Clear from ``start_reaper`` until the boot sweep has judged every orphan's
+        #: process, so a continuation waits for ``_held_orphans`` to be complete.
+        self._orphans_judged = asyncio.Event()
+        self._orphans_judged.set()
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in
@@ -206,6 +217,7 @@ class SubagentManager:
         self._cap_raise_listener: Callable[[], object] | None = None
         self._default_turn_limit = default_turn_limit
         self._default_timeout = default_timeout if default_timeout > 0 else _TIMEOUT_SECS
+        self._default_max_credits = max(0.0, float(default_max_credits))
         # A positive value pins the window; 0 derives it from the budget.
         self._startup_timeout_override = startup_timeout if startup_timeout > 0 else None
         self._stall_idle_secs = stall_idle_secs if stall_idle_secs > 0 else _STALL_IDLE_SECS
@@ -214,11 +226,17 @@ class SubagentManager:
         self._on_spawn_approval = on_spawn_approval
         self._is_yolo = is_yolo
         self._on_event = on_event
+        #: ``(parent, root) -> [mid, ts, top]``: the chat's row a spawn accepted now comes from
+        #: (``computer_use_live_runs.spawn_place``). Gateway-wired; None places no card.
+        self.spawn_place: Callable[[str, str], list[str]] | None = None
         # Orphan-notification delivery (gateway-wired). ``on_orphan_notify``
         # injects a message into the parent dashboard slot (returns True on
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.
         self._on_orphan_notify = on_orphan_notify
         self._on_orphan_dm = on_orphan_dm
+        #: Delivers a run's health notice to its parent (``subagent_manager/health_notice``);
+        #: None where no gateway installed one, which sends none.
+        self._on_health_notice = on_health_notice
         # Set by cancel_all() so shutdown-driven task cancellations never
         # trigger the one-shot unexpected-cancel auto-continue.
         self._shutting_down = False
@@ -411,6 +429,11 @@ class SubagentManager:
         # ``_QUEUED_SPAWN_ATTEMPT_LIMIT``, oldest first (``carry_spawn_attempt``);
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
+        # Member id -> True for a queued member whose spawn follows its chat's approval
+        # mode, and the dashboard state that chat lives in (``carry_spawn_follows``).
+        self._queued_spawn_follows: dict[str, bool] = {}
+        self._queued_spawn_senders: dict[str, tuple[str, ...]] = {}
+        self.spawn_dashboard_state: Any = None
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
         # One-shot timers, one per held wave result, that run the hold-deadline
         # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
@@ -528,9 +551,13 @@ class SubagentManager:
         # and reported once. See ``_force_reap``.
         self._reaps_in_flight: dict[str, asyncio.Future] = {}  # type: ignore[type-arg]
         # Cache global approval_mode at init to avoid disk I/O on every
-        # parentless spawn (cron, webhooks).
+        # parentless spawn (cron, webhooks). One load answers every setting read here:
+        # each builds the whole config, every Bot's record included. A setting that
+        # cannot be read takes its own default.
+        configured: Any = None
         try:
-            self._global_approval_mode = KiroCrewConfig.load().agent.approval_mode
+            configured = KiroCrewConfig.load().agent
+            self._global_approval_mode = configured.approval_mode
         except Exception:
             logger.warning(
                 "Failed to load KiroCrewConfig for approval_mode; defaulting to interactive",
@@ -541,7 +568,7 @@ class SubagentManager:
         # the reaper prunes it — the parent's grace window to read the full
         # transcript (spawn_status / read / grep) after the completion event.
         try:
-            self._result_ttl_secs = int(KiroCrewConfig.load().agent.subagent_result_ttl_secs)
+            self._result_ttl_secs = int(configured.subagent_result_ttl_secs)
         except Exception:
             self._result_ttl_secs = 3600
         # Spawn stagger interval — serializes cold starts so a high cap fills as
@@ -550,9 +577,7 @@ class SubagentManager:
         # ``spawn_min_memory_gb`` and the host budget, and the adaptive
         # controller cuts the cap on real pressure.
         try:
-            self._spawn_stagger_secs = max(
-                0.0, float(KiroCrewConfig.load().agent.subagent_spawn_stagger_secs)
-            )
+            self._spawn_stagger_secs = max(0.0, float(configured.subagent_spawn_stagger_secs))
         except Exception:
             self._spawn_stagger_secs = 0.25
         # In-startup bound (dynamic-subagent-sizing.md, Configuration). The stagger
@@ -566,9 +591,7 @@ class SubagentManager:
         # host reading, and uses the floor until that exists.
         # ``_session_start_concurrency`` stays None unless a test pins a width.
         try:
-            self._session_start_configured: object = (
-                KiroCrewConfig.load().agent.session_start_concurrency
-            )
+            self._session_start_configured: object = configured.session_start_concurrency
         except Exception:
             self._session_start_configured = 2
         self._session_start_concurrency: int | None = None
@@ -612,7 +635,7 @@ class SubagentManager:
         #: no bound. Live: :meth:`apply_limits` adopts a rewrite.
         try:
             self._subagent_queue_max_wait_secs = max(
-                0, int(KiroCrewConfig.load().agent.subagent_queue_max_wait_secs)
+                0, int(configured.subagent_queue_max_wait_secs)
             )
         except Exception:
             self._subagent_queue_max_wait_secs = DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS
@@ -729,8 +752,8 @@ class SubagentManager:
         "agent.subagent_mem_buffer_pct",
         "agent.subagent_cost_gb",
         "session.pool_size",
-        "agent.subagent_max_turns",
         "agent.subagent_timeout_secs",
+        "agent.subagent_max_credits",
         "agent.subagent_stall_idle_secs",
         "agent.subagent_spawn_stagger_secs",
         "agent.subagent_result_ttl_secs",
@@ -862,9 +885,12 @@ class SubagentManager:
         return held + len(self._abandoned_state_writers)
 
     # Bounds for the follow_up watcher: poll cadence, post-done busy retries
-    # (finalization may briefly hold the conversation), and a hard deadline so
-    # a wedged run can never leave an immortal watcher behind.
+    # (finalization may briefly hold the conversation), and the grace it gives past
+    # a run's deadline, or past the end of a run that has none, so a wedged teardown
+    # can never leave an immortal watcher behind.
     _FOLLOWUP_POLL_SECS = 2.0
+
+    _FOLLOWUP_TEARDOWN_GRACE_SECS = 300.0
 
     _FOLLOWUP_BUSY_RETRIES = 10
 
@@ -931,6 +957,10 @@ class SubagentManager:
     _forget_pending_start = _admission_surface._forget_pending_start
     carry_spawn_attempt = _admission_surface.carry_spawn_attempt
     _take_spawn_attempt = _admission_surface._take_spawn_attempt
+    carry_spawn_follows = _admission_surface.carry_spawn_follows
+    keep_queued_senders = _admission_surface.keep_queued_senders
+    _take_spawn_follows = _admission_surface._take_spawn_follows
+    _take_spawn_senders = _admission_surface._take_spawn_senders
     _drain_queue = _admission_surface._drain_queue
     _admit_released_start = _admission_surface._admit_released_start
     _release_admitted_start = _admission_surface._release_admitted_start

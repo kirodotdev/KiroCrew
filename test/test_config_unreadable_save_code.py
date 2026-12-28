@@ -104,7 +104,7 @@ def _client(state: _State | None = None) -> TestClient:
 
 
 #: The Subagent settings card's Save: the agent-settings PUT on the config route.
-_SUBAGENT_SAVE = {"agent": {"subagent_max_turns": 50}}
+_SUBAGENT_SAVE = {"agent": {"max_subagents": 8}}
 
 
 @pytest.mark.asyncio
@@ -190,7 +190,7 @@ def _a_folder(path: Path) -> None:
 
 
 def _no_read_permission(path: Path) -> None:
-    path.write_bytes(b'{"agent": {"subagent_max_turns": 9}}\n')
+    path.write_bytes(b'{"agent": {"max_subagents": 4}}\n')
     path.chmod(0)
 
 
@@ -250,7 +250,7 @@ async def test_a_subagent_settings_save_that_cannot_write_answers_config_write_f
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     path = config_dir() / "config.json"
-    path.write_bytes(b'{"agent": {"subagent_max_turns": 9}}\n')
+    path.write_bytes(b'{"agent": {"max_subagents": 4}}\n')
     _invalidate_config_cache()
     monkeypatch.setattr(loader, "write_config_atomically", _disk_full)
     state = _State()
@@ -260,7 +260,7 @@ async def test_a_subagent_settings_save_that_cannot_write_answers_config_write_f
 
     assert resp.status == 500, answer
     assert answer == {"error": "failed to write config file", "code": "config_write_failed"}
-    assert path.read_bytes() == b'{"agent": {"subagent_max_turns": 9}}\n'
+    assert path.read_bytes() == b'{"agent": {"max_subagents": 4}}\n'
     assert state.notes() == []
 
 

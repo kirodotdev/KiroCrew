@@ -107,7 +107,7 @@ _BASE_NAMES = frozenset("""
     _search_deny_target _should_carry_xattr _spawn_policy_denial _tool_matches
     _unc_agents_root _unc_agents_root_cache _unc_data_home_root _unc_data_home_root_cache
     _validated_name_holds asdict audit_bash_exfiltration computer_use_action_classes
-    computer_use_action_from_title contextmanager current_context dataclass
+    contextmanager current_context dataclass
     dataclasses_replace edit_target_candidates effective_denied_regexes_from_config
     emit_internal_read_audit event_is_spawn_run field fire_tool_hooks get_global_hook_store
     hook_gate_kwargs hooks_config_from_config_dict identity_grant_covers_child is_edit_call
@@ -192,7 +192,12 @@ _LATER_MOVES: dict[str, dict[str, str]] = {
         "_fail_closed_on_gate_crash": "def (judge: 'Any') -> 'Any'",
         "HookManager": "class",
     },
-    "tool_identity": {"_cu_read_only_auto_approve": "def (tool_name: 'str') -> 'bool'"},
+    "tool_identity": {
+        "_cu_read_only_auto_approve": (
+            "def (mcp_tool_name: 'str', mcp_server_name: 'str', *, "
+            "mcp_identity_trusted: 'bool') -> 'bool'"
+        )
+    },
 }
 
 _FIRST_SPLIT = frozenset(name for names in _BASE_OWNERS.values() for name in names)
@@ -200,20 +205,34 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
-#: one-module file; these are the tool gate's tiers (``gate_tiers``) and its typed
-#: input (``ToolCall``, beside the extraction it absorbed).
+#: one-module file; these are the tool gate's tiers (``gate_tiers``, ``gate_spec_tiers``), the table's own
+#: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
+#: absorbed).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
     "gate_tiers": tuple("""
         GateFacts _tier_unverifiable_shell _tier_targets _rule_sensitive_path
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected
         _tier_deny_rules _tier_mcp_auto_deny _tier_search_target _tier_governance
-        _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
-        gate_tier_problems
+        _tier_app_own_server _tier_operator_grants _tier_read_only
         """.split()),
+    "gate_spec_tiers": tuple("""
+        _spec_builtin_names _spec_command_granted _spec_write_granted _spec_read_granted
+        _spec_command_composed _command_matches_any _tier_spec_shell_allowlist
+        _command_is_read_only _is_spec_write_call _write_target_uncovered
+        _tier_spec_write_allowlist _tier_spec_denies _tier_spec_unjudged_denies
+        _tier_spec_builtin_grant grant_spec_builtin
+        """.split()),
+    "gate_table": ("shell_rules", "gate_tier_problems"),
     "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
     "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
+    "windows_paths": tuple("""
+        share_read_needs_card reads_unfamiliar_share share_read_asks _command_words
+        _share_text _unc_folder_holds _share_of _mapped_shares _mapped_drives
+        unc_root_refused
+        """.split()),
+    "search_targets": ("_search_deny_targets",),
 }
 
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every moved name,
@@ -261,11 +280,22 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: judged deny-only), so every existing caller still fits.
 #: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
 #: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
-#: callers fit too.
+#: callers fit too. Both also take a keyword-only ``loopback=True`` (``loopback=False``
+#: leaves a loopback admin share as written, which ``_search_deny_targets`` also
+#: matches), so their callers fit too.
 #: ``stat_identity`` and ``safe_read_file_bytes_with_identity`` take a keyword-only
 #: ``canonical_gate=False`` (the dashboard chat-document save's inline gate), so their
 #: callers fit too.
-_BASE_SHAPE_DIGEST = "88e41d2df193d19e7ac93edd022935b3028f2d4ad747cc8300bef7c955c2ff9b"
+#: ``_governance_denial`` also takes a keyword ``subagent_tool=False`` (the call names
+#: its backend's own sub-agent tool, so the spawn policy judges it with no target), so
+#: every existing caller still fits.
+#: ``safe_read_file_bytes_nolink`` takes a keyword-only ``opened_path_allowed=None``
+#: (the dashboard save's ``view_file`` asks the read ceiling of the opened
+#: descriptor), so its callers fit too.
+#: ``_script_hooks_capability_denied`` and ``_audit_governance_hook_decision`` take a
+#: trailing ``agent=""`` (the hook's own agent), and the first a trailing
+#: ``spec_origin=""`` (its spec's origin), so every existing caller still fits.
+_BASE_SHAPE_DIGEST = "f6e1fdbe1c198a43a2f81d3191dc85763dd1a6586c81d65d670eda0cd1087d60"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
@@ -273,6 +303,7 @@ _BASE_SHAPE_DIGEST = "88e41d2df193d19e7ac93edd022935b3028f2d4ad747cc8300bef7c955
 _FACADE_DEFS = (
     "uncounted_gate",
     "unattended_turn",
+    "approver_present",
     "GateRule",
     "GateTier",
     "_unc_data_home_root",
@@ -281,8 +312,8 @@ _FACADE_DEFS = (
     "FileTooLargeError",
     "ScriptHook",
     # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
-    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` is at its line cap
-    # and a new owner module would add one to every MCP listing's import count.
+    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` was at its line
+    # cap then and a new owner module would add one to every MCP listing's import count.
     "_tier_app_browser_sites",
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.
@@ -1294,7 +1325,6 @@ def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:
         "sel",
         "_governance_denial",
         "persisted_hook_store",
-        "_cu_read_only_auto_approve",
     } <= patched, sorted(patched)
     assert sorted(name for name in patched if not hasattr(hooks_mod, name)) == []
 

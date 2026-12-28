@@ -632,7 +632,8 @@ class WebexClient:
                     headers=self._headers(),
                     proxy=self._proxy_for(url),
                     allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=300),
+                    # A silent peer is cut at 60 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+                    timeout=aiohttp.ClientTimeout(total=600, sock_connect=60, sock_read=60),
                 ) as resp:
                     if resp.status == 423:
                         delay = _retry_after(resp.headers)

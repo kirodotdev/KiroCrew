@@ -125,14 +125,14 @@ spec:
               mountPath: /etc/kiro-crew/svid-fetcher
               readOnly: true
         {{- end }}
-        # Seeds config.json and kiro-cli's settings into the data home, only
+        # Seeds config.json and settings/cli.json into the data home, only
         # where none exist, so a persistent home keeps its own edits. It creates,
         # as the Crew's user, the credential mount points inside the data home's
         # kas folder; a mount point the container runtime had to create would be
-        # owned by root, with its parents. With the
-        # workload identity it also marks setup complete (a workload host has
-        # no kiro-cli login, so nothing else does) and waits for the sidecar's
-        # first JWT-SVID, so the Crew starts with its credential in place.
+        # owned by root, with its parents. With the workload identity it also
+        # marks setup complete (a workload host has no interactive Kiro
+        # sign-in, so nothing else does) and waits for the sidecar's first
+        # JWT-SVID, so the Crew starts with its credential in place.
         - name: seed
           image: {{ include "kiro-crew.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -211,10 +211,6 @@ spec:
               value: {{ .Values.port | quote }}
             - name: TMPDIR
               value: /tmp
-            {{- with .Values.kiroCliBin }}
-            - name: KIROCREW_KIRO_BIN
-              value: {{ . | quote }}
-            {{- end }}
             # Pod logs are readable by anyone with log access: print no login link.
             - name: KIROCREW_STARTUP_LOGIN_LINK
               value: "off"

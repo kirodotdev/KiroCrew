@@ -2,7 +2,9 @@
 
 The switch that turns computer use on is not a field here; the class docstring says
 why. ``computer_use.live`` is the owner's live view of the driven window, a display
-preference read like ``browser.live``. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
+preference read like ``browser.live``. ``computer_use.desktop_agent`` holds the desktop
+agent panel's preferences; the desktop agent's screenshot switch is a keystone leaf, not
+a field here. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
 facade. ``config.integration_sections`` re-exports ``ComputerUseConfig``, so code that
 imports it from there keeps the same class.
 """
@@ -90,6 +92,32 @@ class ComputerUseLiveConfig:
 
 
 @dataclass
+class ComputerUseDesktopAgentConfig:
+    """``computer_use.desktop_agent``: the desktop agent panel's preferences.
+
+    A preference, not an enable or a scope: it grants no capability. Whether the
+    desktop agent's results carry screenshots is the keystone
+    ``desktop_agent_screenshots`` leaf, never a field here, for the same reason
+    :class:`ComputerUseConfig` holds no ``enabled``. It applies live.
+    """
+
+    speak_replies: bool = field(
+        default=False,
+        metadata=_meta("Speak replies", "Read the desktop agent's replies aloud."),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "ComputerUseDesktopAgentConfig":
+        """Build from a raw ``computer_use.desktop_agent`` dict; a non-dict builds the defaults.
+
+        A value that is not a real ``true`` reads as off.
+        """
+        if not isinstance(section, dict):
+            return cls()
+        return cls(speak_replies=_safe_bool(section.get("speak_replies"), False))
+
+
+@dataclass
 class ComputerUseConfig:
     """Computer-use DISPLAY and LIMIT knobs — deliberately no ``enabled`` field.
 
@@ -170,5 +198,12 @@ class ComputerUseConfig:
         metadata=_meta(
             "Live view",
             "The owner's live view of the window the agent drives.",
+        ),
+    )
+    desktop_agent: ComputerUseDesktopAgentConfig = field(
+        default_factory=ComputerUseDesktopAgentConfig,
+        metadata=_meta(
+            "Desktop agent",
+            "The desktop agent panel's preferences.",
         ),
     )

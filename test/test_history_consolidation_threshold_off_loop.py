@@ -432,40 +432,42 @@ async def test_a_turn_inside_the_retry_deadline_counts_nothing(tmp_path, monkeyp
     )
     c = _consolidator(log)
     counts = _Spy(monkeypatch, "_count_messages")
+    reads = _Spy(monkeypatch, "consolidation_retry_state")
 
     with patch.object(c, "_consolidate", new_callable=AsyncMock) as run:
         c.maybe_consolidate(KEY)
-        assert not c._tasks, "a backed-off key scheduled a task"
+        assert reads.calls == [], "the turn check read the retry record on the loop"
         await _settle(c)
 
     run.assert_not_awaited()
     assert counts.calls == [], "a backed-off key was counted"
+    assert reads.calls and not any(reads.calls), "the deadline was read on the loop"
     assert not c._counting
 
 
 @pytest.mark.asyncio
-async def test_a_deadline_armed_after_the_turn_check_is_caught_in_the_thread(tmp_path, monkeypatch):
-    """The loop check passes; a deadline that lands before the thread runs still stops the count."""
+async def test_a_deadline_armed_after_the_count_is_caught_before_the_pass(tmp_path, monkeypatch):
+    """The thread's deadline read passes; one armed while the count ran still stops the pass."""
     log = _log(tmp_path)
     await _append(log, THRESHOLD + 5)
     c = _consolidator(log)
     counts = _Spy(monkeypatch, "_count_messages")
     real = log.consolidation_retry_state
-    seen: list[int] = []
+    seen: list[bool] = []
 
     def armed_after_the_first_read(key: str, *a: Any, **kw: Any) -> tuple[int, float]:
-        seen.append(1)
+        seen.append(_on_loop())
         return real(key, *a, **kw) if len(seen) == 1 else (1, 4e9)
 
     monkeypatch.setattr(log, "consolidation_retry_state", armed_after_the_first_read)
 
     with patch.object(c, "_consolidate", new_callable=AsyncMock) as run:
         c.maybe_consolidate(KEY)
-        assert c._tasks, "the loop check refused a key with no deadline"
         await _settle(c)
 
     run.assert_not_awaited()
-    assert counts.calls == [], "the thread counted a key whose deadline was armed meanwhile"
+    assert counts.calls == [False], "the key with no deadline was not counted off the loop"
+    assert len(seen) == 2 and not any(seen), "the retry record was read on the loop"
     assert not c._counting
 
 
@@ -514,6 +516,11 @@ async def test_the_idle_sweep_counts_through_the_same_claim(tmp_path, monkeypatc
         assert await asyncio.to_thread(held.entered.wait, 30)
         _idle(c)
         c.check_idle_sessions()
+        probe = c._idle_probe
+        # The state the assertion reads: the finished probe has left _tasks too.
+        await _until(
+            lambda: probe.done() and probe not in c._tasks, "the sweep's stat thread to end"
+        )
         assert len(c._tasks) == 1, "the sweep counted beside the turn's count"
         held.release.set()
         await _settle(c)
@@ -545,18 +552,23 @@ async def test_a_fully_consolidated_idle_key_runs_no_pass_and_is_stamped_clean(
 
 
 @pytest.mark.asyncio
-async def test_a_key_inside_its_retry_deadline_schedules_no_count(tmp_path):
+async def test_a_key_inside_its_retry_deadline_schedules_no_count(tmp_path, monkeypatch):
     log = _log(tmp_path)
     await _append(log, 3)
     c = _consolidator(log)
     await asyncio.to_thread(
         log.update_metadata, KEY, {"consolidation_attempts": 1, "consolidation_retry_at": 4e9}
     )
+    counts = _Spy(monkeypatch, "_count_messages")
+    reads = _Spy(monkeypatch, "consolidation_retry_state")
     _idle(c)
 
     c.check_idle_sessions()
+    assert reads.calls == [], "the sweep read the retry record on the loop"
+    await _settle(c)
 
-    assert not c._tasks
+    assert counts.calls == [], "a backed-off key was counted"
+    assert reads.calls == [False]
     assert not c._counting
 
 

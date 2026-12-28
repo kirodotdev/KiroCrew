@@ -378,7 +378,7 @@ class TestTheRecord:
         work_ledger.note_undelivered(WORKER, "work_report")
         conductor = work_ledger.conductor_dir(CONDUCTOR).resolve()
         assert conductor not in work_ledger.undelivered_path(WORKER).resolve().parents
-        candidates, _kept = ledger_sweep._scan_work_ledgers(
+        candidates, _kept, _recent = ledger_sweep._scan_work_ledgers(
             older_than_days=0, now=datetime.now(timezone.utc)
         )
         assert all(Path(c.path).name != "undelivered" for c in candidates)

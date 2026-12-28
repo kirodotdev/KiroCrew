@@ -173,10 +173,11 @@ def _failure(exc: Exception) -> web.Response:
 
 
 async def _json(request: web.Request) -> dict[str, Any] | None:
-    if request.content_length is not None and request.content_length > _MAX_JSON_BYTES:
-        return None
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
     try:
-        body = await request.json()
+        raw = await read_capped_body(request, _MAX_JSON_BYTES)
+        body = None if raw is None else json.loads(raw.decode(request.charset or "utf-8"))
     except Exception:  # noqa: BLE001 -- any unreadable body is a bad request
         return None
     return body if isinstance(body, dict) else None
@@ -288,7 +289,29 @@ async def api_revoke(request: web.Request) -> web.Response:
         # The share is gone at Tailscale, but the seed could not be cleared.
         return _error(503, exc.code)
     await close_revoked_sockets(request.app, withdrawn)
+    drop_revoked_grants(request.app)
     return web.json_response(result)
+
+
+def drop_revoked_grants(app: web.Application) -> None:
+    """Re-derive each session's stored approval policy once a revoke took someone's access.
+
+    A revoked teammate's running turn does not follow the chat's mode, so its session's
+    ``"auto"`` (what its sub-agents inherit) goes back to ``""``, and a sub-agent already
+    running loses it at its next request (``turn_session.parent_trust_revoked``). Never
+    raises.
+    """
+    state = app.get("state")
+    if getattr(state, "sessions", None) is None:
+        return
+    try:
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+        from kiro_crew.dashboard.deny_override import stop_revoked_runs_following
+
+        stop_revoked_runs_following(state)
+        sync_session_policies(state)
+    except Exception:  # noqa: BLE001 -- the revoke stands; each call re-checks anyway
+        logger.warning("re-deriving approval policies after a revoke failed", exc_info=True)
 
 
 def _revoked_socket(ws: Any, logins: frozenset[str]) -> bool:

@@ -23,6 +23,9 @@ BACKUP_OR_RESTORE = frozenset({"SeBackupPrivilege", "SeRestorePrivilege"})
 #: "The Much Misunderstood SeRelabelPrivilege" (2021): "even if the caller does not have
 #: any access rights to the resource it will still be granted WRITE_OWNER access".
 GRANTS_WRITE_OWNER = frozenset({"SeTakeOwnershipPrivilege", "SeRelabelPrivilege"})
+#: The privileges that let a token change any file whatever its DACL says, held enabled or
+#: not: the two above, and restore, which gives write rights to an open with backup intent.
+CHANGES_ANY_FILE = GRANTS_WRITE_OWNER | {"SeRestorePrivilege"}
 
 _TOKEN_QUERY = 0x0008
 _TOKEN_PRIVILEGES = 3
@@ -40,6 +43,15 @@ class _LuidAndAttributes(ctypes.Structure):
 
 def enabled_privilege_names() -> "frozenset[str]":
     """Every privilege this process's primary token holds enabled. Windows only; raises on failure."""
+    return _privilege_names(enabled_only=True)
+
+
+def held_privilege_names() -> "frozenset[str]":
+    """Every privilege this process's primary token holds, enabled or not. Windows only."""
+    return _privilege_names(enabled_only=False)
+
+
+def _privilege_names(*, enabled_only: bool) -> "frozenset[str]":
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -80,7 +92,7 @@ def enabled_privilege_names() -> "frozenset[str]":
         entries = (_LuidAndAttributes * count).from_buffer(buffer, header)
         names = set()
         for entry in entries:
-            if not entry.Attributes & _SE_PRIVILEGE_ENABLED:
+            if enabled_only and not entry.Attributes & _SE_PRIVILEGE_ENABLED:
                 continue
             name = ctypes.create_unicode_buffer(_NAME_CHARS)
             length = wintypes.DWORD(_NAME_CHARS)

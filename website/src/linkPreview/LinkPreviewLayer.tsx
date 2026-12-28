@@ -3,8 +3,8 @@
  *
  * The host owns detection: which links (the provider's declared hosts, https
  * only), the hover delay, a tap on a touch screen, leave and dismissal. No app
- * code runs until a matching link or text match is hovered, or a text match is
- * tapped. Then the provider's card frame is created: an iframe that is
+ * code runs until a matching link or text match is hovered, a text match is
+ * tapped or a finger is held on a matching link. Then the provider's card frame is created: an iframe that is
  * `sandbox="allow-scripts"` with no `allow-same-origin`, loading the gateway's
  * frame document, which imports the app's ESM `entry` and calls its
  * `activate(ctx)`. The card never runs in this document: it gets the hovered URL
@@ -41,6 +41,8 @@ const TAP_MODIFIERS: Modifiers = { alt: false, shift: false, ctrl: false, meta: 
 const TAP_MAX_MS = 500
 const TAP_SLOP_PX = 10
 const TAP_AFTER_SCROLL_MS = 100
+/** How long after a held finger's lift its click is still that lift's own. */
+const HELD_CLICK_MS = 300
 /** A provider whose frame failed to load or activate is tried again on a hover this long after. */
 export const RETRY_AFTER_MS = 30_000
 /** The failure card's height, for placing it above the link when it does not fit below. */
@@ -353,13 +355,58 @@ export default function LinkPreviewLayer() {
     }
     // The finger down now, while its press may still be a tap: one finger only
     // (a second one ends it), and a pan the browser takes over ends in pointercancel.
-    let press: { id: number; x: number; y: number; at: number; on: EventTarget | null } | null = null
+    // `held`: the link this press stayed on for the hover delay, showing its card.
+    let press: { id: number; x: number; y: number; at: number; on: EventTarget | null; held?: HTMLElement } | null = null
     // When each scroller last scrolled: the document, or an element that may hold the span.
     const scrolled = new WeakMap<Node, number>()
-    const onTapDown = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') press = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, on: e.target } : null
+    const scrolledSince = (p: { on: EventTarget | null }, at: number) => {
+      for (let n = p.on instanceof Node ? p.on : null; n; n = n.parentNode) if ((scrolled.get(n) ?? -Infinity) > at) return true
+      return false
     }
-    const onTapCancel = (e: PointerEvent) => { if (press?.id === e.pointerId) press = null }
+    // A finger held on a link: its card shows once the hover delay runs out with
+    // the finger still down, within the slop and with nothing scrolled, and stays
+    // after the lift like a tapped span's card. A quick tap lifts before this
+    // fires, so it stays a click that loads no app code.
+    let hold: number | undefined
+    const dropHold = () => { window.clearTimeout(hold); hold = undefined }
+    // The click that follows the lift of a held press: the card answered the press,
+    // so the link is not followed too. Any later click starts with a new press.
+    // A lift may bring no click at all (a Windows press-and-hold, a WebKit click
+    // drop), so the swallow ends soon after the lift and never eats a later click.
+    let swallowOn: HTMLElement | null = null
+    let swallowTimer: number | undefined
+    const swallowClick = (e: MouseEvent) => {
+      if (!swallowOn || !e.composedPath().includes(swallowOn)) return
+      e.preventDefault()
+      e.stopPropagation()
+      stopSwallowing()
+    }
+    const stopSwallowing = () => {
+      swallowOn = null
+      window.clearTimeout(swallowTimer)
+      window.removeEventListener('click', swallowClick, true)
+    }
+    const onTapDown = (e: PointerEvent) => {
+      stopSwallowing()
+      if (e.pointerType !== 'touch') return
+      dropHold()
+      press = e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, on: e.target } : null
+      const p = press
+      const hit = p ? linkOf(e) : null
+      if (!p || !hit || hit.url === undefined) return
+      hold = window.setTimeout(() => {
+        hold = undefined
+        if (press !== p || !hit.a.isConnected || scrolledSince(p, p.at - TAP_AFTER_SCROLL_MS)) return
+        p.held = hit.a
+        cancelGraceOf(graceRef)
+        if (current?.a === hit.a && (host.isVisible(current.key) || noticeRef.current)) return
+        start(hit, TAP_MODIFIERS, true)
+      }, HOVER_DELAY_MS)
+    }
+    const onTapCancel = (e: PointerEvent) => { if (press?.id === e.pointerId) { press = null; dropHold() } }
+    const onTapMove = (e: PointerEvent) => {
+      if (press?.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > TAP_SLOP_PX) dropHold()
+    }
     // A tap: a touch pointer only, read from the event, so a mouse or pen on a
     // touch screen still hovers. A tap on a text match shows its card at once and
     // the lift does not end it; a tap on a link stays a click. A tap anywhere else
@@ -369,8 +416,17 @@ export default function LinkPreviewLayer() {
       if (e.pointerType !== 'touch') return
       const p = press
       press = null
-      if (p?.id !== e.pointerId || e.timeStamp - p.at > TAP_MAX_MS || Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_SLOP_PX) return
-      for (let n = p.on instanceof Node ? p.on : null; n; n = n.parentNode) if ((scrolled.get(n) ?? -Infinity) > p.at - TAP_AFTER_SCROLL_MS) return
+      dropHold()
+      if (p?.id !== e.pointerId) return
+      if (p.held) {
+        // The browser's click for this lift would follow the link the card is about.
+        swallowOn = p.held
+        window.addEventListener('click', swallowClick, true)
+        swallowTimer = window.setTimeout(stopSwallowing, HELD_CLICK_MS)
+        return
+      }
+      if (e.timeStamp - p.at > TAP_MAX_MS || Math.hypot(e.clientX - p.x, e.clientY - p.y) > TAP_SLOP_PX) return
+      if (scrolledSince(p, p.at - TAP_AFTER_SCROLL_MS)) return
       const hit = linkOf(e)
       if (hit && hit.url === undefined) {
         cancelGraceOf(graceRef)
@@ -442,6 +498,7 @@ export default function LinkPreviewLayer() {
     doc.addEventListener('pointerdown', onTapDown, true)
     doc.addEventListener('pointerup', onTapUp, true)
     doc.addEventListener('pointercancel', onTapCancel, true)
+    doc.addEventListener('pointermove', onTapMove, true)
     doc.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', onBlur)
@@ -452,6 +509,8 @@ export default function LinkPreviewLayer() {
     return () => {
       doc.documentElement.removeAttribute(LISTENING_ATTR)
       window.clearTimeout(timer)
+      dropHold()
+      stopSwallowing()
       cancelGraceOf(graceRef)
       // A card shown through these listeners must not outlive them. Nor may a
       // failure card or its Retry: the hover's link payload was built from the
@@ -468,6 +527,7 @@ export default function LinkPreviewLayer() {
       doc.removeEventListener('pointerdown', onTapDown, true)
       doc.removeEventListener('pointerup', onTapUp, true)
       doc.removeEventListener('pointercancel', onTapCancel, true)
+      doc.removeEventListener('pointermove', onTapMove, true)
       doc.removeEventListener('keydown', onKey)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', onBlur)

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import (
     VERDICT_DEAD,
@@ -120,6 +121,7 @@ async def test_co_tenant_runtime_activity_does_not_defer_stale_probe(
     runtime's activity clock fresh on every read: the runtime clock is
     process-wide, so it says nothing about THIS session's turn."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     handle = _make_handle(fresh_activity=True)
     handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
 
@@ -179,6 +181,7 @@ async def test_genuine_stale_probes_via_cancel(
     stale window), which PROBES via session/cancel (sets _stale_probe) rather
     than blindly ending the turn."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     # _last_activity is old and never refreshes → genuinely silent everywhere.
     handle = _make_handle(last_activity=time.monotonic() - 10.0)
     handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
@@ -481,6 +484,7 @@ async def test_unknown_tool_verdict_waits_for_suspect_window(
     from kiro_crew.acp.liveness import ToolCallState
 
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01, tool_stall_suspect_secs=0.2, tool_stall_hard_cap_secs=999.0
     )
@@ -840,6 +844,7 @@ async def test_platform_limited_model_wait_probes_past_the_extended_window(
     manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ):
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,
@@ -866,6 +871,7 @@ async def test_dead_model_wait_probes_immediately(
     """A DEAD model-wait verdict after an own frame (no backend socket, flat counters:
     the done-but-lost-frame wedge) probes without waiting for the stale window."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,
@@ -1804,6 +1810,7 @@ async def _silent_after_a_thought(
     queue's polls, so the watchdog ticks the same number of times on any runner.
     """
     clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     handle = _make_handle(last_activity=time.monotonic() - 10.0)
     handle._runtime.acp_backend = "claude"
     handle._stale_eligible = False  # nothing has armed the gate yet

@@ -1213,6 +1213,51 @@ class TestRunScriptHookSpawnForm:
         assert json.loads(bytes(stdin_seen))["hook_event_name"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert result.exit_code == 0 and not result.error, result
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drives", "spawn_cwd"),
+        [({"Z:": "\\\\srv\\share"}, "Z:\\proj"), ({}, "\\\\srv\\share\\proj")],
+        ids=["mapped", "unmapped"],
+    )
+    async def test_a_windows_hook_on_a_share_starts_in_its_mapped_drive(
+        self, monkeypatch, drives, spawn_cwd
+    ):
+        """cmd.exe refuses a network-share working directory and starts in C:\\Windows,
+        so a project-relative hook command finds nothing there. The drive letter mapped
+        to the share names the same folder; a share no letter is mapped to is passed as
+        before.
+        """
+        import kiro_crew.dashboard.chat_folders_paths as cfp
+        import kiro_crew.hooks as hooks_mod
+
+        class _Win32View:
+            IS_WINDOWS = True
+            IS_POSIX = False
+            CREATE_NEW_PROCESS_GROUP = 0
+            _SUBPROCESS_NO_WINDOW = 0
+
+            def __getattr__(self, name):
+                return getattr(platform_compat, name)
+
+        monkeypatch.setattr(hooks_mod, "platform_compat", _Win32View())
+        monkeypatch.setattr(cfp, "_mapped_drives", lambda: drives, raising=False)
+
+        async def spawn_funnel(argv, *, env=None, **_kwargs):
+            return list(argv), env, None
+
+        monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv_async", spawn_funnel)
+        spawn_cwds: list[str] = []
+
+        async def fake_shell(cmd, **kwargs):
+            spawn_cwds.append(kwargs["cwd"])
+            raise OSError("spawn recorded")
+
+        monkeypatch.setattr("asyncio.create_subprocess_shell", fake_shell)
+
+        await run_script_hook(self._hook("python hooks\\guard.py"), cwd="\\\\srv\\share\\proj")
+
+        assert spawn_cwds == [spawn_cwd]
+
 
 class TestLastError:
     """Test that last_error is populated on failure and cleared on success."""

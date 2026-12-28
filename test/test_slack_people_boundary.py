@@ -12,6 +12,7 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
 from aiohttp import web
 from source_corpus import iter_statements, parsed_candidates, src_root
 
@@ -102,6 +103,9 @@ def _dashboard_turn_message(tmp_path: Path) -> str:
     return re.sub(r"\[CURRENT DATE\][^\n]*\n", "", message)
 
 
+# The two turn builds are compared whole, so the host memory reading a tight
+# runner quotes in [RESOURCES] must not change between them.
+@pytest.mark.usefixtures("ample_host_resources")
 def test_nothing_outside_the_slack_setup_page_reads_the_two_records(tmp_path):
     _set_ana_and_sam()
 

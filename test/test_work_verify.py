@@ -347,6 +347,21 @@ def test_a_reply_made_large_by_stored_bars_is_fitted_and_stays_whole_json(ledger
         assert entry["reported"] == {"summary": "opened", "pr": 7}
 
 
+def test_a_reply_is_fitted_to_the_smaller_budget_the_read_names(ledger):
+    """A read for a caller on KAS names a budget under that engine's cut, and the
+    reply that read feeds is fitted to it rather than to kiro-cli's."""
+    board, _reads = ledger
+    ids = [f"it_0000001{n}" for n in range(4)]
+    bar = {"kind": "pr_checks", "pr": "TBD", "note": "n" * 9_000}
+    board["items"] = [_row(i, acceptance=bar, pr=7, summary="opened") for i in ids]
+    board["accept_batch"] = {"items": []}
+    board["read_budget"] = 29_000
+    text = _call("accept_eval", {})
+    assert len(text) <= 29_000
+    out = json.loads(text)
+    assert out["truncated"] is True and out["elided_acceptance_for"] == ids
+
+
 def test_a_reply_made_large_by_many_items_keeps_every_answer(ledger, tmp_path):
     """A full board of items with long reports is over the budget with no stored bar
     in it. Everything carried beside the answers is left out and the reply says so;

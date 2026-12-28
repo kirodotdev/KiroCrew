@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
@@ -21,6 +22,7 @@ import cron_reaper_helpers
 import pytest
 from test_update_provider import _UNALLOCATABLE_PID
 
+from kiro_crew import cron as cron_mod
 from kiro_crew import platform_compat
 from kiro_crew.cron import _JOB_TIMEOUT_SECS, CronJob, CronService, _RunClaim
 from kiro_crew.cron_history import CronHistoryStore
@@ -263,7 +265,7 @@ class TestCronReaper:
                 trigger="scheduled",
                 claimed_at=time.time() - _JOB_TIMEOUT_SECS - 10,
                 task=_live_task(),
-                started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 10,
+                started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 10,
             )
             with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):
                 await svc._force_reap("hang1", _JOB_TIMEOUT_SECS + 10, claim=claim)
@@ -302,7 +304,7 @@ class TestCronReaper:
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 10,
             task=_live_task(),
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 10,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 10,
         )
         with patch("kiro_crew.sel.sel"), patch.object(svc, "_save"):
             await svc._force_reap("gated1", _JOB_TIMEOUT_SECS + 10, claim=claim)
@@ -627,12 +629,12 @@ def _one_sweep() -> Any:
 
 
 class TestReaperMonotonicDeadline:
-    """The backstop must measure elapsed runtime on the same clock as ``wait_for``.
+    """The backstop must measure elapsed runtime on the same clock as the deadline wait.
 
-    ``_execute_with_timeout`` arms ``asyncio.wait_for``, whose deadline runs on
-    the event loop's monotonic clock. If the reaper decides on the wall clock the
-    two deadlines disagree whenever the wall clock jumps (host suspend, NTP step)
-    and the backstop pre-empts a run the primary path considers healthy.
+    ``_execute_with_timeout`` ends a run on ``_wait_awake``, whose deadline counts
+    awake time (``platform_compat.awake_now()``). If the reaper decides on another
+    clock the two deadlines disagree whenever that clock jumps (host suspend, NTP
+    step) and the backstop pre-empts a run the primary path considers healthy.
     """
 
     @pytest.mark.asyncio
@@ -649,7 +651,7 @@ class TestReaperMonotonicDeadline:
         claim = svc._claims["slept1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 600,
-            started_monotonic=time.monotonic() - 60,
+            started_monotonic=platform_compat.awake_now() - 60,
             task=_live_task(),
         )
 
@@ -671,7 +673,7 @@ class TestReaperMonotonicDeadline:
         svc._claims["over1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=_live_task(),
         )
 
@@ -702,6 +704,38 @@ class TestReaperMonotonicDeadline:
         assert "mono1" not in svc._claims  # cleaned up after
 
     @pytest.mark.asyncio
+    async def test_a_host_sleep_mid_run_is_not_run_time(self, monkeypatch) -> None:
+        """The start ``_run_job_isolated`` stamps and the sweep's now are both read on
+        the awake clock, so a run whose host slept past its deadline is not reaped at
+        wake. ``time.monotonic()``, which counts the sleep on Windows, moves a week on
+        here; the awake clock does not."""
+        svc = CronService(base_dir=None, on_job=AsyncMock())
+        svc._sessions = _mock_sessions()
+        job = _make_job("slept2")
+        svc._jobs = [job]
+        claim = svc._claim_run("slept2", "scheduled")
+        slept = [0.0]
+        monkeypatch.setattr(
+            cron_mod,
+            "time",
+            SimpleNamespace(time=time.time, monotonic=lambda: time.monotonic() + slept[0]),
+        )
+        reaps: list[int] = []
+
+        async def _sleeps_then_sweeps(j: CronJob, claim_arg: object = None) -> None:
+            slept[0] += 7 * 24 * 3600.0
+            with patch.object(svc, "_force_reap", new_callable=AsyncMock) as reap, _one_sweep():
+                with pytest.raises(asyncio.CancelledError):
+                    await svc._reaper_loop()
+            reaps.append(reap.await_count)
+
+        with patch.object(svc, "_merge_job_result"):
+            with patch.object(svc, "_execute_with_timeout", side_effect=_sleeps_then_sweeps):
+                await svc._run_job_isolated(job, claim)
+
+        assert reaps == [0], "the sweep counted the host's sleep as run time"
+
+    @pytest.mark.asyncio
     async def test_force_reap_clears_monotonic_start(self, tmp_path: object) -> None:
         """_force_reap pops the claim, monotonic stamp and all, so a reap never repeats."""
         svc = CronService(base_dir=None, on_job=AsyncMock())
@@ -713,7 +747,7 @@ class TestReaperMonotonicDeadline:
         claim = svc._claims["reap1"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=_live_task(),
         )
 
@@ -774,7 +808,7 @@ class TestReaperMonotonicDeadline:
         svc._claims["done2"] = _RunClaim(
             trigger="scheduled",
             claimed_at=time.time() - _JOB_TIMEOUT_SECS - 60,
-            started_monotonic=time.monotonic() - _JOB_TIMEOUT_SECS - 60,
+            started_monotonic=platform_compat.awake_now() - _JOB_TIMEOUT_SECS - 60,
             task=MagicMock(done=MagicMock(return_value=True)),
         )
 
@@ -847,7 +881,7 @@ class TestReaperReleasesFinishedTask:
             claim = svc._claims[job.id] = _RunClaim(
                 trigger="scheduled",
                 claimed_at=time.time() - 60,
-                started_monotonic=time.monotonic() - 60,
+                started_monotonic=platform_compat.awake_now() - 60,
                 jitter=0.0,
                 task=stale,
             )

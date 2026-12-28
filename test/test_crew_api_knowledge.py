@@ -20,6 +20,9 @@ import test_crew_api_app_credential as kit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -181,7 +184,7 @@ def test_the_owner_is_told_a_remote_search_can_cost_money_before_answering(store
     assert list(shown["scope_notices"]) == [SCOPE]
     notice = shown["scope_notices"][SCOPE]
     assert notice == knowledge_terms.NOTICE
-    for words in ("remote source", "billed", "does not yet limit how often"):
+    for words in ("remote source", "billed", "search at most 600 times a minute"):
         assert words in notice
 
 
@@ -209,7 +212,7 @@ async def test_remote_result_keeps_its_registered_source_id(library, monkeypatch
         "Remote library", "bedrock_kb", "bedrock-kb://us-east-1/KBTEST0001"
     )
 
-    async def _ranked(request, query, limit):
+    async def _ranked(request, query, limit, **_scope):
         return [
             {
                 "id": f"bedrock:{source_id}:KBTEST0001:0",
@@ -235,7 +238,7 @@ async def test_an_app_not_given_the_entitlement_is_refused_and_nothing_is_search
 ) -> None:
     searched: list[str] = []
 
-    async def _ranked(request, query, limit):
+    async def _ranked(request, query, limit, **_scope):
         searched.append(query)
         return []
 

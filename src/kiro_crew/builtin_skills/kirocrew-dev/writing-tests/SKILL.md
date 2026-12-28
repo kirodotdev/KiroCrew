@@ -229,7 +229,8 @@ teardown, but write the test so it would not need to.
 The rootdir conftest traps the stdlib spawn funnels and refuses a
 `systemctl`/`launchctl` invocation carrying a **mutating verb**. Read-only queries
 (`show`, `cat`, `is-active`) are allowed and need no stub. A test reaching the make-live
-cutover path must stub **both** `_run_cmd` and `_dropin_path`.
+cutover path must stub **both** `gateway_cutover.host_tools.run_tool` and
+`gateway_cutover.service._dropin_path`.
 
 ## Rule 2 — Determinism: seven classes, one correct fix each
 
@@ -271,6 +272,10 @@ empty string. A file you saved yourself while the suite ran is reported the same
 At 100k+ tests, per-test setup cost dominates. Read
 `references/suite-speed.md` before you add a fixture, a conftest hook or a
 slow setup step.
+
+A test that walks `src/kiro_crew` for a name parses only the files that spell it:
+`source_corpus.parsed_candidates(require_any=...)`, never `rglob` plus `ast.parse`
+of every module (testing-conventions.md, "Filter the source tree before parsing it").
 
 ## Rule 6 — MEMORY is the other budget, and collection is most of it
 

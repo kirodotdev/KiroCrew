@@ -38,17 +38,41 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
     shutdown has begun. A failure is logged and stops nothing else.
     """
 
+    saved: list[Any] = []
+    wakes: list[Any] = []
+
     def _import_in_thread() -> None:
+        # The jobs the last gateway stop interrupted, read here; the record, which
+        # the loop owns, takes them below.
+        from kiro_crew.dashboard import background_tasks, interrupted_job_turns
+
+        saved.append(background_tasks.read_interrupted())
+        # The idle chats that stop left to wake; their record stays on the disk until
+        # the loop holds them below.
+        wakes.extend(interrupted_job_turns.take_wake())
         from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter  # noqa: F401
         from kiro_crew.dashboard.kas_workflow_triggers import (  # noqa: F401
             install_kas_workflow_triggers,
         )
         from kiro_crew.kas_workflows.router import install_turn_starter  # noqa: F401
 
+    # Until the saved interrupted jobs are read, a stop keeps that file as it is
+    # (``exit_path``): a snapshot taken before would hold none of them.
+    state._interrupted_restore_pending = True
     try:
         await asyncio.to_thread(_import_in_thread)
         if state.workflow_startup_stopping:
             return
+        from kiro_crew.dashboard import background_tasks as _bg_tasks
+        from kiro_crew.dashboard import interrupted_job_turns
+
+        if saved and saved[0] is not None:
+            _bg_tasks.load_interrupted(saved[0])
+        state._interrupted_restore_pending = False
+        # A list read before that load ended showed none of them: read again.
+        _bg_tasks.interrupted_loaded(state)
+        if wakes:
+            interrupted_job_turns.wake_after_start(state, wakes[0], wakes[1])
         # Loaded by the thread above, so these imports only read sys.modules.
         from kiro_crew.dashboard.handlers.kas_workflows import (
             observe_turn_starter,
@@ -68,6 +92,14 @@ async def _install_kas_workflow_hooks(state: DashboardState) -> None:
         start_kas_boot_recovery(state)
     except Exception:  # noqa: BLE001 -- the gateway runs on without them
         logger.warning("KAS workflow hooks not installed", exc_info=True)
+    try:
+        # Background jobs: the idle hold, the RSS relief, the run-time limit and the
+        # engine-exit record (each one off while its Feature Preview is off).
+        from kiro_crew.dashboard import background_tasks
+
+        background_tasks.install(state)
+    except Exception:  # noqa: BLE001 -- the gateway runs on without them
+        logger.warning("background task hooks not installed", exc_info=True)
 
 
 async def _initialize_workflow_service(state: DashboardState) -> None:
@@ -104,6 +136,7 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                     from kiro_crew.dashboard.chat_utils_injected_rows import (
                         WORKFLOW_FOLLOWUP_KIND,
                     )
+                    from kiro_crew.dashboard.external_turns import child_report_mark
 
                     raw_name = snap.get("name") or snap.get("run_id", run_id)
                     name, _ = redact_exfiltration_urls(str(raw_name))
@@ -138,7 +171,10 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                             ),
                             state,
                             gateway_prompt_kind=WORKFLOW_FOLLOWUP_KIND,
-                            extra_meta={trace_workflows.META_RUN_ID: run_id},
+                            extra_meta={
+                                trace_workflows.META_RUN_ID: run_id,
+                                **child_report_mark(snap),
+                            },
                         )
                     state.push_slots_update()
                     logger.info(
@@ -250,6 +286,30 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                 service.attach_task_runner(None)
 
 
+def workflow_not_ready(state: DashboardState, path: str) -> web.Response | None:
+    """The 503 for a workflow route *path* while the workflow service is not ready.
+
+    ``None`` for any other path, and once the service is ready. The middleware below
+    asks it for every request, and a change card's Owner decision for each step it runs.
+    """
+    # TaskRunner owns its typed mutation gate; status and cancel stay usable.
+    dependent = path == "/api/workflows" or path.startswith("/api/workflows/")
+    if not dependent or state.workflow_startup_status == "ready":
+        return None
+    failed = state.workflow_startup_status == "failed"
+    return web.json_response(
+        {
+            "error": (
+                "Workflow initialization failed; restart the gateway."
+                if failed
+                else "Workflows are not ready; retry later"
+            ),
+            "code": "workflow_initialization_failed" if failed else "workflows_unavailable",
+        },
+        status=503,
+    )
+
+
 def _register_workflow_lifecycle(app: web.Application, state: DashboardState) -> None:
     """Install gates before bind, without starting imports or disk recovery."""
     state.workflow_startup_status = "pending"
@@ -259,21 +319,9 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
 
     @web.middleware
     async def _workflow_ready(request: web.Request, handler: Any) -> web.StreamResponse:
-        # TaskRunner owns its typed mutation gate; status and cancel stay usable.
-        dependent = request.path == "/api/workflows" or request.path.startswith("/api/workflows/")
-        if dependent and state.workflow_startup_status != "ready":
-            failed = state.workflow_startup_status == "failed"
-            return web.json_response(
-                {
-                    "error": (
-                        "Workflow initialization failed; restart the gateway."
-                        if failed
-                        else "Workflows are not ready; retry later"
-                    ),
-                    "code": "workflow_initialization_failed" if failed else "workflows_unavailable",
-                },
-                status=503,
-            )
+        refused = workflow_not_ready(state, request.path)
+        if refused is not None:
+            return refused
         return await handler(request)
 
     async def _workflow_stop_publication(_app: web.Application) -> None:
@@ -307,6 +355,9 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
         cancel_kas_boot_recovery()
         install_turn_starter(None)
         uninstall_kas_workflow_triggers()
+        from kiro_crew.dashboard import background_tasks
+
+        background_tasks.uninstall()
         try:
             await close_router()
         except Exception:  # noqa: BLE001 -- shutdown must reach the drain below
@@ -330,6 +381,8 @@ def _kick_workflow_initialization(state: DashboardState) -> None:
     # Already loaded by the server import (chat_regenerate, chat_rewind, tool_approval).
     from kiro_crew.kas_workflows.chat import note_dashboard_wiring
 
+    # From here on, not from the task's own first step: a stop can come between the two.
+    state._interrupted_restore_pending = True
     hooks = asyncio.create_task(_install_kas_workflow_hooks(state), name="kas-workflow-hooks")
     state.kas_workflow_hooks_task = hooks
     state._background_tasks.add(hooks)

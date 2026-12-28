@@ -1,16 +1,16 @@
 import { useState, useEffect, useCallback } from 'react'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK } from '../utils/fontFamilyOptions'
+import { OPENDYSLEXIC_BODY_STACK, OPENDYSLEXIC_MONO_STACK, ATKINSON_BODY_STACK, ATKINSON_MONO_STACK } from '../utils/fontFamilyOptions'
 import { resolveCustomFontFamily, CUSTOM_FONT_STORAGE_KEY, CUSTOM_FONT_LIGATURES_STORAGE_KEY } from '../utils/customFont'
 
-export type FontFamily = 'sans' | 'mono' | 'system' | 'opendyslexic' | 'custom'
+export type FontFamily = 'sans' | 'mono' | 'system' | 'opendyslexic' | 'atkinson' | 'custom'
 
-// The keyboard font-cycle rotates only the four presets — 'custom' is excluded
+// The keyboard font-cycle rotates only the five presets — 'custom' is excluded
 // on purpose: it is meaningless without a font chosen in the picker (it would
 // land on a Sans look-alike dead stop), mirroring the DisplayTab quick-toggle
 // filter. Cycling while family === 'custom' falls through to 'sans' (indexOf
 // returns -1), a sensible exit back to the presets.
-const FAMILIES: Exclude<FontFamily, 'custom'>[] = ['sans', 'mono', 'system', 'opendyslexic']
+const FAMILIES: Exclude<FontFamily, 'custom'>[] = ['sans', 'mono', 'system', 'opendyslexic', 'atkinson']
 // The two theme-able options read a role token an installed pack can fill, so a
 // pack's proportional face reaches Sans and its monospace face reaches Mono. An
 // unfilled token falls through to Kiro Crew's own stack, which is what leaves a
@@ -29,6 +29,7 @@ const FAMILY_MAP: Record<Exclude<FontFamily, 'custom'>, string> = {
   mono: "var(--theme-font-mono, var(--script-fallbacks-mono),'JetBrains Mono',ui-monospace,SFMono-Regular,monospace)",
   system: "var(--script-fallbacks),-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
   opendyslexic: OPENDYSLEXIC_BODY_STACK,
+  atkinson: ATKINSON_BODY_STACK,
 }
 
 // Native zoom bridge exposed by electron/preload.js. Chromium's per-origin
@@ -147,6 +148,7 @@ export function useZoom() {
       const isDefaultFamily = family === 'sans'
       const cliDefaultAutoMono = ui === 'cli' && isDefaultFamily
       const cliOpenDyslexicMono = ui === 'cli' && family === 'opendyslexic'
+      const cliAtkinsonMono = ui === 'cli' && family === 'atkinson'
 
       let bodyStack: string
       if (family === 'custom') {
@@ -158,6 +160,8 @@ export function useZoom() {
         bodyStack = FAMILY_MAP.mono
       } else if (cliOpenDyslexicMono) {
         bodyStack = OPENDYSLEXIC_MONO_STACK
+      } else if (cliAtkinsonMono) {
+        bodyStack = ATKINSON_MONO_STACK
       } else {
         bodyStack = FAMILY_MAP[family]
       }
@@ -176,13 +180,14 @@ export function useZoom() {
       // data-font-family="custom", so it only takes effect in Custom mode.
       html.dataset.customLigatures = customFontLigatures ? 'on' : 'off'
 
-      // Apply or clear the --mono inline override. Only opendyslexic overrides
-      // today, so the branch is explicit rather than table-driven — a future
-      // a11y font with its own mono variant becomes a second `||` in the
-      // condition. Removing the inline value on switch-away lets the CSS :root
-      // default (JetBrains Mono) take over again.
-      if (family === 'opendyslexic') {
-        html.style.setProperty('--mono', OPENDYSLEXIC_MONO_STACK)
+      // Apply or clear the --mono inline override. opendyslexic and atkinson
+      // override --mono to their own monospace face so code blocks, inline
+      // code, and the diff viewer render in the a11y font; leaving either
+      // removes the inline override so the CSS :root default (JetBrains Mono)
+      // takes over again. Explicit `||` rather than a lookup table because
+      // only these a11y fonts carry their own mono variant.
+      if (family === 'opendyslexic' || family === 'atkinson') {
+        html.style.setProperty('--mono', family === 'opendyslexic' ? OPENDYSLEXIC_MONO_STACK : ATKINSON_MONO_STACK)
       } else {
         html.style.removeProperty('--mono')
       }

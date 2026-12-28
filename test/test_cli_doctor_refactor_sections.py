@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew import cli_doctor, platform_compat
 
@@ -417,6 +418,7 @@ def test_the_no_backend_posture_rows(monkeypatch, capsys, key, permitted_by, dec
         ("CONFIG_MISSING", False, "no opt-in is declared"),
     ],
 )
+@pytest.mark.usefixtures("default_data_home")
 def test_a_refusal_with_no_config_read_names_the_file(
     monkeypatch, capsys, state, platform_allows, says
 ) -> None:

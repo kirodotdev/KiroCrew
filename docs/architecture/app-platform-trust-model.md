@@ -10,15 +10,15 @@ When an app's executable surfaces are **admitted** and enabled, its in-process b
 
 - Arbitrary `import`, filesystem, and network access
 - Access to anything in the gateway process's memory (including resolved credentials)
-- Manifest `setup` lifecycle scripts run via `/bin/bash -c` (OS-sandbox-wrapped, but
+- Manifest `setup` lifecycle scripts run via the system `bash -c` (OS-sandbox-wrapped, but
   the script body comes from the app's `app.json`)
 
 The `AppContext` capability permissions (`permissions.cron`,
 `permissions.events`, `permissions.spawn`, `permissions.storage`,
 `permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns`,
 `permissions.chatSlots`, `permissions.workerAutoApprove`,
-`permissions.webhookSource`, `permissions.mcpInventory` and
-`permissions.browser`) gate only which SDK
+`permissions.webhookSource`, `permissions.webhookConnections`,
+`permissions.mcpInventory` and `permissions.browser`) gate only which SDK
 objects `context.py` populates.
 A non-empty `permissions.mcpTools` scopes the app's OWN agents: when they are
 materialized, every host-managed (`kirocrew-*`) tool the app did not declare is
@@ -57,9 +57,10 @@ where a sandbox backend applies, which does not bound the in-process modules.
     window. It reports what it could not stop rather than claiming success, and
     `agent.apps_allow_third_party` is excluded from the generic settings PATCH so
     no caller reaches the setting without that sequencing.
-  - `start_enabled_app_backends` revokes at boot: an app the ceiling does not
-    admit has its agents, skills, and MCP entries deregistered and its backend
-    is not spawned. A policy tightened while the gateway was down therefore does
+  - `vet_enabled_apps` revokes at boot, before anything that can reach an app is
+    answered (app-kit-platform.md §7.5): an
+    app the ceiling does not admit has its agents, skills, and MCP entries
+    deregistered and its backend is not spawned. A policy tightened while the gateway was down therefore does
     not survive the restart.
   - the per-backend liveness watch re-reads the ceiling each sweep and stops a
     backend the ceiling does not admit. This is what closes the CLI and the
@@ -138,6 +139,11 @@ verifies, so a backend that never moves to v2 keeps working but stays replayable
 inside the window. The proxy strips caller-sent copies of all these headers, so a
 page cannot choose the nonce. Wire format and verifiers:
 [api-reference](../app-kit/api-reference.md#replay-proof-v2-signature).
+
+PUT and DELETE `/api/mcp/servers/{name}` apply this app-token scope check to an
+internal-secret caller whose calling session belongs to an installed app (its cron
+job, chat slot, sub-agent or workflow step), so that session registers or removes an
+MCP server only through a declared entry the owner approved.
 
 User-session routes add a second, semantic check. An enabled app must declare
 `permissions.sessionApproval: true` before its app token can send a message to
@@ -391,6 +397,14 @@ pages isolated from the dashboard document (for example, a sandboxed frame with 
 access to the owner's session); that is separate future work. App Python loaded into
 the gateway process is not held off either: it runs with the gateway's privileges, as
 the first section says.
+
+A response from the app's API route (`/apps/<name>/api/`) is served on the
+dashboard's origin like the app page, so the route is for the page's own `fetch()`
+calls. An app must not return bytes it did not author (a workspace file, a proxied
+site, an upload) there as `text/html`, SVG or XML: it sends them as
+`application/octet-stream` or with `Content-Disposition: attachment`, adds its own
+`Content-Security-Policy: sandbox`, or serves such pages on `backend.webOrigin`,
+which by design cannot script the dashboard.
 
 ## Future work
 

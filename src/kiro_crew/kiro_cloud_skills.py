@@ -1,4 +1,4 @@
-"""Skills Kiro cloud syncs to this machine: the organization's and the user's own.
+"""Skills and steering Kiro cloud syncs to this machine: the organization's and the user's own.
 
 KAS (Kiro's agent engine) pulls a signed-in account's CloudConfig into a local
 replica at ``<kiro home>/cloud-cache/resolved/config`` and loads
@@ -11,8 +11,12 @@ and a KAS session's skill scope keeps them in scope where it keeps ``~/.kiro/ski
 (:mod:`kiro_crew.acp.kas_skill_scope`). Crew never loads their bodies into a prompt
 and never hands their paths to an agent: KAS loads them, and enforces the
 organization's ``skill`` policy on them itself (RFC ``rfc-crew-lts-edition`` D8).
-Only ``<layer>/skills/*/SKILL.md`` is read; the replica's other config types (MCP
-servers, hooks, agents, steering) are never touched here.
+
+KAS loads ``<layer>/steering/**/*.md`` the same way, beside ``~/.kiro/steering``.
+The Steering page lists those documents read-only
+(:mod:`kiro_crew.dashboard.handlers.steering_cloud`), and that is Crew's only use
+of them. The replica's other config types (MCP servers, hooks, agents) are never
+touched here.
 
 A replica KAS is writing (its sync lock is held) or whose ``state.json`` cannot be
 read answers "no skills", never an error: the tree may be half-written.
@@ -96,6 +100,19 @@ def replica_skill_roots() -> list[tuple[str, Path]]:
     ``[]`` when there is no replica, KAS is syncing it, or ``state.json`` is
     unreadable.
     """
+    return _replica_trees("skills")
+
+
+def replica_steering_roots() -> list[tuple[str, Path]]:
+    """``(source, steering tree)`` for each replica steering tree KAS loads now.
+
+    Under the same guards as :func:`replica_skill_roots`.
+    """
+    return _replica_trees("steering")
+
+
+def _replica_trees(kind: str) -> list[tuple[str, Path]]:
+    """``(source, <layer>/<kind>)`` for each layer's *kind* tree KAS loads now."""
     from kiro_crew.security import is_sensitive_path
 
     root = replica_dir()
@@ -109,11 +126,11 @@ def replica_skill_roots() -> list[tuple[str, Path]]:
         for layer, source in REPLICA_LAYERS:
             if layer != "user" and layer not in listed:
                 continue
-            tree = root / layer / "skills"
+            tree = root / layer / kind
             if tree.is_dir() and not is_sensitive_path(str(tree)):
                 out.append((source, tree))
     except OSError:  # a replica this user cannot search
-        logger.debug("Kiro cloud replica is unreadable; listing no cloud skills", exc_info=True)
+        logger.debug("Kiro cloud replica is unreadable; listing no cloud %s", kind, exc_info=True)
         return []
     return out
 

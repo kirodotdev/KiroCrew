@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         live,
         logger,
         pip_extra_install_command,
+        run_channel_read,
         run_to_completion,
         sdk_extras,
         stored_folder_name,
@@ -140,7 +141,7 @@ async def api_feishu_config_get(request: web.Request) -> web.Response:
             sdk_extras.install_supported("feishu"),
         )
 
-    cfg, creds, (sdk_installed, sdk_supported, sdk_command), sdk_in_app = await asyncio.to_thread(
+    cfg, creds, (sdk_installed, sdk_supported, sdk_command), sdk_in_app = await run_channel_read(
         _read
     )
     app_id = creds.get(CRED_FEISHU_APP_ID, "")
@@ -250,6 +251,13 @@ async def _feishu_config_save_locked(request: web.Request) -> web.Response:
         """
         _audit_denial(msg)
         return web.json_response({"error": msg, "code": code}, status=400)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "feishu.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with a

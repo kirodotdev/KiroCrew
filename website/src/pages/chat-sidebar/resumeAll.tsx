@@ -148,7 +148,7 @@ export function resumeAllSkipText(code: ResumeAllBenignSkipCode): string {
 }
 
 /** One session a run did not resume for a reason the owner must act on. */
-export type ResumeAllProblem = { slot: string; reason: 'start_repeat' | 'approval' | 'error' | 'other' }
+export type ResumeAllProblem = { slot: string; reason: 'start_repeat' | 'approval' | 'empty' | 'error' | 'other' }
 
 /** The sessions in *res* that need the owner: every failure, and every skip
  *  outside `RESUME_ALL_BENIGN_SKIPS`, in the order the server listed them. */
@@ -158,7 +158,10 @@ export function resumeAllProblems(res: ResumeAllResult): ResumeAllProblem[] {
     if (RESUME_ALL_BENIGN_SKIPS.has(code)) continue
     out.push({
       slot,
-      reason: code === 'session_start_repeat' ? 'start_repeat' : code === 'slot_approval_pending' ? 'approval' : 'other',
+      reason: code === 'session_start_repeat' ? 'start_repeat'
+        : code === 'slot_approval_pending' ? 'approval'
+        : code === 'slot_empty' ? 'empty'
+        : 'other',
     })
   }
   for (const { slot } of res.failed) out.push({ slot, reason: 'error' })
@@ -177,6 +180,7 @@ export function resumeAllProblemText(problems: ResumeAllProblem[], titleOf: (key
     switch (reason) {
       case 'start_repeat': return i18nT('pages.chatSidebar.resume_all_reason_start_repeat')
       case 'approval': return i18nT('pages.chatSidebar.resume_all_reason_approval')
+      case 'empty': return i18nT('pages.chatSidebar.resume_all_reason_slot_empty')
       case 'error': return i18nT('pages.chatSidebar.resume_all_reason_error')
       default: return i18nT('pages.chatSidebar.resume_all_reason_other')
     }
@@ -224,14 +228,16 @@ export function resumeAllErrorText(e: unknown): string {
 
 type WaitedRun = { id: string; total: number; adopted: boolean }
 
-/** The row's state: the candidate count, the write, and the run it waits on. */
-export function useResumeAll({ localSlots, connected }: { localSlots: Slot[]; connected: boolean }) {
+/** The row's state: the candidate count, the write, and the run it waits on. While the
+ *  gateway is still restoring sessions (*restoring*) there is no count: it would change
+ *  with every chat that comes back, and a press would leave the later ones out. */
+export function useResumeAll({ localSlots, connected, restoring = false }: { localSlots: Slot[]; connected: boolean; restoring?: boolean }) {
   // The sessions whose banner the user closed. They stay interrupted on the
   // server and keep their own Resume; they only drop out of this row's count.
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => readResumeAllDismissed())
   const candidates = useMemo(
-    () => interruptedIdleSlots(localSlots).filter(s => !dismissed.has(s.key)),
-    [localSlots, dismissed],
+    () => (restoring ? [] : interruptedIdleSlots(localSlots).filter(s => !dismissed.has(s.key))),
+    [localSlots, dismissed, restoring],
   )
   const count = candidates.length
   // A closed session that is no longer interrupted (resumed, or its turn

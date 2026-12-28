@@ -324,9 +324,26 @@ class TestOptimizerEndpoint:
         assert data["optimized"] == "Confirm and proceed with the previous action."
 
     @pytest.mark.asyncio
-    async def test_llm_error_returns_original(self):
+    async def test_a_failed_stream_answers_502(self):
+        """A rewrite that fails is an error, not "nothing to rewrite".
+
+        A 200 ``changed: false`` reads to the composer as an unchanged draft, so
+        Optimize Before Sending showed no failure notice and the next Send sent
+        the raw draft. A non-OK answer is what makes the composer show it.
+        """
+        mock_client = AsyncMock()
+
+        async def failing_stream(prompt):
+            del prompt
+            raise RuntimeError("LLM unavailable")
+            yield  # pragma: no cover - makes this an async generator
+
+        mock_client.stream = failing_stream
+
         mock_sessions = MagicMock()
-        mock_sessions.get_or_create = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
+        mock_sessions.get_or_create = AsyncMock(return_value=(mock_client, True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
 
         mock_state = MagicMock()
         mock_state.sessions = mock_sessions
@@ -336,9 +353,51 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
-        assert data["optimized"] == "refactor the auth module"
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
+        mock_sessions.release.assert_called_once_with("_optimizer")
+        mock_sessions.discard_conversation.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_rewrite_answers_504(self, monkeypatch):
+        """The 30s budget expiring is an error the composer shows, and the
+        dedicated conversation is still discarded. The handler's ``asyncio`` is
+        swapped for one whose ``wait_for`` raises at once, so no time passes.
+        """
+        import asyncio
+
+        from kiro_crew.dashboard.handlers import optimizer
+
+        class _ExpiredBudgetAsyncio:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            @staticmethod
+            async def wait_for(awaitable, timeout):
+                del timeout
+                awaitable.close()
+                raise asyncio.TimeoutError
+
+        monkeypatch.setattr(optimizer, "asyncio", _ExpiredBudgetAsyncio())
+
+        mock_sessions = MagicMock()
+        mock_sessions.get_or_create = AsyncMock(return_value=(AsyncMock(), True, False))
+        mock_sessions.release = MagicMock()
+        mock_sessions.discard_conversation = AsyncMock(return_value=True)
+
+        mock_state = MagicMock()
+        mock_state.sessions = mock_sessions
+
+        request = MagicMock()
+        request.json = AsyncMock(return_value={"prompt": "refactor the auth module", "context": ""})
+        request.app = _ready_app(mock_state)
+
+        resp = await handle_optimize(request)
+        assert resp.status == 504
+        assert json.loads(resp.body)["code"] == "optimizer_timeout"
+        mock_sessions.discard_conversation.assert_awaited_once()
+        _args, kwargs = mock_sessions.discard_conversation.await_args
+        assert kwargs.get("replay") is False
 
     @pytest.mark.asyncio
     async def test_quoted_response_stripped(self):
@@ -524,8 +583,8 @@ class TestOptimizerEndpoint:
         request.app = _ready_app(mock_state)
 
         resp = await handle_optimize(request)
-        data = json.loads(resp.body)
-        assert data["changed"] is False
+        assert resp.status == 502
+        assert json.loads(resp.body)["code"] == "optimizer_failed"
         mock_sessions.discard_conversation.assert_awaited_once()
         _args, kwargs = mock_sessions.discard_conversation.await_args
         assert kwargs.get("replay") is False
@@ -1429,3 +1488,101 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == "Refactor the auth module cleanly."
+
+
+_OWNER = "U0OWNER"
+#: The subject a messaging allow-list link puts in the dashboard session it mints.
+_NON_OWNER = "U0NONOWNER"
+_TEAMMATE = "U0TEAMMATE"
+_DRAFT = "refactor the auth module"
+_REWRITE = "Refactor the auth module, preserving existing behavior."
+
+
+def _owned_state() -> MagicMock:
+    state = _paste_mock_state([], _REWRITE)
+    state.owner_id = _OWNER
+    return state
+
+
+def _session_app(state, *, user: str, app: str | None) -> web.Application:
+    """The optimize route behind a stand-in for token auth's claims.
+
+    ``app=""`` is a dashboard session (the owner's, or an allow-list link's);
+    a name is an app token; ``None`` leaves the claim absent, as token auth does
+    for an internal caller.
+    """
+
+    @web.middleware
+    async def _claims(request: web.Request, handler):
+        request["user"] = user
+        if app is not None:
+            request["app"] = app
+        return await handler(request)
+
+    application = _optimize_app(state)
+    application.middlewares.append(_claims)
+    return application
+
+
+class TestOptimizeOwnerGate:
+    """A dashboard session that is not the owner's does not run the optimizer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"json": {"prompt": _DRAFT, "context": ""}}, id="draft"),
+            pytest.param({"json": {"prompt": ""}}, id="empty-draft"),
+            pytest.param({"data": b"{"}, id="invalid-json"),
+        ],
+    )
+    async def test_a_non_owner_dashboard_session_is_refused(self, monkeypatch, payload):
+        audit = MagicMock()
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+        state = _owned_state()
+        app = _session_app(state, user=_NON_OWNER, app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", **payload)
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "owner_only"
+        state.sessions.get_or_create.assert_not_called()
+        row = audit.log_api_access.call_args.kwargs
+        assert (row["caller"], row["operation"], row["outcome"]) == (
+            _NON_OWNER,
+            "optimizer.optimize",
+            "denied",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_owner_session_from_before_the_owner_was_set_must_sign_in_again(self):
+        state = _owned_state()
+        app = _session_app(state, user="local-app", app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 401
+            assert (await resp.json())["code"] == "stale_session_reauth"
+        state.sessions.get_or_create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("user", "app"),
+        [
+            pytest.param(_OWNER, "", id="owner"),
+            pytest.param(_TEAMMATE, "", id="shared-crew-teammate"),
+            pytest.param("plain-app", "plain-app", id="app-token"),
+            pytest.param("local-app", None, id="internal-caller"),
+        ],
+    )
+    async def test_every_other_caller_is_served_as_before(self, monkeypatch, user, app):
+        # The teammate is told apart by claims the Shared Crew gate publishes;
+        # the stand-in keeps the real table of routes a teammate does not get.
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+            lambda request: request.get("user") == _TEAMMATE,
+        )
+        state = _owned_state()
+        async with TestClient(TestServer(_session_app(state, user=user, app=app))) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 200
+            assert await resp.json() == {"optimized": _REWRITE, "changed": True}
+        state.sessions.get_or_create.assert_awaited_once()

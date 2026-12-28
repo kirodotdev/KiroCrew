@@ -556,6 +556,13 @@ def _refuse_ineligible_creator(
         raise SessionControlError(
             "app-scoped sessions cannot create sessions", code="app_scoped_caller"
         )
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):
+        # A Bot's worker opens in the Bot's own mode, and a revoke does not end it.
+        raise SessionControlError(
+            "a remote credential's turn cannot create sessions", code="remote_credential_caller"
+        )
     if (refusal := _app_owned_cron_refusal(state, getattr(caller_slot, "key", ""))) is not None:
         # The same confinement, reached through an app's cron rather than its
         # session -- a cron tab carries no ``_app`` tag for the check above to
@@ -1022,6 +1029,10 @@ def _check_caller_slot_fields(
         raise deny("caller session is no longer open", "caller_gone")
     if getattr(caller_slot, "_app", ""):
         raise deny("app-scoped sessions cannot control other sessions", "app_scoped_caller")
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):  # a revoke does not end the peer
+        raise deny("a remote credential's turn cannot control sessions", "remote_credential_caller")
     if getattr(caller_slot, "memory_mode", "persistent") != "persistent":
         raise deny(
             "incognito and temporary sessions cannot control other sessions",
@@ -1102,6 +1113,19 @@ def _not_creator_reason(
         return "an agent-created session can only control sessions it created itself"
 
 
+def _not_open_reason(target: str) -> str:
+    """The ``target_not_found`` reason, with the same next step for every target.
+
+    It never says whether this target was closed, mistyped or is out of the caller's
+    reach: session_history_list lists only what session_revive would accept for it.
+    """
+    return (
+        f"no open session matches {target!r}. If it is a closed session, find it with "
+        "session_history_list and reopen it with session_revive; a closed session "
+        "needs no session_close"
+    )
+
+
 def authorize_target(
     state: "DashboardState",
     *,
@@ -1179,7 +1203,7 @@ def authorize_target(
         # not an authorization failure. Only sessions the dashboard currently
         # holds are addressable — a closed tab is out of scope, because waking
         # one would resurrect a conversation the user put away.
-        raise deny(f"no open session matches {target!r}", "target_not_found", status=404)
+        raise deny(_not_open_reason(target), "target_not_found", status=404)
 
     if slot.key == caller_key and not allow_self:
         raise deny("a session cannot control itself", "self_target")

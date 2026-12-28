@@ -295,7 +295,7 @@ class _Runtime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         assert method == METHOD_PROMPT
         self.prompts.append(params["prompt"])
         frames, answer = self._replies.pop(0)
@@ -559,7 +559,7 @@ class TestSessionHandle:
         handle, rt = _handle([_answered(), _answered()])
         real_send = rt.send_request
 
-        async def send_request(method: str, params: dict) -> int:
+        async def send_request(method: str, params: dict, **_kwargs: object) -> int:
             if not finished.is_set():
                 # The next prompt is built and on the wire: now the orphaned
                 # build lands, before the backend's answer.
@@ -662,7 +662,7 @@ class _ClientWire:
         client._is_process_alive = MagicMock(return_value=True)
         client._send_request = self._send_request
 
-    async def _send_request(self, method: str, params: dict) -> int:
+    async def _send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         assert method == METHOD_PROMPT
         self.prompts.append(params["prompt"])
         return len(self.prompts)

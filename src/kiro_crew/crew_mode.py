@@ -53,6 +53,7 @@ from kiro_crew.agent_files import (
     SECURITY_CONDUCTOR_AGENT_FILENAME,
     TEAM_LEAD_AGENT_FILENAME,
 )
+from kiro_crew.dashboard.nest_parent import creator_edge
 
 #: The agent Crew Mode (conductor mode) runs while ``agent.crew_mode_agent`` is unset:
 #: the conductor. A person who set the key keeps their value.
@@ -389,20 +390,65 @@ def persisted_tree_slots() -> frozenset[str] | None:
         return None
 
 
+def _creator_edge(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """*row*'s frame ``parent`` when it is a CREATOR edge, else ``None``.
+
+    An edge with ``via: "nest"`` is the host owner's display nesting
+    (:mod:`~kiro_crew.dashboard.nest_parent`): the parent created nothing, so it holds
+    no worker, roots no tree and steers or closes nothing here.
+    """
+    return creator_edge(row.get("parent"))
+
+
+def _let_go(key: object, created_by: object) -> bool:
+    """Whether ``session_release`` let *key* go from the creator its birth stamp names.
+
+    Only on the settled session tree's own word (:func:`lineage_is_settled`): its raw
+    node for *key* cites no parent, and its creation record, which a release leaves
+    standing, names *created_by*. So the tree knew this edge and has since cleared it.
+    A node on a cycle keeps its citation and is no release, and neither is a stamp the
+    tree does not confirm (a cron's, the unverified sentinel, a creation it never
+    recorded). One keyed reading of the shared fold. In memory; never raises.
+    """
+    if not isinstance(key, str) or not key or not isinstance(created_by, str):
+        return False
+    if not lineage_is_settled():
+        return False
+    try:
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        tree = projection()
+        node = tree.nodes().get(key)
+        if node is None or node.parent_slot:
+            return False
+        held = tree.created().get(key)
+    except Exception:
+        return False
+    return held is not None and held[0] == created_by
+
+
 def _row_is_root(row: Mapping[str, Any]) -> bool:
     """Whether *row* (a slot payload) is a Crew Mode root.
 
     Root means no creator by either reading the sidebar nests on: ``created_by``
     (the session-control create stamp) and the crew log's ``parent`` edge (which also
     carries an adoption). App-owned and remote rows never conduct here.
+
+    The stamp is a birth record and ``session_release`` never rewrites it, so a
+    stamped row the session tree let go (:func:`_let_go`) is not refused for it: the
+    callers' creator readings then decide, as they do for the same session reopened.
     """
-    if row.get("created_by") or row.get("parent") or row.get("app") or row.get("instance_id"):
+    if _creator_edge(row) or row.get("app") or row.get("instance_id"):
         return False
     if (row.get("memory_mode") or "persistent") != "persistent":
         return False
-    return runs_crew_mode(
+    if not runs_crew_mode(
         row.get("agent"), row.get("agent_kind"), row.get("mode"), row.get(STAMP_FIELD)
-    )
+    ):
+        return False
+    # Last, so only a stamped row on a conductor reads the tree.
+    created_by = row.get("created_by")
+    return not created_by or _let_go(row.get("key"), created_by)
 
 
 def _row_is_mate_root(row: Mapping[str, Any]) -> bool:
@@ -466,8 +512,8 @@ def _creator_and_source(
     The second value is whether the creator is corroborated: False only when it
     came from *saved*, the metadata line's own claim, which nothing checked.
     """
-    parent = row.get("parent")
-    if isinstance(parent, Mapping):
+    parent = _creator_edge(row)
+    if parent is not None:
         cited = parent.get("slot") or parent.get("key")
         if isinstance(cited, str) and cited:
             return cited, True
@@ -485,8 +531,8 @@ def _live_ancestor_of(row: Mapping[str, Any]) -> str:
     ``parent.key`` is that ancestor's slot key (``lineage_parents`` moves it past a
     closed creator); ``parent.slot`` names the creator itself, open or not.
     """
-    parent = row.get("parent")
-    if isinstance(parent, Mapping):
+    parent = _creator_edge(row)
+    if parent is not None:
         key = parent.get("key")
         if isinstance(key, str):
             return key
@@ -818,8 +864,8 @@ def share_tree_placement(
             known = tree[0]
             untracked = known is not None and key not in known and f"dashboard:{key}" not in known
         creator, corroborated = _creator_and_source(row, settled, saved, untracked)
-        parent = row.get("parent")
-        cited = (parent.get("slot") or parent.get("key")) if isinstance(parent, Mapping) else ""
+        parent = _creator_edge(row)
+        cited = (parent.get("slot") or parent.get("key")) if parent is not None else ""
         if creator and creator == cited:
             # A frame edge must be the projection's current, verified edge.
             edge, edge_verified = persisted(key)

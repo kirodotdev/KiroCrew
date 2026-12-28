@@ -81,6 +81,25 @@ UNGUARDED_GET: dict[str, tuple[int, str]] = {
         "a vendor's OAuth redirect back to a pod's DCR sign-in; admitted only by a pending "
         "sign-in's state, else a fixed 400 page",
     ),
+    "/embed": (
+        200,
+        "the embed page an app on this machine frames; static, reads nothing until it holds "
+        "an embed credential, served only to a direct local request",
+    ),
+    "/embed/embed.js": (200, "the embed page's script, static"),
+    "/embed/embed.css": (200, "the embed page's style, static"),
+    "/embed/sign-in.js": (200, "the embed sign-in window's script, static"),
+    "/embed/confirm": (
+        200,
+        "the window the embed page opens to confirm an Allow; static, reads nothing until "
+        "the page that opened it hands it the embed credential",
+    ),
+    "/embed/confirm.js": (200, "the embed confirm window's script, static"),
+    "/embed/sign-in": (
+        200,
+        "the window where the owner signs the embed page in; static, reads nothing; its "
+        "script's one POST needs the host owner's dashboard sign-in",
+    ),
 }
 
 #: Routes whose authenticated GET holds the connection open (SSE, long-poll):
@@ -108,12 +127,12 @@ REACHES_NETWORK: dict[str, str] = {
 #: Routes that answer 503 on a fresh home, and what each names as unavailable.
 #: Exact paths, like every other table here: a 503 elsewhere is a failure.
 #:
-#: ``/api/models`` is deliberately NOT here: this suite's fresh home runs the fake
-#: kiro-cli (``KIROCREW_KIRO_BIN`` in the integration conftest), which answers
-#: ``chat --list-models``, so the route serves a catalog instead of reporting an
-#: empty model list. It is swept by the default rule below — under 500 — which
-#: still fails if it ever starts answering 5xx.
+#: ``/api/models`` is here because a fresh home runs KAS on Kiro Crew's own engine
+#: with no Kiro sign-in, and that catalog needs one: the route answers 503
+#: ``kas_bundle_sign_in_required`` (``dashboard/handlers/models_kas_bundle.py``),
+#: which ``kirocrew models`` reads as signed out.
 UNAVAILABLE_ON_A_FRESH_HOME: dict[str, str] = {
+    "/api/models": "Not signed in to Kiro",
     "/api/capability/agents": "capability manager not available",
     "/api/capability/mcp": "capability manager not available",
     "/api/capability/mcp/registry": "capability manager not available",
@@ -349,8 +368,25 @@ async def test_every_other_route_is_guarded(gateway_boot) -> None:
         assert not listed_but_changed, f"listed unguarded but status moved: {listed_but_changed}"
 
 
+def _bot_messaging_off(home) -> None:
+    """Turn the default-on ``bot_messaging`` preview off in *home*'s overlay.
+
+    While its chat server starts, every ``/v1/crew/bot-messaging`` route answers
+    503 "bot messaging is starting", which says nothing about an unknown id. With
+    the preview off they answer 404, as their Crew API contract cases read them.
+    Merged into the overlay the harness wrote, so its sandbox consent stays.
+    """
+    path = home / "config.local.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.setdefault("dashboard", {}).setdefault("feature_previews", {})["bot_messaging"] = False
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 @pytest.mark.asyncio
-async def test_every_parameterized_get_answers_an_unknown_id_below_500(gateway_boot) -> None:
+async def test_every_parameterized_get_answers_an_unknown_id_below_500(
+    gateway_boot, integration_home
+) -> None:
+    _bot_messaging_off(integration_home)
     async with gateway_boot() as gw:
         routes = _parameterized_get_routes(gw)
         assert len(routes) > 100, len(routes)

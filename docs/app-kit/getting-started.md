@@ -41,7 +41,7 @@ Every app needs an `app.json`. See [Manifest Reference](manifest-reference.md) f
 
 The scaffold writes no `permissions` block (`--cron` writes only `"cron": true`).
 Add the one below: the page in the next section calls `api.get('/api/status')`
-and listens for `notification` events, and the
+and listens for `slots` events, and the
 SDK rejects a path or event the manifest does not declare.
 
 ```json
@@ -66,7 +66,7 @@ SDK rejects a path or event the manifest does not declare.
   },
   "permissions": {
     "api": ["/api/status"],
-    "events": ["notification"]
+    "events": ["slots"]
   }
 }
 ```
@@ -81,7 +81,9 @@ Edit `ui/src/App.tsx`. Your app is a standard React component that uses
 > bare `@kirocrew/app-sdk` specifier resolves to the host's vendored copy via
 > `window.__kirocrew_modules`. This guarantees your app shares the host's exact
 > React instance (so hooks work) and stays a small bundle. Mark these as
-> externals in your build (don't bundle them).
+> externals in your build (don't bundle them). The scaffolded `ui/package.json`
+> lists `@kirocrew/app-sdk` and `lucide-react` as optional peer dependencies, so
+> `npm install` does not try to fetch them.
 
 **TypeScript types.** Your dashboard serves the declarations for both
 specifiers at `/vendor/kirocrew-app-sdk.d.ts`, generated from the SDK it hosts.
@@ -109,9 +111,9 @@ export default function MyDashboard() {
     api.get('/api/status').then(setData)
   }, [])
 
-  // Listen to real-time events
-  useAppEvents('notification', (event) => {
-    console.log('New notification:', event)
+  // The session list changed: read again what depends on it
+  useAppEvents('slots', () => {
+    api.get('/api/status').then(setData)
   })
 
   return (
@@ -204,14 +206,14 @@ Available in `@kirocrew/app-sdk`:
 | Hook | Purpose |
 |------|---------|
 | `useAppApi()` | Permission-scoped JSON-response HTTP client (`request`, GET/POST/PUT/PATCH/DELETE); request options and errors: [API reference](api-reference.md#app-sdk-hooks-dashboard-ui) |
-| `useAppEvents(event, cb)` | Subscribe to real-time WebSocket events |
+| `useAppEvents(event, cb)` | Hear what your own backend publishes with `ctx.events` (seam level 124), and `slots` when the session list changes ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
 | `useTheme()` | Reactive theme (mode, accent, colorTheme) |
 | `useAppInfo()` | App metadata (name, version, permissions, `active`, `update`, `session`) |
 | `useNavigate()` | Navigate to Kiro Crew routes |
 | `useNotify()` | Show toast notifications |
 | `useNavBadge()` | Update sidebar badge count |
 | `useAppNotifications()` | This app's own bell notifications (`items`, `unread`, `status`) and `ack(ts)` / `ackAll()` to clear them; declare `/api/notifications/own` in `permissions.api`; needs `APP_SDK_LEVEL >= 4` |
-| `useChatLauncher()` | `openChat`: open a new chat or target `slotKey`; set `autoSend: false` for an unsent draft. `createChat`: create or reopen the person's chat your manifest's `permissions.chatLaunch` declares, without declaring `/api/chat/slots`, and resolve to its key; seam level 10, so feature-detect `createChat` ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
+| `useChatLauncher()` | `openChat`: open a new chat or target `slotKey`; set `autoSend: false` for an unsent draft. `createChat`: create or reopen the person's chat your manifest's `permissions.chatLaunch` declares, without declaring `/api/chat/slots`, and resolve to its key; seam level 10, so feature-detect `createChat`. `requestDelete`: have the dashboard ask the person to delete such a chat; seam level 121 ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
 
 `useAppInfo().active` tells your app whether its host surface is the one the user is
 looking at. A routed `ui.pages` page reads `true` while it is on screen, and `false`
@@ -345,8 +347,9 @@ The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
 Enter protection. It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and
 `useLanguageGeneration`. Subscribe with the hook when a memoized component
-needs to repaint on language changes. Apps own their translation catalogs;
-these helpers share locale selection and formatting, not permission to modify
+needs to repaint on language changes, or when an effect hands a component's
+translated strings on (an imperative model fed from a memo). Apps own their
+translation catalogs; these helpers share locale selection and formatting, not permission to modify
 the dashboard's catalogs.
 
 For chat handoff, `openChat({ message, autoSend: false })` creates an unsent
@@ -373,7 +376,7 @@ For Python app hooks with an existing cron grant, use
 use the toggle methods instead. Foreign and missing job IDs are refused.
 `await ctx.cron.run_job_async(job_id)` runs an owned job now, paused or not,
 without touching its schedule. It returns `False` when a run of that job is
-already in flight, and has no sync form.
+already in flight or the gateway is restarting, and has no sync form.
 
 To decide what to pause or resume, read your jobs fresh with
 `await ctx.cron.list_jobs_async(include_disabled=True)` (App Kit seam level 27): it
@@ -430,7 +433,7 @@ Declare what your app can access in `app.json`:
 {
   "permissions": {
     "api": ["/api/crons", "/api/status"],
-    "events": ["notification", "slots"],
+    "events": ["my-dashboard:changed", "slots"],
     "mcpTools": ["cron_add", "cron_list"],
     "storage": true,
     "cron": true,

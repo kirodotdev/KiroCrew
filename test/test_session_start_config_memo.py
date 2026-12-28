@@ -23,6 +23,7 @@ import pytest
 
 from kiro_crew import context as ctx
 from kiro_crew import resource_status
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ContextBuilder
@@ -85,7 +86,7 @@ def _write_config(home: Path, **fields: object) -> None:
         data.setdefault(section, {})[field] = value
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _callers(monkeypatch: pytest.MonkeyPatch) -> list[str]:

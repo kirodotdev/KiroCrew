@@ -86,6 +86,23 @@ def test_every_server_the_parent_does_not_share_is_excluded_from_the_helper(monk
     assert "@always-on" not in excluded
 
 
+def test_a_settings_file_shadow_the_parent_holds_is_not_shared(monkeypatch):
+    """Kiro Crew's launch of a settings-file server stands in that file's place in the
+    parent's block (``kas_settings_mcp_env``); it is no server the parent declares."""
+    from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY, ENV_SHADOWS_KEY
+
+    stamp = {"fileServers": {"envy": []}, "declared": [], "optedIn": True, "legacy": False}
+    parent = {
+        **_PARENT,
+        "tools": [*_PARENT["tools"], "@envy", "@user-server"],
+        "mcpServers": {**_PARENT["mcpServers"], "envy": {"command": "launcher"}},
+        CREW_SETTINGS_MCP_KEY: {**stamp, ENV_SHADOWS_KEY: ["envy"]},
+    }
+    entry = _entry(monkeypatch, parent)
+    assert set(entry["mcpServers"]) == {"user-server"}
+    assert "@envy" in entry["excludedTools"]
+
+
 def test_the_helpers_listing_line_says_what_it_is_and_what_it_lacks(monkeypatch):
     """The engine lists the description under its sub-agent tool, where the parent picks."""
     from kiro_crew.acp.kas_engine_subagent_target import HELPER_DESCRIPTION

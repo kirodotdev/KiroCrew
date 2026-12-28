@@ -847,15 +847,14 @@ async def add_app_frame_cors(request: web.Request, response: web.StreamResponse)
     # the page's own credentials (`appFrame/frameRelay.ts`), so a `Set-Cookie` here
     # would land on the dashboard's origin (overwrite or expire its session), and a
     # `Clear-Site-Data` would wipe its cookies and storage.
+    # The proxy already drops them from a process backend's answer; this also covers
+    # an app's registered routes, which the fetch route dispatches without the proxy.
     if request.path.startswith(FETCH_PREFIX):
-        for header in _APP_RESPONSE_HEADERS_DROPPED:
+        # Through the route facade, the one import path of the proxy.
+        from kiro_crew.apps import routes as _routes
+
+        for header in _routes.APP_RESPONSE_HEADERS_DROPPED:
             response.headers.popall(header, None)
-
-
-#: Response headers an app's backend may not send through the fetch route: each acts
-#: on the dashboard's origin when the dashboard relays the request with its own
-#: credentials.
-_APP_RESPONSE_HEADERS_DROPPED = ("Set-Cookie", "Clear-Site-Data")
 
 
 def _unauthorized(name: str, why: str, point: str = "") -> web.Response:
@@ -883,6 +882,16 @@ async def handle_app_frame_fetch(request: web.Request) -> web.StreamResponse:
         return _unauthorized(name, "missing or invalid capability")
     key = _point_key(*bound)
     found = await asyncio.to_thread(_point_entry, name, *bound)
+    from kiro_crew.apps.boot_start import is_starting, start_or_refuse
+
+    if found is not None and is_starting(name, backend=found[1]):
+        # An app starts after a gateway start when it is first used. Resolved again after
+        # the wait: the app can be disabled, or the point's grant revoked, meanwhile.
+        starting = await start_or_refuse(name, backend=found[1])
+        if starting is not None:
+            request[_CORS_KEY] = True
+            return starting
+        found = await asyncio.to_thread(_point_entry, name, *bound)
     if found is None:
         return _unauthorized(name, "point not enabled or not granted", key)
     _audit("app_frame_fetch", "granted", name, point=key)

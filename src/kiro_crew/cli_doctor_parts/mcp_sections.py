@@ -358,7 +358,15 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                atomic_write(agent_path, json.dumps(agent_data, indent=2) + "\n")
+                from kiro_crew.host_import_ledger import rewrite_spec
+
+                payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
+                rewrite_spec(
+                    agent_path,
+                    agent_data.get("hooks"),
+                    payload=payload,
+                    write=lambda: atomic_write(agent_path, payload),
+                )
                 print("  → Auto-fixed agent config")
 
     if not probe_targets:
@@ -564,8 +572,8 @@ def _doctor_mcp_governance(
             else:
                 print("  ⚠️  registry markers are present on the spec without the declaration")
             print(
-                "      run `kiro-cli whoami`. On a Builder ID or social sign-in kiro-cli "
-                f"drops these servers; fix:  {off_fix}"
+                "      run `kirocrew kas whoami`. On a Builder ID or social sign-in the "
+                f"engine drops these servers; fix:  {off_fix}"
             )
             if governed_answer:
                 print(governed_answer)

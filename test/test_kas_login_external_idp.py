@@ -490,12 +490,45 @@ async def test_begin_external_idp_refused_off_loopback(tmp_path, monkeypatch):
         ({"external_idp_domain": "a" * 250 + ".com"}, InvalidExternalIdpInputError),
         ({"external_idp_start_url": "http://kiro.dev/start/K-1"}, InvalidExternalIdpInputError),
         ({"external_idp_start_url": "https://a@kiro.dev/start"}, InvalidExternalIdpInputError),
+        # Only a kiro.dev start URL may come without its scheme.
+        ({"external_idp_start_url": "evil.com/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev.evil.com/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "user:pw@kiro.dev/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev:8443/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/team@example.com"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/start/a@example.com"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/docs"}, InvalidExternalIdpInputError),
         ({"region": "evil.com/"}, InvalidRegionError),
     ],
 )
 async def test_begin_external_idp_refuses_malformed_hints(tmp_path, loopback_shape, kwargs, error):
     with pytest.raises(error):
         await _service(tmp_path, _FakeSession()).begin_loopback("external_idp", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # The form Kiro's profile page copies, with no scheme.
+        ("kiro.dev/start/K-ABC", "https://kiro.dev/start/K-ABC"),
+        (" KIRO.DEV/start/K-ABC ", "https://kiro.dev/start/K-ABC"),
+        ("https://kiro.dev/start/K-ABC", "https://kiro.dev/start/K-ABC"),
+    ],
+)
+def test_external_idp_start_url_adds_https_to_a_kiro_dev_url(value, expected):
+    from kiro_crew.auth.service import _clean_external_idp_start_url
+
+    try:
+        got = _clean_external_idp_start_url(value)
+    except InvalidExternalIdpInputError as err:
+        got = f"refused: {err}"
+    assert got == expected
+
+
+def test_external_idp_domain_keeps_the_domain_of_a_kiro_dev_looking_address():
+    from kiro_crew.auth.service import _clean_external_idp_domain
+
+    assert _clean_external_idp_domain("kiro.dev/team@example.com") == "example.com"
 
 
 @pytest.mark.parametrize("value", ["example.com", "a.b.co", "x-y.example.org", "a" * 63 + ".com"])

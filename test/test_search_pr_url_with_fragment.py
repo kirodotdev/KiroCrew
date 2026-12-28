@@ -10,6 +10,7 @@ not only a session that quotes the exact anchor.
 from __future__ import annotations
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew import history
 from kiro_crew.history import ConversationLog
@@ -27,7 +28,8 @@ def _corpus(tmp_path) -> ConversationLog:
     return log
 
 
-@pytest.mark.parametrize(
+_ANCHORED = named_cases(
+    "test_a_pr_url_with_an_anchor_finds_every_spelling",
     "query",
     [
         f"{_URL}#issuecomment-2471185",
@@ -38,20 +40,21 @@ def _corpus(tmp_path) -> ConversationLog:
     ],
     ids=["comment", "review-thread", "query-string", "issue-comment", "review"],
 )
-def test_a_pr_url_with_an_anchor_finds_every_spelling(tmp_path, query):
-    log = _corpus(tmp_path)
-
-    keys = {s["key"] for s in log.search_sessions(query, 10)}
-
-    assert keys == {"url_only", "hash_form", "prose_form"}, query
 
 
 @pytest.mark.parametrize(
     "query",
-    [_URL, f"{_URL}/files", f"{_URL}/files#diff-7b3c", f"({_URL})"],
-    ids=["plain", "path-tail", "path-then-anchor", "closing-paren"],
+    [
+        *_ANCHORED,
+        *named_cases(
+            "test_the_forms_that_already_named_the_pr_still_do",
+            "query",
+            [_URL, f"{_URL}/files", f"{_URL}/files#diff-7b3c", f"({_URL})"],
+            ids=["plain", "path-tail", "path-then-anchor", "closing-paren"],
+        ),
+    ],
 )
-def test_the_forms_that_already_named_the_pr_still_do(tmp_path, query):
+def test_every_form_of_the_pr_url_finds_every_spelling(tmp_path, query):
     log = _corpus(tmp_path)
 
     keys = {s["key"] for s in log.search_sessions(query, 10)}

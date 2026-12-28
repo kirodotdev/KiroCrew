@@ -28,13 +28,14 @@ Resolution principles (from the design + the grounding analysis):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterable, Iterator, Optional, Tuple
 
 from kiro_crew.config.paths import config_dir
 from kiro_crew.platform.context import PlatformCompositionError
@@ -318,22 +319,46 @@ def _fallback_profile(name: str, why: str = "") -> Profile:
     cannot be loaded; the declared fallback is still intersected with the ceiling,
     so it can only narrow it. Absent the declaration the public default is
     unchanged (deny-all).
+    """
+    declared = _declared_fallback()
+    if declared is not None:
+        return replace(declared, name=name, fallback_reason=why)
+    return replace(deny_all_profile(name), fallback_reason=why)
+
+
+def _declared_fallback() -> Optional[Profile]:
+    """The policy's declared ``fallback`` profile, or None for the deny-all default.
 
     Read best-effort through ``current_context()``: if the context or ceiling is
-    not composed yet (early boot, tests), fall back to deny-all — the safe
-    direction. The lookup mirrors the runtime-unrecoverable escalation below,
-    which reads ``current_context().governance`` the same way.
+    not composed yet (early boot, tests), None — deny-all, the safe direction. The
+    lookup mirrors the runtime-unrecoverable escalation below, which reads
+    ``current_context().governance`` the same way.
     """
     try:
         from kiro_crew.platform.context import current_context
 
         ceiling = getattr(current_context(), "governance", None)
-        declared = getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
-        if declared is not None:
-            return replace(declared, name=name, fallback_reason=why)
+        return getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
     except Exception:
         logger.debug("fallback profile lookup unavailable; using deny-all", exc_info=True)
-    return replace(deny_all_profile(name), fallback_reason=why)
+        return None
+
+
+# The stems this process last recorded a declared-fallback substitution for. A
+# reload runs on every context install (the ceiling token), so the same broken files
+# are reloaded many times; each set is recorded once, and again after it changes.
+_AUDITED_FALLBACK_STEMS: "frozenset[str]" = frozenset()
+_AUDITED_FALLBACK_LOCK = threading.Lock()
+
+
+def _note_declared_fallback(stems: "frozenset[str]") -> bool:
+    """Remember *stems* (empty: nothing substituted under a declared fallback) and
+    say whether they are a non-empty set this process has not just recorded."""
+    global _AUDITED_FALLBACK_STEMS
+    with _AUDITED_FALLBACK_LOCK:
+        changed = stems != _AUDITED_FALLBACK_STEMS
+        _AUDITED_FALLBACK_STEMS = stems
+    return changed and bool(stems)
 
 
 # Monotonic counter of profile-layer RECOMPOSES, bumped by ``ProfileStore._ensure_fresh``
@@ -988,6 +1013,22 @@ class ProfileStore:
                 # current_context() unavailable (pre-boot / tests) — the boot floor
                 # covers boot; nothing to escalate here.
                 logger.debug("runtime unrecoverable escalation skipped", exc_info=True)
+        # With no stem substituted there is nothing to record, so skip the lookup: boot
+        # reloads before it installs the context, where the lookup logs a traceback.
+        declared = (
+            frozenset(fallback_stems)
+            if fallback_stems and _declared_fallback() is not None
+            else frozenset()
+        )
+        if _note_declared_fallback(declared):
+            stems = ",".join(sorted(declared))
+            logger.warning(
+                "profile(s) %s replaced by the policy's declared fallback, not deny-all, "
+                "until fixed",
+                stems,
+            )
+            # The helper's own line would say "FAILED OPEN"; the declared fallback applies.
+            audit_governance_degraded("fallback_profile", scope=stems, log_warning=False)
 
     def unrecoverable_files(self) -> Tuple[str, ...]:
         """File names that were PRESENT but whose bind could not be recovered.
@@ -1035,8 +1076,11 @@ class ProfileStore:
         return self._snap
 
     def all_profiles(self) -> "list[Profile]":
-        """Every loaded profile (for the boot-time floor assertion)."""
-        self._ensure_fresh()
+        """Every profile in the current snapshot, WITHOUT refreshing.
+
+        Call :meth:`resolved` first: it refreshes, and this reads the state it
+        just made current, so one question walks the profiles directory once.
+        """
         return list(self._snap.by_name.values())
 
 
@@ -1064,6 +1108,47 @@ def _store() -> ProfileStore:
         held = (scope, ProfileStore(publishes_generation=False, seed=_STORE.snapshot()))
         _SCOPED_STORE.set(held)
     return held[1]
+
+
+@dataclass(frozen=True)
+class ProfilePin:
+    """One read of a profile store: its snapshot, or ``None`` while it was unloaded."""
+
+    store: "ProfileStore"
+    snapshot: "Optional[_Snapshot]"
+
+
+#: The pin a :func:`pinned_profile_snapshot` block reads.
+_PINNED_SNAPSHOT: "contextvars.ContextVar[Optional[ProfilePin]]" = contextvars.ContextVar(
+    "kiro_crew_pinned_profile_snapshot", default=None
+)
+
+
+def profile_pin() -> ProfilePin:
+    """The store as it reads now, or the pin in force; an unloaded store stays unloaded
+    under its pin, so every lookup denies. Blocking: it may load the store."""
+    store = _store()
+    held = _PINNED_SNAPSHOT.get()
+    if held is not None and held.store is store:
+        return held
+    return ProfilePin(store, store.snapshot() if store.resolved() else None)
+
+
+@contextlib.contextmanager
+def pinned_profile_snapshot(pin: "Optional[ProfilePin]" = None) -> Iterator[None]:
+    """Read every profile lookup in the block from *pin* (default: :func:`profile_pin`),
+    so a reload cannot pick by one state and ask by the next. A nested block keeps the
+    outer pin; a pin of another store is not entered."""
+    store, held = _store(), _PINNED_SNAPSHOT.get()
+    pin = pin or profile_pin()
+    if (held is not None and held.store is store) or pin.store is not store:
+        yield
+        return
+    token = _PINNED_SNAPSHOT.set(pin)
+    try:
+        yield
+    finally:
+        _PINNED_SNAPSHOT.reset(token)
 
 
 def bound_surfaces() -> Tuple[str, ...]:
@@ -1272,7 +1357,9 @@ def any_configured_profile_has_say(ref: str) -> bool:
 
 def reset_store() -> None:
     """Test helper — drop the cached profiles so the next access reloads."""
-    global _PROFILE_GENERATION, _STORE
+    global _AUDITED_FALLBACK_STEMS, _PROFILE_GENERATION, _STORE
+    with _AUDITED_FALLBACK_LOCK:
+        _AUDITED_FALLBACK_STEMS = frozenset()
     # One critical section for the same reason a publication is: a reader must not
     # see the fresh store's answers carrying the old generation.
     with _PROFILE_GENERATION_LOCK:
@@ -1297,7 +1384,9 @@ def all_profile_pinned_commands() -> "tuple[str, ...]":
     rather than under-locks). Empty on an ungoverned standalone host.
     """
     pins: list[str] = []
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         pins.extend(profile.pinned_command_patterns())
     # Order-preserving de-dup.
     return tuple(dict.fromkeys(pins))
@@ -1331,7 +1420,9 @@ def assert_profile_floor(ceiling: "object") -> None:
 
     if not isinstance(ceiling, GovernanceCeiling):
         return
-    for profile in _store().all_profiles():
+    store = _store()
+    store.resolved()
+    for profile in store.all_profiles():
         assert_governance_floor(ceiling, profile)  # raises PlatformCompositionError on weakening
 
 
@@ -1421,21 +1512,41 @@ def governance_permits(
     ``except`` to fail closed can never see the error (it is swallowed), so the
     DENY must be produced at the point the exception is actually caught.
     """
+    return governance_permits_each(
+        scope,
+        (item,),
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        log_warning=log_warning,
+        fail_closed=fail_closed,
+    )[item]
+
+
+def governance_permits_each(
+    scope: str,
+    items: Iterable[str],
+    *,
+    session_key: str = "",
+    agent: str = "",
+    app: str = "",
+    log_warning: bool = True,
+    fail_closed: bool = False,
+) -> "dict[str, object]":
+    """:func:`governance_permits` for several *items*, resolving the profile once.
+
+    Resolving it lists the profiles folder and stats each file, so a caller that
+    asks about ten items pays one folder read here, not ten. Every item is judged
+    by the same ceiling and profile, and one item's evaluation error degrades that
+    item alone.
+    """
     from kiro_crew.platform.context import (
         PlatformCompositionError,
         current_context,
     )
     from kiro_crew.platform.governance import Decision, resolve
 
-    try:
-        ceiling = getattr(current_context(), "governance", None)
-        profile = resolve_active_scope(session_key, agent=agent, app=app)
-        if ceiling is None and profile is None:
-            return Decision(True, "ungoverned", rule="default")
-        return resolve(ceiling, profile, scope, item)
-    except PlatformCompositionError:
-        raise
-    except Exception:
+    def _degraded() -> Decision:
         audit_governance_degraded(
             "governance_permits",
             session_key=session_key,
@@ -1444,14 +1555,35 @@ def governance_permits(
             log_warning=log_warning,
             failed_closed=fail_closed,
         )
-        from kiro_crew.platform.governance import Decision as _D
-
         if fail_closed:
             # Authorization chokepoint (e.g. artifact publish): a degraded
             # evaluation must DENY, not degrade-to-permit — the blast radius of a
             # wrong permit is data exfiltration.
-            return _D(False, f"{GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default")
-        return _D(True, f"{GOVERNANCE_ERROR_REASON}; no opinion", rule="default")
+            return Decision(
+                False, f"{GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default"
+            )
+        return Decision(True, f"{GOVERNANCE_ERROR_REASON}; no opinion", rule="default")
+
+    items = tuple(items)
+    try:
+        ceiling = getattr(current_context(), "governance", None)
+        profile = resolve_active_scope(session_key, agent=agent, app=app)
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        return dict.fromkeys(items, _degraded())
+    decisions: dict[str, object] = {}
+    for item in items:
+        try:
+            if ceiling is None and profile is None:
+                decisions[item] = Decision(True, "ungoverned", rule="default")
+            else:
+                decisions[item] = resolve(ceiling, profile, scope, item)
+        except PlatformCompositionError:
+            raise
+        except Exception:
+            decisions[item] = _degraded()
+    return decisions
 
 
 def vet_and_audit(
@@ -1464,8 +1596,9 @@ def vet_and_audit(
     app: str = "",
     fail_closed: bool = False,
     log_warning: bool = True,
+    audit_agent: str = "",
 ) -> "object":
-    """Evaluate one permission decision AND write its SEL audit record.
+    """Evaluate one permission decision AND write its SEL audit record, naming *audit_agent*.
 
     The single audited-decision seam for governed outbound messaging
     (``mcp_core._vet_messaging_governance``, shared by ``send_message`` and
@@ -1503,7 +1636,7 @@ def vet_and_audit(
         sel().log_governance_decision(
             session_key=session_key,
             # The agent whose profile decided, so the row names who asked.
-            agent=agent or "kirocrew",
+            agent=audit_agent or agent or "kirocrew",
             tool_name=tool_name,
             scope=scope,
             item=item,
@@ -1511,6 +1644,8 @@ def vet_and_audit(
             rule=getattr(decision, "rule", ""),
             layer=getattr(decision, "layer", ""),
             reason=getattr(decision, "reason", "") or "",
+            # The app whose profile decided, so a rebound chat's rows stay apart.
+            app=app,
         )
     except Exception:
         # File-backed SEL write; stdio-silent callers rely on this never
@@ -1570,10 +1705,10 @@ def resolve_task_bound_profile(agent: str) -> Optional[Profile]:
     """
     if not agent:
         return None
-    if not _store().resolved():
+    snap = profile_pin().snapshot
+    if snap is None:
         logger.warning("profile store not yet loaded; denying task bind %r this call", agent)
         return deny_all_profile(f"_deny_all_unloaded:task:{agent}")
-    snap = _store().snapshot()
     name = snap.by_bind.get(("task", agent))
     return snap.by_name.get(name) if name else None
 
@@ -1612,7 +1747,8 @@ def resolve_active_scope(
       chain could mix bindings from two different states.
     """
     surface = _infer_surface(session_key)
-    if not _store().resolved():
+    snap = profile_pin().snapshot
+    if snap is None:
         # The store has never loaded and another thread owns that first load. An
         # empty snapshot is indistinguishable from a genuine no-profiles host, so
         # reporting "no profile bound" here would let governance_permits answer
@@ -1624,7 +1760,6 @@ def resolve_active_scope(
             surface,
         )
         return deny_all_profile(f"_deny_all_unloaded:{surface}")
-    snap = _store().snapshot()
 
     def _for_bind(bind: Bind) -> Optional[Profile]:
         name = snap.by_bind.get((bind.type, bind.id))

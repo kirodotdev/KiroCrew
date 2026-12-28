@@ -25,6 +25,7 @@ from chat_runner_coverage_helpers import _slot, _state
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
@@ -51,7 +52,7 @@ def _write_config(home: Path, section: str, field: str, value: object) -> None:
     data.setdefault(section, {})[field] = value
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(data))
-    staged.replace(config)
+    replace_with_retry(staged, config)
 
 
 def _rebuilds_from(monkeypatch: pytest.MonkeyPatch, site: str) -> list[str]:
@@ -141,7 +142,7 @@ async def test_a_config_edit_is_read_again_by_the_next_turns_slash_gate(
     async with TestClient(TestServer(_make_app(turn.state))) as http:
         await turn.send(http, "made-up first message")
         gate_loads = _rebuilds_from(monkeypatch, _GATE)
-        _write_config(data_home, "agent", "chat_turn_timeout_secs", 1234)
+        await asyncio.to_thread(_write_config, data_home, "agent", "chat_turn_timeout_secs", 1234)
         await turn.send(http, "made-up second message")
     assert len(turn.streamed) == 2
     assert len(gate_loads) == 1
@@ -224,9 +225,9 @@ async def test_a_warm_drain_rebuilds_no_config_from_the_queue_drain(
 
 @pytest.mark.asyncio
 async def test_a_config_edit_reaches_the_next_drain(data_home, tmp_path) -> None:
-    _write_config(data_home, "dashboard", "merge_queued_messages", False)
+    await asyncio.to_thread(_write_config, data_home, "dashboard", "merge_queued_messages", False)
     assert await _drain(tmp_path, ["one", "two"]) == "one"
-    _write_config(data_home, "dashboard", "merge_queued_messages", True)
+    await asyncio.to_thread(_write_config, data_home, "dashboard", "merge_queued_messages", True)
     assert await _drain(tmp_path, ["one", "two"]) == "[2 queued messages merged]\n\none\n\ntwo"
 
 

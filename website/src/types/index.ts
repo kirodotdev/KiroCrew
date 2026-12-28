@@ -92,6 +92,7 @@ export type {
   SideSnapshot,
   ChatSlotDetailResponse,
   SubagentActivity,
+  SubagentToolCallRecord,
   ToolPayloadCut,
   ToolActivity,
   BlockType,
@@ -115,6 +116,7 @@ export type {
   CrewTimelineLane,
   CrewTimelineMark,
   CrewTimelineSegment,
+  PersonAsk,
 } from './index.chat'
 export type {
   PullRequestCommit,

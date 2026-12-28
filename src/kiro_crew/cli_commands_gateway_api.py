@@ -400,6 +400,8 @@ def _spawn(args: argparse.Namespace) -> None:
             else:
                 status, note = "⏳", ""
             print(f"  {status} {_spawn_row_text(a)}{note}")
+            if guard_note := a.get("guard_note"):
+                print(f"    {safe_terminal_line(guard_note)}")
         return
 
     if action == "run":
@@ -556,6 +558,8 @@ def _spawn_run(args: argparse.Namespace, base: str) -> None:
             # no ``outcome`` and no error; any other terminal state prints the
             # partial result and exits non-zero, so ``spawn run '…' && next``
             # stops.
+            if guard_note := status.get("guard_note"):
+                print(safe_terminal_line(guard_note), file=sys.stderr)
             outcome = status.get("outcome")
             error = status.get("error")
             if outcome == "completed" or (outcome is None and not error):
@@ -656,7 +660,7 @@ def _artifact(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        if getattr(args, "content", None):
+        if getattr(args, "content", None) is not None:
             return args.content
         if not sys.stdin.isatty():
             return _read_stdin()
@@ -852,7 +856,7 @@ def _artifact(args: argparse.Namespace) -> None:
         # if we read stdin unconditionally, an empty pipe would send
         # content="" and wipe the artifact's content. Require an explicit
         # content arg or non-empty stdin to overwrite content.
-        if getattr(args, "content", None) or getattr(args, "content_file", None):
+        if getattr(args, "content", None) is not None or getattr(args, "content_file", None):
             body["content"] = _read_content(args)
         elif not sys.stdin.isatty():
             stdin_data = _read_stdin()

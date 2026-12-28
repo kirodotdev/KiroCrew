@@ -20,6 +20,7 @@ import functools  # noqa: F401 - read by the owners
 import hashlib as _hashlib  # noqa: F401 - read by the owners
 import json  # noqa: F401 - read by the owners
 import logging
+import ntpath  # noqa: F401 - read by the owners
 import os
 import re
 import stat as _stat  # noqa: F401 - read by the owners
@@ -68,6 +69,8 @@ from kiro_crew.config.fields import _coerce_bool  # noqa: F401
 # of their functions on these globals. See :mod:`kiro_crew.hook_runtime`.
 from kiro_crew.hook_runtime import denied_commands as _owner_denied_commands
 from kiro_crew.hook_runtime import descriptor_identity as _owner_descriptor_identity
+from kiro_crew.hook_runtime import gate_spec_tiers as _owner_gate_spec_tiers
+from kiro_crew.hook_runtime import gate_table as _owner_gate_table
 from kiro_crew.hook_runtime import gate_tiers as _owner_gate_tiers
 from kiro_crew.hook_runtime import governance_gate as _owner_governance_gate
 from kiro_crew.hook_runtime import hook_dispatch as _owner_hook_dispatch
@@ -103,45 +106,47 @@ from kiro_crew.hook_runtime.descriptor_identity import (  # noqa: F401
     _opened_path_within_root,
     _validated_name_holds,
 )
-
-# compose() runs the gate tiers on this module's globals, so every helper a tier
-# calls (``_operator_confirms`` for the operator-grants tier included) must be
-# bound here, not only in gate_tiers.
-from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
-    GateFacts,
+from kiro_crew.hook_runtime.gate_spec_tiers import (  # noqa: F401
     _command_is_read_only,
     _command_matches_any,
     _is_spec_write_call,
-    _operator_confirms,
-    _rule_exfil,
-    _rule_sensitive_bash,
-    _rule_sensitive_path,
     _spec_builtin_names,
     _spec_command_composed,
     _spec_command_granted,
     _spec_read_granted,
     _spec_write_granted,
+    _tier_spec_builtin_grant,
+    _tier_spec_denies,
+    _tier_spec_shell_allowlist,
+    _tier_spec_unjudged_denies,
+    _tier_spec_write_allowlist,
+    _write_target_uncovered,
+    grant_spec_builtin,
+)
+from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  # noqa: F401
+
+# compose() runs the gate tiers on this module's globals, so every helper a tier
+# calls (``_operator_confirms`` for the operator-grants tier included) must be
+# bound here, not only in its owner.
+from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
+    GateFacts,
+    _operator_confirms,
+    _rule_exfil,
+    _rule_sensitive_bash,
+    _rule_sensitive_path,
     _tier_app_own_server,
     _tier_batch_guard_grant,
     _tier_deny_rules,
+    _tier_desktop_drawing,
     _tier_governance,
     _tier_mcp_auto_deny,
     _tier_operator_grants,
     _tier_param_paths,
     _tier_read_only,
     _tier_search_target,
-    _tier_spec_builtin_grant,
-    _tier_spec_denies,
-    _tier_spec_shell_allowlist,
-    _tier_spec_unjudged_denies,
-    _tier_spec_write_allowlist,
     _tier_targets,
     _tier_unverifiable_shell,
     _tier_write_protected,
-    _write_target_uncovered,
-    gate_tier_problems,
-    grant_spec_builtin,
-    shell_rules,
 )
 from kiro_crew.hook_runtime.governance_gate import (  # noqa: F401
     _audit_governance,
@@ -224,6 +229,7 @@ from kiro_crew.hook_runtime.search_targets import (  # noqa: F401
     _is_search_shaped,
     _normalize_search_path,
     _search_deny_target,
+    _search_deny_targets,
 )
 from kiro_crew.hook_runtime.stream_caps import (  # noqa: F401
     _communicate_capped,
@@ -255,19 +261,30 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _is_host_file_read_builtin_call,
     _is_host_read_only_builtin,
     _is_host_search_builtin_call,
+    _links_into_self,
+    _names_opening_process,
     _normalize_tool_name,
     _note_title_only_grant_pattern,
+    _on_session_drive,
     _plain_str,
+    _resolved_folder,
     _search_root_anchored,
     _tool_matches,
+    _TooManyClimbs,
+    engine_path_refusal,
     event_is_spawn_run,
+    governed_command,
     hook_gate_kwargs,
     identity_grant_covers_child,
     is_fetch_url_text,
+    judged_shell_commands,
     mcp_deny_refs,
     mcp_identity_ref,
+    names_subagent_tool,
+    opening_process_refusal,
     proven_fetch_url,
     raw_shell_commands,
+    read_only_builtin_paths_proven,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
@@ -276,11 +293,21 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     untruncated_shell_title,
 )
 from kiro_crew.hook_runtime.windows_paths import (  # noqa: F401
+    _command_words,
     _fold_extended_length_local,
     _is_representable_path,
+    _mapped_drives,
+    _mapped_shares,
     _normalize_windows_link_target,
+    _share_of,
+    _share_text,
+    _unc_folder_holds,
     is_unc_shape,
+    reads_unfamiliar_share,
+    share_read_asks,
+    share_read_needs_card,
     unc_probe_allowed,
+    unc_root_refused,
 )
 
 # Canonical home of the descriptor-path primitive (Windows fail-closed branch
@@ -291,9 +318,9 @@ from kiro_crew.pinned_fs import fd_real_path as _fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context, redact_via_context  # noqa: F401
 from kiro_crew.platform.governance import (  # noqa: F401  (read by hook_runtime owners)
     CU_CLASS_OBSERVE,
+    CU_MCP_SERVER,
     _every_operation_names_a_path,
     computer_use_action_classes,
-    computer_use_action_from_title,
     mcp_title_to_ref,
 )
 
@@ -345,7 +372,7 @@ from kiro_crew.security.readonly_bash import (  # noqa: F401 - the owners read t
 )
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.session_directive import CORE_MCP_SERVER  # noqa: F401
-from kiro_crew.validation import _bounded_pattern_search  # noqa: F401
+from kiro_crew.validation import _MCP_ARGS_MAX_STRING, _bounded_pattern_search  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -543,6 +570,35 @@ def unattended_turn(active: bool = True):
         _UNATTENDED_TURN.reset(token)
 
 
+#: Set by :func:`approver_present`; read by the read-only tier's share test.
+_APPROVER_PRESENT: ContextVar[bool] = ContextVar("kirocrew_approver_present", default=False)
+
+
+@contextmanager
+def approver_present(active: bool = True):
+    """Judge the gate calls made inside this block as requests a person can answer.
+
+    For a surface that shows its approval card or prompt for a call the gate does
+    not approve: the dashboard chat, a channel turn with approval buttons, a cron or
+    sub-agent turn with its approver attached. The one thing it changes is the
+    read-only tier's answer to a Windows read of a network share no exemption covers
+    (``reads_unfamiliar_share``): that read gets the card instead of the
+    auto-approval. Outside it, on a surface with nobody to ask, where a withheld
+    approval is a refusal, the tier judges such a read as before.
+
+    A ContextVar, as :func:`unattended_turn`: wrap the single gate consultation.
+    ``active=False`` is a no-op, for a call site that only sometimes has an approver.
+    """
+    if not active:
+        yield
+        return
+    token = _APPROVER_PRESENT.set(True)
+    try:
+        yield
+    finally:
+        _APPROVER_PRESENT.reset(token)
+
+
 #: The reason a call is refused when the gate itself raised while judging it.
 #: Says plainly that the refusal is a gate defect, not a rule the call broke and
 #: not a user action -- without it the host surfaces kiro-cli's generic
@@ -603,7 +659,7 @@ class GateTier(NamedTuple):
     rules: tuple[GateRule, ...] = ()
 
 
-#: An extra condition on ``grant_spec_builtin`` (``hook_runtime/gate_tiers.py``):
+#: An extra condition on ``grant_spec_builtin`` (``hook_runtime/gate_spec_tiers.py``):
 #: handed the judgement's facts and the names the call answers to, it may only
 #: NARROW the grant.
 SpecBuiltinAllow = Callable[[GateFacts, tuple[str, ...]], bool]
@@ -673,9 +729,11 @@ _CODE_READ_ONLY_OPERATIONS: frozenset[str] = frozenset(
 # server's tools whose handler (``mcp_tools/``) reads the user's own Kiro Crew
 # data and calls nothing beyond this gateway: ``memory_recall``
 # (``GET /api/memory/recall``), ``search_chat_history`` / ``get_chat_session``
-# (the transcript store), ``skill_search`` (the installed-skill catalog) and
+# (the transcript store), ``skill_search`` (the installed-skill catalog),
 # ``local_knowledge_search`` (the local knowledge index; its embedder is
-# in-process). "Read-only" here is a claim about the USER'S world, which is
+# in-process) and the desktop agent chat's ``sessions_overview`` / ``sessions_find``
+# (the open sessions, their cached summaries and the transcript search; its
+# ``open_in_app`` moves a window, so it is no read and stays out). "Read-only" here is a claim about the USER'S world, which is
 # what the approval card guards: the only writes on these paths are the
 # gateway's own housekeeping of its derived indexes (a lazy build, a schema
 # migration or a repair of the skill, history, knowledge or notebook index --
@@ -699,6 +757,8 @@ _FIRST_PARTY_READ_ONLY_MCP_TOOLS: frozenset[tuple[str, str]] = frozenset(
         (CORE_MCP_SERVER, "get_chat_session"),
         (CORE_MCP_SERVER, "skill_search"),
         (CORE_MCP_SERVER, "local_knowledge_search"),
+        (CORE_MCP_SERVER, "sessions_overview"),
+        (CORE_MCP_SERVER, "sessions_find"),
     }
 )
 
@@ -867,6 +927,12 @@ _TITLE_ONLY_GRANT_NOTED_CAP = 512
 _TOOL_REGEX_CACHE_MAX = 1024
 _tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
 _tool_regex_cache_lock = threading.Lock()
+#: While a dashboard chat fires a call's hooks, each regex tool matcher that could not
+#: be evaluated for the call, so the chat can name the hooks that did not run. Unset
+#: everywhere else, where the log line is the only record.
+_unevaluated_tool_regexes: ContextVar[list[str] | None] = ContextVar(
+    "kirocrew_unevaluated_tool_regexes", default=None
+)
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None
@@ -1168,9 +1234,10 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # Audited on the observation a caller acts on rather than per poll -- the
     # reader holds a short cache -- for the same reason as the mint entry below.
     "kiro_prerequisite.identity_fingerprint": ".local/share/kiro-cli/data.sqlite3",
-    # Same store, read read-only by
-    # ``kiro_crew.apps.builtins.aws_control.backend.backup._export_cli_conversations``
-    # to copy ONLY the terminal conversation allowlist (its chat tables) into
+    # Same store, read read-only by releases 0.1.2 to 0.1.8 of the AWS Control app
+    # (``backend/backup_parts/conversations.py`` in its repository; a host that adopted
+    # one keeps it until its owner updates the app, and later releases ask the gateway
+    # for the copy instead, the entry below). They copy ONLY the terminal conversation allowlist (its chat tables) into
     # the off-host sessions archive. No token row is read and no credential value
     # leaves the function -- the export writes a fresh database of the allowlisted
     # tables alone -- but the file holds live bearer tokens whatever this reader
@@ -1250,6 +1317,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
+    # A CONTENT read at the computed names above, which no fixed allowlist path can
+    # name: ``mcp_grant_import`` reads kiro-cli's token and registration pair once per
+    # install that used Kiro CLI, to copy it into the grant vault. Audited per file on
+    # every outcome, fail-closed on success (the file is dropped); logs no value or url.
+    "mcp_grant_import.kiro_cli_sign_in": ".aws/sso/cache/<sha256(mcp_url)>.{token,registration}.json",
 }
 
 
@@ -1402,9 +1474,18 @@ class ScriptHook:
     #: the gateway writes itself instead of starting a process. In memory only,
     #: like ``spec_origin``, so no hook file can claim it.
     bundled_audit: bool = False
+    #: The kiro agents tree's revision pinned before its spec was read. In memory only.
+    spec_revision: object = field(default=None, compare=False, repr=False)
+    #: Copies folded into this hook to run once, each judged as its own. In memory only.
+    joined: tuple = field(default=(), compare=False, repr=False)
+    #: Copied into the spec from the host's hooks folder or config: no agent owns it.
+    host_import: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("host_import", None)
+        data.pop("spec_revision", None)
+        data.pop("joined", None)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)
@@ -1531,6 +1612,8 @@ _facade_compose(
     (
         _owner_denied_commands,
         _owner_descriptor_identity,
+        _owner_gate_spec_tiers,
+        _owner_gate_table,
         _owner_gate_tiers,
         _owner_governance_gate,
         _owner_hook_dispatch,
@@ -1630,7 +1713,7 @@ def _tier_spec_parent_limits(facts: GateFacts, tier: GateTier) -> ToolHookResult
 # globals -- built before it, a row would keep the owner's original, and a patch of
 # ``hooks.<name>`` would not reach the tier. The kinds are monotone (every deny before
 # every grant, the classifier last). What each tier checks is documented on its body
-# in :mod:`kiro_crew.hook_runtime.gate_tiers`.
+# in :mod:`kiro_crew.hook_runtime.gate_tiers` and ``gate_spec_tiers``.
 GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("unverifiable-shell", "deny", _tier_unverifiable_shell),
     GateTier(
@@ -1660,6 +1743,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("operator-grants", "grant", _tier_operator_grants),
     GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
     GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
+    GateTier("desktop-drawing", "grant", _tier_desktop_drawing),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

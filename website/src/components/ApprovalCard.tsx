@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { CheckCircle, Handshake, Ban, Package, Wrench } from 'lucide-react'
 import ToolInputPreview from './ToolInputPreview'
+import { showInvisible } from '../utils/invisibleText'
 import TrustDropdown from './TrustDropdown'
 import ErrorNotice from './ErrorNotice'
 import StatusNotice from './StatusNotice'
@@ -112,7 +114,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // A server-stated base wins over the first-token guess: only the server
   // knows which binary its grant would cover.
   const baseCmd = hasCommand ? (baseCommand || normalized.split(/\s+/)[0] || normalized) : ''
-  const trustValues = { cmd: hasCommand ? normalized : '', base: baseCommandLabel(baseCmd), ...labelValues }
+  const trustValues = { cmd: hasCommand ? showInvisible(normalized) : '', base: showInvisible(baseCommandLabel(baseCmd)), ...labelValues }
   // Only the exact-command tier goes through Trans, with the command as the
   // <mono/> chip's child, so it is never parsed as markup. The other tiers stay
   // on i18nT, which shows every value as plain text.
@@ -124,10 +126,12 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // run", so a shell title is de-prefixed there -- a "Running:" verb would say
   // the command already runs (#28883). The wrench branch has no sentence, so
   // the raw title keeps its verb ("Running: " / "Reading ") for context.
-  const displayTitle = showButtons && isShell ? normalized : title
+  const displayTitle = showInvisible(showButtons && isShell ? normalized : title)
   const btnClass = 'px-2.5 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all'
 
+  // Held offline; the "answer when back" line only while a decision is still offered.
   return (
+    <OfflineInert hint={showButtons && !decided && !failure?.terminal}>
     <div className={`bg-card border border-border border-l-[3px] ${borderColor} rounded-md px-3.5 py-2.5 text-sm animate-scale-in`} {...guideTrustRoot}>
       {toolInput
         ? <><strong>{i18nT('components.approvalCard.tool_approval_requested')}</strong></>
@@ -166,5 +170,6 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         </div>
       )}
     </div>
+    </OfflineInert>
   )
 }

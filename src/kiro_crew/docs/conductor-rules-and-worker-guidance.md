@@ -1,9 +1,8 @@
 # Conductor rules and worker guidance
 
 Two kinds of plain markdown files let you steer a conductor chat and its
-workers without changing any agent. Both work only while
-**Settings → Developer → Feature previews → Worker guidance for conductor
-chats** is on. Off, Kiro Crew reads neither.
+workers without changing any agent. Both work in every edition that offers
+conductor mode; the LTS edition reads neither.
 
 Each file only adds text to a prompt. It cannot give a conductor or a worker a
 tool, an MCP server, a model, an approval, a sandbox tier or a memory change.
@@ -71,6 +70,12 @@ Add one small test for each new branch. Run only the tests near the change.
 - `description` is what the conductor reads to choose a file.
 - Any other front matter key is ignored and listed as ignored on the chip.
 - A workspace file replaces a global file with the same name.
+- A file over 32 KB is not read, and a `description` is cut to 300
+  characters.
+- Each folder offers at most its first 50 files, in name order. A later
+  workspace file still replaces a listed global file with the same name, so
+  the list shows the workspace file. Other files past the first 50 are left
+  out, and the conductor chooses only from the usable files in the list.
 
 Every usable file in both folders is offered to the conductor at once; there
 is nothing to tick. Each turn, the conductor reads the list of names and
@@ -80,13 +85,14 @@ prompt. When nothing fits, it picks none, and the worker gets no added text.
 So write each `description` to say plainly which work the file is for.
 
 The worker guidance chip on the conductor Board's Status view lists every file
-with its layer (global or workspace), its name and its description, exactly as
-the conductor reads them. A workspace file that hides a global one of the same
-name says so. A file that cannot be used (no `name:`, a `name:` that is not the
-file name, no `description:`) stays listed with what to fix, and the conductor
-is not offered it. Each Board task shows a label with the name of the guidance
-it ran with, and the file's path on hover; a task with no label ran with none.
-A guidance edit reaches the next task the conductor hands out.
+by name under its layer, Global or This workspace. Click a name to open its
+description, exactly as the conductor reads it, and its path. A workspace file
+that hides a global one of the same name says so. A file that cannot be used
+(no `name:`, a `name:` that is not the file name, no `description:`) stays
+listed with what to fix, and the conductor is not offered it. Each Board task
+shows a label with the name of the guidance it ran with, and the file's path on
+hover; a task with no label ran with none. A guidance edit reaches the next
+task the conductor hands out.
 
 ## See also
 

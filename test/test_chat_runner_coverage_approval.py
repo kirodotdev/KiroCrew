@@ -11,6 +11,9 @@ shared builders are in ``chat_runner_coverage_helpers.py``.
 from __future__ import annotations
 
 import json
+import ntpath
+import os
+import posixpath
 import time
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -28,8 +31,8 @@ from chat_runner_coverage_helpers import (
     _write_recorder,
 )
 
-from kiro_crew import name_grant
-from kiro_crew.dashboard import chat_runner
+from kiro_crew import hooks, name_grant, person_ask
+from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.trust_patterns import (
     GrantDeadline,
@@ -48,6 +51,24 @@ def _card_outcomes(slot) -> list:
 
 def _tool_rows(slot) -> list[str]:
     return [m.get("content", "") for m in slot.messages if m.get("role") == "tool"]
+
+
+class _NtOs:
+    """``os`` as a Windows gateway sees it, for the share test alone."""
+
+    name, sep, altsep, path = "nt", "\\", "/", ntpath
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+class _PosixOs:
+    """``os`` as a macOS or Linux gateway sees it, whatever the host running the test."""
+
+    name, sep, altsep, path = "posix", "/", None, posixpath
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
 
 
 # ── _run_chat: auto-approve rungs ─────────────────────────────────────────
@@ -128,6 +149,35 @@ class TestRunChatAutoApproveRungs:
         # Then: the request was shown, and the switch approved it
         assert asked == ["asked"]
         client.approve_tool.assert_awaited_once_with("req-cov-1")
+
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_approval_shows_no_person_ask_notice(self, tmp_path):
+        """The chat turn takes KAS's plan approval like any other request, so in Normal
+        mode ``person_ask``'s plan term adds no "Auto-approve not applied" line to the chat."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        plan = _permission(
+            title="Add 2 workflow steps to wf_1",
+            tool_input="{}",
+            tool_kind="other",
+            is_shell=False,
+        )
+        plan.harness_tool_id = "update_workflow"
+        _set_stream(client, [plan, _complete()])
+        prompted: list[str] = []
+
+        def _allow_once_when_registered():
+            future = slot._approval_futures.get("req-cov-1")
+            if future is not None and not future.done():
+                prompted.append("card")
+                future.set_result("approved")
+
+        state.push_slots_update.side_effect = _allow_once_when_registered
+        await _drive(state, slot)
+
+        assert prompted == ["card"], "the plan reached the person's card"
+        shown = [str(m.get("content", "")) for m in slot.messages]
+        assert not [text for text in shown if person_ask.PLAN_HELD_PHRASE in text], shown
 
     @staticmethod
     def _kas_question(*, answers_only: bool = True) -> LLMEvent:
@@ -306,6 +356,43 @@ class TestRunChatAutoApproveRungs:
         # Everything `_tool_meta` builds must be persisted verbatim; `append`
         # additionally stamps its own `mid`, which is not part of the contract.
         assert chat_runner._tool_meta(perm).items() <= meta.items()
+
+    @pytest.mark.asyncio
+    async def test_a_shell_approval_carries_the_description_as_its_reason(self, tmp_path):
+        """KAS has no reserved purpose argument: its shell tool's ``description`` says why."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        perm = _permission(
+            title="Publish the banner",
+            raw_tool_params={"command": "./publish.sh", "description": "Publish the banner"},
+        )
+        _set_stream(client, [perm, _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        assert json.loads(card["cls"])["tool_purpose"] == "Publish the banner"
+
+    @pytest.mark.asyncio
+    async def test_a_token_the_length_cap_cuts_is_not_shown_in_the_reason(self, tmp_path):
+        from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE
+        from kiro_crew.testing.synthetic_credentials import github_classic
+
+        token = github_classic(seed=88)
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        said = "word " * (_MAX_TOOL_PURPOSE // 5 - 2) + token
+        assert len(said) - len(token) < _MAX_TOOL_PURPOSE < len(said)
+        perm = _permission(raw_tool_params={"command": "./publish.sh", "description": said})
+        _set_stream(client, [perm, _complete()])
+
+        with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0):
+            await _drive(state, slot)
+
+        (card,) = [m for m in slot.messages if m.get("role") == "permission"]
+        shown = json.loads(card["cls"])["tool_purpose"]
+        assert shown.startswith("word ") and token[:8] not in shown
 
     @pytest.mark.asyncio
     async def test_structured_non_shell_reprompt_never_matches_tool_identity_trust(self, tmp_path):
@@ -570,6 +657,8 @@ class TestRunChatAutoApproveRungs:
                 chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=refusal)
             ) as pattern_check,
             patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+            # A card the turn goes on from is born open, budget or none.
+            patch.object(deferred_approvals, "deferral_key", return_value=""),
         ):
             await _drive(state, slot)
 
@@ -805,6 +894,42 @@ class TestRunChatAutoApproveRungs:
             if c.kwargs.get("metadata", {}).get("reason") == "trust_reads"
             and c.kwargs.get("outcome") == "auto_approved"
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("on_windows", [True, False])
+    async def test_trust_reads_asks_for_a_windows_read_of_an_unfamiliar_share(
+        self, tmp_path, monkeypatch, on_windows
+    ):
+        """On Windows opening a share signs in to its host, so a read naming one the
+        tool gate asks for goes to the card under trust-reads too, and the card
+        offers no trust-reads grant that would not cover it; elsewhere it is a path
+        and trust-reads approves it."""
+        monkeypatch.setattr(hooks, "os", _NtOs() if on_windows else _PosixOs())
+        # ``raising=False``: prove.py runs this test against the base too.
+        monkeypatch.setattr(hooks, "_mapped_drives", dict, raising=False)
+        command = "cat //host.invalid/share/notes.txt"
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._trust_reads = True
+        _set_stream(
+            client,
+            [_permission(tool_input=json.dumps({"command": command})), _complete()],
+        )
+        slot._empty_response_retries = 2
+        with (
+            patch.object(chat_runner, "sel") as mock_sel,
+            patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        ):
+            mock_sel.return_value = MagicMock()
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        if not on_windows:
+            client.approve_tool.assert_awaited()
+            return
+        client.approve_tool.assert_not_awaited()
+        cards = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
+        assert cards and all(not card.get("is_read_only") for card in cards), cards
 
     # ── Reads mode and Kiro Crew's own read-only MCP tools ───────────────────
 
@@ -1061,8 +1186,9 @@ class TestRunChatAutoApproveRungs:
         assert slot._trusted_pattern_deadlines == {}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("removed", [False, True], ids=["deadline_passed", "entry_removed"])
     async def test_timed_grant_expiring_during_the_program_check_prompts(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, removed
     ):
         """A grant that ends during the awaited check is not answered: the call prompts."""
         from kiro_crew import permission_floor
@@ -1085,7 +1211,11 @@ class TestRunChatAutoApproveRungs:
         async def _expire_while_checking(_command, **_):
             # The executor hop lasts past the deadline (a slow pool, a host
             # suspended mid-call): the grant is live when matched, gone after.
-            slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
+            # A worker lease's expiry deletes its entry, leaving the map empty.
+            if removed:
+                del slot._trusted_pattern_deadlines["ls*"]
+            else:
+                slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)
             return None
 
         def _allow_once_when_registered():
@@ -1105,8 +1235,10 @@ class TestRunChatAutoApproveRungs:
             await _drive(state, slot)
 
         assert order == ["prompted", "sent"]
+        # With no entry left, nothing covers the command: a deadline already past.
+        ended = float("-inf") if removed else 0.0
         assert client.approve_tool.await_args_list[0] == call(
-            "req-cov-1", deadline=GrantDeadline(wall=0.0, mono=0.0)
+            "req-cov-1", deadline=GrantDeadline(wall=ended, mono=ended)
         )
 
     @staticmethod

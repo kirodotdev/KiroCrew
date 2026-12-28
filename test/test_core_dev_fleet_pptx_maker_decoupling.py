@@ -1,8 +1,8 @@
 """GATE: Kiro Crew core imports no code from the Dev Fleet and PPTX Maker apps.
 
-Both apps move out of this repository intact (PPTX Maker already has), so no module under
-``src/kiro_crew`` outside ``apps/builtins/``, and no script under ``scripts/``, may
-import either package: ``import``, ``from ... import`` (relative ones resolved),
+Neither app ships a wheel copy: each runs from its own repository at the commit its
+adoption pin names, so no module under ``src/kiro_crew`` outside ``apps/builtins/``,
+and no script under ``scripts/``, may import either package: ``import``, ``from ... import`` (relative ones resolved),
 ``from kiro_crew.apps.builtins import <app>``, ``importlib.import_module`` and
 ``__import__`` with a literal name are all in scope, and the probes below fail if any
 of those forms stops being caught. The scans are the shared ones in
@@ -49,6 +49,14 @@ def test_no_core_module_or_script_imports_the_app(core_trees, app_package):
     )
 
 
+@pytest.mark.parametrize("name", [name for _package, name in APPS])
+def test_the_wheel_ships_no_copy_of_the_app(name):
+    """The package directory is gone, so a builtin lookup cannot resolve it."""
+    import kiro_crew.apps.builtins as builtins_pkg
+
+    assert not (Path(builtins_pkg.__file__).parent / name / "app.json").exists()
+
+
 @pytest.mark.parametrize(
     ("source", "app_package", "importer", "is_package"),
     [
@@ -84,7 +92,7 @@ def test_the_scan_catches_every_import_form(source, app_package, importer, is_pa
 @pytest.mark.parametrize("app_package", [package for package, _name in APPS])
 def test_the_scan_leaves_other_imports_alone(app_package):
     tree = ast.parse(
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES\n"
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS\n"
         "import kiro_crew.apps.builtins.dev_fleetish\n"
         "import kiro_crew.apps.builtins.pptx_maker_other\n"
     )

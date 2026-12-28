@@ -21,6 +21,7 @@ from kiro_crew.crew_log.store import REMOVE_ABSENT, REMOVE_OWNED, REMOVE_REMOVED
 from kiro_crew.dashboard.handlers import agents as agents_mod
 from kiro_crew.eventlog import service as service_mod
 from kiro_crew.eventlog.types import ACTIVITY_RECORD, MEMBER_CONFIG
+from kiro_crew.testing.links import make_dir_link
 
 GONE = "retired"
 LIVE = "keeper"
@@ -543,7 +544,7 @@ def test_a_linked_member_directory_cannot_reach_a_peers_history(tmp_path):
         for child in departing.iterdir():
             child.unlink()
         departing.rmdir()
-    departing.symlink_to(home / "members" / LIVE, target_is_directory=True)
+    make_dir_link(departing, home / "members" / LIVE)
 
     captured = _captured()
     _write_roster(home, **{LIVE: {}})
@@ -993,7 +994,7 @@ def test_a_linked_unit_name_is_not_treated_as_proven_absence(tmp_path):
 
     link = _unit(GONE)
     link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(peer, target_is_directory=True)
+    make_dir_link(link, peer)
 
     status = service_mod.get_service().remove_unit(GONE, still_unclaimed=lambda: True)
 

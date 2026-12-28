@@ -174,3 +174,40 @@ async def test_restored_room_whose_orchestrator_was_removed_gets_one(tmp_path):
 
     assert channel.orchestrator_id == "kept"
     assert channel.members["kept"].is_orchestrator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved_orchestrator_id", "flagged", "kept"),
+    [
+        ("second", None, "second"),
+        ("second", "first", "first"),
+        ("gone", None, "first"),
+        (None, None, "first"),
+        (["second"], None, "first"),
+        ({"second": True}, None, "first"),
+    ],
+)
+async def test_restored_room_without_a_flagged_seat_takes_the_one_its_file_names(
+    tmp_path, saved_orchestrator_id, flagged, kept
+):
+    channels_dir = tmp_path / "channels"
+    channels_dir.mkdir()
+    members = {
+        seat_id: {"id": seat_id, "role": seat_id, "is_orchestrator": seat_id == flagged}
+        for seat_id in ("first", "second")
+    }
+    room = {"id": "room1", "topic": "t", "members": members}
+    if saved_orchestrator_id is not None:
+        room["orchestrator_id"] = saved_orchestrator_id
+    (channels_dir / "room1.json").write_text(json.dumps(room))
+
+    channel = ChannelManager(channels_dir=str(channels_dir)).get("room1")
+
+    assert channel.orchestrator_id == kept
+    assert [a.id for a in channel.members.values() if a.is_orchestrator] == [kept]
+    assert channel.members[kept].listen_mode.value == "all"
+    for agent in channel.members.values():
+        agent.state = "listening"
+    await channel.post("human", "status?", from_role="Human")
+    assert _seats_reached(channel) == [kept]

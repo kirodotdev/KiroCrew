@@ -173,6 +173,12 @@ preferred first step is narrower: strengthen the spawn-time probe so a spent
 allowance it can see becomes a Phase 1 trigger, and only re-spawn for the
 residual a probe cannot observe.
 
+Nobody is asked at that moment, so the run-time hop moves a run only onto a chain
+member that runs its agent's own guards (`preToolUse` hooks and `toolsSettings`
+limits) or that configuration gives; it walks on past any other member, or ends the
+recovery as an exhausted chain does. A spawn-time hop's result is the run's backend
+and is judged like any other start (see `subagent.md`, spawn flow).
+
 ## Migration plan
 
 - **Phase 1: spawn-time failover** ([#26123](https://github.com/kirodotdev/KiroCrew/pull/26123)).

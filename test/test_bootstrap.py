@@ -9,9 +9,11 @@ stub the import and the pip spawn — no real installs, no network.
 from __future__ import annotations
 
 import ast
+import builtins
 import errno
 import gc
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -103,7 +105,12 @@ def test_heal_failure_exits_with_guidance(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc_info:
         _bootstrap.main()
     assert exc_info.value.code == 1
-    assert "pip install -e" in capsys.readouterr().err
+    # A heal that ran printed dep-sync's own step, which this line defers to; the
+    # reinstall it names otherwise comes after stopping the gateway.
+    assert capsys.readouterr().err.endswith(
+        "Fix with the step a dep-sync line above names; with none named, stop the "
+        "gateway and run: pip install -e <path to your Kiro Crew checkout>\n"
+    )
 
 
 def test_still_missing_after_heal_exits_without_looping(monkeypatch, capsys):
@@ -290,10 +297,62 @@ def test_a_broken_pipe_ends_quietly_only_when_stdouts_own_reader_left(
     os.close(err_fd)
     assert (tmp_path / "err").read_bytes() == b"kept"
     # A retry that goes through spares stderr Windows' no-byte write, which a reader may end on.
-    assert err.fileno.called == (sys.platform == "win32" and reader_left and fails == 2)
+    assert err.fileno.called == (sys.platform == "win32" and fails == 2)
     if not reader_left:
         assert os.read(read_end, 64) == printed.encode()
         os.close(read_end)
+
+
+def _exit_code(cli) -> object:
+    """What ``run_cli(cli)`` ends with: 0 for a plain return, else the ``SystemExit`` code."""
+    try:
+        _bootstrap.run_cli(cli)
+    except SystemExit as exc:
+        return exc.code
+    return 0
+
+
+@pytest.mark.parametrize(
+    "cli, code",
+    [
+        (lambda: None, 0),
+        (lambda: print("answer"), "kirocrew: stdout is closed, so the output was lost"),
+        (
+            lambda: sys.stdout.buffer.write(b"answer"),
+            "kirocrew: stdout is closed, so the output was lost",
+        ),
+        (lambda: (print("answer"), sys.exit(3)), 3),
+        (
+            lambda: input("Delete it? "),
+            "kirocrew: stdout is closed, so the question cannot be shown",
+        ),
+    ],
+    ids=["silent", "printed", "bytes", "own-status", "asks"],
+)
+def test_a_closed_stdout_loses_output_and_refuses_a_question(monkeypatch, cli, code) -> None:
+    """The process cases in test_cli_entry_ends_cleanly.py, in process; both swaps are undone."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("yes\n"))
+    ask = builtins.input
+    assert _exit_code(cli) == code
+    assert sys.stdout is None
+    assert builtins.input is ask
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="poll() on a pipe is POSIX")
+@pytest.mark.parametrize("flush, code", [(False, 1), (True, 141)], ids=["at-exit", "midway"])
+def test_a_gone_stderr_reader_leaves_nothing_to_fail_at_exit(monkeypatch, flush, code) -> None:
+    def cli() -> None:
+        print("bad", file=sys.stderr, flush=flush)
+        sys.exit(1)
+
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "w") as err:
+        monkeypatch.setattr(sys, "stderr", err)
+        assert _exit_code(cli) == code
+        err.flush()  # as CPython does at exit, where a failure makes the status 120
 
 
 # ── _self_heal ──

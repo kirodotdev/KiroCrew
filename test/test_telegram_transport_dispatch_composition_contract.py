@@ -456,7 +456,7 @@ BASE_MEMBERS = {
     "_maybe_notice": (
         "function",
         "(self, chat_id: 'int', route: 'tuple[str, str]', session_key: 'str', "
-        "provider: 'Any') -> 'None'",
+        "provider: 'Any', *, gen: 'int') -> 'None'",
     ),
     "_model_choices": (
         "function",
@@ -547,7 +547,9 @@ BASE_MEMBERS = {
     "deliver_spawn_approval": (
         "function",
         "(self, request_id: 'str', description: 'str', "
-        "parent_session_key: 'str') -> 'bool | HostSpawnDecision | None'",
+        "parent_session_key: 'str', *, header: 'str' = '', "
+        "one_time_only: 'bool' = False, on_posted: 'Callable[[], None] | None' = None) "
+        "-> 'bool | HostSpawnDecision | None'",
     ),
     "handle_message": (
         "function",

@@ -119,7 +119,8 @@ class TelegramAccountConfig:
         default_factory=list,
         metadata=_meta(
             "Allowed User IDs",
-            "Numeric Telegram user IDs permitted to DM this bot account.",
+            "Numeric Telegram user IDs allowed to use this Crew through this bot "
+            "account (they run your tools).",
             tags=["telegram"],
         ),
     )
@@ -174,8 +175,9 @@ class TelegramConfig:
         default_factory=list,
         metadata=_meta(
             "Allowed User IDs",
-            "Numeric Telegram user IDs permitted to DM the bot. Empty = deny all "
-            "(fail closed): a Telegram bot is globally reachable by @username.",
+            "Numeric Telegram user IDs allowed to use this Crew (they run your "
+            "tools). Empty = deny all (fail closed): a Telegram bot is globally "
+            "reachable by @username.",
             tags=["telegram"],
         ),
     )

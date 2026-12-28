@@ -188,7 +188,9 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     monkeypatch.setattr(
         handler,
         "record_interaction_event",
-        lambda client, key, source: recorder.calls.append(("interaction", client, key, source)),
+        lambda client, key, source, usage=None: recorder.calls.append(
+            ("interaction", client, key, source)
+        ),
     )
     return recorder
 
@@ -224,7 +226,7 @@ def test_release_permit_tolerates_a_manager_without_the_gap(recorded: _Recorder)
 
 def test_book_success_books_once_in_the_closures_order(recorded: _Recorder) -> None:
     client = object()
-    turn = _turn(recorded, _verdict_booked=False, client=client)
+    turn = _turn(recorded, _verdict_booked=False, client=client, completion_usage=None)
     turn.book_success()
     turn.book_success()
     assert recorded.calls == [

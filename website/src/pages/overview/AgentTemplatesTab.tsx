@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -5,6 +6,7 @@ import { FileCode2, MessageSquare, UserPlus, Copy, Trash2, Lock, Plus, X, MoreHo
 import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
 import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
@@ -373,7 +375,7 @@ export default function AgentTemplatesTab() {
 
   const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
-    queryFn: () => api.agentTemplates(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.agentTemplates()),
     // Templates are files another window, a package install or an editor can
     // change underneath us; nothing pushes an invalidation for those.
     staleTime: 0,
@@ -496,6 +498,7 @@ export default function AgentTemplatesTab() {
     },
     onError: (e: unknown, f) => setNotice({ kind: 'err', text: writeErrorText(e, f.name.trim()) }),
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const remove = useMutation({
     mutationFn: (name: string) => api.agentTemplateDelete(name),
     onSuccess: (_r, name) => {
@@ -556,6 +559,10 @@ export default function AgentTemplatesTab() {
   // route), whose `default_template` is the effective name; this consumer
   // also needs `overridden` / `override_path`, so it takes the whole readout.
   const defaultReadout = useQuery(defaultAgentQuery)
+  // queryReadFailed, not `.error`: the 30s re-read of a failed readout clears
+  // `error` while it runs, so the failure line would blink out and the picker it
+  // disables would come back on for each re-read.
+  const defaultReadFailed = queryReadFailed(defaultReadout)
   const pickDefaultTemplate = useMutation({
     // Every row is sent by its own name, the runtime's built-in template
     // included. Never "": on this route an empty name writes the default
@@ -762,7 +769,7 @@ export default function AgentTemplatesTab() {
         </span>
         {/* Hidden while the bar reports a failed read: two readouts of one fact
             must not disagree on screen. */}
-        {isDefault && !defaultReadout.error && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isDefault && !defaultReadFailed && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
         {isConductor && <span>{i18nT('pages.overview.agentTemplatesTab.is_conductor_mode_agent')}</span>}
         {count('schedule') > 0
           ? drill(firstOf('schedule'), i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: count('schedule') }))
@@ -831,7 +838,7 @@ export default function AgentTemplatesTab() {
                would otherwise render as the first option -- a stale config
                reading as a choice. Show the name it actually holds. */
             triggerFallback={effectiveDefaultTemplate && !defaultTemplateOptions.includes(effectiveDefaultTemplate) ? effectiveDefaultTemplate : undefined}
-            disabled={defaultReadout.isPending || !!defaultReadout.error || defaultTemplatePinned || pickDefaultTemplate.isPending}
+            disabled={defaultReadout.isPending || defaultReadFailed || defaultTemplatePinned || pickDefaultTemplate.isPending}
             onChange={next => pickDefaultTemplate.mutate(next)}
             aria-label={i18nT('pages.overview.agentTemplatesTab.default_template_label')}
             style={{ width: 220 }}
@@ -873,7 +880,7 @@ export default function AgentTemplatesTab() {
             /* A failed READ is an error too: without it the picker would sit
                enabled on an empty value, and a pick made against unknown state
                is one the user could not have judged. */
-            message={defaultPickError || (defaultReadout.error ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
+            message={defaultPickError || (defaultReadFailed ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
             variant="inline"
             testId="default-template-error"
             /* A refusal is a one-time report, so the reader can put it away;
@@ -887,7 +894,7 @@ export default function AgentTemplatesTab() {
               `error` and returns to pending, which would unmount this Retry --
               and the keyboard focus on it -- for the whole retry. aria-disabled,
               not native `disabled`, keeps it in the tab order while busy. */}
-          {queryReadFailed(defaultReadout) && !defaultPickError && (
+          {defaultReadFailed && !defaultPickError && (
             <Btn busy={defaultReadout.isFetching} onClick={() => void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })}>
               {i18nT('pages.overview.agentTemplatesTab.default_template_retry')}
             </Btn>
@@ -990,7 +997,7 @@ export default function AgentTemplatesTab() {
                             <Copy className="lucide-inline shrink-0 text-muted" aria-hidden />
                             <span>{editable ? i18nT('pages.overview.agentTemplatesTab.duplicate') : i18nT('pages.overview.agentTemplatesTab.duplicate_to_edit')}</span>
                           </DropdownMenuItem>
-                          {editable && (
+                          {editable && !deleteHeld && (
                             <DropdownMenuItem disabled={remove.isPending} className="text-danger focus:text-danger" onSelect={() => {
                               // The confirm says "nothing points at it any more"; when the row
                               // already shows holders that claim is false and the server would

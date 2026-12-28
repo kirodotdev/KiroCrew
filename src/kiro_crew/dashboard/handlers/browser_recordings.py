@@ -31,6 +31,7 @@ from aiohttp import web
 
 from kiro_crew.browser_harness.live_hub import redact_wire
 from kiro_crew.browser_harness.recording import FRAME_NAME_RE, TURN_ID_RE, get_recorder
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.browser_live import _SESSION_KEY_RE
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
@@ -96,6 +97,8 @@ async def _gate(
     if not _SESSION_KEY_RE.fullmatch(raw):
         return None, _not_found()
     key = _normalize_slot_key(raw)
+    if (loading := await tab_waits.hold_for_chat(request, key)) is not None:
+        return None, loading
     slots = getattr(request.app["state"], "_slots", None) or {}
     if not key or key not in slots:
         return None, _not_found()

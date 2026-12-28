@@ -45,6 +45,8 @@ function renderPage() {
 
 const rail = () => screen.queryByRole('navigation', { name: 'Table of contents' })
 
+beforeEach(() => vi.mocked(api.artifact).mockReset())
+
 describe('ArtifactDetailPage heading rail', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -57,7 +59,7 @@ describe('ArtifactDetailPage heading rail', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
   it('shows one tick per document heading on a markdown artifact', async () => {
-    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact())
     renderPage()
     const nav = await waitFor(() => {
       const el = rail()
@@ -72,7 +74,7 @@ describe('ArtifactDetailPage heading rail', () => {
   })
 
   it('ticks are keyboard buttons that jump to their heading', async () => {
-    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact())
     renderPage()
     const tick = await screen.findByRole('button', { name: 'Design' })
     expect(tick.tagName).toBe('BUTTON')
@@ -87,7 +89,7 @@ describe('ArtifactDetailPage heading rail', () => {
   })
 
   it('shows no rail for a document with fewer than two headings', async () => {
-    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
     renderPage()
     await screen.findByRole('heading', { name: 'Only one' })
     expect(rail()).toBeNull()
@@ -97,7 +99,7 @@ describe('ArtifactDetailPage heading rail', () => {
 describe('ArtifactPanel heading rail (chat side panel)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact())
     vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
   })
   afterEach(() => { vi.restoreAllMocks() })
@@ -127,7 +129,7 @@ describe('ArtifactPanel heading rail (chat side panel)', () => {
   })
 
   it('shows no rail for a document with fewer than two headings', async () => {
-    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
     renderWithProviders(<ArtifactPanel slug="spec" kind="markdown" content={'# Only one\n\nBody text.'} onClose={vi.fn()} />)
     await screen.findByRole('heading', { name: 'Only one' })
     expect(rail()).toBeNull()

@@ -22,8 +22,8 @@ per server, so it must not import the ACP stack. The bridge path adds the
 package's trust bootstrap (:mod:`kiro_crew._ssl_compat`) and, once a request
 fails, :mod:`kiro_crew.asset_downloader`. The Windows job layout comes from
 :mod:`kiro_crew.platform_compat_native`, itself standard library only, and a
-Windows launch reads its engine's pid through the ``platform_compat`` owners. It prints
-no env value.
+Windows launch reads its engine's pid through the ``platform_compat`` owners and checks
+it with :mod:`kiro_crew.windows_parent_identity`. It prints no env value.
 """
 
 from __future__ import annotations
@@ -40,10 +40,16 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, NoReturn
+from typing import Any, Mapping, NoReturn
 
+from kiro_crew import inherited_signal_ignores
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
+from kiro_crew.program_resolution import VIA_GIVEN, VIA_NOT_FOUND, resolution_record
+from kiro_crew.windows_parent_identity import (
+    PROCESS_QUERY_LIMITED_INFORMATION,
+    started_this_process,
+)
 
 #: The crew data-home leaf the snapshots live in.
 SNAPSHOT_LEAF = "kas-mcp-launch"
@@ -255,13 +261,18 @@ def windows_child_command(command: str, env: dict[str, str]) -> str | None:
     name. ``PATHEXT`` still applies. A command with a directory part is used as
     given. ``None`` means nothing was found, and the caller must not start it.
     """
+    return windows_child_resolution(command, env)[0]
+
+
+def windows_child_resolution(command: str, env: Mapping[str, str]) -> tuple[str | None, str]:
+    """:func:`windows_child_command`'s answer and its ``via`` (``program_resolution``)."""
     if os.path.dirname(command):
-        return shutil.which(command) or command
-    for entry in env.get("PATH", "").split(os.pathsep):
+        return shutil.which(command) or command, VIA_GIVEN
+    for index, entry in enumerate(env.get("PATH", "").split(os.pathsep)):
         found = shutil.which(os.path.join(entry, command)) if os.path.isabs(entry) else None
         if found:
-            return found
-    return None
+            return found, f"path[{index}]"
+    return None, VIA_NOT_FOUND
 
 
 def _on_windows() -> bool:
@@ -358,17 +369,24 @@ def _windows_exit_with_parent(kernel32: Any) -> threading.Thread | None:
 
     The parent is opened now, before any child starts, and waited on by a daemon
     thread, which ends this process and so closes its job. A parent already gone
-    before the open ends this process at once, before any server starts; one that
-    cannot be opened for another reason is not watched.
+    before the open ends this process at once, before any server starts, and so
+    does one whose pid Windows already gave to a later process; one that cannot be
+    opened for another reason is not watched.
     """
     kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
-    parent = kernel32.OpenProcess(_SYNCHRONIZE, False, _engine_pid())
+    access = _SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    parent = kernel32.OpenProcess(access, False, _engine_pid())
     if not parent:
         if _last_error() == _ERROR_INVALID_PARAMETER:
             _exit_process(_EXIT_PARENT_GONE)
+        return None
+    # Checked on the open handle, so the pid cannot pass to another process between.
+    if not started_this_process(kernel32, parent, os.getppid()):
+        kernel32.CloseHandle(parent)
+        _exit_process(_EXIT_PARENT_GONE)
         return None
 
     def _watch() -> None:
@@ -380,6 +398,34 @@ def _windows_exit_with_parent(kernel32: Any) -> threading.Thread | None:
     return watcher
 
 
+def _child_exit_status(rc: object) -> int:
+    """The status to exit with after relaying a server child's own.
+
+    The KAS launcher's Windows spawn (:func:`_spawn_child`) exits with this, and
+    so do the stub's direct-exec fallback paths that run the server as a child
+    (``mcp_gateway.stub_fallback``: its Windows spawn and its filtered child).
+
+    Windows reports an exit code as an unsigned ``DWORD``, and a crash lands far
+    above ``INT_MAX``: an access violation is ``0xC0000005``, i.e. 3221225477.
+    ``os._exit`` parses its argument as a C ``int``, so handing that straight
+    over raises ``OverflowError`` -- the launcher would die on an exception
+    instead of relaying the status, and it would do so on the ordinary
+    signature of a crashing server rather than in some corner.
+
+    Reinterpret such a value as signed 32-bit instead of clamping it. The OS
+    reads the low 32 bits back out, so the code the launcher's parent observes
+    is the exact ``DWORD`` the server exited with -- a clamp would silently
+    rewrite a crash into some unrelated status, such as the KAS launcher's own
+    parent-gone 1. Anything still outside a C ``int``, or not an int at all,
+    becomes 1: unrepresentable, so report plain failure.
+    """
+    if not isinstance(rc, int):
+        return 1
+    if rc > 0x7FFFFFFF:
+        rc -= 0x100000000
+    return rc if -0x80000000 <= rc <= 0x7FFFFFFF else 1
+
+
 def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     """Windows has no in-place exec: run the server as a child on this process's stdio.
 
@@ -389,7 +435,14 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     runs in this process's job (:func:`windows_bind_children_to_self`), so its
     tree ends with the launcher.
     """
-    resolved = windows_child_command(argv[0], env)
+    resolved, via = windows_child_resolution(argv[0], env)
+    # The file that runs, on the stderr the refusal below uses: a wrong copy that
+    # starts would otherwise leave no sign of which one it was.
+    print(
+        f"kirocrew: MCP server {resolution_record(argv[0], resolved, via)}",
+        file=sys.stderr,
+        flush=True,
+    )
     if resolved is None:
         _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
     windows_bind_children_to_self()
@@ -402,7 +455,7 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     except BaseException:
         proc.terminate()
         raise
-    os._exit(rc if 0 <= rc <= 0x7FFFFFFF else 1)
+    os._exit(_child_exit_status(rc))
 
 
 def main(argv: list[str] | None = None) -> NoReturn:
@@ -432,6 +485,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
     launch, env = _stdio_launch(server, doc, environ)
     if os.name == "nt":
         _spawn_child(launch, env)
+    inherited_signal_ignores.default_interpreter_ignores()
     try:
         # The recorded command is the operator's own server from their agent file,
         # read back from the snapshot the gateway wrote; nothing here comes from a peer.

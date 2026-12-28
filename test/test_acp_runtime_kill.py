@@ -1134,6 +1134,66 @@ async def _end(proc: asyncio.subprocess.Process) -> None:
     await await_until(asyncio.ensure_future(proc.wait()), what=f"pid {proc.pid}'s exit")
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the leftover read is Linux-only")
+@pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
+@pytest.mark.asyncio
+async def test_a_kill_reads_the_process_table_once_before_its_sigterm(monkeypatch):
+    """A median 21 s from a kill's decision to its reap, on roots that exit on the SIGTERM.
+
+    The kill reads the root's session before it signals, and on a gateway whose other
+    threads keep the GIL busy every file of a pass over ``/proc`` waits to retake it,
+    so each pass took seconds and the SIGTERM waited for four of them. A root whose
+    session holds nothing outside its tree is signalled after one.
+
+    Only the leftover read's own listings are counted, on the executor thread that
+    runs it and through the compatibility layer's ``os`` name, never the stdlib
+    module: another thread of the worker may list ``/proc`` at the same time.
+    """
+    from kiro_crew.acp import runtime_tree_kill
+
+    proc = await _start_eof_bound_root()
+    try:
+        r = _runtime_killing_for_real(monkeypatch, proc)
+        listings: list[str] = []
+        reading = threading.local()
+        real_os = os
+        real_find = runtime_tree_kill.find_session_leftovers
+
+        class _CountingOs:
+            def listdir(self, path: str | os.PathLike[str] = ".") -> list[str]:
+                if getattr(reading, "on", False) and os.fspath(path) == "/proc":
+                    listings.append("/proc")
+                return real_os.listdir(path)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_os, name)
+
+        def _find(root: int) -> object:
+            reading.on = True
+            try:
+                return real_find(root)
+            finally:
+                reading.on = False
+
+        passes_at_signal: list[int] = []
+        real_pinned = platform_compat.kill_process_tree_pinned
+
+        def _pinned(pid: int, expected_start_time: str, sig: int) -> bool:
+            passes_at_signal.append(len(listings))
+            return real_pinned(pid, expected_start_time, sig)
+
+        monkeypatch.setattr(platform_compat, "os", _CountingOs())
+        monkeypatch.setattr(runtime_tree_kill, "find_session_leftovers", _find)
+        monkeypatch.setattr(rt.platform_compat, "kill_process_tree_pinned", _pinned)
+
+        await r.kill(expected=True, reason="provider shutdown")
+
+        assert proc.returncode == -signal.SIGTERM
+        assert passes_at_signal == [1], "passes over /proc in the leftover read before the SIGTERM"
+    finally:
+        await _end(proc)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 @pytest.mark.xdist_group(name=_REAL_TREE_GROUP)
 @pytest.mark.asyncio

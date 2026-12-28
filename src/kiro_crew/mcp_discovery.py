@@ -70,7 +70,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
 
     The count comes from ``mcp_quarantine``, not a second counter here: that
     store is already the per-server consecutive-probe-failure ledger, already
-    skips ``needs_auth``, and already has an operator reset. ``probe_all``'s
+    clears on ``needs_auth``, and already has an operator reset. ``probe_all``'s
     caller folds each round's verdicts back into it, so this sees the previous
     pass. Reads a file, so callers run it off the loop; an unreadable store
     probes everything, because refusing would make one bad file a fleet outage.
@@ -98,7 +98,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
         logger.warning(
             "MCP server %s failed %d consecutive probes, so discovery will no longer "
             "spawn it until its command, args, env or url changes. If you fix it "
-            "another way, select Retry server on its row in MCP Servers (POST "
+            "another way, press Reconnect in its details in MCP Servers (POST "
             "/api/mcp/quarantine/clear) — the exclusion outlives a gateway restart; "
             "or set agent.mcp_quarantine_after_failures to 0 to stop quarantining.",
             name,
@@ -634,8 +634,20 @@ def _source_owned_diverged(existing: dict, info: McpServerInfo) -> bool:
     kiro-global and provider scopes but left in place by the ``dict.update``
     merge the kirocrew scope uses. Firing on a retired key would therefore offer
     a sync that repeats on every poll for a server declared in that scope alone.
+
+    ``disabled`` is compared as the mute it means, not verbatim: the rebuild
+    writes a server no scope mutes WITHOUT the key, which is the same answer as
+    the ``false`` a source may spell out (Kiro's documented ``mcp.json`` shape
+    does, for every server).
     """
-    return any(existing.get(key) != value for key, value in info.source_owned.items())
+    return any(
+        (
+            mcp_entry_is_muted(existing) != mcp_entry_is_muted({key: value})
+            if key == "disabled"
+            else existing.get(key) != value
+        )
+        for key, value in info.source_owned.items()
+    )
 
 
 def discover_servers_to_sync() -> list[McpServerInfo]:
@@ -720,6 +732,14 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
     return out
 
 
+class AgentSpecNotSynced(OSError):
+    """The agent-config rebuild kept the existing ``kirocrew.json`` and wrote nothing."""
+
+
+class AgentHomeDeclined(AgentSpecNotSynced):
+    """The rebuild declined to write an agents home another Kiro Crew install owns."""
+
+
 def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     """Sync discovered MCP servers into the agent config.
 
@@ -733,11 +753,22 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
     same file with its own (unnormalized) env serialization, whose writes
     ``install_agent()`` rewrites moments later.
 
-    Returns True if any servers were synced.
+    Returns True if any servers were synced. Raises :class:`AgentSpecNotSynced`
+    when the rebuild kept an existing ``kirocrew.json`` because a file it is
+    built from could not be read (the spec itself or the crew's ``config.json``)
+    and wrote nothing: the servers are then in no spec a session loads, so no
+    caller may count them as synced. Raises :class:`AgentHomeDeclined`, its
+    subclass, when the rebuild declined to write a shared agents home.
     """
     from kiro_crew.agent import install_agent  # circular import
 
-    install_agent()
+    # The rebuild's own verdict, the one ``rebuild_agent_config_reporting`` reads:
+    # ``wrote`` False is the unreadable-file skip (``held`` True) or a shared-home
+    # decline (``held`` False). A rebuild that reports nothing is read as before.
+    wrote_out: list[bool] = []
+    held_out: list[bool] = []
+    path = install_agent(_wrote_out=wrote_out, _held_out=held_out)
+    spec_kept = wrote_out[:1] == [False]
 
     # Audit: log which servers triggered the config rebuild
     try:
@@ -746,13 +777,24 @@ def sync_to_agent_config(servers: list[McpServerInfo]) -> bool:
         sel().log_api_access(
             caller="system",
             operation="mcp_server_config_sync",
-            outcome="ok",
+            outcome="error" if spec_kept else "ok",
             source="agent",
             resources=", ".join(s.name for s in servers),
         )
     except Exception:
         logger.debug("SEL audit log failed for mcp_server_config_sync", exc_info=True)
 
+    if spec_kept and held_out[:1] == [False]:
+        raise AgentHomeDeclined(
+            f"the agent config rebuild declined to write {path}, an agents home another "
+            "Kiro Crew install owns, so the MCP servers were not synced into it"
+        )
+    if spec_kept:
+        raise AgentSpecNotSynced(
+            f"the agent config rebuild kept {path} as it is because a file it is built "
+            "from could not be read (the gateway log names it), so the MCP servers were "
+            "not synced into it"
+        )
     return bool(servers)
 
 
@@ -778,13 +820,29 @@ def sync_discovered_servers() -> list[McpServerInfo]:
     ``asyncio.to_thread`` from a handler.
 
     Returns the servers discovery flagged (new or diverged; empty when none —
-    which, deliberately, does not imply nothing was written).
+    which, deliberately, does not imply nothing was written). Raises
+    :class:`AgentSpecNotSynced` when the rebuild kept the agent spec unwritten.
     """
     with _SYNC_MUTEX:
         to_sync = discover_servers_to_sync()
-        sync_to_agent_config(to_sync)
+        spec_kept: AgentSpecNotSynced | None = None
+        try:
+            sync_to_agent_config(to_sync)
+        except AgentSpecNotSynced as exc:
+            # The sidecar is its own file and does not read the spec, so it is
+            # written as before; the caller still learns the spec was not.
+            spec_kept = exc
         if to_sync:
-            register_servers_for_cc(to_sync)
+            try:
+                register_servers_for_cc(to_sync)
+            except Exception:
+                if spec_kept is None:
+                    raise
+                # The kept spec is what the caller must act on; the sidecar failure
+                # is logged on its own.
+                logger.warning("mcp sync: the Claude Code sidecar write failed", exc_info=True)
+        if spec_kept is not None:
+            raise spec_kept
         return to_sync
 
 
@@ -970,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _display_transport,
         _encoding_reason,
         _mcp_names_from_file,
+        _rebuild_merged_spec,
         _server_from_spec,
         configured_mcp_aliases,
     )
@@ -1006,6 +1065,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lists_before_handlers,
         _probe_on_private_loop,
         _read_stdio_jsonrpc_response,
+        _reap_windows_tree,
         _redact_temp_refusal_text,
         _served_by_gateway,
         _stderr_text,
@@ -1016,7 +1076,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
+        _KEYS_SALT,
         _LOCAL_PROBE_TIMEOUT_FACTOR,
+        _MAX_TOOL_PAGES,
+        _MAX_TOOL_PAGES_CHARS,
         _NODE_PROGRAMS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TEARDOWN_WAIT_SECS,
@@ -1032,6 +1095,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _managed_in_process_warned,
         _node_hint,
         _probe_cache,
+        _probe_keys,
         _probe_sandbox_warned,
         _ProbeResult,
         _unresolvable_warned,
@@ -1041,6 +1105,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_unresolvable_once,
         cached_probe_is_current,
         downgrade_protocol_version,
+        list_every_page,
+        listed_tool_names,
         negotiated_protocol_version,
         probe_metadata,
         reset_unresolvable_warnings,
@@ -1054,11 +1120,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _header_reference_unresolved,
         _is_bearer_challenge,
         _needs_authorization,
+        _probe_over_sse,
         _probe_remote,
+        _read_crew_custody,
         _read_jsonrpc_response,
+        _record_crew_custody,
         _record_grant_presence,
+        _record_refusal,
         _redirect_error,
+        _refused_reply,
         _runtime_grant_present,
+        _take_tools,
         advertises_protected_resource,
     )
     from kiro_crew.mcp_discovery_server_info import (  # noqa: F401
@@ -1078,11 +1150,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_json_paths,
         _mcp_sources,
         _scope_priority,
+        crew_grant_refused,
         redact_mcp_error,
         redact_mcp_headers,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import verdict_log  # noqa: F401
     from kiro_crew.config.paths import (  # noqa: F401
         data_home,
         kiro_agents_dir,
@@ -1116,6 +1190,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_entry_is_registry_governed,
         warn_invalid_disabled,
     )
+    from kiro_crew.mcp_discovery_sse import (  # noqa: F401
+        SSE_FALLBACK_STATUSES,
+        SseChannel,
+        note_transport,
+        open_sse_channel,
+    )
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
     )
@@ -1145,8 +1225,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         npm_sign_in_hint,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
+        MISSING_KEY,
         WITHHELD_KEY,
-        is_withheld_mute,
+        is_rebuild_mute,
+    )
+    from kiro_crew.mcp_server_policy import (  # noqa: F401
+        policy_refuses,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401
         kiro_entry_client_id,
@@ -1171,6 +1255,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
+        NOT_UTF8_REASON,
         loads_user_jsonc,
         wide_bom_reason,
     )

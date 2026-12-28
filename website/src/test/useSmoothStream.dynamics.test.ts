@@ -38,9 +38,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** Advance one 16ms frame: run every queued rAF callback at the new timestamp. */
-function frame() {
-  now += 16
+/** Advance one frame (16ms by default): run every queued rAF callback at the new timestamp. */
+function frame(ms = 16) {
+  now += ms
   const cbs = [...rafQueue.values()]
   rafQueue.clear()
   act(() => { cbs.forEach(cb => cb(now)) })
@@ -72,15 +72,41 @@ describe('useSmoothStream constant-latency dynamics', () => {
     expect(atEquilibrium).toBeLessThan(content.length)
 
     // GAP: the model goes quiet for 10 frames (~160ms, well under the ~400ms
-    // standing lag). The reveal must keep advancing on every frame.
+    // standing lag). The reveal must keep advancing in every re-render window
+    // (two 16ms frames: the hook re-renders at most ~30 times a second).
     const lens: number[] = [atEquilibrium]
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       frame() // no new content
+      frame()
       lens.push(result.current.length)
     }
     for (let i = 1; i < lens.length; i++) {
       expect(lens[i]).toBeGreaterThan(lens[i - 1])
     }
+  })
+
+  it('re-renders at most ~30 times a second on a 120 Hz display, and still finishes', () => {
+    // Each re-render is a full commit of the message (markdown re-parse, layout,
+    // paint), so one on every animation frame keeps the main thread busy most
+    // of the time a reply streams, and a 120 Hz display doubles the frames.
+    let content = ''
+    const { result, rerender } = renderHook(
+      ({ c, s }) => useSmoothStream(c, s, true, 1),
+      { initialProps: { c: content, s: true } },
+    )
+    let changes = 0
+    let prev = 0
+    for (let i = 0; i < 125; i++) { // 125 frames of 8ms = 1s
+      content += 'xx' // 250 cps
+      rerender({ c: content, s: true })
+      frame(8)
+      if (result.current.length !== prev) { changes++; prev = result.current.length }
+    }
+    expect(changes).toBeGreaterThan(20) // still a flowing reveal
+    expect(changes).toBeLessThanOrEqual(31)
+    rerender({ c: content, s: false })
+    for (let i = 0; i < 400 && result.current.length < content.length; i++) frame(8)
+    expect(result.current).toBe(content)
   })
 
   it('tracks a fast model with bounded, non-growing lag (no runaway backlog)', () => {
@@ -150,16 +176,19 @@ describe('useSmoothStream constant-latency dynamics', () => {
     const burst = 'x'.repeat(1000)
     rerender({ c: burst, s: true })
 
+    // Measured per 32ms window (two frames), since the hook re-renders at most
+    // ~30 times a second.
     let prev = result.current.length
-    let maxFrameDelta = 0
-    for (let i = 0; i < 40; i++) {
+    let maxWindowDelta = 0
+    for (let i = 0; i < 20; i++) {
       frame()
-      maxFrameDelta = Math.max(maxFrameDelta, result.current.length - prev)
+      frame()
+      maxWindowDelta = Math.max(maxWindowDelta, result.current.length - prev)
       prev = result.current.length
     }
-    // ~10 chars/frame ceiling (+ integration slack). Without the cap this
-    // reaches 30+ chars/frame within the slew window.
-    expect(maxFrameDelta).toBeLessThanOrEqual(13)
+    // ~20 chars per 32ms ceiling (+ integration slack). Without the cap this
+    // reaches 60+ chars per window within the slew window.
+    expect(maxWindowDelta).toBeLessThanOrEqual(26)
     // And it is still making brisk progress — the cap is a ceiling, not a crawl.
     expect(result.current.length).toBeGreaterThan(200)
   })

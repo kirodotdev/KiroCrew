@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kiro_crew import hook_scope
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_PRE_TOOL_USE,
@@ -578,7 +579,7 @@ class TestTheBotLookupReusesTheConfig:
         agents = {name: {"member_id": member_id} for name, member_id in bots.items()}
         staged = home / "config.json.tmp"
         staged.write_text(json.dumps({"agents": agents}))
-        staged.replace(home / "config.json")
+        replace_with_retry(staged, home / "config.json")
         # The first load may write normalized fields back, which is a change to the
         # file; from then on the file is what the lookup sees on every fire.
         KiroCrewConfig.load()

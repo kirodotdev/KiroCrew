@@ -14,6 +14,7 @@ import { i18nT } from '../i18n/t'
 import { fmtTimeNumeric } from '../i18n/format'
 import { type AutoNudgeLoop, cycleText as loopCycleText, nextCycleText, judgeReading, judgeVerdictTime, loopFinished, isPullRequestWatchKind, AUTONUDGE_LOOPS_QUERY_KEY } from './autoNudgeLoop'
 import { apiTransport } from '../api/apiTransport'
+import { usePaneOnline } from '../lib/offlineReading'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 export type { AutoNudgeLoop } from './autoNudgeLoop'
 
@@ -79,6 +80,7 @@ const PAUSED_STATUS_KEY: Record<string, string> = {
   structural_terminal: 'components.autoNudgePopover.paused_last_cycle_failed',
   session_start_failures: 'components.autoNudgePopover.paused_last_cycle_failed',
   interrupted_cycle: 'components.autoNudgePopover.paused_interrupted_cycle',
+  unverified_row: 'components.autoNudgePopover.paused_unverified_row',
   claim_unsaved: 'components.autoNudgePopover.paused_claim_unsaved',
   consecutive_failures: 'components.autoNudgePopover.paused_consecutive_failures',
   model_refused: 'components.autoNudgePopover.paused_model_refused',
@@ -433,8 +435,16 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  one mutation so a success invalidates the shared loops query: the
    *  full-registry readers (the Crew Members patrol block) must never keep a
    *  stale copy of a record a write just changed. */
+  // An editor left open as an embedded pane went offline: every loop write
+  // (create, save, pause, fire, clear) is refused before it is sent, so none
+  // is queued and replayed on reconnect.
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
+  const offlineRefusal = () => new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') }))
   const loopWrite = useMutation({
     mutationFn: async ({ url, method, body }: { url: string, method: 'PATCH' | 'POST', body?: unknown }): Promise<AutoNudgeLoop> => {
+      if (!paneOnlineRef.current) throw offlineRefusal()
       const resp = await apiTransport.request(url, body === undefined
         ? { method }
         : { method, headers: JSON_HEADERS, body: JSON.stringify(body) })
@@ -459,7 +469,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  Invalidates the shared loops query like every other write here, so the
    *  full-registry readers do not keep the row through a websocket outage. */
   async function clear() {
-    if (!loop) return
+    if (!loop || !paneOnlineRef.current) return
     setSaving(true)
     try {
       const resp = await apiTransport.request(`/api/autonudge/${loop.id}?intent=clear`, { method: 'DELETE' })
@@ -485,6 +495,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  every control whose outcome is visible in place. */
   async function pause() {
     if (!loop || writeDisabled) return
+    if (!paneOnlineRef.current) { setError(offlineRefusal().message); return }
     setSaving(true)
     setError('')
     try {
@@ -505,6 +516,9 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  land. */
   async function runControl(sequence: () => Promise<void>) {
     if (writeDisabled) return
+    // Refused before the editor turns busy; the check in `mutationFn` still
+    // covers a drop between the legs of one press.
+    if (!paneOnlineRef.current) { setError(offlineRefusal().message); return }
     setSaving(true)
     setError('')
     try {
@@ -1043,7 +1057,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
               {i18nT('components.autoNudgePopover.clear_goal_question')}
             </span>
             <div className="flex items-center gap-2 shrink-0" data-testid="auto-nudge-controls">
-              <Btn type="button" danger className="bg-danger text-danger-fg border-danger hover:bg-danger hover:border-danger hover:opacity-90" onClick={clear} disabled={saving}>
+              <Btn type="button" danger className="bg-danger text-danger-fg border-danger hover:bg-danger hover:border-danger hover:opacity-90" onClick={clear} disabled={saving || !paneOnline}>
                 {i18nT('components.autoNudgePopover.clear_goal_for_good')}
               </Btn>
               <Btn type="button" onClick={() => setConfirmClear(false)} disabled={saving}>
@@ -1058,7 +1072,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 type="button"
                 data-testid="auto-nudge-clear"
                 onClick={() => setConfirmClear(true)}
-                disabled={saving}
+                disabled={saving || !paneOnline}
                 className="border-none bg-transparent p-0 text-[11px] text-danger underline cursor-pointer hover:text-danger disabled:opacity-30 disabled:cursor-not-allowed"
               >
                 {i18nT(finished ? 'components.autoNudgePopover.clear_finished_goal' : 'components.autoNudgePopover.clear_stopped_goal')}
@@ -1068,7 +1082,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 would refuse the resume anyway, and a live Play here would promise
                 one. Clear is the only way on; a new goal is set after it. */}
             <div className="flex items-center gap-2" data-testid="auto-nudge-controls">
-              <Btn type="button" className={ICON_BTN} onClick={pause} disabled={saving || writeDisabled || !loop.active} aria-label={i18nT('components.autoNudgePopover.pause_loop')} title={pauseName} {...uiLocation('composer.automation.pause')}>
+              <Btn type="button" className={ICON_BTN} onClick={pause} disabled={saving || writeDisabled || !loop.active || !paneOnline} aria-label={i18nT('components.autoNudgePopover.pause_loop')} title={pauseName} {...uiLocation('composer.automation.pause')}>
                 <Pause size={14} aria-hidden />
               </Btn>
               <Btn
@@ -1082,7 +1096,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                    the only save path while a loop exists, and "due" can last a
                    whole in-flight turn; the write leg lands and a refused fire
                    shows inline. */
-                disabled={saving || writeDisabled || finished || !message.trim() || (loop.active && cycleAlreadyDue && !formDirty)}
+                disabled={saving || writeDisabled || !paneOnline || finished || !message.trim() || (loop.active && cycleAlreadyDue && !formDirty)}
                 aria-label={playName}
                 title={playName}
               >
@@ -1112,7 +1126,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
                 primary
                 className={ICON_BTN}
                 onClick={startNow}
-                disabled={saving || writeDisabled || !message.trim()}
+                disabled={saving || writeDisabled || !paneOnline || !message.trim()}
                 aria-label={playName}
                 title={playName}
               >

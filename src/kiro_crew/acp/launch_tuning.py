@@ -114,6 +114,10 @@ async def switch_launch_tuning(
         target_model = client._model if model is None else model
         target_effort = client._launch_effort if effort is None else effort
         if _same_model(target_model, client._model) and target_effort == client._launch_effort:
+            if model is not None:
+                # The explicit pick accepts the model already serving, so no dropped
+                # launch pin remains to judge on a later relaunch.
+                client.model_pin_scoped_out = ""
             return False
         owed = getattr(client, "_relaunch_owed_session", "")
         if owed and client._session_id != owed:
@@ -132,16 +136,23 @@ async def switch_launch_tuning(
             )
         session_id = client._session_id
         prior_model, prior_effort = client._model, client._launch_effort
+        prior_scoped_out = getattr(client, "model_pin_scoped_out", "")
         client._model, client._launch_effort = target_model, target_effort
+        if model is not None:
+            # An explicit pick replaces the launch pin being judged, even when the
+            # model is already serving and only its effort changes.
+            client.model_pin_scoped_out = ""
         try:
             await relaunch_and_reload(client)
         except SessionNotReloadedError as exc:
             client._model, client._launch_effort = prior_model, prior_effort
+            client.model_pin_scoped_out = prior_scoped_out
             # A process started but serves a fresh session, which is not this chat.
             raise AcpError(_NOT_REOPENED_TEXT, transient=False, user_worded=True) from exc
         except BaseException:
             # A start that failed keeps its own remedy (a refused id, a missing CLI).
             client._model, client._launch_effort = prior_model, prior_effort
+            client.model_pin_scoped_out = prior_scoped_out
             raise
     logger.info(
         "%s relaunched for session %s (model=%s effort=%s)",
@@ -164,7 +175,8 @@ async def switch_launch_model(
     as unavailable, so a picker answers 4xx and a fallback walk skips it. *effort*,
     when given, rides the same relaunch.
     """
-    if _foreign_to(client, model_id):
+    # Off the loop: a Strands id is checked against the saved provider list.
+    if await asyncio.to_thread(_foreign_to, client, model_id):
         raise AcpModelUnavailable(model_id, [], backend=client.backend)
     if not await switch_launch_tuning(client, model=model_id, effort=effort):
         return

@@ -10,6 +10,7 @@ import { useExplorePreview } from '../../hooks/usePreviewFlag'
 import { useCloseAction } from '../../hooks/useCloseAction'
 import { useTrayIcon } from '../../hooks/useTrayIcon'
 import { useMinimizeToTray } from '../../hooks/useMinimizeToTray'
+import { usePetContentProtection } from '../../hooks/usePetContentProtection'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { STANDALONE_REOPEN_KEY, isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
@@ -25,6 +26,7 @@ const MINIMIZE_TO_TRAY_LOCKED_NOTE_ID = 'minimize-to-tray-locked-note'
 type GeneralCfg = {
   dashboard?: {
     command_bar_enabled?: boolean
+    focus_mode_default?: boolean
     milestones_enabled?: boolean
   }
 }
@@ -43,6 +45,10 @@ export function GeneralSettings() {
   } = useMinimizeToTray(trayIcon.show)
   // Offered only where a tray can bring the window back (never on macOS).
   const minimizeToTrayOffered = minimizeToTraySupported && minimizeToTray.offered
+  const {
+    petContentProtection, petContentProtectionSupported, petContentProtectionPending,
+    petContentProtectionFailed, setPetContentProtection,
+  } = usePetContentProtection()
   // "Show search in the top bar", on by default. useAppShell reads the same key
   // to draw the header, and usePersistedBool keeps the two readers in step.
   const [topbarSearch, setTopbarSearch] = usePersistedBool('mc-topbar-search', true)
@@ -79,6 +85,20 @@ export function GeneralSettings() {
     applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.command_bar_enabled', value),
     onFailure: (err: unknown) => setCommandBarError(saveFailureText(err, i18nT('pages.settings.displayPanel.command_bar_save_failed'))),
     onSupersede: () => setCommandBarError(null),
+  }))
+
+  // Start in Focus Mode (dashboard.focus_mode_default): off by default; only a
+  // literal `true` is on, the same rule the shell reads (useFocusModeDefault).
+  const shownFocusModeDefault = overlay.shown('dashboard.focus_mode_default', mcQ.data?.dashboard?.focus_mode_default === true)
+  const [focusModeDefaultError, setFocusModeDefaultError] = useState<string | null>(null)
+  const focusModeDefaultMut = useMutation(overlay.mutationOpts<boolean>({
+    queryKey: ['kirocrewConfig'],
+    mutationFn: (value: boolean) => api.patchConfig('dashboard.focus_mode_default', value),
+    path: () => 'dashboard.focus_mode_default',
+    displayValue: v => v,
+    applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.focus_mode_default', value),
+    onFailure: (err: unknown) => setFocusModeDefaultError(saveFailureText(err, i18nT('pages.settings.displayPanel.focus_mode_default_save_failed'))),
+    onSupersede: () => setFocusModeDefaultError(null),
   }))
 
   // Explore's main switch. Default on; only a literal `false` is off. Shown only
@@ -199,6 +219,19 @@ export function GeneralSettings() {
               navigation would discard. The switch shows the unchanged value,
               so toggling again is the retry. */}
           <ErrorNotice message={commandBarError} variant="inline" />
+          {/* Saved in config.json, so every browser on this crew opens the same
+              way. Read once per page load: switching it changes the next load,
+              not this one. */}
+          <SettingsToggle
+            configKey="dashboard.focus_mode_default"
+            label={i18nT('pages.settings.displayPanel.focus_mode_default')}
+            hint={i18nT('pages.settings.displayPanel.focus_mode_default_desc')}
+            checked={shownFocusModeDefault}
+            onChange={v => focusModeDefaultMut.mutate(v)}
+            disabled={focusModeDefaultMut.isPending || !mcQ.isSuccess}
+          />
+          {/* No hand-off, for the same Import / Export file as the row above. */}
+          <ErrorNotice message={focusModeDefaultError} variant="inline" />
           {milestonesSupported && (
             <SettingsToggle
               configKey="dashboard.milestones_enabled"
@@ -214,8 +247,8 @@ export function GeneralSettings() {
         </SettingsCard>
       </SettingsSection>
       {/* Desktop app only: shown once the main process answers for the main
-          window's dashboard (useCloseAction, useTrayIcon, useMinimizeToTray),
-          local or remote gateway. */}
+          window's dashboard (useCloseAction, useTrayIcon, useMinimizeToTray,
+          usePetContentProtection), local or remote gateway. */}
       {closeActionSupported && (
         <SettingsSection title={i18nT('pages.settings.displayPanel.desktop_app')}>
           <SettingsCard>
@@ -281,6 +314,24 @@ export function GeneralSettings() {
             )}
             {/* No hand-off, for the same Import / Export file as the close row above. */}
             {minimizeToTrayFailed && (
+              <ErrorNotice
+                variant="inline"
+                message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
+              />
+            )}
+            {petContentProtectionSupported && (
+              <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
+                settingId="general.hide-pets-from-screen-capture"
+                label={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture')}
+                hint={i18nT('pages.settings.displayPanel.hide_pets_from_screen_capture_desc')}
+                checked={petContentProtection}
+                disabled={petContentProtectionPending}
+                onChange={setPetContentProtection}
+              />
+            )}
+            {/* No hand-off, for the same Import / Export file as the close row above. */}
+            {petContentProtectionFailed && (
               <ErrorNotice
                 variant="inline"
                 message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}

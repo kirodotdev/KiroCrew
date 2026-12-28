@@ -15,6 +15,13 @@ function isGoogleRegistrySlug(slug: string): boolean {
   return slug === 'gmail' || slug.startsWith('google-')
 }
 
+/** Rows whose label changed and whose id did not: the id the new label would give, to the
+ *  one links, the user guide and the UI index already hold. */
+export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
+  ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
+  ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
+])
+
 /**
  * Hand-curated settings-registry entries (Search Everywhere — Settings
  * provider) for settings the regex extractor cannot see.
@@ -94,6 +101,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { sub: 'feature-previews' },
     type: 'toggle',
     occurrence: 1,
+  },
+  {
+    // `settingId` is what finds the row, whichever judge is set.
+    id: 'developer.also-send-what-a-watching-loop-has-found',
+    labelKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence',
+    // Its own sentence, true for every judge: the row's description follows the judge.
+    descriptionKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence_search',
+    tab: 'developer',
+    params: { sub: 'feature-previews' },
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'developer.also-send-what-a-watching-loop-has-found',
   },
   {
     // Override of the one primitive the extractor DOES see in SecurityPanel:
@@ -179,6 +198,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     params: { section: 'posture' },
     settingId: 'security.config-pending',
+  },
+  // The card for Bots that went missing (SecurityPanelBotsMissing.tsx), in the same
+  // banner and with the same wait as the cards above.
+  {
+    id: 'security.bots-missing',
+    labelKey: 'components.notifications.systemNote.bots_missing_title',
+    descriptionKey: 'pages.settings.securityPanel.botsMissing.search_description',
+    tab: 'security',
+    type: 'buttonGroup',
+    occurrence: 1,
+    params: { section: 'posture' },
+    settingId: 'security.bots-missing',
   },
   {
     id: 'security.trust-this-machine-s-tailnet-name',
@@ -427,6 +458,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     settingId: 'instances.remote-control',
   },
+  {
+    // The phone card is raw markup too; both of its forms carry this id.
+    // find_ui names it in every build, on purpose: its index is one file shipped to
+    // all of them. Where suppressOverviewBuiltin removes the card, its link opens
+    // Remote Crew without it; the dashboard's own searches withhold the entry there.
+    id: 'instances.phone-access',
+    labelKey: 'components.tailnetMobile.card_title',
+    tab: 'instances',
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'instances.phone-access',
+  },
   // BotChannelPanel's SecretFields take their labels from each channel's spec, so the
   // extractor never sees them; each spec passes a literal catalog key, indexed here.
   {
@@ -534,6 +577,24 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     configKey: 'memory.pinned_memory',
   },
+  // Settings → General's two import sections (ImportPanel.tsx): the agent import
+  // button and the Back up & restore configuration card PortabilityTab draws.
+  // Buttons, no setting, so the extractor never sees them. ImportPanel carries
+  // both `data-setting-label` anchors.
+  {
+    id: 'general.import-from-another-agent',
+    labelKey: 'pages.settings.importPanel.import_from_another_agent',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    id: 'general.back-up-restore-configuration',
+    labelKey: 'pages.settings.importPanel.back_up_restore_configuration',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
   // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part
@@ -569,16 +630,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
   // primitives the extractor reads. The cards mount after a lazy import and the
   // config read, so `settingId` makes the highlight wait for each row's anchor.
-  {
-    id: 'agent.max-turns-per-subagent',
-    labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
-    tab: 'agent',
-    type: 'input',
-    occurrence: 1,
-    configKey: 'agent.subagent_max_turns',
-    settingId: 'agent.max-turns-per-subagent',
-  },
   {
     id: 'agent.max-concurrent-subagents',
     labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from apps_registry_coverage_helpers import _explicit_registry_execution_admission  # noqa: F401
 from apps_registry_coverage_helpers import cache_dir_fixture  # noqa: F401
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import registry
 from kiro_crew.testing.wait import finished
@@ -86,7 +87,7 @@ class TestCacheFilenamesAreFrozen:
         )
         assert registry._external_registry_cache_path(identity) == self._ROOT / (
             "_registry_https-forge-example-com-Org-Registry-git-https-forge-example-com-"
-            "Org-Registry-main-4c88372e47c939563a95031708fea521cb97e46ce6ba87b79a6ce0c70dc83d25"
+            "Org-Registry-ma-4c88372e47c939563a95031708fea521cb97e46ce6ba87b79a6ce0c70dc83d25"
             ".json"
         )
         # The pre-hardening name the migration removes, byte-identical to what an
@@ -216,25 +217,16 @@ class TestTimeoutsAreReadWhereTheyAreUsed:
     """A facade patch of a timeout reaches the function that waits on it."""
 
     @pytest.mark.asyncio
-    async def test_the_kill_grace_bounds_the_wait_before_the_hard_kill(self, monkeypatch):
-        reaped = []
+    async def test_the_kill_grace_is_read_where_the_group_is_stopped(self, monkeypatch):
+        graces = []
 
-        async def _tree_kill(pid, sig):
-            return None
+        async def _stop(proc, *, grace, reap_timeout=None):
+            graces.append(grace)
 
-        async def _reap(proc):
-            reaped.append(proc)
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry.platform_compat, "kill_and_reap", _reap)
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop)
         monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0)
-        proc = _NeverExits()
-        # Bounded well below the real 5 s grace, so an inert patch fails here.
-        await asyncio.wait_for(
-            registry._kill_process_group(proc),
-            timeout=2,  # flake-ok: the 2 s bound IS the assertion; an inert _KILL_GRACE_PERIOD patch waits the real 5 s grace
-        )
-        assert reaped == [proc]
+        await registry._kill_process_group(_NeverExits())
+        assert graces == [0]
 
     @pytest.mark.asyncio
     async def test_the_clone_timeout_bounds_a_fetch_and_discards_the_destination(
@@ -406,7 +398,7 @@ class TestInstallRowPrecedence:
 class TestGitFetchAndPullFailClosed:
     """The fetch and pull paths refuse rather than install bytes they cannot vouch for."""
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         def __init__(self, returncode: int = 0, output: bytes = b"") -> None:
             self.pid = _NeverExits.pid
             self.returncode = returncode

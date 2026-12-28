@@ -3,8 +3,7 @@
 An agent engine starts a session's servers a few at a time and holds the session until
 each has listed its tools. The relay (``mcp_listing_relay``) already lets a server
 answer ``initialize`` and ``tools/list`` with the lists its gateway built, but it runs
-from the server's entry, after ``kiro_crew/__init__`` has imported ``asyncio`` and the
-entry has imported ``platform_compat``. About 120 ms of each server's start goes to
+from the server's entry, after that has imported ``platform_compat``. About 120 ms of each server's start goes to
 imports the two answers never use, and the engine's slots wait on it.
 
 So on Linux the package's ``__init__`` calls :func:`run` first, for a ``python -m
@@ -107,6 +106,7 @@ def _fetch(command: str) -> tuple[dict, list, float] | None:
     keep_openssl_out()  # first, as the package's __init__ orders it: http.client imports ssl
     import http.client
     import json
+    import socket
     import time
     import urllib.parse
 
@@ -130,6 +130,13 @@ def _fetch(command: str) -> tuple[dict, list, float] | None:
         {relay.LISTING_PARAM: command, relay.CODE_PARAM: code, relay.PLACE_PARAM: place}
     )
     conn = http.client.HTTPConnection(DIAL_HOST, port, timeout=relay.RELAY_FETCH_TIMEOUT_SECS)
+    # The address as bytes: ``getaddrinfo`` encodes a str host with the ``idna``
+    # codec, whose import (``stringprep``) costs each server about 0.2 MB.
+    # ``_create_connection`` is the hook ``HTTPConnection.connect`` dials through;
+    # typeshed omits it, and types the host as str though ``getaddrinfo`` takes bytes.
+    conn._create_connection = lambda address, *a, **kw: socket.create_connection(  # type: ignore[attr-defined]
+        (DIAL_HOST.encode("ascii"), address[1]), *a, **kw  # type: ignore[arg-type]
+    )
     try:
         conn.request(
             "GET",

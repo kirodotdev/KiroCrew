@@ -111,6 +111,7 @@ __all__ = [
     "KAS_BUNDLE_MANIFEST_NAME",
     "ArtifactRef",
     "InstalledKasBundle",
+    "KasAlreadyInstalled",
     "KasBundleError",
     "KasBundleManifest",
     "KasHostUnsupported",
@@ -192,6 +193,10 @@ class KasHostUnsupported(KasBundleError):
 
     Retrying the download cannot help, so callers must not suggest it.
     """
+
+
+class KasAlreadyInstalled(KasBundleError):
+    """This version is already in place, and this install was not to replace it."""
 
 
 @dataclass(frozen=True)
@@ -347,6 +352,31 @@ def host_platform_key(system: str | None = None, machine: str | None = None) -> 
     if os_name == "darwin":
         return "darwin-universal"
     return f"{os_name}-{_host_arch(machine or platform.machine())}"
+
+
+def require_pinned_build(system: str | None = None, machine: str | None = None) -> None:
+    """Raise :class:`KasHostUnsupported` when the release's pin publishes no build here.
+
+    The pin's build matrix (:data:`kiro_crew.acp.kas_pin.KAS_PIN_ENGINE_PLATFORMS`,
+    :data:`kiro_crew.acp.kas_pin.KAS_PIN_NODE_BUILDS`) is read without the network,
+    so a host outside it (Windows on ARM) is refused before any download. Only the
+    release's pin is judged: a version override is laid down by hand and its own
+    manifest answers for it. No IO.
+    """
+    from kiro_crew.acp import kas_pin
+
+    if pinned_version() != host_pin_version(system, machine):
+        return
+    platform_key = host_platform_key(system, machine)
+    node_key = host_node_key(system, machine)
+    if (
+        platform_key not in kas_pin.KAS_PIN_ENGINE_PLATFORMS
+        or node_key not in kas_pin.KAS_PIN_NODE_BUILDS
+    ):
+        raise KasHostUnsupported(
+            f"KAS {pinned_version()} publishes no build for this computer ({node_key}). "
+            "Nothing was installed."
+        )
 
 
 # ── manifest ───────────────────────────────────────────────────────────────────
@@ -623,6 +653,16 @@ def _open_tar(path: Path) -> Iterator[tarfile.TarFile]:
         raise KasBundleError(f"{path.name}: zstd exited with status {returncode}")
 
 
+def _bundle_member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """The "data" filter, plus a link target that is rooted or drive-qualified in
+    either spelling: Windows reads "C:outside" against drive C's current folder."""
+    if member.issym() or member.islnk():
+        target = PureWindowsPath(member.linkname)
+        if target.drive or target.root:
+            raise tarfile.AbsoluteLinkError(member)
+    return tarfile.data_filter(member, dest)
+
+
 def _extract_archive(archive: Path, into: Path) -> None:
     """Unpack *archive* under *into*, refusing members that would land outside it."""
     into.mkdir(parents=True, exist_ok=True)
@@ -642,7 +682,7 @@ def _extract_archive(archive: Path, into: Path) -> None:
         with _open_tar(archive) as tf:
             # "data" refuses absolute names, traversal and links out of the tree and
             # strips setuid/setgid; owner exec bits survive, which node needs.
-            tf.extractall(into, filter="data")
+            tf.extractall(into, filter=_bundle_member_filter)
     except tarfile.TarError as exc:
         raise KasBundleError(f"{archive.name}: {exc}") from exc
 
@@ -676,6 +716,22 @@ _ONE_BYTE_SOURCES: dict[str, str] = {
     # KAS 0.66.157: 42 characters, all in 10 regex literals.
     "e7ada0b49f8baf068a6d692fd624d05fa26a7aad2778fdf7f41a524bf18d2bec": (
         "62da5fa948489a8a435f67989588e0eab41d47d09786d89d1df225d23cb1ed09"
+    ),
+    # KAS 0.66.173: 42 characters, all in 10 regex literals.
+    "f43a5387a370ff80791000e6375bc2334de898acccb631afa73f7c235e74d042": (
+        "3b2f4b8d6a532516050d1307b60ec7373d9911d1a0cc14e11176cc2e602ef54e"
+    ),
+    # KAS 0.66.177: 42 characters, all in 10 regex literals.
+    "f065e71566332534af10579c8dcea190f3699c391b6bca76099ebfa344038773": (
+        "e520202d9bacc182c8973068428563962a998a59de6604187168d5ce60a28b5e"
+    ),
+    # KAS 0.66.178: 42 characters, all in 10 regex literals.
+    "409e646fe2c7f53b930be076bf8111f323f27ae57f18c5f3ade6dc483cc54720": (
+        "23c792d1021b7b34bdb847f553a9e885598450c81410e4ac625669f5f30e1316"
+    ),
+    # KAS 0.66.179: 42 characters, all in 10 regex literals.
+    "e1cf43edeb7051697c1d645ff358a0bf03b389be9828a75070196d8812b69d73": (
+        "4e7c9301be99c7ab5208a1ea53bf28c1fd5f08234f91f6c688af2594da23bd48"
     ),
 }
 
@@ -891,7 +947,7 @@ def install_bundle(
 
     final = root / manifest.version
     if final.exists() and not force:
-        raise KasBundleError(
+        raise KasAlreadyInstalled(
             f"KAS {manifest.version} is already installed at {final} (use --force to replace it)"
         )
 
@@ -968,7 +1024,7 @@ def install_bundle(
         except FileExistsError as exc:
             if retired is not None and not final.exists():
                 os.rename(retired, final)
-            raise KasBundleError(
+            raise KasAlreadyInstalled(
                 f"KAS {manifest.version} was installed by another process while this "
                 f"install ran; it is at {final} (re-run with --force to replace it)"
             ) from exc
@@ -1046,6 +1102,9 @@ def install_pinned(
     # This host's pin (the AL2 one on a Linux host below glibc 2.28), read
     # now: a host whose glibc moved since its last install gets the other pin.
     pin = host_pin_version()
+    # Read before the lookup: only a directory that was there and did not resolve is
+    # damaged. One that appears later is another process's finished install.
+    was_there = (root / pin).exists()
     present = installed_bundle(root=root, version=pin)
     if present is None and not explicit_root:
         # A platform wheel carries the pin inside the package: nothing to fetch.
@@ -1059,15 +1118,22 @@ def install_pinned(
     host_platform_key()
     host_node_key()
     manifest, url = fetch_manifest(base_url, version=pin, sha256=KAS_PIN_MANIFESTS[pin])
-    # A directory at the pin's name that did not resolve above is a damaged
-    # install (an interrupted --force, a hand edit): replace it rather than refuse.
-    return install_bundle(
-        manifest,
-        source=url,
-        root=root,
-        force=(root / pin).exists(),
-        on_progress=on_progress,
-    )
+    # A damaged install (an interrupted --force, a hand edit) is replaced, not refused.
+    try:
+        return install_bundle(
+            manifest,
+            source=url,
+            root=root,
+            force=was_there,
+            on_progress=on_progress,
+        )
+    except KasAlreadyInstalled:
+        # The gateway and a CLI chat both install a missing pin on a first run. The
+        # one that publishes second wanted this same engine, so it uses the winner's.
+        winner = installed_bundle(root=root, version=pin)
+        if winner is None:
+            raise
+        return winner
 
 
 # ── shipping a staged copy (packaging/build-desktop.sh) ─────────────────────────
@@ -1310,6 +1376,26 @@ def engine_roots() -> tuple[Path, Path, Path | None]:
     return packaged_kas_root(), kas_engines_root(), bundled_kas_root()
 
 
+def _looks_whole(acp_server: Path, node_bin: Path) -> bool:
+    """Whether the engine's two files can be what they claim: neither is empty, and on
+    Windows a ``.exe`` Node starts with the ``MZ`` header every Windows program has.
+
+    An empty file or a ``node.exe`` that is not a program (a cut-off copy, a
+    quarantined file) cannot start, so it reads as incomplete rather than installed,
+    and the next root is asked. Raises ``OSError`` for a file that cannot be stat'd.
+    """
+    if acp_server.stat().st_size == 0 or node_bin.stat().st_size == 0:
+        return False
+    if platform_compat.IS_WINDOWS and node_bin.suffix.lower() == ".exe":
+        try:
+            with open(node_bin, "rb") as head:
+                return head.read(2) == b"MZ"
+        except OSError:
+            # Execute without read (an ACL, a scanner holding it): judged as on main.
+            return True
+    return True
+
+
 def _stays_inside(rel: str) -> bool:
     """Whether the record entry *rel*, joined onto its version directory, stays in it.
 
@@ -1345,7 +1431,11 @@ def _read_installed(
             return None
         acp_server = home / acp_rel
         node_bin = home / node_rel
-        if not acp_server.is_file() or not platform_compat.is_executable_file(node_bin):
+        if (
+            not acp_server.is_file()
+            or not platform_compat.is_executable_file(node_bin)
+            or not _looks_whole(acp_server, node_bin)
+        ):
             logger.warning("KAS bundle %s at %s is incomplete; ignoring it", version, home)
             return None
         return InstalledKasBundle(

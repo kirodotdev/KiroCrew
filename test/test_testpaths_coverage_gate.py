@@ -96,6 +96,28 @@ class TestExemptions:
         # only counts on a comment line.
         assert gate.has_marker('"""Documents the testpaths-ok: convention."""\n') is False
 
+    def test_prose_mentioning_the_marker_in_a_comment_does_not_exempt(self) -> None:
+        # The marker counts only as the comment's first word.
+        text = "# Do not add testpaths-ok: this file must run in CI\n"
+        assert gate.has_marker(text) is False
+        assert _violations(["tools/test_required.py"], {"tools/test_required.py": text}) == [
+            "tools/test_required.py"
+        ]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "#testpaths-ok: no space",
+            "   #  testpaths-ok: indented",
+            "# testpaths-ok: a testpaths-ok: b",
+        ],
+    )
+    def test_the_documented_marker_counts_with_any_spacing(self, line: str) -> None:
+        assert gate.has_marker(line + "\n") is True
+
+    def test_a_marker_after_code_on_the_line_does_not_exempt(self) -> None:
+        assert gate.has_marker("x = 1  # testpaths-ok: trailing\n") is False
+
     def test_a_marker_below_the_window_does_not_exempt(self) -> None:
         text = ("#\n" * gate._MARKER_WINDOW_LINES) + "# testpaths-ok: too late\n"
         assert gate.has_marker(text) is False

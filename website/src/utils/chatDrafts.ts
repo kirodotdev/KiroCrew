@@ -8,6 +8,7 @@ import { createSlotDraftStore } from './slotDraftStore'
 import { forgetSendRecovery } from './sendRecoveryStore'
 import { DRAFT_MAX_ENTRIES, DRAFT_MAX_STORE_BYTES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS } from './draftConstants'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { isExternalPrefill, restoreExternalPrefill } from './externalPrefill'
 
 export { DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS }
 export const DRAFTS_KEY = 'mc-chat-drafts'
@@ -185,12 +186,14 @@ const appliedIds = new Map<string, { text: string; ids: Set<string> }>()
 /** `slot`'s ids when `text` is the draft they describe: `setDraft` carries them through every edit of it, so another tab's different draft never reads them. */
 const heldIds = (slot: string, text: string): Set<string> | undefined => { const held = appliedIds.get(slot); return held?.text === text ? held.ids : undefined }
 
-/** A stored entry is the text, or `{ text, applied }` once recovered sends were merged into it. */
+/** A stored entry is the text, or `{ text, applied, external }` once recovered sends were merged into it or a link put it there. */
 function sanitizeDraft(v: unknown, slot: string): string | null {
   if (typeof v === 'string') return v || null
   if (!v || typeof v !== 'object') return null
-  const { text, applied } = v as { text?: unknown; applied?: unknown }
+  const { text, applied, external } = v as { text?: unknown; applied?: unknown; external?: unknown }
   if (typeof text !== 'string' || !text) return null
+  // Text a link put in the composer keeps asking before it is sent after a reload (utils/externalPrefill).
+  if (external === true) restoreExternalPrefill(slot)
   const held = appliedIds.get(slot)
   if (Array.isArray(applied) && (!held || held.text === text)) {
     const ids = held?.ids ?? new Set<string>()
@@ -207,7 +210,12 @@ const store = createSlotDraftStore<string>({
   maxEntries: DRAFT_MAX_ENTRIES,
   maxStoreBytes: DRAFT_MAX_STORE_BYTES,
   sanitize: sanitizeDraft,
-  encode: (slot, text) => { const ids = heldIds(slot, text); return ids?.size ? { text, applied: [...ids] } : text },
+  encode: (slot, text) => {
+    const ids = heldIds(slot, text)
+    const external = isExternalPrefill(slot)
+    if (!ids?.size && !external) return text
+    return { text, ...(ids?.size ? { applied: [...ids] } : {}), ...(external ? { external: true } : {}) }
+  },
 })
 
 /** Record that recovered sends `ids` were merged into `slot`'s draft, which now reads `text`. */

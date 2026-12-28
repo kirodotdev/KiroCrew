@@ -20,6 +20,10 @@
  *   each entry shaped like an edge, with `fromPoint` / `toPoint` in place of a free
  *   end's node id. Once both ends are on shapes the line is written to `edges`. A
  *   canvas with no free line has no `freeLines` field, so `edges` stays valid.
+ * - a pen stroke goes in the added top-level `strokes` list (`canvasStrokes.ts`),
+ *   which a canvas with no stroke does not have. A `strokes` value that is not a
+ *   list is not Kiro's and stays with the other top-level fields, and such a
+ *   board offers no pen (`canHoldStrokes`).
  * - an image is a `file` node (added fields: `shape: "image"`, `alt`); a `file` node
  *   whose path ends in an image extension reads as an image too.
  * - fields Kiro does not use, and nodes of a type it cannot draw (`link`, a `file`
@@ -35,6 +39,7 @@ import {
   CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, valignOf, fontSizeOf, lookOf, emphasisOf, newId, textStyleOf, toSwatch,
   type Canvas, type Connector, type ConnectorArrows, type ConnectorLine, type ConnectorSide, type Pt, type Shape, type ShapeKind, type Swatch,
 } from './canvasModel'
+import { STROKES, readStroke, strokeOk, writeStroke } from './canvasStrokes'
 
 /** The top-level field that marks a document as one Kiro wrote, and its version. */
 export const FORMAT_MARK = 'kirocanvas'
@@ -245,13 +250,21 @@ export function fromJsonCanvas(data: unknown): Canvas | null {
     const e = freeLines[id]
     if (lineOk(e, id => ours.has(id), true)) connectors.push(readConnector(e, id))
   }
-  const { nodes: _nodes, edges: _edges, [FREE_LINES]: _free, ...top } = data
+  const strokeList = Array.isArray(data[STROKES]) ? (data[STROKES] as unknown[]) : null
+  const strokeEntries: Record<string, Obj> = Object.create(null)
+  const strokeOrder: string[] = []
+  collect(strokeList ?? [], strokeEntries, strokeOrder, 'p')
+  const strokes = strokeOrder.filter(id => strokeOk(strokeEntries[id])).map(id => readStroke(strokeEntries[id], id))
+  const { nodes: _nodes, edges: _edges, [FREE_LINES]: _free, ...rest } = data
   void _nodes; void _edges; void _free
+  const top: Record<string, unknown> = rest
+  if (strokeList) delete top[STROKES]
   const defaults = readDefaults(data[DEFAULTS_FIELD])
   return {
     kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes, connectors,
+    ...(strokes.length ? { strokes } : {}),
     ...(defaults ? { defaults } : {}),
-    source: freeze({ nodes, edges, freeLines, nodeOrder, edgeOrder, freeOrder, top }),
+    source: freeze({ nodes, edges, freeLines, nodeOrder, edgeOrder, freeOrder, strokes: strokeEntries, strokeOrder, top }),
   }
 }
 
@@ -391,6 +404,7 @@ export function toJsonCanvas(c: Canvas): Obj {
       [FORMAT_MARK]: FORMAT_VERSION, ...(c.defaults ? { [DEFAULTS_FIELD]: c.defaults } : {}),
       nodes: c.shapes.map(writeShape), edges: joined.map(writeConnector),
       ...(loose.length ? { [FREE_LINES]: loose.map(writeConnector) } : {}),
+      ...(c.strokes?.length ? { [STROKES]: c.strokes.map(writeStroke) } : {}),
     }
   }
   const nodes = ordered(source.nodes, source.nodeOrder, c.shapes, drawable,
@@ -409,7 +423,13 @@ export function toJsonCanvas(c: Canvas): Obj {
     e => lineOk(e, wasOurs), write, e => lineOk(e, kept))
   const free = ordered(source.freeLines, source.freeOrder, loose.filter(e => onKept(e.from, e.fromPt) && onKept(e.to, e.toPt)),
     e => lineOk(e, wasOurs, true), write, e => lineOk(e, kept, true))
-  return { ...withDefaults(source.top, c.defaults), nodes, edges, ...(free.length ? { [FREE_LINES]: free } : {}) }
+  const strokes = ordered(source.strokes, source.strokeOrder, c.strokes ?? [], strokeOk,
+    (s, raw) => preserve(raw, writeStroke(s), o => writeStroke(readStroke(o, s.id))))
+  return {
+    ...withDefaults(source.top, c.defaults), nodes, edges,
+    ...(free.length ? { [FREE_LINES]: free } : {}),
+    ...(strokes.length ? { [STROKES]: strokes } : {}),
+  }
 }
 
 /** The file's top-level fields, with its defaults replaced only when they changed. */

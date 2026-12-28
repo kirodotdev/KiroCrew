@@ -101,29 +101,37 @@ describe('useFontOptions', () => {
 
   it('lists the bundled web fonts after the probe, once each, without asking for the font book', async () => {
     // A bundled web face measures as missing until something on screen loads it.
-    detect.detectInstalledFonts.mockReturnValue(['Menlo', 'JetBrains Mono'])
+    // The expected list is the probed names first, then the registry — derived
+    // from BUNDLED_WEB_FONT_FAMILIES, not hand-copied, so a bundled-font addition
+    // updates this assertion instead of breaking it (a-ratchet-may-only-tighten).
+    const probed = ['Menlo', 'JetBrains Mono']
+    detect.detectInstalledFonts.mockReturnValue(probed)
     const { result } = renderHook(() => useFontOptions('all'))
     await waitFor(() => expect(result.current.families)
-      .toEqual(['Menlo', 'JetBrains Mono', 'Space Grotesk', 'OpenDyslexic', 'OpenDyslexicMono']))
+      .toEqual([...new Set([...probed, ...BUNDLED_WEB_FONT_FAMILIES])]))
     expect(detect.queryLocalFonts).not.toHaveBeenCalled()
   })
 
   it('keeps the bundled web fonts when the font book lands before web fonts are ready', async () => {
     // With permission already granted the font book needs no prompt, so it can
     // beat the probe, which waits for web fonts.
-    detect.detectInstalledFonts.mockReturnValue(['Menlo', 'JetBrains Mono'])
-    detect.queryLocalFonts.mockResolvedValueOnce({ ok: true, families: ['Arial', 'Menlo'] })
+    const probed = ['Menlo', 'JetBrains Mono']
+    const fontBook = ['Arial', 'Menlo']
+    detect.detectInstalledFonts.mockReturnValue(probed)
+    detect.queryLocalFonts.mockResolvedValueOnce({ ok: true, families: fontBook })
     let release = () => {}
     const ready = new Promise<void>(resolve => { release = () => resolve() })
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready } })
     try {
       const { result } = renderHook(() => useFontOptions('all'))
       await act(async () => { result.current.enumerate() })
-      await waitFor(() => expect(result.current.families).toEqual(['Arial', 'Menlo']))
+      await waitFor(() => expect(result.current.families).toEqual(fontBook))
       expect(detect.detectInstalledFonts).not.toHaveBeenCalled()
       await act(async () => { release(); await ready })
+      // Probed names first, then the registry, then font-book names not already
+      // listed — all derived, so a bundled-font addition updates the assertion.
       await waitFor(() => expect(result.current.families)
-        .toEqual(['Menlo', 'JetBrains Mono', 'Space Grotesk', 'OpenDyslexic', 'OpenDyslexicMono', 'Arial']))
+        .toEqual([...new Set([...probed, ...BUNDLED_WEB_FONT_FAMILIES, ...fontBook])]))
     } finally {
       Reflect.deleteProperty(document, 'fonts')
     }

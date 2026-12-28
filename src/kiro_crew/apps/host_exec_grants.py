@@ -21,8 +21,7 @@ enable (``enable_app``, from the owner's dashboard, the host CLI or a default in
 an owner registration (``register_external_app``; dashboard-token-auth, "Who can
 mint one") and the owner's own yes on the grant card an app raises for an install
 enabled before the grant existed (``apps/host_exec_grant_card.py``, reached as
-``ctx.lifecycle.request_host_exec_grant`` for the app's own name, and the Dev Fleet
-copy's ``apps/builtins/dev_fleet/grant_card.py`` while it ships). A forged
+``ctx.lifecycle.request_host_exec_grant`` for the app's own name). A forged
 ``installed.json`` alone (for example on the boot re-registration of a builtin) never
 mints it. It is revoked on every write that disables the app and on
 uninstall, so a disabled app can never keep one.
@@ -30,8 +29,9 @@ uninstall, so a disabled app can never keep one.
 These functions are generic -- they act on whatever app name they are handed and know
 no specific app id, so core (`sandbox_leaves`, `manager_records`, `manager_uninstall`)
 stays app-agnostic. Every app gets the marker on its owner's enable, and it is read as
-the owner's enable for any app: by the pod gate inside ``apps/builtins/dev_fleet/``,
-the app-token exchange and scope check (``dashboard/token_auth_tokens.py``,
+the owner's enable for any app: by an app's own gate through
+``ctx.lifecycle.host_exec_granted`` (Dev Fleet's pod gate among them), the app-token
+exchange and scope check (``dashboard/token_auth_tokens.py``,
 ``dashboard/token_auth_app_scope.py``) and the core-route grant seam
 (``apps/core_route_grants.py``).
 """

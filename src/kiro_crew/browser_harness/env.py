@@ -1,4 +1,4 @@
-"""The daemon's environment: telemetry off, cloud unreachable, browser = the relay.
+"""The daemon's environment: telemetry off, cloud unreachable, no browser but the relay.
 
 Browser Harness 0.1.16 reads its switches from the environment, and the defaults
 point the wrong way for Kiro Crew: usage telemetry is PostHog and ON by default; the
@@ -12,11 +12,14 @@ agent's session id) decides which tabs a caller may drive.
 fence below is pinned by a single test rather than spread over call sites. Every
 variable it sets is forced -- a value already in the base environment is overwritten
 -- and every variable it removes stays removed even when the gateway's own
-environment carries it (``test_browser_harness_env``).
+environment carries it (``test_browser_harness_env``). The relay URL is not in
+it: on Linux :func:`relay_url_stdin` hands it to the daemon's launcher; elsewhere the
+supervisor adds it to the daemon's environment alone.
 """
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Mapping, MutableMapping
 
 #: Harness's three telemetry switches (``telemetry.DISABLE_ENVS``). All three are
@@ -33,6 +36,8 @@ DEAD_POSTHOG_HOST = "http://127.0.0.1:9"
 
 #: The relay URL variable. Harness resolves it with an HTTP ``/json/version`` call
 #: and connects to the ``webSocketDebuggerUrl`` it answers; the relay serves both.
+#: Removed here like the others: on Linux ``daemon_launch`` gets the URL on stdin and
+#: sets it in the daemon's own process; elsewhere only the daemon's spawn adds it.
 CDP_URL_ENV = "BU_CDP_URL"
 
 #: Values forced into the daemon's environment, over anything the base carries.
@@ -82,6 +87,8 @@ REMOVED_ENV: tuple[str, ...] = (
     "BU_BROWSER_ID",
     # A raw websocket URL takes precedence over ``BU_CDP_URL`` in ``get_ws_url``.
     "BU_CDP_WS",
+    # The relay URL itself (``CDP_URL_ENV``): the supervisor gives it to the daemon alone.
+    CDP_URL_ENV,
     # Lets the CLI launch its own browser instead of connecting to ours.
     "BU_AUTOSPAWN",
     # The cloud API base and OAuth client: unreachable without the key, removed so
@@ -150,18 +157,30 @@ def add_loopback_bypass(env: MutableMapping[str, str]) -> None:
         env[key] = bypass
 
 
-def daemon_env(base: Mapping[str, str], relay_url: str) -> dict[str, str]:
-    """The environment the Harness daemon is started with.
+def daemon_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The environment the Harness daemon and the helper worker are started with.
 
     *base* is the gateway's own environment (``PATH``, locale, ``HOME`` and the
-    like are inherited so the venv's Python and Chrome's helpers resolve).
-    *relay_url* is the loopback HTTP URL of the gateway's CDP relay; it is the
-    only browser the daemon can reach. The proxy variables are inherited (the
-    daemon itself fetches nothing, but a helper may), with the loopback names
-    appended to ``NO_PROXY`` so the relay hop is never routed through a proxy.
+    like are inherited so the venv's Python and Chrome's helpers resolve). The
+    relay URL, the only browser the daemon can reach, is not in it: the supervisor
+    gives it to the daemon alone, and the worker never needs it. The proxy
+    variables are inherited (the daemon itself fetches nothing, but a helper may),
+    with the loopback names appended to ``NO_PROXY`` so the relay hop is never
+    routed through a proxy.
     """
     env = {k: v for k, v in base.items() if k not in REMOVED_ENV}
     env.update(FORCED_ENV)
-    env[CDP_URL_ENV] = relay_url
     add_loopback_bypass(env)
     return env
+
+
+def relay_url_stdin(relay_url: str) -> int:
+    """A descriptor for the daemon launcher's stdin, holding *relay_url*'s one line.
+
+    One end of a socket pair, which no other process can open through
+    ``/proc/<pid>/fd``. The caller closes it once the child holds its copy.
+    """
+    ours, theirs = socket.socketpair()
+    with ours:
+        ours.sendall(relay_url.encode("ascii") + b"\n")
+    return theirs.detach()

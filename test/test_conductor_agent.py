@@ -586,7 +586,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "goal_concurrency_cap_reached" in text
             assert "concurrency_cap=<N>" in text
             assert "`resource_status` decides the wave" in text
-            # Whole words, so "at most 600 characters" elsewhere is not the old bound.
+            # Whole words.
             words = [w.strip(".,;:()`*") for w in text.split()]
             triples = {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
             assert ("at", "most", "6") not in triples
@@ -633,6 +633,22 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "a worker cannot dispatch" not in text
             assert "Fewer than two qualifying" not in text
 
+    def test_read_only_parts_are_separate_lines_and_the_reviewer_goes_first(
+        self, tmp_path, monkeypatch
+    ):
+        """Independent read-only parts are lines of their own, so the "Which agent"
+        table keeps one worker only for parts that land in one pull request. A report
+        the conductor picks to collect them does not join them, and a round's opening
+        block of dispatches still waits for the plan reviewer."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "a line whose independent parts are read-only" not in prompt
+        assert "| a line whose independent parts all land in one pull request |" in prompt
+        assert "independent parts are read-only" not in body
+        assert "| a line whose independent parts all land in one PR |" in body
+        assert "A report you choose to collect them in is not a shared file" in prompt
+        assert "at a round's start, that block follows the plan reviewer's report" in prompt
+
     def test_a_landed_line_is_backfilled_after_a_board_read_without_locking_the_plan(
         self, tmp_path, monkeypatch
     ):
@@ -657,13 +673,24 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "only the plan text moves now" not in text
 
     def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
-        """A worker runs independent read-only or one-PR parts with a bounded bare
-        ``spawn_run`` batch, and hands a line that needs its own PR back as a
-        ``question`` the conductor decides, never as a person's ask."""
-        worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
-        assert "one `spawn_run(tasks=[...])` batch: at most 3 tasks" in worker
-        assert "spawned bare (no `agent`) with `model` pinned" in worker
-        assert "report `question` without `needs_human`" in worker
+        """A worker hands independent parts to sub-agents and hands a line that needs
+        its own PR back as a ``question`` the conductor decides, never as a person's
+        ask. Parts are independent by the result question; readers run freely, and no
+        two writers share a file or a checkout (one checkout is one git index, under
+        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        preview the worker's ``spawn_run`` is switched off for the engine's own tool,
+        and each tool's own description carries how to call it."""
+        rule = agent._LEDGER_WORKER_RULES["split_line"]
+        flat = " ".join(rule.split())
+        assert (
+            "neither needs the other's result; readers run freely,"
+            " no two writers share a file or a checkout." in flat
+        )
+        assert "Hand such parts to sub-agents at once" in flat
+        assert "report `question` without `needs_human`" in flat
+        for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
+            assert tool not in rule, tool
+        assert rule in agent._WORKER_SYSTEM_PROMPT
 
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
@@ -917,7 +944,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert data["permissions"] == {"rules": []}
         assert data["allowedTools"] == []
 
-    def test_the_permissions_field_is_gated_on_the_installed_kiro_cli(self, tmp_path, monkeypatch):
+    def test_the_permissions_field_ignores_the_installed_kiro_cli(self, tmp_path, monkeypatch):
         """Written on an accepting release, withheld on a refusing or unknown one.
 
         The generated conductor spec gates its ``permissions`` write on the
@@ -935,9 +962,11 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert accepting["allowedTools"], "the grant list is never withheld"
 
+        # No harness runs kiro-cli, so an old or unknown one left installed is not
+        # a reader: the block is written whatever it reports.
         for refusing in ("refuses", "unknown"):
             data = self._install(tmp_path, monkeypatch, cli_version=refusing)
-            assert "permissions" not in data, f"{refusing} CLI must get no block"
+            assert data["permissions"] == accepting["permissions"]
             assert data["allowedTools"], "the grant list is never withheld"
 
     def test_withholding_a_grant_is_audit_logged(self, tmp_path, monkeypatch):

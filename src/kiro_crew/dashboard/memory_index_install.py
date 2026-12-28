@@ -33,7 +33,11 @@ import os
 from typing import Any
 
 from kiro_crew.apps.registry import minimal_env
-from kiro_crew.dashboard.handlers.memory import _ensure_pip_available, _redact_pip_stderr
+from kiro_crew.dashboard.handlers.memory import (
+    _ensure_pip_available,
+    _pip_reason_line,
+    _pip_verdict,
+)
 from kiro_crew.extras import accelerator_pip_args
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_index import store_index
@@ -116,7 +120,7 @@ async def _pip_install() -> str:
             await kill_and_reap(proc)
             raise
         if proc.returncode != 0:
-            return _failure_reason(_redact_pip_stderr(stderr))
+            return _failure_reason(_pip_verdict(stderr))
         return ""
     finally:
         if cleanup:
@@ -127,20 +131,15 @@ async def _pip_install() -> str:
 
 
 def _failure_reason(stderr: str) -> str:
-    """One line saying why pip did not install usearch, from its redacted *stderr*.
+    """One line saying why pip did not install usearch, from its :func:`_pip_verdict`.
 
     A quiet pip says "No matching distribution" both when no wheel fits this computer
     and when it could not reach the package index at all, so that reason names both.
-    pip's own ``[notice]`` lines (a newer pip exists) are never the reason.
+    Otherwise it is :func:`_pip_reason_line`, the line the faiss-cpu install names too.
     """
     if "No matching distribution" in stderr:
         return "pip found no usearch it could install (no network, or no wheel for this computer)"
-    lines = [
-        line.strip()
-        for line in stderr.splitlines()
-        if line.strip() and not line.lstrip().startswith("[notice]")
-    ]
-    return (lines[-1] if lines else "pip could not install usearch")[:200]
+    return (_pip_reason_line(stderr) or "pip could not install usearch")[:200]
 
 
 async def ensure(state: Any, config: Any) -> None:

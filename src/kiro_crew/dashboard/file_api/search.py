@@ -84,7 +84,10 @@ def _fuzzy_score(q: str, name: str, rel: str) -> float:
     elif q in nl:
         score += 30.0
     elif q in rl:
-        score += 10.0
+        # A query holding a path separator (either platform's) names a path, so its contiguous
+        # path match takes the name-substring tier: above every scattered match, which stays
+        # under 25 before the length bonus. Any other query keeps this tier below every name tier.
+        score += 30.0 if "/" in q or "\\" in q else 10.0
     else:
         # Fuzzy: check whether the query chars appear in order in the
         # filename, falling back to the search-root-relative path when the

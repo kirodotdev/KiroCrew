@@ -18,7 +18,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.context_assembly.replay import _opens_wake_turn
 from kiro_crew.security import redact
+from kiro_crew.superseded_steer_rows import STEER_STATE_SUPERSEDED, hidden_superseded_steers
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 logger = logging.getLogger(__name__)
@@ -49,52 +51,10 @@ _INJECTED_PREFIXES = (
     "[system]",
 )
 
-# The ``meta.steerState`` of a requeued steer whose own drained turn has since
-# written a fresh row with the same text (``STEER_STATE_SUPERSEDED`` in the
-# dashboard's chat delivery; spelled here because this module does not import the
-# dashboard, and a test pins the two together). The text ran as that turn, so
-# reading the old row too counts one message as two user turns.
-_STEER_STATE_SUPERSEDED = "superseded"
-
-
-def _hidden_superseded_steers(records: list[dict]) -> set[int]:
-    """Indexes of the superseded ``user`` steer rows whose successor is in *records*.
-
-    The chat's own rule (``supersededSuccessorIdx`` in the website's
-    ``groupDisplayItems.ts``): the row named by ``meta.supersededBy``, or a later
-    row with no ``mid``, that has the same role and text and is not a steer. A view
-    that cuts the successor off (a fork made above it) keeps the old row, the only
-    copy of the text there, so the summary reads it too.
-
-    One backward pass: *later* holds ``(text, mid)`` of each non-steer ``user`` row
-    below the current one, ``""`` standing for no ``mid``.
-    """
-    hidden: set[int] = set()
-    later: set[tuple[str, str]] = set()
-    for i in range(len(records) - 1, -1, -1):
-        rec = records[i]
-        if not isinstance(rec, dict) or rec.get("role") != "user":
-            continue
-        content = rec.get("content")
-        if not isinstance(content, str):
-            continue
-        meta = rec.get("meta")
-        meta = meta if isinstance(meta, dict) else {}
-        steer, mid = meta.get("steer"), meta.get("mid")
-        if not steer:
-            if not mid or isinstance(mid, str):
-                later.add((content, mid or ""))
-            continue
-        successor = meta.get("supersededBy")
-        if (
-            steer is True
-            and meta.get("steerState") == _STEER_STATE_SUPERSEDED
-            and isinstance(successor, str)
-            and successor
-            and ((content, successor) in later or (content, "") in later)
-        ):
-            hidden.add(i)
-    return hidden
+# The rule for a requeued steer row its own drained turn superseded lives in
+# ``superseded_steer_rows``: the summary and the Crew API chat items read it there.
+_STEER_STATE_SUPERSEDED = STEER_STATE_SUPERSEDED
+_hidden_superseded_steers = hidden_superseded_steers
 
 
 # A pasted stack trace or log dump under role "user" is not a goal either, but
@@ -168,8 +128,8 @@ def extract_turns(
     """Reduce raw transcript *records* to the rows a summarization pass reads.
 
     Reads ``role``, ``content`` and ``ts``; ``meta`` only to skip a whole row (a
-    warm task brief, or a superseded steer whose text also sits on the row of the
-    turn that ran it). Every other field -- notably the ``meta`` blob on assistant
+    warm task brief, a steered wake, or a superseded steer whose text also sits on
+    the row of the turn that ran it). Every other field -- notably the ``meta`` blob on assistant
     rows, which can be most of a transcript's bytes -- is ignored rather than
     excerpted, because none of it reaches the model.
     """
@@ -185,15 +145,18 @@ def extract_turns(
         if is_warm_task_brief_message(rec):
             continue
         role = rec.get("role")
-        if role not in _READ_ROLES:
+        # A wake that opened a turn the assistant answers is read in place as
+        # automation, as a ``[subagent completion event]`` user row is.
+        wake = _opens_wake_turn(rec)
+        if role not in _READ_ROLES and not wake:
             continue
         content = rec.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
         ts = rec.get("ts") if isinstance(rec.get("ts"), str) else None
 
-        if role == "user":
-            injected = _is_injected(content)
+        if role == "user" or wake:
+            injected = wake or _is_injected(content)
             text = content if len(content) <= max_user_chars else content[:max_user_chars]
             truncated = len(content) > max_user_chars
             repeat_of = None
@@ -399,6 +362,11 @@ class Intent:
         return derive_state(self.status, self.verified)
 
 
+def _is_turn(value: object) -> bool:
+    """A user turn number: an int of 1 or more, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 def _coerce_ranges(raw: object) -> list[list[int]]:
     """Accept a list of turn ranges; drop anything that is not a real range.
 
@@ -412,9 +380,9 @@ def _coerce_ranges(raw: object) -> list[list[int]]:
     for item in raw:
         if isinstance(item, (list, tuple)) and len(item) == 2:
             start, end = item
-            if isinstance(start, int) and isinstance(end, int) and start >= 1 and end >= start:
+            if _is_turn(start) and _is_turn(end) and end >= start:
                 out.append([start, end])
-        elif isinstance(item, int) and item >= 1:
+        elif _is_turn(item):
             out.append([item, item])
     return out
 
@@ -452,7 +420,7 @@ def _coerce_intent(raw: object) -> Intent | None:
     if not isinstance(verified, bool):
         verified = None
     origin = raw.get("origin_turn")
-    origin_turn = origin if isinstance(origin, int) and origin >= 1 else None
+    origin_turn = origin if _is_turn(origin) else None
     raw_progress = raw.get("progress")
     progress: list[str] = []
     if isinstance(raw_progress, list):

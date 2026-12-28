@@ -1,9 +1,10 @@
-"""The corpus rebuild's single-flight window across DST and host zone changes.
+"""The corpus rebuild's single-flight window and retry backoff across DST and zone changes.
 
 ``start_rebuild_job`` refuses a second rebuild while a rebuild row in ``processing``
-heartbeated within ``_REBUILD_STALE_AFTER``. Those stamps are UTC instants, so the
-window is ten real minutes whatever the local wall clock does; a stamp an older build
-wrote without an offset reads as local time. The ``store`` fixture comes from
+heartbeated within ``_REBUILD_STALE_AFTER``, and ``count_stale_items`` leaves out an item
+whose last embed attempt failed within ``_REEMBED_RETRY_BACKOFF``. Those stamps are UTC
+instants, so each window is real time whatever the local wall clock does; a stamp an
+older build wrote without an offset reads as local time. The ``store`` fixture comes from
 ``knowledge_helpers.py``; ``local_tz`` sets the process's zone.
 """
 
@@ -184,3 +185,63 @@ class TestRebuildStalenessOnInstants:
         stamps = [*_stamps(store, job_id), *beats]
         assert {datetime.fromisoformat(s).utcoffset() for s in stamps} == {timedelta(0)}
         assert len(set(beats)) == 4, f"the row's heartbeat did not advance: {beats}"
+
+
+class _DownEmbedder:
+    """An embedder whose every embed fails, as during an embedder outage."""
+
+    model, dim, content_budget = "fake-embed", 4, 10_000
+
+    def embed_for_item(self, title, summary, content=None, *, priority=PRIORITY_NORMAL):
+        return None
+
+
+class TestRetryBackoffOnInstants:
+    @pytest.mark.parametrize(
+        ("fail_zone", "count_zone", "failed"),
+        [
+            pytest.param("UTC", "UTC", _ZONE_DAY, id="steady"),
+            pytest.param(_NEW_YORK, _NEW_YORK, _FALL_BACK - 10 * _MINUTE, id="fall-back"),
+            pytest.param(_NEW_YORK, _NEW_YORK, _SPRING_FORWARD - 2 * _MINUTE, id="spring-forward"),
+            pytest.param(_EAST, _WEST, _ZONE_DAY, id="westward"),
+            pytest.param(_WEST, _EAST, _ZONE_DAY, id="eastward"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_failed_item_waits_fifteen_real_minutes_across_a_clock_change(
+        self, store, local_tz, monkeypatch, fail_zone, count_zone, failed
+    ):
+        # The rebuild stamps a failed embed as the item's attempt. The watcher's count
+        # leaves the item out 14 real minutes later and counts it again 16 real minutes
+        # later, whatever the wall clock did in between.
+        from kiro_crew.knowledge.ingestion import count_stale_items, rebuild_embeddings
+
+        local_tz(fail_zone)
+        clock = _rebuild_clock(monkeypatch, failed)
+        store.add_item("outage", "body", "document")
+        store.db.commit()
+        assert await rebuild_embeddings(store, _DownEmbedder(), pace=False) == 0
+        local_tz(count_zone)
+        clock.advance(14 * 60)
+        assert count_stale_items(store, "sig") == 0
+        clock.advance(2 * 60)
+
+        assert count_stale_items(store, "sig") == 1
+
+    def test_a_stamp_from_an_older_build_reads_as_local_time(self, store, local_tz, monkeypatch):
+        # An older build stamped a failed attempt with naive local time. 01:58 on 8 Mar in
+        # New York names 06:58Z, two minutes before the clock jumps to 03:00 EDT: the item
+        # stays out 14 real minutes later and counts again 16 real minutes later.
+        from kiro_crew.knowledge.ingestion import count_stale_items
+
+        local_tz(_NEW_YORK)
+        item = store.add_item("older build", "body", "document")
+        store.db.execute(
+            "UPDATE items SET embedded_at = ? WHERE id = ?", ("2026-03-08T01:58:00", item)
+        )
+        store.db.commit()
+        clock = _rebuild_clock(monkeypatch, _SPRING_FORWARD + 12 * _MINUTE)
+        assert count_stale_items(store, "sig") == 0
+        clock.advance(2 * 60)
+
+        assert count_stale_items(store, "sig") == 1

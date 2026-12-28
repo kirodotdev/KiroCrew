@@ -1,0 +1,2 @@
++2
+The update-approval leaf on the read-gate floor in paths_lists: the in-app update's pending approval nonce, which an agent must not be able to read.

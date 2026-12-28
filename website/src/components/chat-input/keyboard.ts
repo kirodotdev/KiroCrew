@@ -15,6 +15,7 @@ import type { MentionKeyMods } from './props'
 import type { ComposerEscapeKey } from './optimizeEscape'
 import { applyTextareaListBreak, isAndroid, writeTextareaEdit } from './listContinuation'
 import { listIndentEdit } from '../composerListIndent'
+import { handleTextareaLineEdgeKey } from '../lineEdgeKey'
 
 /* The composer's keyboard and focus: autofocus on a session switch, the
    global `/` shortcut, the textarea's keydown (raw paste, undo, token keys,
@@ -189,6 +190,8 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
     // Enter/history, so edits on or around a token never reach the default
     // textarea handling.
     if (handleTokenKey(e)) return
+    // macOS Home / End, which also keeps the caret out of a token.
+    if (handleTextareaLineEdgeKey(e, pasteBlocksRef.current ?? [])) return
     // Atomic file-mention handling: Backspace/Delete on or next to a staged
     // `@mention` removes the whole mention as one unit, so an edit never
     // leaves a half-reference whose chip then silently unstages (#14675). Runs
@@ -300,11 +303,13 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       return
     }
     // Prompt history: ↑/↓ cycles through prior user messages.
-    // Ignore when IME composing, no history, modifier keys, a read-only
-    // composer (recall replaces the draft programmatically, past `readOnly`),
-    // or when slash-command / file-picker / skill-picker menus are open (they own ↑/↓).
+    // Ignore when IME composing, in a composer that keeps no history (an empty
+    // list still recalls: its first ↑ may read the chat's server prompts),
+    // modifier keys, a read-only composer (recall replaces the draft
+    // programmatically, past `readOnly`), or when slash-command / file-picker /
+    // skill-picker menus are open (they own ↑/↓).
     if (
-      !sentMessages?.length ||
+      !sentMessages ||
       e.currentTarget.readOnly ||
       anyPickerOpenRef.current ||
       ime.isComposing(e) ||

@@ -14,12 +14,14 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import sys
 from typing import Any
 
 from kiro_crew import session_directive
 from kiro_crew.acp._dispatch_parts.tool_call_identity import is_shell_kind
 from kiro_crew.acp.types import TOOL_PURPOSE_KEYS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.user_json import exceeds_nesting
 
 # Appended when a diff is cut at ``max_len``. Uses the unified-diff escape
 # convention ("\ ...", the same lead-in as "\ No newline at end of file"), so
@@ -308,8 +310,8 @@ def redact_backend_text(text: str) -> str:
     return redact_text(text)
 
 
-#: Stands in for a payload the JSON encoder refuses at any dispatch-path encode
-#: (see :func:`_dumps_degraded`). Visible in the
+#: Stands in for a payload the JSON encoder refuses, or that nests past the
+#: recursion limit, at any dispatch-path encode (see :func:`_dumps_degraded`). Visible in the
 #: transcript on purpose: the user can see that detail is missing, which is the
 #: whole difference between this and dropping the field.
 UNSERIALISABLE_SIBLING_VALUE = "[[value omitted: nested too deeply to serialise]]"
@@ -334,7 +336,15 @@ def _dumps_degraded(payload: Any, **kwargs: Any) -> str:
     ceiling than the encoder's), so it degrades to the
     :data:`UNSERIALISABLE_SIBLING_VALUE` placeholder, and the ``str`` fallback
     keeps its own arm for the payload that is both deep and unencodable.
+
+    The depth is checked first, against the interpreter's recursion limit: whether
+    the encoder raises past that limit depends on the Python and on ``indent`` (the
+    C encoder writes such a structure out, the pure-Python one raises), so the
+    ``RecursionError`` arm alone would let a payload through on one Python or call
+    and not on another. Past the limit every call degrades, on every Python.
     """
+    if exceeds_nesting(payload, sys.getrecursionlimit()):
+        return UNSERIALISABLE_SIBLING_VALUE
     try:
         return json.dumps(payload, **kwargs)
     except (TypeError, ValueError):

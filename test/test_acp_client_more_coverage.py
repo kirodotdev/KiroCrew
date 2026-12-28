@@ -50,6 +50,7 @@ from kiro_crew.acp.client import (
     resolve_usable_model,
 )
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.mcp_gateway import agent_socket
 
 _POSIX_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX-only APIs (os.kill, /proc, ps, AF_UNIX sockets)"
@@ -276,17 +277,69 @@ class TestResolveSshAuthSock:
         try:
             os.utime(old, (1_000_000, 1_000_000))
             os.utime(new, (2_000_000, 2_000_000))
-            monkeypatch.setattr(
-                acp_client,
-                "glob",
-                types.SimpleNamespace(glob=lambda pattern: [str(old), str(new)]),
-            )
+            self._scan_as_linux(monkeypatch, [old, new])
             env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
             _resolve_ssh_auth_sock(env)
         finally:
             for s in socks:
                 s.close()
         assert env["SSH_AUTH_SOCK"] == str(new)
+
+    @staticmethod
+    def _scan_as_linux(monkeypatch, paths) -> None:
+        # The Linux scan, over *paths*. tmp_path can be longer than ``sun_path``;
+        # the length rule is not what these tests pin, so it is lifted.
+        monkeypatch.setattr(acp_client.sys, "platform", "linux")
+        monkeypatch.setattr(agent_socket, "_SUN_PATH_MAX", 4096)
+        monkeypatch.setattr(
+            acp_client, "glob", types.SimpleNamespace(glob=lambda pattern: [str(p) for p in paths])
+        )
+
+    @staticmethod
+    def _private_dir(tmp_path, name: str, mode: int = 0o700):
+        folder = tmp_path / name
+        folder.mkdir()
+        folder.chmod(mode)
+        return folder
+
+    def test_a_newer_socket_in_a_folder_others_can_write_is_skipped(self, tmp_path, monkeypatch):
+        own = self._private_dir(tmp_path, "own") / "agent.1"
+        shared = self._private_dir(tmp_path, "shared", 0o777) / "agent.2"
+        socks = [
+            self._bind_under(tmp_path, monkeypatch, f"{p.parent.name}/{p.name}")
+            for p in (own, shared)
+        ]
+        try:
+            os.utime(own, (1_000_000, 1_000_000))
+            os.utime(shared, (2_000_000, 2_000_000))
+            self._scan_as_linux(monkeypatch, [own, shared])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        finally:
+            for s in socks:
+                s.close()
+        assert env["SSH_AUTH_SOCK"] == str(own)
+
+    def test_a_socket_another_user_owns_is_skipped(self, tmp_path, monkeypatch):
+        theirs = self._private_dir(tmp_path, "theirs") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "theirs/agent.1"):
+            other_uid = os.stat(theirs).st_uid + 1
+            self._scan_as_linux(monkeypatch, [theirs])
+            monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            _resolve_ssh_auth_sock(env)
+        assert env == {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+
+    def test_a_socket_gone_since_the_glob_is_skipped(self, tmp_path, monkeypatch):
+        live = self._private_dir(tmp_path, "own") / "agent.1"
+        with self._bind_under(tmp_path, monkeypatch, "own/agent.1"):
+            self._scan_as_linux(monkeypatch, [live.with_name("agent.2"), live])
+            env = {"SSH_AUTH_SOCK": str(tmp_path / "gone.sock")}
+            try:
+                _resolve_ssh_auth_sock(env)
+            except FileNotFoundError as exc:
+                pytest.fail(f"a socket gone since the glob was raised: {exc}")
+        assert env["SSH_AUTH_SOCK"] == str(live)
 
     def test_darwin_uses_launchd_pattern(self, tmp_path, monkeypatch):
         seen: list[str] = []
@@ -773,6 +826,58 @@ class TestEnsureReady:
         assert calls["resolve_spawn"] == 1, "the held-config refusal was retried"
         assert isinstance(excinfo.value.__cause__, ProjectConfigConsentRequired)
         assert excinfo.value.transient is False
+        assert client._cleanup_failed_live_spawn.await_count == 1
+        assert client._reset_state.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_missing_node_refusal_does_not_retry_the_spawn(self, tmp_path, monkeypatch):
+        """An npm harness whose Node script finds no node.exe refuses the start ONCE.
+
+        Raised through the real ``self_served_command``, before any process exists, so a
+        respawn would only repeat the preflight and the Node lookup. Pins the dedicated
+        arm in ``ensure_ready``: deleting it, or moving it below the generic ``AcpError``
+        handler, retries the refusal and turns this red.
+        """
+        from kiro_crew import env as env_mod
+        from kiro_crew.acp import launch as launch_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE
+
+        npm = tmp_path / "npm"
+        script = npm / "node_modules" / "opencode-ai" / "bin" / "opencode"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+        shim = npm / "opencode.cmd"
+        shim.write_text("@echo off\n", encoding="utf-8")
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        # Crew's own PATH lookup answers an empty folder, so no real Node here counts.
+        monkeypatch.setattr(env_mod, "augmented_path", lambda *_a, **_kw: str(empty))
+        # On Windows ``shutil.which`` also searches the working directory.
+        monkeypatch.chdir(empty)
+        monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+
+        client = _client(tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+        calls = {"resolve_spawn": 0}
+
+        class _NodelessAdapter:
+            async def resolve_spawn(self, _ctx):
+                calls["resolve_spawn"] += 1
+                launch_mod.self_served_command(ACP_BACKEND_OPENCODE, str(shim), {})
+
+        monkeypatch.setattr(acp_client, "process_adapter_for", lambda _b: _NodelessAdapter())
+        monkeypatch.setattr(acp_client_start, "refuse_contested_agent_spec", lambda _a: None)
+        monkeypatch.setattr(client, "_prepare_spawn_workspace", lambda: None)
+        client._cleanup_failed_live_spawn = AsyncMock()
+        client._reset_state = MagicMock()
+
+        with pytest.raises(
+            AcpError, match=r"needs Node\.js, but no node\.exe was found"
+        ) as excinfo:
+            await client.ensure_ready()
+
+        assert calls["resolve_spawn"] == 1, "the missing-Node refusal was retried"
+        assert excinfo.value.transient is False
+        assert excinfo.value.user_worded is True
         assert client._cleanup_failed_live_spawn.await_count == 1
         assert client._reset_state.call_count == 1
 

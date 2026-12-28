@@ -380,10 +380,16 @@ export function selectedSourceStatus(
   const keptCi = source.partialSections?.includes('checks') ? cached?.ci : undefined
   const state = pullRequestLifecycleState(source)
   const terminal = state === 'merged' || state === 'closed'
+  // An aggregate (GitLab's pipeline status) wins over the job rollup, as in the chip's
+  // projection: the job list stays faithful (an allow_failure job stays red, a second
+  // page is missing). Only the three glyph values are read; others roll up the checks.
+  const aggregateCi = source.ciStatus === 'running' || source.ciStatus === 'passed' || source.ciStatus === 'failed'
+    ? source.ciStatus
+    : undefined
   return {
     ...cached,
     state,
-    ci: pullRequestCiSignal(source.checks) ?? keptCi,
+    ci: aggregateCi ?? pullRequestCiSignal(source.checks) ?? keptCi,
     mergeable: terminal
       ? undefined
       : (settledMergeField(source.mergeable) ?? settledMergeField(cached?.mergeable)),

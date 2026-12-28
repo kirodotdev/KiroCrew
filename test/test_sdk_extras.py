@@ -11,11 +11,13 @@ import os
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
+import kiro_crew.atomic_write as aw
 from kiro_crew import sandbox_leaves, sandbox_precreate, sdk_extras
 from kiro_crew.security import paths_lists
 from kiro_crew.testing.wait import default_timeout
@@ -377,17 +379,66 @@ def test_the_old_install_is_put_back_when_the_new_one_cannot_take_its_place(
     (target / "old_pin.py").write_text("", encoding="utf-8")
     (target / sdk_extras.MARKER_FILE).write_text("{}", encoding="utf-8")
     monkeypatch.setattr(sdk_extras.subprocess, "run", _fake_pip(0, []))
-    real_rename = Path.rename
+    real_rename = os.rename
 
-    def _rename(self, new):
-        if self.name.endswith(".partial"):
+    def _rename(src, dst):
+        if os.fspath(src).endswith(".partial"):
             raise PermissionError("access denied")
-        return real_rename(self, new)
+        return real_rename(src, dst)
 
-    monkeypatch.setattr(Path, "rename", _rename)
+    _no_retry_sleep(monkeypatch)
+    monkeypatch.setattr(os, "rename", _rename)
     with pytest.raises(sdk_extras.InstallError, match="access denied"):
         sdk_extras.install_extra("feishu", tmp_path)
     assert (target / "old_pin.py").is_file()
+    assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
+
+
+def _no_retry_sleep(monkeypatch) -> None:
+    monkeypatch.setattr(
+        aw, "time", types.SimpleNamespace(**{**vars(aw.time), "sleep": lambda _s: None})
+    )
+
+
+def _held_for(monkeypatch, home: Path, suffix: str, refusals: int) -> list[str]:
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def _rename(src, dst):
+        path = os.fspath(src)
+        if path.startswith(str(home)) and path.endswith(suffix) and len(refused) < refusals:
+            refused.append(path)
+            raise PermissionError(13, "Access is denied", path)
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(sdk_extras.platform_compat, "IS_WINDOWS", True)
+    _no_retry_sleep(monkeypatch)
+    monkeypatch.setattr(os, "rename", _rename)
+    return refused
+
+
+@pytest.mark.parametrize("held, long_hold", [("new", False), ("old", False), ("new", True)])
+def test_a_windows_hold_is_retried_and_one_past_the_retry_fails_as_before(
+    tmp_path: Path, monkeypatch, held: str, long_hold: bool
+) -> None:
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    target = sdk_extras.extra_dir("feishu", tmp_path)
+    target.mkdir(parents=True)
+    (target / "old_pin.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sdk_extras.subprocess, "run", _fake_pip(0, []))
+    times = aw._REPLACE_MAX_ATTEMPTS if long_hold else 1
+    suffix = ".partial" if held == "new" else os.sep + target.name
+    refused = _held_for(monkeypatch, tmp_path, suffix, times)
+
+    if long_hold:
+        with pytest.raises(sdk_extras.InstallError, match="could not write the install: .*denied"):
+            sdk_extras.install_extra("feishu", tmp_path)
+    else:
+        assert sdk_extras.install_extra("feishu", tmp_path) == target
+
+    assert len(refused) == times
+    assert (target / "old_pin.py").is_file() is long_hold
+    assert (target / "lark_oapi").is_dir() is not long_hold
     assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
 
 
@@ -404,7 +455,8 @@ def test_a_disk_error_is_an_install_error_and_leaves_no_partial(
     target.parent.mkdir(parents=True)
     monkeypatch.setattr(sdk_extras.subprocess, "run", _fake_pip(0, []))
     if step == "rename":
-        monkeypatch.setattr(sdk_extras.Path, "rename", _raise_oserror)
+        _no_retry_sleep(monkeypatch)
+        monkeypatch.setattr(os, "rename", _raise_oserror)
     else:
         real_mkdir = Path.mkdir
 
@@ -707,7 +759,8 @@ def test_the_route_maps_a_disk_error_to_502_and_audits_it(tmp_path: Path, monkey
     monkeypatch.setattr(mod.sdk_extras, "install_supported", lambda extra: True)
     monkeypatch.setattr(sdk_extras, "config_dir", lambda: tmp_path)
     monkeypatch.setattr(sdk_extras.subprocess, "run", _fake_pip(0, []))
-    monkeypatch.setattr(sdk_extras.Path, "rename", _raise_oserror)
+    _no_retry_sleep(monkeypatch)
+    monkeypatch.setattr(os, "rename", _raise_oserror)
     audits: list[dict] = []
 
     class _Sel:

@@ -4,7 +4,7 @@
     "frame": "_claude/sdkMessage",
     "params": {
       "message": {
-        "claude_code_version": "2.1.331",
+        "claude_code_version": "2.1.333",
         "mcp_servers": [
           {
             "name": "probe",
@@ -28,7 +28,7 @@
       {
         "kind": "tool_call",
         "title": "probe: probe_note",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_kind": "other",
         "wire_title": "probe: probe_note"
       }
@@ -53,7 +53,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_final": true,
         "tool_status": "completed"
       }
@@ -67,7 +67,7 @@
       {
         "kind": "tool_call",
         "title": "lab-user: lab_echo",
-        "tool_call_id": "toolu_0005",
+        "tool_call_id": "toolu_0004",
         "tool_kind": "other",
         "wire_title": "lab-user: lab_echo"
       }
@@ -86,7 +86,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0005",
+        "tool_call_id": "toolu_0004",
         "tool_status": "failed"
       }
     ],
@@ -100,7 +100,7 @@
         "is_shell": true,
         "kind": "tool_call",
         "title": "Terminal",
-        "tool_call_id": "toolu_0006",
+        "tool_call_id": "toolu_0005",
         "tool_kind": "execute",
         "wire_title": "Terminal"
       }
@@ -115,7 +115,7 @@
         "is_shell": true,
         "kind": "tool_call_update",
         "title": "echo outside",
-        "tool_call_id": "toolu_0006",
+        "tool_call_id": "toolu_0005",
         "wire_title": "echo outside"
       }
     ],
@@ -127,7 +127,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0006",
+        "tool_call_id": "toolu_0005",
         "tool_status": "failed"
       }
     ],

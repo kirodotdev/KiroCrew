@@ -23,8 +23,9 @@ shipped in #39289. Every code
 reference below was read at `6bd6d5b3ce` (origin/main, 2026-11-18T18:04Z),
 except §2.3, §4.1 point 4, the `fall` and shared-runtime parts of §4.2, the
 kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09),
-and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10).
-Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
+and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10),
+and the pool in §4.1 point 3, read at `334954e14c` (origin/main, 2026-12-15) with
+the change that adds `guard_executor`. Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
 by symbol and file, as `scripts/docs_lint.py` requires; each was checked by grep
 at that commit.
 
@@ -92,8 +93,8 @@ Two layers, each acting at its own speed.
   gateway, a session host process, an MCP server, or anything outside Crew's
   session trees. Each stop writes one log line, one notice in the owning chat,
   and, when that chat is a bound worker, one `report` event on its work item,
-  which wakes the conductor. Linux only in the first PR; macOS and Windows log
-  and notify but do not stop.
+  which wakes the conductor. A tree is stopped on Linux only: macOS logs and
+  notifies, and Windows stops one background job instead (§4.6).
 - **Slow layer, in the conductor.** The conductor reads `resource_status` at
   the start of every patrol turn. `resource_status` gains a block with each of
   its own workers' memory and the free space of the volumes they use. The
@@ -275,8 +276,9 @@ Three changes make it act before a swapless host thrashes:
    callback schedules a single-flight `pressure_reclaim()` on the cleanup
    watchdog; it does not wait for the watchdog's own tick, which can be up to
    300 s (`MAX_TICK_INTERVAL_SECS`, `session_cleanup.py`). Every `/proc`
-   walk and every signal runs on the maintenance executor, as the leftover
-   path already does (`session_cleanup_leftovers.py`, `_end`). This callback is
+   walk and every signal runs on a one-worker pool of its own
+   (`guard_executor`, `executors.py`), not on the maintenance executor, where
+   the cleanup jobs can hold every worker for minutes. This callback is
    not the `pressure_sink` #37164 removed: it writes no record and wakes nobody.
 
 4. **Watch free memory once a second, off the loop** (§2.3). A daemon
@@ -312,8 +314,18 @@ the same map `_rss_threshold_check` reads, **without** its skip of persistent
 and channel sessions: that skip protects a session from being *recycled*, and
 this pass never recycles a session. For each runtime: its descendants
 (`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
-leftovers (`find_session_leftovers`, `session_pid_rss.py`), which keep the
-runtime's session id.
+leftovers: those that keep the runtime's session id (`find_session_leftovers`,
+`session_pid_rss.py`) and, on Linux, every process in the runtime's own
+cgroup scope (`kirocrew-rt-*.scope`, or a client's `kirocrew-cl-*.scope`, and
+the cgroups below it) that its tree does not reach (`_scope_leftovers`,
+`session_memory_guard.py`). The second set is the one that holds for kiro-cli:
+its shell tool runs each command as a session of its own, so a job the command
+left running keeps that session's id, not the runtime's, but stays in the
+scope. The scope is read twice with start identities, as the session listing
+is, and nothing outside the runtime's own scope is added. A scope the gateway
+itself is in is not a runtime's own: a gateway started from an agent's shell
+sits in that agent's scope, and a runtime it spawns with no scope of its own
+inherits it, so that runtime gets no scope leftovers and no `memory.high` rule.
 
 **Never a victim**, checked on every pass:
 
@@ -332,12 +344,16 @@ runtime's session id.
 
 **Tier 1, test runners.** A sub-tree whose root is the topmost process matching
 `_work_sweep_cmdline_is_test_runner` (`session_pid_orphan_scan.py`: argv0
-`pytest`, `-m pytest`, or the xdist bootstrap). Topmost means its parent does
-not match, so a pytest run and its xdist workers are one tree, by ancestry, not
-by name. Reason for reuse: the classifier is structural (never a substring), is
-already trusted to pick kill targets in the orphan sweep, and covers the
-workload that killed the host. Node runners (`vitest`, `jest`, `mocha`) are not
-in it; they fall to tier 2 by size. Adding them to tier 1 is later tuning.
+`pytest`, `-m pytest`, or the xdist bootstrap), pytest's console script, or a
+Node runner (`node_test_runner`: argv0 `jest` or `vitest`, or `node` running a
+`jest` or `vitest` bin, `.js` or `.mjs` suffix allowed). Topmost means its parent
+does not match, so a pytest run and its xdist workers, or jest and its workers,
+are one tree, by ancestry, not by name. Reason for reuse: the classifier is
+structural (never a substring), is already trusted to pick kill targets in the
+orphan sweep, and covers the workload that killed the host. The Node shapes are
+the guard's own: the orphan sweep's classifier does not change. A detached
+runner has no shell root, so it would never reach tier 2. The log line and the
+notice name the runner (`pytest`, `jest`, `vitest`). `mocha` is not in it.
 
 **Tier 2, other tool trees.** When no tier-1 tree exists, a sub-tree rooted at a
 shell child of a session host (basename `sh`, `bash`, `zsh`, `dash`, `fish`,
@@ -377,7 +393,12 @@ nothing: on this host about 360 of them would be needed to exhaust memory.
 **Ranking.** Within a tier, by tree RSS
 (`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
-worth the lost work. `shortcut: one fixed floor; make it a fraction of RAM if
+worth the lost work. On Linux, the trees of a runtime whose scope uses more
+than its own `memory.high` (`memory.current` over it, which Crew sets at 90%
+of the scope's `MemoryMax`) are chosen from first, by the same tier order,
+size and cool-down among themselves; when none of them is at the floor, every
+runtime's trees are chosen from as before. That scope holds more than Crew set it to, so it is where the
+memory went. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
 
 **On `fall`.** Free memory is falling but nothing may be low yet, so the
@@ -515,11 +536,41 @@ runs out, the kernel kills a biased session host or tool → the gateway (score
 | Linux, no cgroup (v1 or no delegation) | nothing acts until the kernel OOM killer, which may never fire before thrash | the guard stops the heaviest test tree at critical / PSI stall; #22683 stays below it |
 | Linux, a container whose memory cgroup is out of view (its limit sits on an ancestor above the cgroup mount) | nothing acts until the kernel OOM-kills inside the container's limit; posture reads the host's free memory, so it stays `ample` | an `ample` host reading reports posture `unknown` while `tight` and `critical` stay visible; the report names the unreadable container limit; the guard stops the heaviest test tree when the visible cgroup's `memory.pressure` stalls 10% of the time between two samples (§4.1 point 2, `psi-cgroup`) |
 | macOS | toasts only; no `/proc`, no `oom_score_adj` | the guard picks a victim the same way (RSS via libproc, `_get_rss_mb` in `runtime_process_tree.py`) and writes the log line and chat notice saying it could not stop the tree on this host; **no stop, no ledger event**. Reason: `terminate_pids_pinned` signals nothing off Linux, and a pid-only kill there has a reuse window |
-| Windows | toasts only | same as macOS: log line and chat notice, no stop |
+| Windows | toasts only | no tool tree is read or stopped; at `critical` one KAS background job is stopped through the engine's own cancel, the one that holds the most memory (below) |
 
-Linux-first is deliberate: it is the host that died. macOS and Windows stops
-need a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
-`platform_compat_kill.py`, with hard termination only) and are a later PR.
+Linux-first is deliberate: it is the host that died. A stop of a tool tree on macOS and
+Windows needs a pinned tree kill there (`kill_process_tree_pinned` exists for Windows,
+`platform_compat_kill.py`, with hard termination only) and is a later PR.
+
+**A background job goes before the engine.** One engine runs a chat's background jobs,
+so losing the engine loses every one of them (`dashboard/background_job_relief.py`).
+
+- **Linux.** Inside the engine's scope the kernel kills the biggest process. Many small
+  jobs leave the engine as the biggest: 40 jobs of 200 MB on an 8 GB host lost the engine
+  and all 40. Each job's processes therefore get `oom_score_adj` 1000 when the job first
+  runs (`prefer_for_oom`), as `tool` spawns do. The engine and its MCP servers keep
+  theirs. The same 40 jobs then lost 7 and kept the engine.
+- **Windows.** Nothing is killed: allocations fail, in whichever process asks next. At
+  `critical` the pass hands over to `job_relief`, which stops the measured job that holds
+  the most memory among those its stop can reach (a chat slot's, a run's or a native
+  Slack thread's), then waits
+  `RELIEF_GAP_SECS` (10 s) before another. It stops none while the measured jobs, reachable
+  or not, together hold less than `TREE_FLOOR_MB`. The chat gets a notice, and
+  the job records `memory_watchdog`. The dashboard draws that notice in the reader's
+  language from its token (`background_job_memory_stopped`); the English is for channels
+  and transcripts. A job is a direct child of the engine with all below
+  it. Its size is the larger of working set and commit charge
+  (`windows_held_bytes_for_pid`), because Windows pages working sets out exactly when
+  memory is short: 26 jobs that had committed 13.2 GB read as 5.5 GB.
+- **macOS.** Neither: there is no `oom_score_adj`, and a job is not measured there.
+
+KAS gives no pid for a job, so a job is matched to its processes by start time
+(`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
+so its process may have started 60 s earlier. The engine of a job's session is the
+runtime pid the guard itself reads for the live sessions and for the runtimes no session
+entry holds, such as a sub-agent's companion runtime
+(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
+found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 
@@ -539,8 +590,8 @@ daemon thread makes the budget's exit itself, net of the time it could not run
 - A pause the PSI did not read before it began still ends a gateway on a
   desktop budget on resume.
 - Off for a gateway the desktop app hosts (`KIROCREW_DESKTOP_GATEWAY`): its
-  liveness probe ends a silent gateway about a minute in regardless, so a later
-  alarm there only loses the stack dump.
+  liveness probe waits for about five minutes at most, and for about one where it
+  cannot read the deadline, so a later alarm there can lose the stack dump.
 
 The stall reading is PSI `full avg10` at or over 10, or free memory under the
 notifier's tight line (the guard's posture, tight or critical), so a host that
@@ -833,8 +884,9 @@ PR A:
     bound worker exactly one `report` event with `status: question`, no
     reason, and the item's prior `artifacts`, `pr` and `discussion` unchanged;
     an unbound session gets no ledger write; the conductor's report wake fires.
-11. One test per platform arm: Linux stops; macOS and Windows write the log and
-    notice and stop nothing and write no ledger event.
+11. One test per platform arm: Linux stops; macOS writes the log and notice, stops
+    nothing and writes no ledger event; Windows stops one background job, or logs once
+    that nothing was stopped.
 
 PR B:
 
@@ -900,8 +952,7 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
 - CPU or load average, CI queue depth, network.
 - Creating cgroups on v1 hosts, installing `systemd-oomd` or `earlyoom`
   (doctor already advises).
-- Stopping on macOS and Windows (a later PR, §4.6).
-- Node test runners in tier 1 (later tuning, §4.2).
+- Stopping a tool tree on macOS and Windows (a later PR, §4.6).
 - Per-child disk usage by walking trees (§5.3).
 - Any change to the idle RSS recycle, the spawn-floor admission decision, or the `create` 409.
 - A `host_pressure` record or any ledger record of host state.

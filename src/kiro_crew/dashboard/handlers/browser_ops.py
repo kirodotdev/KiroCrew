@@ -115,6 +115,7 @@ from kiro_crew.browser_harness.governance import (
     DENIED_TEXT,
     HOST_KEY,
     BrowsingDenied,
+    agents_deny_browse,
     browse_denied_async,
     stop_running_harness,
 )
@@ -125,6 +126,7 @@ from kiro_crew.browser_harness.live_hub import (
     LiveHub,
     get_live_hub,
 )
+from kiro_crew.browser_harness.recording import clean_url_cut
 from kiro_crew.browser_harness.relay import CdpError, RelayClosed
 from kiro_crew.browser_harness.supervisor import (
     IPC_LEAF,
@@ -136,6 +138,8 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
+from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -616,6 +620,10 @@ def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any
     return _allowed
 
 
+#: The shared governance read check, kept under this name as the browser's patch seam.
+_read_permitted = read_permitted
+
+
 def _own_origins(caller: Any) -> tuple[str, ...]:
     """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
 
@@ -628,28 +636,6 @@ def _own_origins(caller: Any) -> tuple[str, ...]:
 def session_app(request: web.Request, key: str) -> str:
     """The app that owns the dashboard slot *key*, or ``""`` (no slot, or a person's)."""
     return slot_app(_request_state(request), key)
-
-
-def _read_permitted(session_key: str, agent: str, app: str, path: str) -> bool:
-    """Whether governance lets *session_key* (its slot's *agent* and *app*) read *path*.
-
-    Fail-closed. Blocking.
-    """
-    from kiro_crew.platform.governance_profiles import governance_permits
-
-    try:
-        decision = governance_permits(
-            "filesystem.read",
-            path,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            log_warning=False,
-            fail_closed=True,
-        )
-    except Exception:  # noqa: BLE001 - unevaluable denies
-        return False
-    return bool(getattr(decision, "permitted", False))
 
 
 def slot_app(state: Any, key: str) -> str:
@@ -1071,14 +1057,19 @@ def _refused_for_tab_move(
     )
 
 
-def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) -> Any:
+def _with_tab_move(
+    hub: LiveHub, key: str, answer: Any, *, take: bool = True, html: bool = False
+) -> Any:
     """Report the unreported tab move on *answer*, success or refusal alike.
 
     Taking it clears it, so the agent is told exactly once. A non-answer (the
     person holds the browser, or a claim cut the op short) leaves it pending. With
     *take* false (an app's op) the app's own pending move is reported and cleared,
     and the Bot's stays pending, since its next ref would otherwise land on the page
-    it left; the Bot taking its own leaves the app's in place the same way.
+    it left; the Bot taking its own leaves the app's in place the same way. With
+    *html* (an html ``read``) a notice drops its ``title``, which is page text, and
+    its ``url`` is cut by :func:`~kiro_crew.browser_harness.recording.clean_url_cut`,
+    or dropped at :data:`POPUP_URL_CAP`, where the cut may end inside its user part.
     """
     if not isinstance(answer, dict) or answer.get("code") == DENIED_CODE:
         # A governance deny is shown as fixed text, so the move waits for the next answer.
@@ -1088,6 +1079,12 @@ def _with_tab_move(hub: LiveHub, key: str, answer: Any, *, take: bool = True) ->
         return answer
     out = dict(answer)
     for kind, view in notice.items():
+        if html:
+            view = {
+                k: clean_url_cut(v) if k == "url" else v
+                for k, v in view.items()
+                if k != "title" and (k != "url" or len(v) < POPUP_URL_CAP)
+            }
         if kind not in out:
             out[kind] = {**view, "hint": _TAB_MOVE_HINTS[kind]}
     return out
@@ -1229,6 +1226,8 @@ async def api_browser_op(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     approval = body.get("approval")
     answer, status = await run_browser_op(
         session_key,
@@ -1291,7 +1290,8 @@ async def run_browser_op(
     The one door every browser op goes through: the ``/api/browser/op`` route (the
     Bot's ``browser`` tool) and an app's ``PagePort`` (``apps/browser_page_port.py``)
     both call it, so no gate has two copies. In order: the ``capabilities.browse``
-    check for *session_key*; the navigate gate on the address the op asks to open
+    check for *session_key*, then for each agent it runs as that has a ``task``
+    profile; the navigate gate on the address the op asks to open
     (before the browser starts, so a refused address is never requested); an app
     slot's approved ``browserSites``; the takeover hold; the chat's window (a slot
     under the cap, then its lock: :func:`browser_windows.enter`); the second browse
@@ -1315,12 +1315,24 @@ async def run_browser_op(
     )
     if not known or not isinstance(args, dict):
         return {"error": "unknown op", "code": "bad_op"}, 400
+    from kiro_crew.dashboard.handlers.browser_card_ask import note_arrival
+
+    # Before any await: a Bot's wake stopped while this call waits stays one.
+    note_arrival(state, session_key, request)
     # The shim asked (and audited) the same row before posting; this is the
     # gateway's own check, which a direct POST cannot skip and which fails closed.
     denied = await browse_refusal(session_key=session_key, audit=False)
     if denied is not None:
         _audit(request, "denied", DENIED_CODE)
         return {"error": DENIED_TEXT, "code": DENIED_CODE}, denied.status
+    from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+    # The shim knows no agent: an agent's own profile is asked here. A refusal ends
+    # only this op; the browser goes on serving every other chat.
+    agents = _caller_agents(state, session_key) if state is not None else ()
+    if bool(agents) and await asyncio.to_thread(agents_deny_browse, session_key, agents):
+        _audit(request, "denied", DENIED_CODE)
+        return {"error": DENIED_TEXT, "code": DENIED_CODE}, 403
     # The shim gates the requested address too, and answers sooner; this copy is the
     # one an in-gateway caller cannot skip. Without it a request to an internal
     # address leaves before the landing check (``_refuse_committed_url``) can refuse.
@@ -1512,7 +1524,7 @@ async def run_browser_op(
     if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
         carded = await browser_card_ask.open_card(
-            state, session_key, op, args, ctx.read_allowed, hidden=True
+            state, session_key, op, args, ctx.read_allowed, hidden=True, request=request
         )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"
@@ -1619,6 +1631,8 @@ async def api_browser_handback(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     # A deny ends a parked op: the tool reads the code and stops waiting.
     denied = await browse_refusal(session_key=session_key, audit=False)
     if denied is not None:
@@ -1689,7 +1703,9 @@ async def _fenced_op(
         # A quick ask's text is its outcome alone (``mcp_tools.browser._ask_text``),
         # so the move would be cleared without being shown: it waits for the next op.
         return answer
-    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller))
+    # From the request, so a refused html read gets the same cut notice.
+    html = op == "read" and args.get("format") == "html"
+    return _with_tab_move(hub, key, answer, take=not isinstance(request, GatewayCaller), html=html)
 
 
 async def _run_fenced_op(
@@ -1785,10 +1801,17 @@ async def _bound_op(
                 _audit(request, "denied", str(refused.get("code") or ""))
                 return refused
             from kiro_crew.dashboard.handlers.browser_ask import run_ask
+            from kiro_crew.dashboard.handlers.browser_card_ask import asks_nobody
 
+            nobody = asks_nobody(_request_state(request), caller_key, request)
             result = await asyncio.wait_for(
-                run_ask(hub, key, args, own_origins=own), timeout=OP_TIMEOUT_S
+                run_ask(hub, key, args, own_origins=own, asks_nobody=nobody),
+                timeout=OP_TIMEOUT_S,
             )
+            if result.get("code") == "no_asker":
+                # A Bot's job wake: the host refused the card, so the op was not allowed.
+                _audit(request, "denied", "no_asker")
+                return result
             denied = await _denied_after_op(request, caller_key)
             if denied is not None:
                 return denied
@@ -1820,6 +1843,7 @@ async def _bound_op(
                     if stopped is not None:
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
+            hub.page_used(key)
             task = asyncio.ensure_future(
                 browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
             )

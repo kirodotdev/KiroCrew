@@ -255,6 +255,53 @@ def _macos_current_rss_bytes() -> int | None:
     return int(info.resident_size)
 
 
+#: ``thread_info`` flavor selector for ``thread_basic_info`` (``<mach/thread_info.h>``).
+_MACH_THREAD_BASIC_INFO = 3
+
+#: ``THREAD_BASIC_INFO_COUNT``: user and system time (seconds, microseconds),
+#: then six more ``integer_t`` fields that are not read.
+_MACH_THREAD_BASIC_INFO_COUNT = 10
+
+
+def _macos_thread_cpu_seconds(ident: int) -> float | None:
+    """CPU time of this process's pthread *ident* via Mach ``thread_info``, or None."""
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.thread_info.restype = ctypes.c_int
+        libc.thread_info.argtypes = [
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        info = (ctypes.c_int32 * _MACH_THREAD_BASIC_INFO_COUNT)()
+        count = ctypes.c_uint(_MACH_THREAD_BASIC_INFO_COUNT)
+        # Borrowed from the pthread, not a fresh send right: not deallocated.
+        port = libc.pthread_mach_thread_np(ident)
+        if libc.thread_info(port, _MACH_THREAD_BASIC_INFO, ctypes.byref(info), ctypes.byref(count)):
+            return None
+    except (AttributeError, OSError, ValueError):
+        return None
+    return info[0] + info[2] + (info[1] + info[3]) / 1e6
+
+
+def thread_cpu_seconds(ident: int) -> float | None:
+    """CPU seconds used by the LIVE thread *ident* (``threading.get_ident()``) so far.
+
+    None where the platform has no reader (Windows) or the reading fails.
+    """
+    if IS_MACOS:
+        return _macos_thread_cpu_seconds(ident)
+    if not hasattr(time, "pthread_getcpuclockid"):
+        return None
+    try:
+        return time.clock_gettime(time.pthread_getcpuclockid(ident))
+    except OSError:
+        return None
+
+
 def _windows_memory_counters() -> "_ProcessMemoryCounters | None":
     """psapi ``PROCESS_MEMORY_COUNTERS`` for this process, or None on failure."""
     try:
@@ -694,25 +741,8 @@ def _windows_handle_count(process_handle: int | None = None) -> int | None:
         return None
 
 
-def proc_rss_bytes_for_pid(pid: int) -> int | None:
-    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
-
-    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
-    the watchdog can sum a spawned agent's whole tree. Linux reads
-    ``/proc/<pid>/statm``; Windows opens the PID and calls
-    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
-    returns None and the caller keeps its ``ps`` route.
-    """
-
-    if sys.platform == "linux":
-        try:
-            fields = Path(f"/proc/{pid}/statm").read_text().split()
-            # statm resident pages * page size.
-            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
-        except (OSError, ValueError, IndexError):
-            return None
-    if not IS_WINDOWS:
-        return None
+def _windows_memory_counters_of(pid: int) -> _ProcessMemoryCounters | None:
+    """``GetProcessMemoryInfo`` of an ARBITRARY *pid*, or None if unavailable."""
     try:
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -734,12 +764,50 @@ def proc_rss_bytes_for_pid(pid: int) -> int | None:
             counters = _ProcessMemoryCounters()
             counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
             if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                return int(counters.WorkingSetSize)
+                return counters
             return None
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
         return None
+
+
+def proc_rss_bytes_for_pid(pid: int) -> int | None:
+    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
+
+    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
+    the watchdog can sum a spawned agent's whole tree. Linux reads
+    ``/proc/<pid>/statm``; Windows opens the PID and calls
+    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
+    returns None and the caller keeps its ``ps`` route.
+    """
+
+    if sys.platform == "linux":
+        try:
+            fields = Path(f"/proc/{pid}/statm").read_text().split()
+            # statm resident pages * page size.
+            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return None
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    return None if counters is None else int(counters.WorkingSetSize)
+
+
+def windows_held_bytes_for_pid(pid: int) -> int | None:
+    """What *pid* costs a Windows host (bytes), or None off Windows or unreadable.
+
+    The larger of its working set and its commit charge. A host short of memory pages
+    working sets out, so the working set alone shrinks exactly when memory is critical,
+    while the commit charge, which is what runs out there, does not.
+    """
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    if counters is None:
+        return None
+    return max(int(counters.WorkingSetSize), int(counters.PagefileUsage))
 
 
 def proc_handle_count_for_pid(pid: int) -> int | None:
@@ -1312,6 +1380,70 @@ def macos_vm_statistics() -> "tuple[_VMStatistics64, int] | None":
     if kern_return != 0:  # non-zero kern_return_t -> failure
         return None
     return stats, int(count.value)
+
+
+_CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+_CF_NUMBER_SINT64 = 4
+
+
+def macos_volume_available_bytes(path: str) -> int | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        cf = ctypes.CDLL(_CORE_FOUNDATION_PATH)
+        key = ctypes.c_void_p.in_dll(cf, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+        if not key.value:
+            return None
+        cf.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+        cf.CFURLCreateFromFileSystemRepresentation.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_long,
+            ctypes.c_bool,
+        ]
+        cf.CFURLCopyResourcePropertyForKey.restype = ctypes.c_bool
+        cf.CFURLCopyResourcePropertyForKey.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFNumberGetTypeID.restype = ctypes.c_ulong
+        cf.CFNumberGetTypeID.argtypes = []
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
+        cf.CFRelease.restype = None
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        raw = os.fsencode(path)
+        url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+        if not url:
+            return None
+        value = ctypes.c_void_p()
+        error = ctypes.c_void_p()
+        try:
+            found = cf.CFURLCopyResourcePropertyForKey(
+                url, key, ctypes.byref(value), ctypes.byref(error)
+            )
+        finally:
+            cf.CFRelease(url)
+        if error.value:
+            cf.CFRelease(error)
+        if not value.value:
+            return None
+        out = ctypes.c_int64()
+        try:
+            read = (
+                found
+                and cf.CFGetTypeID(value) == cf.CFNumberGetTypeID()
+                and cf.CFNumberGetValue(value, _CF_NUMBER_SINT64, ctypes.byref(out))
+            )
+        finally:
+            cf.CFRelease(value)
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return None
+    return int(out.value) if read and out.value >= 0 else None
 
 
 def _macos_available_mib() -> int:

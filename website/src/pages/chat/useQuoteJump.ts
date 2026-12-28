@@ -109,6 +109,11 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     ringTimer.current = setTimeout(() => { ringTimer.current = null; setTarget(null) }, QUOTE_JUMP_RING_MS)
   }, [clearRing])
   const onJumpToQuote = useCallback((quote: MessageQuote) => resolve(quote, true, null), [resolve])
+  /** Land and ring any held row by its `ts`/`mid` (the history search's "Show
+   *  in chat", after its own walk has loaded the row). */
+  const jumpToMessage = useCallback((target: Pick<MessageQuote, 'ts' | 'mid'>) => resolve(target, true, null), [resolve])
+  /** Show a notice of the caller's own (a walk that ended without the row). */
+  const say = useCallback((text: string) => setNotice(text), [])
   const quoteJumpFor = useCallback((quoted: string, fromTs: string): (() => void) | null => {
     const { messages: msgs, fold: held } = live.current
     const rows = held?.messages ?? msgs
@@ -131,5 +136,5 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     [target, seq, revealClaimScroll, revealScrollerEl],
   )
 
-  return { onJumpToQuote, quoteJumpFor, reveal, notice, dismissNotice }
+  return { onJumpToQuote, jumpToMessage, quoteJumpFor, reveal, notice, say, dismissNotice }
 }

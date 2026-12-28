@@ -11,11 +11,6 @@
       "prose": 5,
       "template": 2
     },
-    "apps/dev-fleet/DevFleetPage.tsx": {
-      "total": 20,
-      "prose": 12,
-      "template": 8
-    },
     "components/AppIcon.tsx": {
       "total": 1,
       "template": 1

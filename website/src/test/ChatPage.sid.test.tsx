@@ -5,8 +5,8 @@
  * Verifies: URL sync, session activation from URL, error handling,
  * slug generation, and backward compatibility with ?slot=.
  */
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, beforeAll, beforeEach, vi, afterEach } from 'vitest'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route, useLocation, useSearchParams, useNavigate } from 'react-router-dom'
@@ -188,6 +188,14 @@ function renderChatPage(opts: {
   return { store, ...result }
 }
 
+/** What is already on its way (a query's answer, a frame) lands here, inside act. */
+const settleInAct = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
+// An open chat draws three lazily loaded parts, and the first mount waits for them. That mount is this one.
+beforeAll(async () => {
+  await Promise.all([import('../pages/chat/page/UnrestoredTabsNotice'), import('../pages/chat/ThinkingTip'), import('../components/chat/PreparingReplyBubbleView')])
+  renderChatPage({ activeSlot: 'chat-1-100', slots }); await settleInAct(); cleanup(); vi.clearAllMocks()
+})
+
 beforeEach(() => {
   localStorage.clear()
   __resetErrorJournalForTests()
@@ -195,11 +203,12 @@ beforeEach(() => {
   seenUrls = []
 })
 
-afterEach(() => {
+afterEach(async () => {
   // Restore real timers here, not only in the tests that install fakes: a fake
   // clock left armed by a failing assertion makes every later test in the file
   // time out, which reads as a cascade of unrelated breakage.
   vi.useRealTimers()
+  await settleInAct() // the page is still mounted
   vi.clearAllMocks()
 })
 
@@ -237,7 +246,7 @@ describe('ChatPage ?sid= + ?msg= deep link across a slot switch', () => {
     renderChatPage({ route: DEEP_LINK, activeSlot: 'chat-1-100', slots, messages: outgoing, slotCursorKey: 'chat-1-100' })
     // The outgoing window is complete, so an ungated hand-off hits the dead-end
     // branch and paints a false notice against a chat the link never named.
-    await new Promise(r => setTimeout(r, 250))
+    await settleInAct()
     // Matched on "no longer", which BOTH unavailability notices still share: a
     // matcher tied to wording only one of them carries would pass vacuously here.
     expect(screen.queryByText(/no longer/i)).toBeNull()
@@ -271,7 +280,7 @@ describe('ChatPage ?sid= + ?msg= deep link across a slot switch', () => {
     // Opposite direction: the ts fallback is what the helper documents for older links,
     // so a guard that also rejected THEM would be worse than the defect it fixes.
     renderChatPage({ route: DEEP_LINK, activeSlot: 'chat-2-200', slots, messages: SAME_TICK, slotCursorKey: 'chat-2-200' })
-    await new Promise(r => setTimeout(r, 250))
+    await settleInAct()
     expect(screen.queryByText(/no longer/i)).toBeNull()
   })
 })
@@ -472,7 +481,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => {
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-9-900')
       vi.useRealTimers()
@@ -495,11 +504,11 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
-      await vi.advanceTimersByTimeAsync(60_000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
       await act(async () => {
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-1-100')
       vi.useRealTimers()
@@ -520,11 +529,11 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
-      await vi.advanceTimersByTimeAsync(10_000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
       await act(async () => {
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-9-900')
       vi.useRealTimers()
@@ -543,12 +552,12 @@ describe('ChatPage ?sid= URL parameter', () => {
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { store.dispatch(sseConnected(false)) })
-      await vi.advanceTimersByTimeAsync(60_000)
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
       await act(async () => {
         store.dispatch(sseConnected(true))
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-1-100')
 
@@ -602,7 +611,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
 
       await act(async () => { store.dispatch(sseSlots([...slots])) })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.getByText(/session "chat-9-900" not found/i)).toBeTruthy()
       expect(store.getState().chat.activeSlot).not.toBe('chat-9-900')
       vi.useRealTimers()
@@ -780,7 +789,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
       expect(screen.queryByText(/not found/i)).toBeNull()
       await act(async () => { answer(named('dashboard_chat-2-200')) })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
       vi.useRealTimers()
     })
@@ -829,7 +838,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => {
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
       vi.useRealTimers()
@@ -852,7 +861,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => {
         store.dispatch(sseSlots([...slots, slot('chat-9-900', 'Late Session')]))
       })
-      await vi.advanceTimersByTimeAsync(50)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
       expect(screen.queryByText(/session "chat-9-900" not found/i)).toBeNull()
       expect(store.getState().chat.activeSlot).toBe('chat-1-100')
       vi.useRealTimers()
@@ -1188,7 +1197,6 @@ describe('ChatPage ?sid= URL parameter', () => {
 
       for (let i = 0; i < 2 && store.getState().chat.activeSlot !== 'chat-2-200'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
     })
@@ -1216,7 +1224,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => { navBack() })
       for (let i = 0; i < 2 && store.getState().chat.activeSlot !== 'chat-2-200'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
     })
@@ -1271,7 +1278,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       // the next Back must reach chat-1. Pre-fix every Back re-landed on chat-3.
       for (let i = 0; i < 3 && store.getState().chat.activeSlot !== 'chat-1-100'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
       expect(currentUrl).not.toContain('chat-3-300')
@@ -1304,7 +1310,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await act(async () => { navBack() })
       await waitFor(() => expect(currentUrl).toContain('sid=chat-3-300'))
       const writesAfterBack = seenUrls.length
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(seenUrls).toHaveLength(writesAfterBack)
       expect(store.getState().chat.activeSlot).toBe('chat-1-100')
 
@@ -1371,7 +1377,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       let closing!: Promise<unknown>
       act(() => { closing = store.dispatch(deleteSlot('chat-3-300')) })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-2-200'))
-      await new Promise(r => setTimeout(r, 30))
       await act(async () => { failClose(new Error('offline')); await closing })
       await waitFor(() => expect(store.getState().dashboard.slots.map(s => s.key)).toContain('chat-3-300'))
       await waitFor(() => expect(currentUrl).toContain('sid=chat-2-200'))
@@ -1427,12 +1432,11 @@ describe('ChatPage ?sid= URL parameter', () => {
       let closing!: Promise<unknown>
       act(() => { closing = store.dispatch(deleteSlot('chat-3-300')) })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-2-200'))
-      await new Promise(r => setTimeout(r, 30))
       await act(async () => { failClose(new Error('offline')); await closing })
       expect(store.getState().dashboard.slots.map(s => s.key)).not.toContain('chat-3-300')
 
       await act(async () => { navBack() })
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
 
       await act(async () => { restore(navSlots) })
@@ -1474,7 +1478,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       await waitFor(() => expect(store.getState().dashboard.slots.map(s => s.key)).not.toContain('chat-2-200'))
 
       await act(async () => { navBack() })
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(currentUrl).toContain('sid=chat-2-200')
       await act(async () => { navBack() })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
@@ -1518,7 +1522,6 @@ describe('ChatPage ?sid= URL parameter', () => {
 
       for (let i = 0; i < 3 && store.getState().chat.activeSlot !== 'chat-1-100'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
       expect(currentUrl).not.toContain('chat-3-300')
@@ -1564,7 +1567,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       expect(seenUrls).toHaveLength(urlCountBeforeConfirmation + 1)
       for (let i = 0; i < 3 && store.getState().chat.activeSlot !== 'chat-1-100'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
       await act(async () => { navForward() })
@@ -1690,7 +1692,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       let closing!: Promise<unknown>
       act(() => { closing = store.dispatch(deleteSlot('chat-3-300')) })
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-2-200'))
-      await new Promise(r => setTimeout(r, 30))
       // The landing write waits for the DELETE's outcome.
       expect(currentUrl).toContain('sid=chat-3-300')
       expect(seenUrls).toHaveLength(urlWritesBeforeClose)
@@ -1776,7 +1777,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       expect(store.getState().dashboard.closingSlots['chat-3-300']?.inFlightUntil).not.toBeNull()
 
       await act(async () => { finishClose(); await closing })
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(currentUrl).toContain('sid=chat-1-100')
       await settle(store, [navSlots[0], navSlots[1]])
 
@@ -1809,7 +1810,7 @@ describe('ChatPage ?sid= URL parameter', () => {
       // One write, and a replace: there is no entry above the landing to go Forward to.
       expect(seenUrls).toHaveLength(urlWritesBeforeClose + 1)
       await act(async () => { navForward() })
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(currentUrl).toContain('sid=chat-2-200')
       expect(store.getState().chat.activeSlot).toBe('chat-2-200')
 
@@ -1817,7 +1818,6 @@ describe('ChatPage ?sid= URL parameter', () => {
       // Back must reach chat-1.
       for (let i = 0; i < 2 && store.getState().chat.activeSlot !== 'chat-1-100'; i++) {
         await act(async () => { navBack() })
-        await new Promise(r => setTimeout(r, 20))
       }
       await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-1-100'))
       expect(currentUrl).not.toContain('chat-3-300')
@@ -1840,7 +1840,7 @@ describe('ChatPage ?sid= URL parameter', () => {
 
       await act(async () => { failClose(new Error('offline')); await closing })
       await waitFor(() => expect(store.getState().dashboard.slots.map(s => s.key)).toContain('chat-3-300'))
-      await new Promise(r => setTimeout(r, 30))
+      await settleInAct()
       expect(currentUrl).toContain('sid=chat-1-100')
       expect(seenUrls).toHaveLength(urlWritesBeforeFailure)
 

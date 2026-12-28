@@ -12,7 +12,8 @@ hold for that to be safe, and each is checked against the tree, not a list:
   the caller's tree, the seed runs only in this repository
   -- except in the Fast Gate workflow, whose own contract
   (``test_fast_gate_barrier.py``) puts ``setup-python`` directly after the
-  checkout, and whose jobs therefore carry no seed;
+  checkout, and in the two scope-review jobs that judge a pull request with
+  base-owned programs; those jobs therefore carry no seed;
 * the pinned table has an archive for every version those steps request, from
   the publisher ``setup-python`` downloads from;
 * the seed opens an archive only after its SHA-256 matched, fails the job on a
@@ -59,6 +60,14 @@ CODEBUILD_LABEL = {
 # The step condition that keeps the seed out of a run whose checkout is another
 # repository's tree. In a called workflow `github.repository` is the caller's.
 THIS_REPOSITORY_ONLY = "github.repository == 'kirodotdev/KiroCrew'"
+# Scope-review jobs that judge the pull request with programs read from its base,
+# so no action from their checkout may run ahead of those programs: `validate`
+# checks out the MERGE ref, where the seed would be the pull request's own copy, and
+# `adjudicate` checks out the base, which can predate the action.
+BASE_OWNED_JOBS = {
+    ("security-scope-review.yml", "validate"),
+    ("security-scope-review.yml", "adjudicate"),
+}
 WARNING = "::warning title=seed-python-tool-cache::"
 ERROR = "::error title=seed-python-tool-cache::"
 
@@ -79,6 +88,7 @@ class Site(NamedTuple):
     steps: list
     job_body: dict
     callable_workflow: bool
+    workflow_env: dict
 
 
 # Each file is parsed once for the module: the workflows are large, and a parse
@@ -138,9 +148,13 @@ def _contract_bound(site: Site) -> bool:
     return site.workflow == barrier._FAST_GATE.name
 
 
+def _base_owned(site: Site) -> bool:
+    return (site.workflow, site.job) in BASE_OWNED_JOBS
+
+
 @pytest.fixture(scope="module")
 def seeded_sites(sites: list[Site]) -> list[Site]:
-    return [site for site in sites if not _contract_bound(site)]
+    return [site for site in sites if not _contract_bound(site) and not _base_owned(site)]
 
 
 @pytest.fixture(scope="module")
@@ -154,13 +168,17 @@ def sites(workflows: dict[str, dict]) -> list[Site]:
             steps = job.get("steps") or []
             for index, step in enumerate(steps):
                 if str(step.get("uses", "")).startswith(SETUP_PYTHON):
-                    found.append(Site(name, job_name, index, steps, job, _callable(workflow)))
+                    env = workflow.get("env") or {}
+                    found.append(Site(name, job_name, index, steps, job, _callable(workflow), env))
     return found
 
 
 def _requested_versions(site: Site, spec: object) -> list[str]:
     """The literal versions one ``python-version`` value stands for in its job."""
     text = str(spec)
+    env_key = re.fullmatch(r"\$\{\{\s*env\.(\w+)\s*\}\}", text)
+    if env_key:
+        text = str(site.workflow_env[env_key.group(1)])
     matrix_key = re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", text)
     if not matrix_key:
         assert "${{" not in text, f"{site.workflow}:{site.job} computes its version: {text}"
@@ -240,6 +258,22 @@ def test_the_fast_gate_jobs_keep_their_own_contract_and_carry_no_seed(
     # The contract covers every job of that workflow, so none may be left out here.
     fast_gate_jobs = set(workflows[barrier._FAST_GATE.name]["jobs"])
     assert {site.job for site in bound} == fast_gate_jobs
+
+
+def test_the_base_owned_scope_review_jobs_carry_no_seed(sites: list[Site]) -> None:
+    """Each exemption still has its reason: which commit the job's checkout holds."""
+    exempt = {site.job: site for site in sites if _base_owned(site)}
+    assert {(site.workflow, site.job) for site in exempt.values()} == BASE_OWNED_JOBS
+    refs = {}
+    for job, site in exempt.items():
+        assert all(step.get("uses") != ACTION_REF for step in site.steps), job
+        checkout = next(
+            step for step in site.steps if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        refs[job] = checkout["with"].get("ref")
+    assert refs == {"validate": None, "adjudicate": "${{ github.event.pull_request.base.sha }}"}
+    # No action at all from the merge-ref checkout runs beside the base-owned redactor.
+    assert not [s for s in exempt["validate"].steps if str(s.get("uses", "")).startswith("./")]
 
 
 def test_every_seeded_job_checks_the_action_out_first(seeded_sites: list[Site]) -> None:

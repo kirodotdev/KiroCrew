@@ -1,0 +1,79 @@
+{
+  "$comment": [
+    "ONE fixture for the state of a session, consumed by BOTH suites:",
+    "  - pytest  test/test_desktop_agent_sessions_state.py   (desktop_agent_sessions_state)",
+    "  - vitest  website/src/lib/sessionLanesFixture.test.ts (inferLane, crewLaneSets)",
+    "",
+    "The desktop agent says of a session what the sidebar shows. `rule` holds one row and the",
+    "signals beside it (`LaneExtras`), with the sidebar's `lane` and the report's `state`; the two",
+    "differ in one word, a cut-off turn. `crews` holds what each row's crew adds to it.",
+    "Add a case when the lane rule reads a new field: the vitest suite fails until one does."
+  ],
+  "rule": [
+    {"name": "nothing going on", "row": {}, "signals": {}, "lane": "idle", "state": "idle"},
+    {"name": "a tool approval outranks its own running turn", "row": {"pending_approval": true, "running": true}, "signals": {}, "lane": "needs_approval", "state": "waiting"},
+    {"name": "a sub-agent waits at its spawn approval", "row": {}, "signals": {"subagentAwaiting": 1}, "lane": "needs_approval", "state": "waiting"},
+    {"name": "a session it opened waits on an approval", "row": {}, "signals": {"crewApproval": true}, "lane": "needs_approval", "state": "waiting"},
+    {"name": "a question card outranks the turn parked on it", "row": {"needs_input": true, "running": true}, "signals": {}, "lane": "waiting", "state": "waiting"},
+    {"name": "a choice waits once the turn has ended", "row": {"has_options": true}, "signals": {}, "lane": "waiting", "state": "waiting"},
+    {"name": "a choice is not read while the turn runs", "row": {"has_options": true, "running": true}, "signals": {}, "lane": "working", "state": "running"},
+    {"name": "a choice outranks a sub-agent that still runs", "row": {"has_options": true, "subagents_running": true}, "signals": {}, "lane": "waiting", "state": "waiting"},
+    {"name": "a choice outranks an older cut-off turn", "row": {"has_options": true, "interrupted": true}, "signals": {}, "lane": "waiting", "state": "waiting"},
+    {"name": "a choice of a conductor whose crew runs is a courtesy", "row": {"has_options": true}, "signals": {"crewBusy": true}, "lane": "working", "state": "running"},
+    {"name": "a choice of a conductor whose work still moves is a courtesy", "row": {"has_options": true}, "signals": {"crewOpenWork": true}, "lane": "idle", "state": "idle"},
+    {"name": "a ledger item names the person", "row": {"running": true}, "signals": {"crewPerson": true}, "lane": "waiting", "state": "waiting"},
+    {"name": "its crew has gone quiet", "row": {}, "signals": {"crewStalled": true}, "lane": "waiting", "state": "waiting"},
+    {"name": "a quiet item behind a running turn is not a wait", "row": {"running": true}, "signals": {"crewStalled": true}, "lane": "working", "state": "running"},
+    {"name": "a quiet item behind a running crew is not a wait", "row": {}, "signals": {"crewStalled": true, "crewBusy": true}, "lane": "working", "state": "running"},
+    {"name": "a turn waiting in admission is on its way", "row": {"running": true, "admission_queued": true}, "signals": {}, "lane": "working", "state": "running"},
+    {"name": "a sub-agent runs", "row": {"subagents_running": true}, "signals": {}, "lane": "working", "state": "running"},
+    {"name": "a queued message is work coming", "row": {"queue_depth": 2, "queue_held_depth": 1}, "signals": {}, "lane": "working", "state": "running"},
+    {"name": "held queue cards wait for a press and are no work", "row": {"queue_depth": 2, "queue_held_depth": 2}, "signals": {}, "lane": "idle", "state": "idle"},
+    {"name": "a workflow runs", "row": {"interrupted": true}, "signals": {"workflowActive": true}, "lane": "working", "state": "running"},
+    {"name": "a started child leads the row", "row": {"interrupted": true}, "signals": {"detailedSubagentsRunning": true}, "lane": "working", "state": "running"},
+    {"name": "its crew runs over an older cut-off turn", "row": {"interrupted": true}, "signals": {"crewBusy": true}, "lane": "working", "state": "running"},
+    {"name": "a cut-off turn", "row": {"interrupted": true}, "signals": {}, "lane": "waiting", "state": "interrupted"},
+    {"name": "a routed child does not hide a cut-off turn", "row": {"interrupted": true, "subagents_running_routed": true}, "signals": {}, "lane": "waiting", "state": "interrupted"},
+    {"name": "a loop does not hide its own cut-off turn", "row": {"interrupted": true}, "signals": {"goalLoopActive": true}, "lane": "waiting", "state": "interrupted"},
+    {"name": "a routed child runs", "row": {"subagents_running": false, "subagents_running_routed": true}, "signals": {}, "lane": "working", "state": "running"},
+    {"name": "a loop is armed", "row": {}, "signals": {"goalLoopActive": true}, "lane": "working", "state": "running"},
+    {"name": "a conductor's loop between checks", "row": {}, "signals": {"goalLoopActive": true, "crewOpenWork": true}, "lane": "idle", "state": "idle"}
+  ],
+  "crews": [
+    {
+      "name": "who is busy, owed, moving, stalled or on the person", "lts": false, "now": 1000000,
+      "rows": [
+        {"key": "root", "crew_work": {"open": 3, "person": 1, "items": [{"worker": "w-run", "stale_at_ms": 999999}, {"worker": "w-idle", "stale_at_ms": 1000000}]}},
+        {"key": "w-run", "running": true, "created_by": "maker", "crew_root": "root"},
+        {"key": "w-idle", "pending_approval": true, "crew_root": "root", "created_by": "asker"},
+        {"key": "maker"},
+        {"key": "asker"},
+        {"key": "patrolled", "crew_work": {"open": 1, "person": 0, "conductor_looping": true, "items": [{"worker": "", "stale_at_ms": 1}]}},
+        {"key": "ahead", "crew_work": {"open": 2, "person": 0, "items": [{"worker": "", "stale_at_ms": 1000001}, {"worker": "", "stale_at_ms": 0}]}},
+        {"key": "quiet", "crew_work": {"open": 1, "person": 0, "items": [{"worker": "gone", "stale_at_ms": 1}]}}
+      ],
+      "expected": {"root": ["crewBusy", "crewOpenWork", "crewStalled", "crewPerson", "crewApproval"], "w-run": [], "w-idle": [], "maker": ["crewBusy"], "asker": ["crewApproval"], "patrolled": ["crewOpenWork"], "ahead": ["crewOpenWork"], "quiet": ["crewStalled"]}
+    },
+    {
+      "name": "a worker's sub-agents or queue keep its conductor busy between its turns", "lts": false, "now": 1000000,
+      "rows": [
+        {"key": "batch", "subagents_running": true, "crew_root": "a"},
+        {"key": "routed", "subagents_running": false, "subagents_running_routed": true, "created_by": "b"},
+        {"key": "cut", "interrupted": true, "subagents_running_routed": true, "created_by": "c"},
+        {"key": "queued", "queue_depth": 1, "created_by": "d"},
+        {"key": "held", "queue_depth": 1, "queue_held_depth": 1, "created_by": "e"},
+        {"key": "a"}, {"key": "b"}, {"key": "c"}, {"key": "d"}, {"key": "e"}
+      ],
+      "expected": {"batch": [], "routed": [], "cut": [], "queued": [], "held": [], "a": ["crewBusy"], "b": ["crewBusy"], "c": [], "d": ["crewBusy"], "e": []}
+    },
+    {
+      "name": "LTS has no Crew Mode, so a root is no owner", "lts": true, "now": 1000000,
+      "rows": [
+        {"key": "root"},
+        {"key": "w", "running": true, "pending_approval": true, "crew_root": "root", "created_by": "maker"},
+        {"key": "maker"}
+      ],
+      "expected": {"root": [], "w": [], "maker": ["crewBusy", "crewApproval"]}
+    }
+  ]
+}

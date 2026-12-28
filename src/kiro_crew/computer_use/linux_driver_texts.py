@@ -22,10 +22,8 @@ _X11_GONE_CODES = frozenset({3, 8, 9})
 # Texts
 # ---------------------------------------------------------------------------
 
-POSTED_NOTE = (
-    "; the pointer did not move. X11 cannot confirm a posted click arrived, and some "
-    "apps ignore posted clicks, so check the result with computer_get_state"
-)
+#: The Effect line says a posted event cannot be confirmed, so this note does not.
+POSTED_NOTE = "; the pointer did not move, and some apps ignore posted clicks"
 
 _ERR_NO_WINDOW = (
     "the {app} window this call addresses is no longer on screen. Call computer_list_apps "

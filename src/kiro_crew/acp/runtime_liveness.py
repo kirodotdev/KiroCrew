@@ -10,14 +10,15 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead``, ``_death_expected``, ``_death_label``,
 ``_death_reason``, ``_death_summary``, ``_death_tail``, ``_pending_init_notifications``,
-``_delegate_launch_failure_message``, ``_kas_extract_server_path``, ``_pending_requests``,
+``_delegate_launch_failure_message``, ``_kas_extract_server_path``,
+``_launcher_transient_refusal``, ``_pending_requests``,
 ``_routed_requests``, ``_saw_auth_failure``, ``_saw_delegate_launch_failure``,
 ``_saw_kas_engine_refusal``, ``_saw_sandbox_init_failure``,
 ``_stall_turn_sessions``, ``_stderr_lines``,
 ``_stdin_stall_death``.
 
-Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_last_activity``, ``_max_age_secs``,
-``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
+Instance fields read: ``_acp_backend``, ``_first_session_ready``, ``_held_logs``, ``_last_activity``,
+``_max_age_secs``, ``_max_rss_depth``, ``_max_rss_mb``, ``_pid``, ``_process``, ``_session_inits_in_flight``,
 ``_session_queues``, ``_spawn_monotonic``, ``_spawn_start_token``, ``_start_collectors``,
 ``_stderr_task``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``, ``recording_allowed``.
@@ -31,7 +32,7 @@ import signal
 import time
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat, runtime_death
+from kiro_crew import diagnostics_kiro_home_logs, platform_compat, runtime_death
 from kiro_crew.acp import kas_engine_refusal, kas_extract_repair, runtime_process_tree
 from kiro_crew.acp.kas_engine_refusal import is_kas_engine_refusal_output
 from kiro_crew.acp.session_handle import AcpRuntimeDead
@@ -920,6 +921,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # "killed" without naming who killed would defeat the attribution the
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
+    # Before the engine's next start can delete the runtime's own log folder.
+    await diagnostics_kiro_home_logs.off_loop(
+        diagnostics_kiro_home_logs.keep_exited, getattr(self, "_held_logs", {})
+    )
     if platform_compat.IS_WINDOWS:
         # A sweep ends only the descendants a line names, so drain the whole tree
         # now the way ``_kill_inner`` does, its job included; the drain retires the
@@ -1033,6 +1038,21 @@ async def _drain_stderr(self: AcpRuntime) -> None:
                     found = kas_extract_repair.server_path_from_stderr(text)
                     if found:
                         self._kas_extract_server_path = found
+                # The Linux launcher's own refusal of this start, latched in the same
+                # window and whatever ``recording_allowed`` says, when its classification
+                # calls it ``transient``: the start retry
+                # (``runtime_spawn_entry._spawn_admitted_rederiving_once``) reads this,
+                # so a temporary or incognito session takes the same one retry.
+                if (
+                    text.startswith("sandbox:")
+                    and not self._first_session_ready
+                    and not getattr(self, "_launcher_transient_refusal", "")
+                ):
+                    from kiro_crew.sandbox import launcher_refusal
+
+                    refusal = launcher_refusal(text)
+                    if refusal is not None and refusal[0] == "transient":
+                        self._launcher_transient_refusal = refusal[1]
                 # Same sink and the same pre-initialize window again: kiro-cli
                 # prints its refusal of the v3 engine before ``initialize`` and
                 # exits, so the line names this child's startup and nothing later.

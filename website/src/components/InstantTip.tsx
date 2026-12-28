@@ -619,6 +619,11 @@ type LabelTipHandlers = {
   onBlur?: React.FocusEventHandler<HTMLElement>
 }
 
+type LabelTipOptions = LabelTipHandlers & {
+  openOnTap?: boolean
+  openOnTouchRelease?: boolean
+}
+
 /** Whether `el`'s focus is one the browser would ring (`:focus-visible`): a
  *  tab stop, not the focus a menu hands back to its trigger after a mouse
  *  pick. A hint painted on that returned focus would float over a button the
@@ -648,14 +653,18 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * No `aria-describedby`: the description would repeat the accessible name
  * the screen reader just read.
  *
+ * `openOnTap` and `openOnTouchRelease` are explicit touch exceptions for an
+ * inert control whose bubble carries the reason it cannot act. The release
+ * option also lets a still-focused control reopen its explanation after scroll.
+ *
  * The bubble is keyed by its label: a press can change a control's name while
  * its hint is open, and the bubble fits itself to the viewport only when it
  * opens, so a longer name would otherwise run past the edge the shorter one
  * was fitted to. Its width is capped at the window less the 8px the fit keeps
  * on each side, so a long name wraps instead of crossing the right edge.
  */
-export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
-  const { tip, tipHandlers, tipId, hide } = useInstantTip()
+export function useLabelTip(label: string | undefined, { openOnTap = false, openOnTouchRelease = false, ...own }: LabelTipOptions = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
+  const { tip, tipHandlers, tipId, hide } = useInstantTip({ openOnTap, openOnTouchRelease })
   const off = !label
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (off) hide() }, [off])
@@ -667,7 +676,7 @@ export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {
       onPointerUp: both(own.onPointerUp, tipHandlers.onPointerUp),
       onMouseEnter: both(own.onMouseEnter, tipHandlers.onMouseEnter),
       onMouseLeave: both(own.onMouseLeave, tipHandlers.onMouseLeave),
-      onFocus: both(own.onFocus, e => { if (keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
+      onFocus: both(own.onFocus, e => { if (openOnTap || keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
       onBlur: both(own.onBlur, tipHandlers.onBlur),
     },
     bubble: <InstantTip key={label} tip={tip} tipId={tipId} className="w-max max-w-[min(20rem,calc(100vw-1rem))] break-words">{label}</InstantTip>,

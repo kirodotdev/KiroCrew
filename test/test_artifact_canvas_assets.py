@@ -280,3 +280,28 @@ class TestHandlers:
         assert (
             await handlers.api_canvas_asset_upload(_upload_request("nope", _png()))
         ).status == 404
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (ArtifactNotFoundError("no such image"), 404),
+            (ArtifactValidationError("not a regular file"), 400),
+            (OSError("read failed"), 500),
+        ],
+    )
+    async def test_a_picture_that_cannot_be_read_gets_its_own_status(
+        self,
+        isolated_store: ArtifactStore,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+        status: int,
+    ) -> None:
+        def fail(_slug: str, _name: str) -> tuple[bytes, str]:
+            raise error
+
+        monkeypatch.setattr(isolated_store, "read_canvas_asset", fail)
+        resp = await handlers.api_canvas_asset_read(
+            _request(match={"slug": "board", "name": "0" * 64 + ".png"})
+        )
+        assert resp.status == status

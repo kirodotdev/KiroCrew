@@ -67,6 +67,7 @@ from .policy import (
     AdaptivePolicy,
     Decision,
     PolicyParams,
+    memory_thresholds_mb,
     params_from_config,
 )
 from .signals import SIGNAL_LOOP_LAG, HealthThresholds, Sample, SpawnGateStats, health_telemetry
@@ -100,7 +101,13 @@ OUTCOME_NON_CONGESTION = "non_congestion"
 
 
 def classify_run_outcome(info: Any) -> str:
-    """Bucket a finished run for the controller. Conservative by default."""
+    """Bucket a finished run for the controller. Conservative by default.
+
+    A stopped run (a person's Stop, or its parent's end) is a cancellation. A
+    stop leaves ``error`` unset, so the record's own ``outcome`` is what names
+    it, and a stop wins over any error text there too."""
+    if getattr(info, "outcome", None) == "stopped":
+        return OUTCOME_NON_CONGESTION
     error = str(getattr(info, "error", "") or "")
     if not error:
         return OUTCOME_SUCCESS
@@ -159,6 +166,13 @@ class HostSample:
     #: double-digit-percent error published as a measured value.
     cpu_clock: float = -1.0
     observed_at: float = -1.0
+
+
+def _read_memory_total_gb() -> float:
+    """The memory agents can use (GB), or -1.0; blocking cgroup reads, so off the loop."""
+    from kiro_crew.resource_status import _read_agent_total_gb
+
+    return _read_agent_total_gb()
 
 
 def probe_host() -> HostSample:
@@ -242,6 +256,8 @@ class AdaptiveController:
         "agent.controller_sample_secs",
         "agent.resource_pressure_gb",
         "agent.resource_critical_gb",
+        "agent.resource_pressure_pct",
+        "agent.resource_critical_pct",
     )
 
     def __init__(
@@ -282,12 +298,20 @@ class AdaptiveController:
         self._on_provider_throttle = on_provider_throttle
         self._enabled = True
         self._sample_secs = DEFAULT_SAMPLE_SECS
+        self._cfg = cfg
+        #: The memory agents can use, as the last tick read it off the loop; -1.0
+        #: (the GB floors) until the first tick, so building the policy reads no file.
+        self._memory_total_gb = -1.0
         self._policy = AdaptivePolicy(self._params_for(cfg))
         self._apply_enabled_from(cfg)
         self._evidence = _Evidence()
         #: The last id ``record_start`` handed out.
         self._start_samples = 0
-        self._seen_done: dict[str, bool] = {}
+        #: Each run's ``done`` as last read. Seeded from the run table as it
+        #: stands, so a run that ended before this controller watched is not a
+        #: completion of its first tick (the lane's first reading, below, seeds
+        #: its base by the same rule).
+        self._seen_done: dict[str, bool] = self._done_by_run()
         self._seen_activity: dict[str, float] = {}
         #: The runner lane's cumulative ``settled_ok`` as of the previous tick.
         #: Lane completions are the delta against this; ``-1`` means no lane has
@@ -357,6 +381,7 @@ class AdaptiveController:
             gate_initial=gate_initial,
             gate_floor=gate_floor,
             gate_ceiling=gate_ceiling,
+            memory_total_gb=self._memory_total_gb,
         )
 
     def _apply_enabled_from(self, cfg: object) -> None:
@@ -369,12 +394,29 @@ class AdaptiveController:
             secs = DEFAULT_SAMPLE_SECS
         self._sample_secs = secs if secs > 0 else DEFAULT_SAMPLE_SECS
 
+    def _follow_memory_lines(self, lines_mb: tuple[float, float]) -> None:
+        """Adopt the advisory's memory lines when they moved without a config edit.
+
+        The lines are a percentage of the memory agents can use, which moves when
+        the agents slice or a container limit appears, so a policy built at boot
+        would keep the old lines while ``resource_status.probe`` used the new ones.
+        """
+        params = self._policy.params
+        current = (params.thresholds.mem_pressure_mb, params.thresholds.mem_critical_mb)
+        if lines_mb == current:
+            return
+        thresholds = replace(
+            params.thresholds, mem_pressure_mb=lines_mb[0], mem_critical_mb=lines_mb[1]
+        )
+        self._policy.update_params(replace(params, thresholds=thresholds))
+
     async def reconfigure(self, cfg: object) -> None:
         """Live-config applier for :attr:`LIVE_CONFIG_PATHS`."""
         self.apply_config(cfg)
 
     def apply_config(self, cfg: object) -> None:
         was_enabled = self._enabled
+        self._cfg = cfg
         self._apply_enabled_from(cfg)
         self._policy.update_params(self._params_for(cfg))
         if not self._enabled:
@@ -383,6 +425,12 @@ class AdaptiveController:
             self._apply_exec(None)
             self._gate_pending = self._gate_bounds[0]
         elif not was_enabled:
+            # A disabled tick reads nothing, so what the runs did since the last
+            # enabled tick's reading is history: read the table and the lane
+            # afresh, as a new controller would.
+            self._seen_done = self._done_by_run()
+            self._seen_activity = {}
+            self._lane_completions_base = -1
             self._apply_exec(self._policy.exec_cap)
             self._gate_pending = self._policy.gate_cap
         logger.info(
@@ -570,6 +618,10 @@ class AdaptiveController:
         self._last_busy = loop_busy
         if not self._enabled:
             return await self.step(Sample(t=self._clock()))
+        self._memory_total_gb = await asyncio.to_thread(_read_memory_total_gb)
+        # Resolved after the await, against the config in force now, so a config
+        # edit that landed while the read ran is not overwritten.
+        self._follow_memory_lines(memory_thresholds_mb(self._cfg, self._memory_total_gb))
         if self._host_probe is None:
             host = await asyncio.to_thread(probe_host)
         else:
@@ -590,6 +642,10 @@ class AdaptiveController:
             if isinstance(admission, dict):
                 gate_snap = admission.get("spawn_gate") or {}
                 budget_snap = admission.get("host_budget") or {}
+        if not self._enabled:
+            # Turned off while this tick waited: it reads the runs no more than
+            # a disabled tick does.
+            return await self.step(Sample(t=self._clock()))
         sample = self.build_sample(
             loop_lag_ms=loop_lag_ms,
             host=host,
@@ -911,6 +967,16 @@ class AdaptiveController:
 
     # -- manager observation -------------------------------------------------
 
+    def _done_by_run(self) -> dict[str, bool]:
+        """Each run in the manager's table with its ``done`` state."""
+        agents = getattr(self._manager, "_agents", None)
+        if not isinstance(agents, dict):
+            return {}
+        return {
+            str(agent_id): bool(getattr(info, "done", False))
+            for agent_id, info in list(agents.items())
+        }
+
     def _ingest_manager_runs(self, now: float) -> int:
         agents = getattr(self._manager, "_agents", None)
         if not isinstance(agents, dict):
@@ -1032,6 +1098,11 @@ class AdaptiveController:
         now = self._clock()
         last = self._samples[-1] if self._samples else None
         snapshot = self._policy.snapshot()
+        if not self._enabled:
+            # Off, the user's max is the cap in force, and a disabled tick never
+            # refreshes the policy's ceiling: a live agent.max_subagents edit
+            # reaches only the manager, so read it there.
+            snapshot["exec_ceiling"] = max(1, int(self._manager.user_max_concurrent))
         cut = snapshot.get("last_cut")
         if isinstance(cut, dict):
             # The policy stamps a cut with the SAMPLE clock (this controller's

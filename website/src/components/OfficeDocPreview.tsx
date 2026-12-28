@@ -25,6 +25,7 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { fileOfficeDeckUrl } from '../utils/fileReadUrl'
 import ErrorNotice from './ErrorNotice'
 import { Btn } from './ui'
+import { OfficeDocLoading } from './LazyOfficeDocPreview'
 import type { MountedOfficeDoc, OfficeDocKind } from './officeDocRender'
 
 /** The zoom slider's range; the viewers clamp to their own limits too. */
@@ -165,15 +166,7 @@ export const OfficeDocPreview = memo(function OfficeDocPreview({ filePath, kind,
           data-fade-right={edges.right ? '' : undefined}
           className={`absolute inset-0 edge-fade-x ${viewer ? '' : 'invisible'}`}
         />
-        {!viewer && (
-          <div className="absolute inset-0 flex items-center justify-center p-4">
-            <div className="text-sm text-muted animate-pulse">
-              {kind === 'xlsx'
-                ? i18nT('components.fileRenderers.sheet_loading')
-                : i18nT('components.fileRenderers.office_preview_loading')}
-            </div>
-          </div>
-        )}
+        {!viewer && <OfficeDocLoading kind={kind} />}
       </div>
       {viewer && kind === 'docx' && (
         // A workbook draws its own zoom slider; a document does not.

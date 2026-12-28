@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
@@ -1005,7 +1006,8 @@ def _sandbox_backend_available() -> bool:
     so it clears them too.
     """
     try:
-        with patch.dict(os.environ):
+        # At collection, before the per-test guard keeps the tmux directory off the host.
+        with patch.dict(os.environ), no_host_tmux_socket_dir():
             for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
                 os.environ.pop(marker, None)
             _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
@@ -1253,10 +1255,14 @@ class TestRunProbe:
         # written only when this process recorded one (a sandboxed host, or one whose
         # kernel refuses unshare). `_set_inherited_userns_failure` overwrites or drops
         # any parent value, so it never carries an inherited one.
+        # `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` are the Linux launcher's
+        # `disabled:` bus stamps (exec_lockdown.scrub_env): written on every spawn,
+        # never inherited, so the `leaked-` check above still covers them.
         sandbox_injected = {"KIROCREW_HOST_PID", "KIROCREW_SANDBOX_ACTIVE",
                             "KIROCREW_SANDBOX_LEVEL", "KIROCREW_SANDBOX_TOOL",
                             "KIROCREW_SPAWNED", "GIT_SSH_COMMAND", "GRADLE_OPTS",
-                            "_KIROCREW_USERNS_FAILURE"}
+                            "_KIROCREW_USERNS_FAILURE",
+                            "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS"}
         shell_added = {"PWD", "SHLVL", "_"}
         # macOS injects __CF_USER_TEXT_ENCODING into every spawned process
         # unconditionally (CoreFoundation per-user encoding preference). This is

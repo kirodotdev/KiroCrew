@@ -558,6 +558,7 @@ async def start(
             slack,
             thread_ts,
             had_voice_input=had_voice_input,
+            team_id=team,
         )
         if routed is not handler.LinkedRoute.ROUTED:
             logger.warning("conductor thread %s: goal not delivered (%s)", resources, routed.value)

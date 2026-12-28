@@ -865,6 +865,7 @@ async def test_run_gatewayd_arms_and_retires_its_tasks_in_a_fixed_order(
         "_owner_liveness_sweeper",
         "_zombie_diagnostic",
         "_heartbeat_sweeper",
+        "_backend_record_writer",
         "_hot_keys_flush_sweeper",
         "_prewarm_topup_sweeper",
     ):
@@ -889,7 +890,7 @@ async def test_run_gatewayd_arms_and_retires_its_tasks_in_a_fixed_order(
 
         def _events_ready() -> bool:
             assert not run.done(), run
-            return len(events) >= 9
+            return len(events) >= 10
 
         await async_wait_until(_events_ready, describe=lambda: f"tasks never armed: {events}")
         stop.set()
@@ -909,6 +910,7 @@ async def test_run_gatewayd_arms_and_retires_its_tasks_in_a_fixed_order(
         "_owner_liveness_sweeper",
         "_zombie_diagnostic",
         "_heartbeat_sweeper",
+        "_backend_record_writer",
         "_hot_keys_flush_sweeper",
         "_prewarm_topup_sweeper",
         "watch_credential",
@@ -920,6 +922,7 @@ async def test_run_gatewayd_arms_and_retires_its_tasks_in_a_fixed_order(
         "_owner_liveness_sweeper",
         "_zombie_diagnostic",
         "_heartbeat_sweeper",
+        "_backend_record_writer",
         "_prewarm_topup_sweeper",
         "watch_credential",
         "_hot_keys_flush_sweeper",

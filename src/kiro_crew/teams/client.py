@@ -37,7 +37,7 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import link_unfurl
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 from kiro_crew.messaging.split import truncate_utf8
 from kiro_crew.sel import sel
 from kiro_crew.teams.attachments import quoted_reply_text
@@ -175,7 +175,9 @@ TEAMS_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 #: file arrives in a handful of iterations, small enough that the over-cap check
 #: fires long before an oversized body is written whole.
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
-_DOWNLOAD_TIMEOUT_SECS = 30.0
+#: A silent peer is cut at the idle bound; the total fits the 20 MiB cap at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600.0
+_DOWNLOAD_IDLE_SECS = 30.0
 #: Redirect hops followed for an attachment fetch. Followed MANUALLY, one hop at a
 #: time, so every hop is re-validated and the credential decision is retaken for
 #: the host that actually serves the bytes.
@@ -1301,6 +1303,19 @@ class TeamsClient:
                 return
             except _AttachmentUnauthorized as exc:
                 last = exc
+            except aiohttp.ClientConnectorCertificateError:
+                raise  # as before: its text names the host, the port and the certificate fault
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                if not isinstance(exc, aiohttp.ClientError) and exc.errno is not None:
+                    raise  # as before: the operating system timed out (the temp file), not the fetch
+                # Keep the pre-authorized URL out of a transport error as well. A connect
+                # error and an unusable proxy name only a host, a port and the cause: log
+                # those here, since the reason below is also shown in the chat.
+                if isinstance(exc, (aiohttp.ClientConnectorError, ProxyUnavailable)):
+                    logger.warning("Teams attachment download could not connect: %s", exc)
+                raise ValueError(
+                    f"Teams attachment download transport error ({type(exc).__name__})"
+                ) from None
         raise ValueError(f"Teams refused the attachment fetch ({last})")
 
     async def _stream_attachment(
@@ -1326,7 +1341,11 @@ class TeamsClient:
             async with session.get(
                 current,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+                timeout=aiohttp.ClientTimeout(
+                    total=_DOWNLOAD_TIMEOUT_SECS,
+                    sock_connect=_DOWNLOAD_IDLE_SECS,
+                    sock_read=_DOWNLOAD_IDLE_SECS,
+                ),
                 allow_redirects=False,
             ) as resp:
                 if 300 <= resp.status < 400:
@@ -1343,7 +1362,10 @@ class TeamsClient:
                         # Only while it is still the token this request carried.
                         self._token_expiry = 0.0
                     raise _AttachmentUnauthorized(f"HTTP {resp.status}")
-                resp.raise_for_status()
+                if resp.status >= 400:
+                    # Status only: aiohttp's ClientResponseError puts the whole
+                    # pre-authorized URL (its ``tempauth`` included) in its str().
+                    raise ValueError(f"Teams attachment download failed (status {resp.status})")
                 written = 0
                 fh = await asyncio.to_thread(open, dest, "wb")
                 try:

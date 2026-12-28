@@ -4,6 +4,7 @@ unchanged payload without a full read."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,6 +13,7 @@ from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers import cache as source_cache
 from kiro_crew.dashboard.source_providers.cache import _CacheEntry
 
 
@@ -73,6 +75,11 @@ async def test_fetch_cache_evicts_oldest_entry_by_aggregate_weight(monkeypatch) 
         # Transient / unknown lifecycles are not terminal.
         ({"state": "locked"}, source._CACHE_TTL_SECS),
         ({}, source._CACHE_TTL_SECS),
+        # A read that failed a section is not a complete read of a finished one.
+        ({"state": "MERGED", "failedSections": ["files"]}, source._CACHE_TTL_SECS),
+        ({"state": "closed", "failedSections": ["checks"]}, source._CACHE_TTL_SECS),
+        # A section cut at a page limit is all the provider serves.
+        ({"state": "MERGED", "partialSections": ["files"]}, source._TERMINAL_TTL_SECS),
     ],
 )
 def test_full_payload_ttl_is_decided_by_projected_lifecycle(payload, expected) -> None:
@@ -106,6 +113,29 @@ async def test_fetch_pull_request_serves_a_terminal_payload_past_the_open_ttl(mo
         # The explicit refresh button still bypasses every TTL.
         result = await source.fetch_pull_request(url, refresh=True)
         assert result.get("marker") is None
+        fetch.assert_awaited_once()
+    finally:
+        source._CACHE.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["merged", "closed"])
+async def test_a_finished_payload_whose_read_failed_a_section_is_read_again(
+    monkeypatch, state
+) -> None:
+    """With no conditional read (GitLab), a finished MR keeps its lifecycle
+    clock only when its read was complete: one that failed a section is read
+    again past the open TTL instead of showing the failure for hours."""
+    url = "https://gitlab.com/acme/repo/-/merge_requests/25"
+    source._CACHE.clear()
+    fetch = AsyncMock(return_value={"state": state, "failedSections": [], "marker": "fresh"})
+    monkeypatch.setattr(source, "_fetch_gitlab", fetch)
+    stale_for_open = source.time.monotonic() - source._CACHE_TTL_SECS - 5
+    failed = {"state": state, "partialSections": ["files"], "failedSections": ["files"]}
+    source._CACHE[url] = _CacheEntry(stale_for_open, 10, failed)
+    try:
+        assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
         fetch.assert_awaited_once()
     finally:
         source._CACHE.clear()
@@ -830,3 +860,298 @@ async def test_revalidation_does_not_restamp_an_entry_a_mutation_dropped(monkeyp
         source._CACHE.clear()
         source._REVALIDATORS.clear()
         source._FULL_FETCH_GENERATIONS.pop(url, None)
+
+
+# ── A read that failed a section is never re-stamped ─────────────────────────
+# The probes show that the pull request has not moved since its validators were
+# learned, not that the cache holds a complete read of it.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "failed"),
+    [("OPEN", "checks"), ("OPEN", "inline review comments"), ("MERGED", "files")],
+)
+async def test_an_expired_read_that_failed_a_section_is_read_again_not_restamped(
+    monkeypatch, state, failed
+) -> None:
+    url = "https://github.com/acme/repo/pull/60"
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    now = source.time.monotonic()
+    source._REVALIDATORS[url] = source._Revalidator(
+        '"i"', '"c"', '"s"', "a" * 40, now, read_at=now - 60
+    )
+    probes = _FakeProbes(source._ConditionalRead(304, '"i"'), source._ConditionalRead(304, '"c"'))
+    monkeypatch.setattr(source, "_gh_conditional_get", probes)
+    fanout = AsyncMock(
+        return_value={"state": state, "headSha": "a" * 40, "failedSections": [], "marker": "fresh"}
+    )
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    cached = {
+        "state": state,
+        "headSha": "a" * 40,
+        "partialSections": [failed],
+        "failedSections": [failed],
+    }
+    source._CACHE[url] = _CacheEntry(now - source._CACHE_TTL_SECS - 5, 10, cached)
+    try:
+        assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
+        fanout.assert_awaited_once()
+        assert probes.sent == {}, "a failed read is read again, not probed"
+        assert source._CACHE[url].payload.get("marker") == "fresh"
+        kept = source._REVALIDATORS[url]
+        assert (kept.issue_etag, kept.checks_etag, kept.status_etag) == ('"i"', '"c"', '"s"')
+        assert kept.read_at is not None and kept.read_at >= now
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_the_read_again_after_a_failed_section_restarts_the_ceiling(monkeypatch) -> None:
+    """The failed read's validators are just short of the six-hour ceiling. The
+    read again is a full read, so the ceiling counts from it: the next expiry
+    probes, and an idle pull request costs no further fanout."""
+    url = "https://github.com/acme/repo/pull/63"
+    clock = {"now": 100_000.0}
+    monkeypatch.setattr(source_cache, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    start = clock["now"]
+    near_ceiling = start - source._REVALIDATED_MAX_AGE_SECS + 10
+    source._REVALIDATORS[url] = source._Revalidator(
+        '"i"', '"c"', '"s"', "a" * 40, near_ceiling, read_at=near_ceiling
+    )
+    probes = _FakeProbes(
+        source._ConditionalRead(304, '"i"'),
+        source._ConditionalRead(304, '"c"'),
+        source._ConditionalRead(304, '"s"'),
+    )
+    monkeypatch.setattr(source, "_gh_conditional_get", probes)
+    fanout = AsyncMock(return_value={"state": "OPEN", "headSha": "a" * 40, "failedSections": []})
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    failed = {"state": "OPEN", "headSha": "a" * 40, "failedSections": ["checks"]}
+    source._CACHE[url] = _CacheEntry(start - source._CACHE_TTL_SECS - 1, 10, failed)
+    try:
+        assert not (await source.fetch_pull_request(url))["failedSections"]
+        assert source._REVALIDATORS[url].read_at == start
+        clock["now"] = start + source._CACHE_TTL_SECS + 1
+        assert not (await source.fetch_pull_request(url))["failedSections"]
+        fanout.assert_awaited_once()
+        assert probes.sent == {"issue": '"i"', "checks": '"c"', "status": '"s"'}
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_an_expired_read_cut_at_a_page_limit_is_still_revalidated(monkeypatch) -> None:
+    """``partialSections`` alone is a page-limit cut, the same on every read."""
+    url = "https://github.com/acme/repo/pull/62"
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    source._REVALIDATORS[url] = source._Revalidator('"i"', '"c"', '"s"', "a" * 40, 1.0)
+    monkeypatch.setattr(
+        source,
+        "_gh_conditional_get",
+        _FakeProbes(source._ConditionalRead(304, '"i"'), source._ConditionalRead(304, '"c"')),
+    )
+    fanout = AsyncMock(side_effect=AssertionError("an unchanged cut read is not re-read"))
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    cached = {
+        "state": "OPEN",
+        "headSha": "a" * 40,
+        "partialSections": ["files"],
+        "failedSections": [],
+    }
+    stale_at = source.time.monotonic() - source._CACHE_TTL_SECS - 5
+    source._CACHE[url] = _CacheEntry(stale_at, 10, cached)
+    try:
+        assert await source.fetch_pull_request(url) is cached
+        assert source._CACHE[url].stored_at > stale_at
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_fanout_that_failed_a_section_after_a_change_heals_on_the_next_expiry(
+    monkeypatch,
+) -> None:
+    """The probes see a change and the fanout that follows loses its checks
+    rollup. It did not raise, so its validators are committed; every later
+    probe of the idle pull request answers 304. The failed read is read again
+    once, and five expiry cycles later no answer has carried it."""
+    url = "https://github.com/acme/repo/pull/61"
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    rounds = 0
+
+    async def probes(path: str, etag: str, **_: object) -> source._ConditionalRead:
+        nonlocal rounds
+        if "/check-runs" not in path and not path.endswith("/status"):
+            rounds += 1
+        return source._ConditionalRead(200 if rounds == 1 else 304, 'W/"v2"')
+
+    fanouts: list[str] = []
+
+    async def fanout(ref):
+        fanouts.append(ref.url)
+        failed = ["checks"] if len(fanouts) == 1 else []
+        checks = [] if failed else [{"name": "ci", "bucket": "fail"}]
+        return {
+            "state": "OPEN",
+            "headSha": "a" * 40,
+            "checks": checks,
+            "partialSections": failed,
+            "failedSections": failed,
+        }
+
+    def expire() -> None:
+        entry = source._CACHE[url]
+        stale_at = source.time.monotonic() - source._CACHE_TTL_SECS - 5
+        source._CACHE[url] = entry._replace(stored_at=stale_at)
+
+    monkeypatch.setattr(source, "_gh_conditional_get", probes)
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    now = source.time.monotonic()
+    source._REVALIDATORS[url] = source._Revalidator(
+        'W/"v1"', 'W/"c1"', 'W/"s1"', "a" * 40, now, read_at=now
+    )
+    source._CACHE[url] = _CacheEntry(
+        now - source._CACHE_TTL_SECS - 5,
+        10,
+        {"state": "OPEN", "headSha": "a" * 40, "failedSections": []},
+    )
+    try:
+        assert (await source.fetch_pull_request(url))["failedSections"] == ["checks"]
+        failed_answers = 0
+        for _ in range(5):
+            expire()
+            if (await source.fetch_pull_request(url)).get("failedSections"):
+                failed_answers += 1
+        assert failed_answers == 0, f"{failed_answers} of 5 later reads served the failed read"
+        assert len(fanouts) == 2
+        assert source._CACHE[url].payload["checks"][0]["name"] == "ci"
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+# ── The write sweep keeps what revalidation will probe ──────────────────────
+# Every full read sweeps the cache. An expired complete github.com entry is not
+# dead: its next read is a probe, which learns validators when it has none, and
+# an idle pull request then costs a 304.
+
+
+def _idle_open_payload() -> dict[str, object]:
+    return {"state": "OPEN", "headSha": "a" * 40, "checks": [], "failedSections": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start_as", "rows", "stagger", "moved", "expected"),
+    [
+        ("warm", 4, 15, True, 1),
+        ("warm", 4, 0, True, 1),
+        ("warm", 10, 6, True, 1),
+        ("warm", 4, 15, False, 0),
+        ("cold", 4, 15, False, 8),
+        ("cold", 4, 0, False, 8),
+        ("at-ceiling", 4, 15, False, 8),
+    ],
+)
+async def test_idle_pull_requests_stay_revalidated_after_another_is_read_in_full(
+    monkeypatch, start_as, rows, stagger, moved, expected
+) -> None:
+    """A page polls each open pull request every 60 s for ten minutes (Auto
+    Improvement's rows, or an app reading ``ctx.source``). GitHub answers 304
+    only to the ETag it holds now. A row that moved costs one full read. A row
+    that starts cold, or whose six-hour ceiling falls due, costs two: that read
+    and the next, whose probe learns its validators. Every other poll is a 304,
+    whatever the other rows' full reads sweep."""
+    clock = {"now": 10_000.0}
+    monkeypatch.setattr(source_cache, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    urls = [f"https://github.com/acme/repo/pull/{70 + row}" for row in range(rows)]
+    held = {"repos/acme/repo/issues/70": 'W/"v2"'} if moved else {}
+
+    async def probes(path: str, etag: str, **_: object) -> source._ConditionalRead:
+        current = held.get(path, 'W/"v1"')
+        return source._ConditionalRead(304 if etag == current else 200, current)
+
+    fanouts: list[str] = []
+
+    async def fanout(ref):
+        fanouts.append(ref.url)
+        return _idle_open_payload()
+
+    monkeypatch.setattr(source, "_gh_conditional_get", probes)
+    monkeypatch.setattr(source, "_fetch_github", fanout)
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    start = clock["now"]
+    read_at = start + 60 - source._REVALIDATED_MAX_AGE_SECS if start_as == "at-ceiling" else start
+    seeded = [] if start_as == "cold" else urls
+    for url in seeded:
+        source._REVALIDATORS[url] = source._Revalidator(
+            'W/"v1"', 'W/"v1"', 'W/"v1"', "a" * 40, read_at, read_at=read_at
+        )
+        source._CACHE[url] = _CacheEntry(start, 10, _idle_open_payload())
+    try:
+        for minute in range(1, 11):
+            for row, url in enumerate(urls):
+                clock["now"] = start + 60 * minute + stagger * row
+                await source.fetch_pull_request(url)
+        assert len(fanouts) == expected, f"{len(fanouts)} full reads in {10 * rows} polls"
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_write_sweep_keeps_an_entry_revalidation_will_probe_until_its_ceiling(
+    monkeypatch,
+) -> None:
+    """Kept past the open TTL: an idle open github.com entry, with validators or
+    still without them (a cold read's). Dropped: one whose read failed a section,
+    merged or open, one with no head to probe, a GitLab one (no conditional
+    read), and one six hours after its last write or re-stamp. A finished entry
+    keeps its lifecycle clock
+    (``test_write_sweep_keeps_a_terminal_entry_older_than_the_open_ttl``)."""
+    clock = {"now": 100_000.0}
+    monkeypatch.setattr(source_cache, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(source, "_fetch_github", AsyncMock(return_value=_idle_open_payload()))
+    source._CACHE.clear()
+    source._REVALIDATORS.clear()
+    now = clock["now"]
+    entries = {
+        "probed": (80, now - 60, {}, True),
+        "not-probed-yet": (81, now - 60, {}, False),
+        "failed": (82, now - 60, {"failedSections": ["checks"]}, True),
+        "merged-failed": (83, now - 60, {"state": "MERGED", "failedSections": ["files"]}, True),
+        "no-head": (84, now - 60, {"headSha": ""}, True),
+        "ceiling": (85, now - source._REVALIDATED_MAX_AGE_SECS, {}, True),
+    }
+    urls = {"gitlab": "https://gitlab.com/acme/repo/-/merge_requests/86"}
+    source._CACHE[urls["gitlab"]] = _CacheEntry(now - 60, 10, _idle_open_payload())
+    for name, (number, stored_at, extra, validators) in entries.items():
+        urls[name] = f"https://github.com/acme/repo/pull/{number}"
+        if validators:
+            source._REVALIDATORS[urls[name]] = source._Revalidator(
+                '"i"', '"c"', '"s"', "a" * 40, stored_at, read_at=stored_at
+            )
+        source._CACHE[urls[name]] = _CacheEntry(stored_at, 10, {**_idle_open_payload(), **extra})
+    try:
+        await source.fetch_pull_request("https://github.com/acme/repo/pull/90")
+        kept = {name for name, url in urls.items() if url in source._CACHE}
+        assert kept == {"probed", "not-probed-yet"}
+    finally:
+        source._CACHE.clear()
+        source._REVALIDATORS.clear()
+        source._check_cache.clear()

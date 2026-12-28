@@ -10,6 +10,7 @@ defined here, so each one reads, imports and patches as ``kiro_crew.work_ledger.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -49,6 +50,8 @@ from kiro_crew.work_ledger_records import (
     parse_stamp,
 )
 from kiro_crew.work_vocab import (
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_MAX_DEPTH_MAX,
     WORK_MAX_DEPTH_MIN,
     WORK_MAX_DEPTH_SETTING,
@@ -236,6 +239,62 @@ def _require_discussion(value: Any) -> dict[str, Any] | None:
         code = CODE_FIELD_TOO_LONG if kind == "too_long" else CODE_INVALID_VALUE
         raise WorkLedgerError(message, code=code, field=where)
     return coerce_discussion(value)
+
+
+#: A deliverable is a link a person can open, or a path on this computer.
+#: Only the scheme and host are checked: the route redacts a secret in the rest of the
+#: URL (a signed link's signature) into a marker with spaces before this check runs.
+_DELIVERABLE_URL = re.compile(r"https?://[^\s/?#]+(?:[/?#].*)?", re.IGNORECASE)
+#: A Windows drive path or a UNC share path (two backslashes, a server, a separator).
+_WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])")
+
+
+def _require_deliverables(value: Any) -> list[str]:
+    """A report's ``deliverables``: absolute paths or http(s) URLs, deduplicated.
+
+    ``[]`` when the report names none. Refused whole past
+    :data:`~kiro_crew.work_vocab.WORK_MAX_DELIVERABLES` entries, or when one entry is
+    empty, too long, or neither an absolute path nor a URL, with ``field`` naming it.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise WorkLedgerError(
+            "deliverables must be a list of paths or URLs",
+            code=CODE_INVALID_VALUE,
+            field="deliverables",
+        )
+    if len(value) > WORK_MAX_DELIVERABLES:
+        raise WorkLedgerError(
+            f"deliverables holds {len(value)} entries; the cap is {WORK_MAX_DELIVERABLES}",
+            code=CODE_FIELD_TOO_LONG,
+            field="deliverables",
+        )
+    out: list[str] = []
+    for index, raw in enumerate(value):
+        where = f"deliverables[{index}]"
+        ref = raw.strip() if isinstance(raw, str) else ""
+        if not ref:
+            raise WorkLedgerError(
+                f"{where} must be a non-empty path or URL", code=CODE_INVALID_VALUE, field=where
+            )
+        if len(ref) > WORK_MAX_DELIVERABLE_CHARS:
+            raise WorkLedgerError(
+                f"{where} is over {WORK_MAX_DELIVERABLE_CHARS} chars",
+                code=CODE_FIELD_TOO_LONG,
+                field=where,
+            )
+        if not (
+            ref.startswith("/") or _WINDOWS_ABSOLUTE.match(ref) or _DELIVERABLE_URL.fullmatch(ref)
+        ):
+            raise WorkLedgerError(
+                f"{where} must be an absolute path or an http(s) URL; got {ref[:80]!r}",
+                code=CODE_INVALID_VALUE,
+                field=where,
+            )
+        if ref not in out:
+            out.append(ref)
+    return out
 
 
 def _require_count(value: Any, name: str) -> int:

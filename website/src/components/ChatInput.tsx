@@ -2,17 +2,12 @@ import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useSta
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
-import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, Clock, X } from 'lucide-react'
+import { ArrowUp, Loader2, RotateCw, Sparkles, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, X, CloudOff } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
-import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
-import { ApprovalActions } from './chat-input/ApprovalActions'
-import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
-import { DenyOverrideWarning } from './DenyOverrideDropdown'
-import { SoftConfirmWarning } from './chat-input/SoftConfirmCard'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
@@ -20,8 +15,6 @@ import { useAppStore, useAppDispatch } from '../store'
 import { switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent } from '../lib/composeIntent'
-import { ToolDetails } from '../pages/chat/ToolDetails'
-import { safeSetItem } from '../utils/safeStorage'
 import { offlineProps } from '../utils/offline'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { ProjectPendingBadge, useStagedProject } from './chat-input/stagedProject'
@@ -34,6 +27,7 @@ import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
 import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
+import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
@@ -61,7 +55,6 @@ import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
-import { fmtDateFields } from '../i18n/format'
 import SessionRefStrip from './SessionRefStrip'
 import { Glass } from './Glass'
 import { COMPOSER_RADIUS } from './composerRadius'
@@ -71,6 +64,7 @@ import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/l
 import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
+import { ApprovalCardMotion, ApprovalReceipt, ToolApprovalCard } from './chat-input/ToolApprovalCard'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
@@ -97,14 +91,14 @@ import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
+import { useHeldPromptRecall } from './chat-input/heldPromptRecall'
 import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
-import { RaisedBy, TypingLockBanner } from './chat-input/TypingLockBanner'
-import { AskedBySubagent, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
+import { TypingLockBanner } from './chat-input/TypingLockBanner'
 import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
@@ -128,7 +122,10 @@ const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/
 const FILE_ACCEPT = ''
 const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
 
-import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
+import ApprovalModePicker from './ApprovalModePicker'
+import { OfflineComposerNotice } from './OfflineReading'
+import { OfflineHold, OfflineInert } from './OfflineInert'
+import { readsOffline, useJustBackOnline, usePaneOnline } from '../lib/offlineReading'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
 // Re-exported here for back-compat with existing `from './ChatInput'` imports.
 export {
@@ -282,6 +279,7 @@ function ChatInput({
   onOptimizingChange,
   onCloseSidePanel,
 }: ChatInputProps) {
+  const paneOnline = usePaneOnline()
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
   const draftText = useComposerDraftText()
@@ -370,14 +368,10 @@ function ChatInput({
             : terminalRefusal === 'empty' ? i18nT('components.chatInput.terminal_empty') : null
   const approval = useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch })
   const {
-    pendingApproval, hasApproval, approvalId, approvalPickerSignal, setApprovalPickerSignal,
-    approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
-    approvalNotice, setApprovalNotice, approvalNoticeKind, showApprovalError, showApprovalStatus,
-    approvalToolInput, approvalIsUnattended,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalSoftConfirm, approvalSoftConfirmWhy,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
+    pendingApproval, hasApproval, approvalId, approvalPickerSignal,
+    approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
+    approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus, showGhost,
   } = approval
-  const GhostScrollBox = approvalDenyRule ? OverrideMirrorBox : 'div'
   const activeSlot = slotId
   // Read the composer-spellcheck preference here rather than as a prop, so every
   // render site of this component honours it and none can forget to pass it.
@@ -511,6 +505,8 @@ function ChatInput({
   // Client-side `accept` is a UX hint only (input-validation guidance: server enforces type via
   // magic bytes, size, and malware scanning — never trust the extension/MIME here).
   const openPicker = (imageOnly: boolean) => {
+    // The Add button is held offline; the upload chord takes the same rule.
+    if (!paneOnline) return
     const el = fileInputRef.current
     if (!el) return
     el.accept = imageOnly ? IMAGE_ACCEPT : FILE_ACCEPT
@@ -524,9 +520,11 @@ function ChatInput({
     slotId, busyMode, isRunning, stopState, canSteer, onSteer: onSteerTracked, jevAutoAvailable, disabled, holdSend, voiceTranscribing, value, pasteBlocks, contextWindowTokens,
     pendingFilesCount: pendingFiles.length, pendingSessionsCount: pendingSessions.length, hasQuote: !!pendingQuote, onSend: onSendTracked, onStop, onFollowUpSend,
   })
+  const heldRecall = useHeldPromptRecall(slotId, sentMessages, value)
   // All terminal draft sends enter here before agent routing or prompt-length
   // confirmation. A terminal draft never queues or steers.
   const fireComposer = useCallback((alternate?: unknown) => {
+    heldRecall.drop()
     // A locked composer sends nothing, except into a running turn (the busy
     // controls' steer), which the lease never holds.
     if (typingLocked && !isRunning) return
@@ -538,15 +536,16 @@ function ChatInput({
       return
     }
     fireAgentComposer(alternate)
-  }, [typingLocked, isRunning, terminal.active, disabled, voiceTranscribing, connected, composerVoice, runTerminalCommand, fireAgentComposer])
+  }, [heldRecall, typingLocked, isRunning, terminal.active, disabled, voiceTranscribing, connected, composerVoice, runTerminalCommand, fireAgentComposer])
   const fireFollowUp = useCallback((text?: string, sourceKeyAtClick?: string | null) => {
+    heldRecall.drop()
     // Both chat parents consume the current draft for missing or empty text.
     if (!text && terminal.active) {
       fireComposer()
       return
     }
     sendFollowUp(text, sourceKeyAtClick)
-  }, [terminal.active, fireComposer, sendFollowUp])
+  }, [heldRecall, terminal.active, fireComposer, sendFollowUp])
   // A quick-send click sends from the host's own handler; it gets the same send
   // the ↑ segment uses, so an instant click takes the composer's busy decision.
   const selectFollowUp = useCallback((option: string, event: React.MouseEvent, sourceKeyAtClick?: string | null) => {
@@ -636,7 +635,7 @@ function ChatInput({
   const { manualHeight, setManualHeight, isTouch, dragging, dragMinHRef, inputResize, resizeHandleLifecycleRef, resetHeight } = useManualHeight({
     wrapperRef, pendingFilesCount: pendingFiles.length, pendingSessionsCount: pendingSessions.length,
   })
-  const promptHistory = usePromptHistory()
+  const promptHistory = usePromptHistory(heldRecall)
 
   // Reset manual height when input is cleared (new message sent)
   const prevValueRef = useRef(value)
@@ -804,6 +803,10 @@ function ChatInput({
    *  refs-only composer therefore keeps the hold bar while the send button is
    *  live, which is correct for both. */
   const composerHasDraft = !!value.trim() || pendingFiles.length > 0 || hasQuote
+  // Offline reading (lib/offlineReading): in an embedded pane the composer keeps
+  // working while the link is down; only the send is held. Nothing sends by itself.
+  const readingOffline = readsOffline() && !connected && !gatewayConnecting
+  const backOnline = useJustBackOnline()
   const {
     transcribeInFlight, transcribingIsHonest, micHeldElsewhere, micBlocked, micOwnerTitle, micHeldElsewhereLabel,
     setHoldTarget, touchPtt, voiceHoldMode, micIsModeSwitch, voiceSettling, textareaParked, toggleVoiceMode, micLabel, micKeyShortcuts, holdBarLabel,
@@ -942,7 +945,11 @@ function ChatInput({
   // The send slot's branch and its stop control, read by the cluster below and
   // by the stop key, so the key presses only the Stop on screen.
   const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
-  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
+  // Offline the shortcut answers nothing, like the held Stop control it names.
+  const stopKey = useStopTurnShortcut(stopShortcut, readingOffline ? 'none' : sendSlot.stop, stopWithTap)
+  // The main chat's box answers the move-to-background chord; in split view,
+  // where it is not mounted, the grid's focused pane does (ChatPane).
+  useMoveToBackgroundShortcut(stopShortcut ? slotId : null)
   // Not under a typing lock: the draft is another person's until it ends.
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
@@ -1083,6 +1090,7 @@ function ChatInput({
           pane (and, like every glass pane, does not change on focus -- no theme
           color, no step; the caret is the indicator), and adds the approval glow
           while a decision is pending: the glow takes the shadow slot. */}
+      {readsOffline() && !terminal.active && <OfflineComposerNotice offline={readingOffline} back={backOnline} />}
       <Glass
         // A capsule in the one-row shape: the radius is half the row's height
         // (44px of text line inside a 1px border), and 16px otherwise. The rim
@@ -1094,102 +1102,24 @@ function ChatInput({
         {...GUIDE_KEEP_CLEAR}
         className={`${hasApproval ? 'glass-shadow approval-glow' : 'glass-shadow'}${inlineToolbarWhileFits ? ' transition-[border-radius] duration-200' : ''}`}
       >
-      <AnimatePresence>
+      {/* Keyed on the slot, like the receipt below: a session switch drops the
+          previous session's card, live buttons and all, at once. */}
+      <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
-          >
-          {/* The mirror and warning scroll so the buttons fit in a short pane.
-              shortcut: a sub-agent's task line gives way with them and is cut, not
-              scrolled; make it scroll if a cut line is ever reported. */}
-          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`group/card bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
-              <AnimatePresence initial={false}>
-                  {showGhost && (
-                      <motion.div
-                          key="ghost"
-                          initial={{ height: 0, opacity: 0, y: -6 }}
-                          animate={{ height: 'auto', opacity: 1, y: 0 }}
-                          exit={{ height: 0, opacity: 0, y: -6 }}
-                          transition={{ type: 'spring', damping: 24, stiffness: 280, mass: 0.7 }}
-                          style={{ overflow: 'hidden' }}
-                          className="relative flex flex-col min-h-0 shrink-[999]"
-                      >
-                          <GhostScrollBox className="peer px-3.5 pt-2.5 pb-1" data-testid="approval-ghost-scroll">
-                              <div className="inline-flex items-start gap-1 text-[13px] font-mono px-2 py-0.5">
-                                  <Lock size={12} className="text-warn shrink-0" style={{ marginTop: '3px' }} />
-                                  <span className="text-muted break-words min-w-0 line-clamp-2">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} />
-                              </div>
-                              <AskedBySubagent name={approvalAskedBySubagent} />
-                              <ToolDetails
-                                  purpose={approvalPurpose}
-                                  pillLabel={approvalLabel}
-                                  toolName={approvalLabelRaw}
-                                  input={approvalToolInput}
-                                  output=""
-                                  auto={false}
-                                  pending={true}
-                                  ts={approvalTs}
-                                  hasEntry={!!approvalToolInput}
-                                  fmtTime={t => t ? fmtDateFields(t, { hour: '2-digit', minute: '2-digit' }) : ''}
-                                  barColor="color-mix(in srgb, var(--warn) 70%, transparent)"
-                                  layoutId={`ghost-tool-detail-${approvalToolCallId || approvalId}`}
-                                  compact
-                                  payloadTabStop={!!approvalDenyRule}
-                              />
-                          </GhostScrollBox>
-                          <div className="mx-3.5 h-px shrink-0 bg-[color-mix(in_srgb,var(--warn)_25%,transparent)] peer-[.hidden]:hidden" />
-                      </motion.div>
-                  )}
-              </AnimatePresence>
-              <ApprovalSubagentTask task={approvalSubagentTask} />
-              <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
-                  {(!showGhost || approvalDenyRule) && <div className={showGhost ? 'hidden group-has-[[data-cut]]/card:contents' : 'contents'}>
-                      <Lock size={12} className="text-warn shrink-0" />
-                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-[10rem]">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
-                  </div>}
-                  {showGhost && <div className="flex-1 min-w-0 group-has-[[data-cut]]/card:hidden" />}
-                  {showGhost && approvalToolCallId && (
-                      <button
-                          type="button"
-                          onClick={showInChat}
-                          title={i18nT('components.chatInput.show_pending_tool_call_in_chat')}
-                          aria-label={i18nT('components.chatInput.show_pending_tool_call_in_chat')}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-transparent border border-border text-muted text-[11px] cursor-pointer hover:text-text hover:border-border-strong hover:bg-bg-hover transition-colors"
-                      >
-                          <Target size={11} className="shrink-0" />
-                          {i18nT('components.chatInput.show_in_chat')}
-                      </button>
-                  )}
-                  <ApprovalActions approval={approval} slotId={slotId} />
-              </div>
-              {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
-              {approvalSoftConfirm && !approvalDenyRule && <SoftConfirmWarning why={approvalSoftConfirmWhy} />}
-              {/* A1 hint: points at the footer mode picker. Withheld for unattended
-                  sources (the picker governs THIS slot), the ghost state (picker
-                  unmounted), an override card, the B2 nudge, and once the user has
-                  found the picker (this link or a mode change). */}
-              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalSoftConfirm && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
-                <div className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
-                  <span>{i18nT('components.chatInput.approval_hint_question')}</span>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-0.5 p-0 bg-transparent border-none text-accent text-[12px] cursor-pointer hover:underline"
-                    onClick={() => {
-                      // Discovery achieved: the picker is about to open under a
-                      // spotlight, so the hint has done its job for good.
-                      safeSetItem(APPROVAL_MODE_ADJUSTED_LS_KEY, '1')
-                      setApprovalPickerSignal(n => n + 1)
-                    }}
-                  >
-                    {i18nT('components.chatInput.approval_hint_adjust')}
-                  </button>
-                </div>
-              )}
-            </div>
-          </motion.div>
+          <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} /></OfflineInert>
+          </ApprovalCardMotion>
+        )}
+      </AnimatePresence>
+      {/* In the card's own slot: its status pill moves here (a shared layout id)
+          and turns into the verdict, so the decision reads as the card settling. */}
+      {/* In presence, so the receipt fades out when its time is up as it faded in. */}
+      {/* Only over the composer of the slot it was made in, and keyed on the
+          slot: a receipt never shows or fades over another session's composer,
+          it goes at once in the render that moves the composer. */}
+      <AnimatePresence key={`approval-receipt:${activeSlot ?? ''}`} initial={false}>
+        {approvalNotice && approvalReceiptSlot === activeSlot && (approvalNoticeKind === 'granted' || approvalNoticeKind === 'rejected') && (
+          <ApprovalReceipt key="approval-receipt" kind={approvalNoticeKind} slot={approvalReceiptSlot} request={approvalReceiptKey}>{approvalNotice}</ApprovalReceipt>
         )}
       </AnimatePresence>
 
@@ -1251,14 +1181,6 @@ function ChatInput({
             message={spawnApprovals.spawnLivenessError}
             onDismiss={spawnApprovals.dismissSpawnLivenessError}
           />
-        </Glass>
-      )}
-      {approvalNotice && approvalNoticeKind === 'granted' && (
-        // A grant that landed, not a block: its own clock icon, so the
-        // confirmation never wears the warning lock or tint above.
-        <Glass variant="chip" thickness="thick" radius={8} role="status" className="flex items-center gap-2 px-4 py-2 m-1.5">
-          <Clock size={12} className="text-ok shrink-0" />
-          <span className="text-muted text-[13px]">{approvalNotice}</span>
         </Glass>
       )}
 
@@ -1529,6 +1451,7 @@ function ChatInput({
                 onEndUndoBurst={endUndoBurst}
                 sentMessages={sentMessages}
                 historyScope={slotId}
+                heldRecall={heldRecall}
                 onEditLastRequest={onEditLastRequest}
                 ariaLabel={inputAriaLabel ?? i18nT('components.chatInput.message_input')}
                 placeholder={activePlaceholder}
@@ -1561,6 +1484,7 @@ function ChatInput({
             playwright/composer-paste-highlight-scrollbar.spec.ts the second. */}
         <textarea
           ref={composedTextareaRef}
+          dir="auto"
           aria-label={inputAriaLabel ?? i18nT('components.chatInput.message_input')}
           data-composer-input=""
           spellCheck={spellCheck}
@@ -1571,7 +1495,7 @@ function ChatInput({
           // Chromium paints no `text-overflow` on a `::placeholder`, so the cut tail
           // fades out instead, the way the app's other cut edges do.
           className={/* focus-cue-ok: maintainer decision -- the glass dock holding this textarea does not change on focus (no ring, no colour, no shadow step; index.css `.glass-shadow`), and a ring on the textarea itself is not wanted either; the caret is the composer's focus indicator. */ `relative block w-full [scrollbar-gutter:stable] bg-transparent border-none ${INPUT_TYPO} text-text outline-hidden min-h-[44px] max-h-[50vh] placeholder:text-muted resize-none ${placeholderIsHint ? 'placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:[mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] placeholder:[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]' : ''} ${manualHeight !== null ? 'flex-1' : ''} ${disabled ? 'opacity-40 pointer-events-none' : ''} ${optimizing ? 'opacity-30' : ''}`}
-          style={manualHeight !== null ? { height: '100%' } : undefined}
+          style={{ unicodeBidi: 'plaintext', textAlign: 'start', ...(manualHeight !== null ? { height: '100%' } : {}) }}
           placeholder={activePlaceholder}
           // A disabled composer takes no keystrokes either: `pointer-events-none`
           // alone still lets a focused textarea be typed into.
@@ -1721,14 +1645,18 @@ function ChatInput({
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+              <OfflineHold on={readingOffline}>
+                <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+              </OfflineHold>
             </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
+              <OfflineHold on={readingOffline}>
+                <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
+              </OfflineHold>
             ) : !terminal.active && !typingLocked && (<>
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*
@@ -1778,7 +1706,9 @@ function ChatInput({
                 {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
                 {...uiLocation('composer.send')}
               >
-                <ArrowUp size={18} />
+                {/* Offline the same button stays, disabled, with an offline glyph;
+                    its tooltip (offlineProps) says to reconnect to send. */}
+                {readingOffline ? <CloudOff size={16} aria-hidden="true" /> : <ArrowUp size={18} />}
               </button>
               )}
             </>)}
@@ -1896,6 +1826,7 @@ function ChatInput({
                same signal as the memory-mode chip (#20351). */
             aria-busy={projectSwitching || undefined}
             data-testid="composer-project-chip"
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.switch_projects')))}
           >
             {projectSwitching
               ? <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" data-testid="composer-project-switching" />

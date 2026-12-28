@@ -167,6 +167,7 @@ class FakeClient:
         message_thread_id: Any = None,
         disable_notification: bool = False,
         err_out: Any = None,
+        max_retry_after: float = 5.0,
     ) -> int:
         # flake-ok: pre-existing zero-length yield standing in for a network await, moved verbatim; tracked for a de-flake pass
         await asyncio.sleep(0)  # yield like a real network await (exposes races)
@@ -203,6 +204,7 @@ class FakeClient:
         parse_mode: Any = None,
         reply_markup: Any = None,
         retry_plain: bool = True,
+        max_retry_after: float = 5.0,
     ) -> bool:
         self.edits.append((message_id, text, reply_markup))
         self.edit_chats.append(chat_id)

@@ -18,13 +18,14 @@ from test_crew_api_response_cancel import _running
 from test_crew_api_responses import _hermetic_home  # noqa: F401  (autouse: its own data home)
 from test_crew_api_responses import AS_OWNER, CALLERS, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
+from test_crew_api_turn_end_stall import _held
 
 from kiro_crew.dashboard import crew_api_approval_records as approval_records
 from kiro_crew.dashboard import crew_api_public_approvals as public
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import route_access
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
-from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, STORE_KEY
 from kiro_crew.testing.wait import await_until
 
 client = _responses_client  # the route fixture of the POST tests
@@ -111,6 +112,18 @@ async def test_the_approval_a_turn_waits_on_is_listed_and_read(client) -> None:
     }
     assert row["id"].startswith("apr_")
     assert await _one(client, row["id"]) == row
+    await _decide(client, row["id"], "deny")
+    await running.release()
+
+
+@pytest.mark.asyncio
+async def test_a_running_turns_approval_is_read_while_a_write_hangs(client) -> None:
+    running = await _running(client)
+    _native(client.state, "rid", slot_key=running.slot.key)
+    with _held(RETENTION_LOCK):
+        (row,) = await await_until(asyncio.ensure_future(_listed(client)))
+        assert await await_until(asyncio.ensure_future(_one(client, row["id"]))) == row
+        await await_until(asyncio.ensure_future(_missing(client, UNKNOWN)))
     await _decide(client, row["id"], "deny")
     await running.release()
 
@@ -392,9 +405,10 @@ async def test_the_spec_says_what_is_served_and_what_is_not(client, operation) -
     await running.release()
 
 
-def test_the_decision_route_is_still_planned() -> None:
+def test_the_decision_route_serves_only_the_embed_page() -> None:
+    # Its handler and cases: crew_api_embed_decision, test_crew_api_embed.py.
     decision = PATHS["/v1/crew/approvals/{approval_id}/decision"]["post"]
-    assert "x-crew-status" not in decision
+    assert (decision["x-crew-status"], decision["x-crew-available-to"]) == ("available", ["embed"])
 
 
 @pytest.mark.parametrize(

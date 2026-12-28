@@ -18,10 +18,9 @@ import { highlightAsync } from './highlightClient'
 import { getImageDims, rememberImageDims } from './imageDims'
 import { setInternalNavHandler, wouldOpenInternalLink } from './internalNav'
 import { beginPanelSlide, slideHeld } from './panelSlide'
-import { PREVIEW_WEBHOOKS, setPreviewFlag, setPreviewFlagPersister } from './previewFlags'
+import { PREVIEW_WIDGETS, setPreviewFlag, setPreviewFlagPersister } from './previewFlags'
 import { registerSourceProvider, sourceProviderDescriptor, type SourceProviderDescriptor } from './pullRequestLinks'
 import { claimScrollOwnership } from './searchScroll'
-import { noteServerNow, serverNowMs } from './serverClock'
 import { recordSlotSuccession, resolveSlotSuccession } from './slotSuccession'
 import { holdSlotUploadFailure, takeSlotUploadFailure } from './slotUploadFailures'
 import { skipFocusOnNextShow, willSkipFocusOnShow } from './terminalQuietShow'
@@ -155,7 +154,7 @@ describe('previewFlags', () => {
   })
   it(LOAD_STATE, () => {
     const before = persisted.length
-    expect(setPreviewFlag(PREVIEW_WEBHOOKS, true)).toBe(true)
+    expect(setPreviewFlag(PREVIEW_WIDGETS, true)).toBe(true)
     expect(persisted).toHaveLength(before)
   })
 })
@@ -187,16 +186,6 @@ describe('searchScroll', () => {
     const release = claimScrollOwnership(() => {})
     release()
     expect(superseded).toEqual([])
-  })
-})
-
-describe('serverClock', () => {
-  it('a test hears a gateway clock', () => {
-    noteServerNow(0)
-    expect(serverNowMs(1000)).not.toBe(1000)
-  })
-  it(LOAD_STATE, () => {
-    expect(serverNowMs(1000)).toBe(1000)
   })
 })
 

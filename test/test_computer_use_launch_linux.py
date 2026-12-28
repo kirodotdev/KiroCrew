@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import os
+import socket
+import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from kiro_crew.computer_use import desktop_env, launch_linux
+from kiro_crew.computer_use import desktop_env, launch_linux, x11_wire
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -88,8 +93,52 @@ def test_resolution_exact_prefix_ambiguous_and_near(monkeypatch: pytest.MonkeyPa
     assert "Text Editor" in err.value.near
 
 
+def test_a_shared_program_name_is_ambiguous_and_a_name_outranks_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Snap exports all run ``env`` and suites run one program with a mode flag, so a
+    program name picks an entry only when it is the one entry that runs it."""
+    monkeypatch.setattr(launch_linux, "resolve_program", lambda program: program)
+    catalog = (
+        _entry("Alpha", ("env", "BAMF_DESKTOP_FILE_HINT=x", "/snap/bin/alpha")),
+        _entry("Beta", ("env", "BAMF_DESKTOP_FILE_HINT=x", "/snap/bin/beta")),
+        _entry("Suite Base", ("suite", "--base"), desktop_id="suite-base"),
+        _entry("Suite", ("suite",), desktop_id="suite-startcenter"),
+        _entry("Gimp Image Editor", ("gimp",), desktop_id="org.gimp.GIMP"),
+    )
+    with pytest.raises(AmbiguousLaunchTarget):
+        launch_linux.resolve_target("env", catalog=catalog)
+    assert launch_linux.resolve_target("Suite", catalog=catalog)[0].split("\0")[1:] == ["suite"]
+    assert launch_linux.resolve_target("gimp", catalog=catalog)[1] == "Gimp Image Editor"
+
+
+def test_a_miss_on_a_nixos_host_names_the_layout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On NixOS the apps sit in the system profile, which the catalog does not read, so
+    an empty catalog is the layout: the refusal says so instead of "not installed"."""
+    profile = tmp_path / "share" / "applications"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(launch_linux, "NIXOS_PROFILE_APPLICATIONS", str(profile))
+    with pytest.raises(ComputerUseError, match="NixOS system profile") as caught:
+        launch_linux.resolve_target("firefox", catalog=())
+    assert not isinstance(caught.value, NoSuchLaunchTarget)
+    # A catalog that holds apps (a Flatpak one) answers as before: a near miss suggests
+    # the real name, and a plain miss is "not installed".
+    catalog = (_entry("Firefox Nightly", ("/usr/bin/true",), desktop_id="nightly"),)
+    with pytest.raises(NoSuchLaunchTarget) as near:
+        launch_linux.resolve_target("ghtly", catalog=catalog)
+    assert near.value.near == "Firefox Nightly"
+    with pytest.raises(NoSuchLaunchTarget):
+        launch_linux.resolve_target("gimp-2.10", catalog=catalog)
+    # Without the profile, a miss is "not installed" as before.
+    monkeypatch.setattr(launch_linux, "NIXOS_PROFILE_APPLICATIONS", str(tmp_path / "absent"))
+    with pytest.raises(NoSuchLaunchTarget):
+        launch_linux.resolve_target("firefox", catalog=())
+
+
 def test_terminals_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(launch_linux, "_secure_chain", lambda path: True)
+    monkeypatch.setattr(launch_linux, "secure_chain", lambda path: True)
     with pytest.raises(ComputerUseError, match="terminal"):
         launch_linux.resolve_target(
             "xterm",
@@ -324,3 +373,148 @@ def test_the_spawn_hands_the_app_its_launch_environment_and_nothing_inherited(
     # No default that falls back to the gateway's own environment.
     default = inspect.signature(launch_linux.spawn_detached).parameters["env"].default
     assert default is inspect.Parameter.empty
+
+
+def test_a_launched_app_starts_in_the_home_folder_with_no_variable_that_loads_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # What the app loads from the home is its own reading of the home (spec, "What
+    # the app loads from the home directory"); the launch adds no loader variable.
+    loaders = {
+        "LD_PRELOAD": str(tmp_path / "lib.so"),
+        "LD_LIBRARY_PATH": str(tmp_path),
+        "GTK_MODULES": "module",
+        "GTK_PATH": str(tmp_path),
+        "PYTHONPATH": str(tmp_path),
+    }
+    seen: dict = {}
+
+    def fake_popen(argv, **kwargs):  # type: ignore[no-untyped-def]
+        seen.update(kwargs)
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
+    env = launch_linux.spawn_env({**GATEWAY_ENV, **loaders})
+    launch_linux.spawn_detached("/usr/bin/gedit\0gedit", env)
+    assert seen["cwd"] == os.path.expanduser("~")
+    assert not loaders.keys() & seen["env"].keys()
+
+
+@pytest.mark.parametrize(
+    "target, own",
+    [
+        ("/usr/bin/gedit\0gedit", False),
+        ("/usr/bin/vim.gtk3\0gvim", False),
+        ("/usr/bin/flatpak\0flatpak\0run\0org.gnome.Calculator", True),
+        ("/usr/bin/flatpak\0/usr/bin/flatpak\0run\0org.gnome.Calculator", True),
+        ("/usr/libexec/flatpak-launcher\0flatpak\0run\0org.x.App", True),
+        ("/usr/bin/env\0env\0GDK_BACKEND=x11\0flatpak\0run\0org.x.App", True),
+        ("/usr/bin/env\0env\0GDK_BACKEND=x11\0gedit", False),
+        ("/usr/bin/snap\0snap\0run\0firefox", True),
+        ("/usr/bin/snap\0/snap/bin/firefox", True),
+        (
+            "/usr/bin/env\0env\0BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/"
+            "firefox_firefox.desktop\0/snap/bin/firefox",
+            True,
+        ),
+        ("/usr/bin/env\0/snap/bin/env\0gedit", True),
+        ("/snap/firefox/current/usr/lib/firefox/firefox\0firefox", True),
+        ("/var/lib/snapd/snap/bin/app\0app", True),
+        ("/usr/bin/snapshot\0snapshot", False),
+    ],
+)
+def test_flatpak_and_snap_targets_run_in_a_sandbox_of_their_own(target: str, own: bool) -> None:
+    assert launch_linux.runs_own_sandbox(target) is own
+
+
+@contextlib.contextmanager
+def _listening(address: str, *, accepting: bool = True) -> Iterator[None]:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.bind(address)
+        sock.listen(1 if accepting else 0)
+        if accepting:
+            yield
+            return
+        # A backlog of 0 queues one connection; the next connect waits for an accept.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as queued:
+            queued.connect(address)
+            yield
+
+
+_LISTEN_IN_A_CHILD = (
+    "import socket, sys\n"
+    "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+    "s.bind(sys.argv[1])\n"
+    "s.listen(1)\n"
+    "sys.stdout.write('ready\\n')\n"
+    "sys.stdout.flush()\n"
+    "sys.stdin.read()\n"
+)
+
+
+@contextlib.contextmanager
+def _listening_in_another_process(address: str) -> Iterator[None]:
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", _LISTEN_IN_A_CHILD, address],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        cwd=os.path.dirname(address),
+    )
+    assert child.stdin is not None and child.stdout is not None
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        yield
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=30)
+        child.stdout.close()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="abstract sockets and SO_PEERCRED are Linux-only"
+)
+@pytest.mark.parametrize(
+    "abstract, file_holder, started",
+    [
+        (True, "server", True),
+        (True, "another process", False),
+        (True, "server, not accepting", False),
+        # Nothing at the file: Flatpak hands the app none, and the launch is as before.
+        (True, None, True),
+        # With no abstract name every X client reaches the file, Flatpak or not.
+        (False, "another process", True),
+    ],
+)
+def test_a_flatpak_app_on_x11_starts_only_when_the_x_server_answers_at_the_display_file(
+    monkeypatch: pytest.MonkeyPatch,
+    short_sock_dir: Path,
+    abstract: bool,
+    file_holder: "str | None",
+    started: bool,
+) -> None:
+    monkeypatch.setattr(x11_wire, "X11_UNIX_DIR", str(short_sock_dir))
+    path = os.path.join(str(short_sock_dir), "X5")
+    target = "/usr/bin/flatpak\0flatpak\0run\0org.x.App"
+    spawned: list = []
+    with contextlib.ExitStack() as stack:
+        if abstract:
+            stack.enter_context(_listening("\0" + path))
+        if file_holder == "server":
+            stack.enter_context(_listening(path))
+        elif file_holder == "server, not accepting":
+            stack.enter_context(_listening(path, accepting=False))
+        elif file_holder == "another process":
+            stack.enter_context(_listening_in_another_process(path))
+        monkeypatch.setattr(
+            launch_linux.subprocess, "Popen", lambda argv, **kwargs: spawned.append(argv)
+        )
+        if started:
+            launch_linux.spawn_detached(target, {"DISPLAY": ":5"})
+        else:
+            with pytest.raises(ComputerUseError, match="'org.x.App' was not started"):
+                launch_linux.spawn_detached(target, {"DISPLAY": ":5"})
+    assert spawned == ([["flatpak", "run", "org.x.App"]] if started else [])

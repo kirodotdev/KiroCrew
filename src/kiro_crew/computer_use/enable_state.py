@@ -29,22 +29,24 @@ import dataclasses
 import hashlib
 import json
 import logging
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, text_bytes
 from kiro_crew.computer_use.types import (
-    DRIVER_AUTO,
-    DRIVER_CHOICES,
     STATE_FILE_NAME,
-    STATE_KEY_DRIVER,
+    STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
     STATE_KEY_ENABLED,
     STATE_KEY_KEEP_SCREEN_AWAKE,
+    STATE_KEY_VIRTUAL_DESKTOP,
     PolicyConfig,
 )
 from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config import loosening_provenance
+from kiro_crew.config.loader_document import _config_write_lock
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ logger = logging.getLogger(__name__)
 # Owner-only: the file records a security decision, and its ``allowed_apps`` list
 # names applications the operator automates — mildly sensitive on its own.
 _STATE_FILE_MODE = 0o600
+
+SaveListener = Callable[[dict], None]
+_save_listeners: list[SaveListener] = []  # process-cache-ok: each entry is removed by its owner
+_save_listeners_lock = threading.Lock()
 
 #: The governance scope that turns desktop control on.
 _GOVERNANCE_SCOPE = "capabilities.computer_use"
@@ -195,18 +201,6 @@ def locked_by_edition() -> bool:
     return scope_locked_by_edition(_GOVERNANCE_SCOPE)
 
 
-def driver_choice(state: "dict | None" = None) -> str:
-    """Which desktop driver the owner chose: ``auto``, ``native`` or ``upstream``.
-
-    Kept in the keystone (not ``config.json``) because ``upstream`` runs a
-    downloaded third-party binary, which is the owner's call, not the agent's. An
-    absent or unknown value reads as ``auto``, the per-platform default.
-    """
-    data = load_state() if state is None else state
-    value = data.get(STATE_KEY_DRIVER)
-    return value if value in DRIVER_CHOICES else DRIVER_AUTO
-
-
 def keep_screen_awake(state: "dict | None" = None, *, audit_tool: str = "") -> bool:
     """Whether the owner turned on keeping the screen awake while Computer Use acts.
 
@@ -220,6 +214,35 @@ def keep_screen_awake(state: "dict | None" = None, *, audit_tool: str = "") -> b
     return data.get(STATE_KEY_KEEP_SCREEN_AWAKE) is True and not keep_screen_awake_locked_by_policy(
         audit_tool=audit_tool
     )
+
+
+def virtual_desktop(state: "dict | None" = None) -> bool:
+    """Whether the owner turned on the private desktop of a Linux gateway with no screen.
+
+    Kept in the keystone (not ``config.json``) because the apps Computer Use opens on
+    that desktop run outside the agent's sandbox, which is the owner's call, not the
+    agent's. Only a real JSON ``true`` turns it on; the Start and Stop setup actions
+    are its only writers, and the config PUT refuses the key.
+    """
+    data = load_state() if state is None else state
+    return data.get(STATE_KEY_VIRTUAL_DESKTOP) is True
+
+
+def desktop_agent_screenshots(state: "dict | None" = None) -> bool:
+    """Whether the owner let the desktop agent's ``computer_*`` results carry screenshots.
+
+    Kept in the keystone (not ``config.json``) because it decides whether pixels of the
+    operator's screen reach the model for a chat the desktop agent runs, which is the
+    owner's call, not the agent's. Only a real JSON ``true`` turns it on: an absent
+    leaf, any other value, and a file that cannot be read all keep screenshots off.
+    Never raises.
+    """
+    try:
+        data = load_state() if state is None else state
+        return isinstance(data, dict) and data.get(STATE_KEY_DESKTOP_AGENT_SCREENSHOTS) is True
+    except Exception:
+        logger.debug("desktop agent screenshot switch read failed", exc_info=True)
+        return False
 
 
 def keep_screen_awake_locked_by_policy(*, audit_tool: str = "") -> bool:
@@ -280,8 +303,39 @@ def save_state(state: dict, *, resolving_pending: bool = False) -> None:
     # the enabled switch it just saved and drops one written directly inside a sandbox
     # (the per-file read-only bind stops covering this file after a rename), and
     # nothing landed on the name around the rename is endorsed. The same bytes are
-    # published, so the copy equals the file on every platform.
-    with loosening_provenance.endorsing(
-        loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
-    ):
-        atomic_write(path, text, mode=_STATE_FILE_MODE)
+    # published, so the copy equals the file on every platform. Under the file's sidecar
+    # lock, so a gateway starting beside this save (the CLI) does not take it for one that
+    # was interrupted (loosening_provenance.adopt_interrupted_save). Beside *path* itself,
+    # never a link's target: the rename replaces the link.
+    with _config_write_lock(path):
+        with loosening_provenance.endorsing(
+            loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
+        ):
+            atomic_write(path, text, mode=_STATE_FILE_MODE)
+    with _save_listeners_lock:
+        listeners = list(_save_listeners)
+    for listener in listeners:
+        try:
+            listener(dict(payload))
+        except Exception:  # noqa: BLE001 -- a listener never fails the save it follows
+            logger.warning("computer_use.json save listener failed", exc_info=True)
+
+
+def add_save_listener(listener: SaveListener) -> Callable[[], None]:
+    """Call *listener* with a copy of the state after each :func:`save_state` that wrote.
+
+    It runs on the saving thread, after the file is published, so it must not block;
+    an exception it raises is logged and never reaches the save. Returns the
+    unregister callable, which removes this exact listener only.
+    """
+    with _save_listeners_lock:
+        _save_listeners.append(listener)
+
+    def _remove() -> None:
+        with _save_listeners_lock:
+            for index, present in enumerate(_save_listeners):
+                if present is listener:
+                    del _save_listeners[index]
+                    return
+
+    return _remove

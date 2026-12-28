@@ -2,14 +2,18 @@
 
 The order is the safety argument. The bearer names a live spawn; the process that
 asks must run under that spawn's own process; the host setup is read, with no
-cache, and the account and role it resolves to now must be one a person
-confirmed since the gateway started, in any chat; only then is the credential
-read. A yes covers the identity the person was shown, not a profile name: a
-profile that resolves to another identity is refused, not followed.
+cache, and the account and role it resolves to now must be one confirmed since the
+gateway started, by a person in any chat or by the Trust or YOLO of a session on that
+process; only then is the credential read. A yes covers the identity it was given for,
+not a profile name: a profile that resolves to another identity is refused, not followed.
 
-Every request leaves one record with the session, the identity, the profile and
-the session the person's yes was given in. The credential is never in it, in a
-log line or in a refusal.
+A chat and its sub-agents can share one process, and a request does not say which of
+them asks. So a mode's yes given in any of them serves that process, and none is served
+while an agent that no mode may answer for has a turn there (:func:`_follows_no_mode`).
+
+Every request leaves one record with the session, the identity, the profile, the
+session the yes was given in and, when a mode gave it, that mode. The credential is
+never in it, in a log line or in a refusal.
 """
 
 from __future__ import annotations
@@ -61,9 +65,10 @@ def _refuse(caller: str, resources: str, reason: str, code: str) -> dict[str, An
 def ask_first_line(profile: str) -> str:
     """The refusal for an identity nobody confirmed. It names the tool to call."""
     return (
-        f"No person has confirmed the AWS account and role that {profile_label(profile)} "
-        f"resolves to now. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} first; a person "
-        "confirms the account and role, and then this command works."
+        f"Nobody has confirmed the AWS account and role that {profile_label(profile)} "
+        f"resolves to now for this chat. Call the {ACCESS_TOOL} tool on {ACCESS_SERVER} "
+        "first; a person, or this chat's Trust or YOLO, confirms the account and role, "
+        "and then this command works."
     )
 
 
@@ -79,6 +84,44 @@ SHARED_PROCESS = (
     "This chat's engine process is one that several chats share, so Kiro Crew "
     "cannot tell which chat is asking. It hands out no AWS credentials there."
 )
+MIXED_PROCESS = (
+    "Trust or YOLO confirmed this AWS account and role, and an agent that follows neither "
+    "runs on the same process now, so Kiro Crew cannot tell which of them asks. Run the "
+    "command again when that agent has ended."
+)
+
+
+def _follows_no_mode(host: Any, dashboard: Any) -> bool:
+    """Whether an agent that no mode may answer for has a turn on *host*'s process now, by
+    what the gateway's *dashboard* state records of it.
+
+    A turn that a Dashboard card, an app, a channel or a teammate opened and that runs on
+    the chat's or the job's own session (``deny_override.spawned_child_follows_chat_mode``),
+    or a sub-agent or a workflow's step such a turn started
+    (``answering_mode.run_takes_mode``, ``RunLaunch.lender``).
+    """
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.dashboard.deny_override import live_run_on, spawned_child_follows_chat_mode
+    from kiro_crew.dashboard.workflow_step_mode import step_launch
+    from kiro_crew.runtime_ownership import session_keys_bound_to_pid
+
+    for key in session_keys_bound_to_pid(host._process.pid):
+        busy = key.startswith("cron:")
+        if key.startswith("dashboard:") and callable(getattr(dashboard, "get_slot", None)):
+            slot = dashboard.get_slot(dashboard_slot_key(key))
+            busy = getattr(slot, "running", False) is True
+        if busy and not spawned_child_follows_chat_mode(dashboard, key):
+            return True
+        run = live_run_on(dashboard, key) if key.startswith("subagent:") else None
+        if run is not None:
+            followed = answering_mode.followed_session(run, dashboard)
+            if not answering_mode.run_takes_mode(run, followed):
+                return True
+        launch = step_launch(key, dashboard)
+        if launch is not None and launch.lender is None:
+            return True
+    return False
 
 
 def peer_in_tree(peer_pid: Any, host: Any) -> bool:
@@ -116,7 +159,9 @@ def peer_in_tree(peer_pid: Any, host: Any) -> bool:
     return False
 
 
-async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str, Any]:
+async def hand_out(
+    bearer: Any, profile: Any, peer_pid: Any = None, *, dashboard: Any = None
+) -> dict[str, Any]:
     """Answer one helper request. Returns ``{"ok": True, "credentials": {...}}`` or a refusal.
 
     *peer_pid* is the kernel's word for which process is on the other end of the
@@ -132,17 +177,22 @@ async def hand_out(bearer: Any, profile: Any, peer_pid: Any = None) -> dict[str,
         return _refuse("unknown", "-", OUTSIDE_TREE, "foreign_process")
     if not isinstance(profile, str) or (profile and not _PROFILE_RE.match(profile)):
         return _refuse("unknown", "-", "The profile name is not valid.", "bad_profile")
-    caller = state.session_on(host) or "unknown"
+    sessions = state.sessions_on(host)
+    caller = next(iter(sessions), "unknown")
     if state.chat_shared(host):
         return _refuse(caller, f"profile={profile or '-'}", SHARED_PROCESS, "shared_process")
     key = (await resolve.identity(profile)).key
-    confirmed_in = state.confirmed_in(key)
+    confirmed_in = state.confirmed_in(key, *sessions)
     if key is None or not confirmed_in:
-        # Not followed, and not named: no person confirmed what this resolves to now.
+        # Not followed, and not named: nothing confirmed what this resolves to now.
         return _refuse(
             caller, f"profile={profile or '-'}", ask_first_line(profile), "not_confirmed"
         )
     resources = f"{identity_resources(key, profile)} confirmed_in={confirmed_in}"
+    if mode := state.confirmed_by(key, *sessions):
+        resources += f" confirmed_by={mode}"
+        if _follows_no_mode(host, dashboard):
+            return _refuse(caller, resources, MIXED_PROCESS, "mixed_process")
     try:
         granted = await resolve.credentials(profile)
     except resolve.Refused as exc:

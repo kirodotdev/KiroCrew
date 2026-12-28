@@ -279,8 +279,11 @@ def _security(args: argparse.Namespace) -> None:
         if mem_findings:
             print(f"\n⚠️  {len(mem_findings)} suspicious memory entries:\n")
             for f in mem_findings:
-                print(f"  [{f['type']}] {f['key']}{_finding_store_suffix(f)}: {f['warning']}")
-                print(f"    {f['value'][:120]}\n")
+                print(
+                    f"  [{f['type']}] {safe_terminal_line(f['key'])}"
+                    f"{_finding_store_suffix(f)}: {f['warning']}"
+                )
+                print(f"    {safe_terminal_line(f['value'][:120])}\n")
         elif not findings:
             pass
         else:
@@ -456,9 +459,11 @@ def _security(args: argparse.Namespace) -> None:
     elif action == "verify":
 
         # detailed=True: a segment dir that refused to pin (or was swapped
-        # mid-verification) leaves the ROTATED segments unchecked, and the
-        # command whose job is to surface tampering must not call that run
-        # "intact" over the live log alone.
+        # mid-verification) leaves the ROTATED segments unchecked, a
+        # segment a later rotation record names may be missing, unreadable,
+        # out of order or cut short, a listed segment may not open, and an
+        # I/O error may stop the check; the command whose job is to surface
+        # tampering must not call any such run "intact".
         from kiro_crew.sel import sel_key_problem
 
         log = sel()
@@ -469,20 +474,26 @@ def _security(args: argparse.Namespace) -> None:
         result = log.verify_integrity(detailed=True)
         status = result.status
         if status == "unverifiable":
-            # The live-log clause is derived from the SAME pass's counts, so
-            # it can never claim "intact" over entries that did not verify.
+            # The clause is derived from the SAME pass's counts, so it can
+            # never claim "intact" over entries that did not verify. Those
+            # counts cover the files the pass read: the live log alone when
+            # the segment dir refused to pin, the rotated segments it opened
+            # as well otherwise, and when an I/O error stopped the walk only
+            # the files read in full before it (not the file it stopped in),
+            # so the clause does not name one file.
             if result.total and result.total != result.valid:
-                live = (
-                    f"the live log shows tampered entries: "
+                read = (
+                    f"the entries counted show tampered entries: "
                     f"{result.valid}/{result.total} entries valid"
                 )
             elif result.total:
-                live = f"the live log verified intact: {result.valid}/{result.total} entries"
+                read = f"the entries counted verified intact: {result.valid}/{result.total} entries"
             else:
-                live = "no events to verify"
+                read = "no entries were counted"
+            # The reason can carry a segment name read from a rotation record.
             print(
-                f"⚠️  Audit history UNVERIFIABLE: {result.reason}. "
-                f"Rotated segments were not checked — {live}."
+                f"⚠️  Audit history UNVERIFIABLE: {safe_terminal_line(result.reason)}. "
+                f"The rotated history could not be verified — {read}."
             )
             raise SystemExit(1)
         elif status == "empty":
@@ -601,6 +612,17 @@ def _control_text(control: object) -> str:
     return safe_terminal_line(str(control))
 
 
+#: ``policy show``, ``validate`` and ``explain`` read the policy themselves, so a gateway
+#: that runs may have an older one. True with and without a central source. A refresh does
+#: not rebuild what a gateway decides at its start, such as the selectable agent backends.
+_POLICY_RESTART_NOTE = (
+    "   This command read the policy itself. "
+    "A gateway already running keeps the policy it started with until it is restarted "
+    "or refreshes from a central source.\n"
+    "   Some controls, such as agent_backend, change only at a restart, even after a refresh."
+)
+
+
 def _policy(args: argparse.Namespace) -> None:
     """Governance policy + profile inspection (read-only; safe to expose to LLM).
 
@@ -618,6 +640,7 @@ def _policy(args: argparse.Namespace) -> None:
     if action == "show":
         if ceiling is None:
             print("No enterprise security policy is active (editable secure-defaults).")
+            print(_POLICY_RESTART_NOTE)
             _print_denied_command_summary(ids=getattr(args, "ids", False))
             return
         # Report the PROVEN provenance, not the claimed one: printing a bare
@@ -625,6 +648,7 @@ def _policy(args: argparse.Namespace) -> None:
         # distinguishes verified / signed-but-unverified / unsigned so an operator
         # can tell an established issuer from a decorative one.
         print(f"🛡️  Security policy v{ceiling.version}")
+        print(_POLICY_RESTART_NOTE)
         print(f"   provenance: {ceiling.signature_summary()}")
         print(
             f"   boot: require_sandbox={ceiling.boot.require_sandbox} "
@@ -667,6 +691,7 @@ def _policy(args: argparse.Namespace) -> None:
                     "      Omission does not deny. Name each row explicitly "
                     "(enabled true or false) if you meant to decide it."
                 )
+        print(_POLICY_RESTART_NOTE)
         # Force-load every profile; the store records invalid ones as deny-all.
         from kiro_crew.platform.governance_profiles import (
             _STORE,
@@ -746,11 +771,15 @@ def _policy(args: argparse.Namespace) -> None:
         print(f"   rule/layer     : {record['rule']} / {record['layer'] or '—'}")
         print(f"   reason         : {record['reason']}")
         print(f"   gate verdict   : {record['gate_verdict']} ({record['gate_reason']})")
+        print(_POLICY_RESTART_NOTE)
 
     elif action == "profile":
+        from kiro_crew.config.paths import data_home_display
+
+        profiles = data_home_display("profiles") + "/"
         prof = get_store_profile(args.name)
         if prof is None:
-            print(f"No profile named {args.name!r} in ~/.kiro/crew/profiles/.", file=sys.stderr)
+            print(f"No profile named {args.name!r} in {profiles}.", file=sys.stderr)
             raise SystemExit(1)
         # A profile file that is unreadable, unparseable, or whose ``extends``
         # parent is missing is substituted by the fallback profile (deny-all, or
@@ -771,7 +800,7 @@ def _policy(args: argparse.Namespace) -> None:
             print(
                 f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
-                "in ~/.kiro/crew/profiles/.",
+                f"in {profiles}.",
                 file=sys.stderr,
             )
         bind = f"{prof.bind.type}:{prof.bind.id}" if prof.bind else "(unbound)"

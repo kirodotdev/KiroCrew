@@ -1,0 +1,195 @@
+"""Pieces of a sub-agent run's turn (``run_turn._run_inner_impl``) that read no turn state.
+
+Kept beside the turn so its module stays under the line cap: the memory context a run
+publishes for its session before it starts, the servers its harness was handed, the
+counter its prompt streams pass through, and which events end the text a run holds.
+Each takes what it reads as arguments.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+
+def publish_execution(session_key: str, info: Any) -> None:
+    """Bind *session_key* to the run's memory context. Blocking: run off the loop.
+
+    The context *info* captured; a continuation (``info.conversation_key``) keeps its
+    conversation's memory owner, in the run's memory mode, and refuses one whose owner
+    changed.
+    """
+    from kiro_crew.execution_context import bind_session_execution
+
+    captured_execution = info.execution_context
+    execution = captured_execution
+    if info.conversation_key:
+        from kiro_crew.execution_context import read_session_execution
+
+        original_execution = read_session_execution(session_key, required=True)
+        if original_execution.store != captured_execution.store:
+            raise ValueError("memory_unavailable: continuation changed memory owner")
+        execution = original_execution.with_mode(captured_execution.memory_mode)
+    bind_session_execution(session_key, execution)
+    # A crewmate's own worker (``spawn_run(crew=...)`` of a crewmate that owns
+    # its file) takes its crewmate's backend route and kit, as a hand-off's
+    # worker does; any other run drops the key from that route.
+    from kiro_crew.mate_worker import note_worker_session
+
+    note_worker_session(session_key, execution)
+
+
+def servers_reader(client: Any, fused_names: bool) -> Callable[[], tuple[str, ...]]:
+    """A call that reads the MCP servers *client*'s session handed its harness.
+
+    A harness with ``names_crew_tools_by_fused_name`` (pi, claude) names a Crew tool
+    only by a fused name, read as Crew's only for a server the session handed the
+    harness; read at each dispatch, since a respawn hands the servers again. Any
+    other harness reads none.
+    """
+
+    def read() -> tuple[str, ...]:
+        names = getattr(getattr(client, "client", None), "_harness_mcp_server_names", None)
+        if not fused_names or not callable(names):
+            return ()
+        found = names()
+        return tuple(found) if isinstance(found, (tuple, list)) else ()
+
+    return read
+
+
+async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]:
+    """Yield *events*, counting in ``seen[0]`` each one addressed to this session.
+
+    Counted ahead of ``drop_echo``, which holds a chunk that may be the placeholder
+    and drops it when the stream raises. The run's open cards are told while the prompt
+    runs, from its first event to its completion or the stream's end.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_COMPLETE
+
+    def runs(running: bool) -> None:
+        if info._late_approvals is not None:
+            info._late_approvals.prompt_runs = running
+
+    runs(True)
+    try:
+        async for event in events:
+            if not event.runtime_global:
+                seen[0] += 1
+                if event.kind == EVENT_COMPLETE:
+                    runs(False)
+            yield event
+    finally:
+        runs(False)
+
+
+def shows_something(event: Any) -> bool:
+    """Whether *event* is this session's own and shows on the card.
+
+    One that does not, a broadcast to every session or a tool call's own fields, ends
+    neither the thought nor the text the run's redactors hold.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL_FACTS
+
+    return not event.runtime_global and event.kind != EVENT_TOOL_CALL_FACTS
+
+
+#: Longest part of a run's deadline kept for stopping its jobs and for its own report.
+_JOBS_STOP_MARGIN_SECS = 60.0
+
+#: Why a run over its credit budget stops its jobs, as its result words it.
+_SPENT_WHY = "the run reached its credit budget"
+
+
+async def jobs_wait(
+    info: Any,
+    session_key: str,
+    client: Any,
+    turns: int,
+    turn_limit: int,
+    ended: Any,
+    spent: bool = False,
+    usage: Any = None,
+    record: Callable[[Any], None] = lambda _: None,
+) -> tuple[bool, str]:
+    """``background_settle.run_next_wake`` for the run *info*, within what is left of its
+    execution deadline, with ``info._jobs_wait`` set while it waits: the idle-stall
+    flag does not mark a run whose own job still works.
+
+    A run with no deadline (``timeout_secs`` 0) waits for its jobs with none, and a run
+    with no turn limit (*turn_limit* 0) has a turn for every wake: 0 is "no limit" on a
+    sub-agent, and ``run_next_wake`` reads its numbers as limits. *spent*: the run has
+    crossed its credit budget, the one limit such a run still has, so it waits for
+    nothing: its jobs are stopped and the line says why. Any other wait ends when an open
+    approval card of the run is answered: a job may wait for what that call does. The
+    jobs run on, and the wait is taken up again after the prompt that tells the answer.
+    *usage* and *record* settle the ended prompt before such a wait, as :func:`late_answer`
+    does."""
+    import asyncio
+    import math
+    import sys
+
+    from kiro_crew.agent_sdk import background_settle
+
+    scope, budget = info._exec_timeout, float(info.timeout_secs or 0)
+    if budget <= 0:
+        left, margin = math.inf, _JOBS_STOP_MARGIN_SECS
+    else:
+        # An execution scope with no deadline set (``when()`` None) leaves the budget.
+        when = scope.when() if scope is not None else None
+        left = budget if when is None else when - asyncio.get_running_loop().time()
+        margin = min(_JOBS_STOP_MARGIN_SECS, budget / 10)
+    info._jobs_wait = True
+    try:
+        jobs = background_settle.run_next_wake(
+            session_key,
+            client,
+            left,
+            margin,
+            turns,
+            turn_limit if turn_limit > 0 else sys.maxsize,
+            ended,
+            stop_why=_SPENT_WHY if spent else "",
+        )
+        late = info._late_approvals
+        if spent or late is None or not late.waits():
+            return await jobs
+        usage.settle(ended)
+        record(ended)
+        return await late.unless_answered(jobs) or (False, "")
+    finally:
+        info._jobs_wait = False
+
+
+async def late_answer(
+    manager: Any,
+    info: Any,
+    usage: Any,
+    ended: Any,
+    record: Callable[[Any], None],
+    separate: Callable[[], Awaitable[None]],
+) -> str | None:
+    """After a prompt that *ended* well, the next one when an approval card of the run was
+    answered since, waiting for the cards still open (``LateApprovals.next_prompt``).
+
+    A run over its credit budget waits for none. *record* writes the ended prompt's usage
+    row, before the wait, which a stop can cut and which is no part of the prompt's time.
+    *separate* starts the answer of the next prompt on its own.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import classify_stop_reason
+    from kiro_crew.subagent_manager import limit_bail
+
+    late = info._late_approvals
+    if late is None or limit_bail.limit_reached(manager, 0, 0, usage, info)[0] is not None:
+        return None
+    if not classify_stop_reason(str(getattr(ended, "stop_reason", ""))).is_success:
+        return None
+    usage.settle(ended)
+    record(ended)
+    told = await late.next_prompt()
+    if told is not None:
+        await separate()
+    return told
+
+
+__all__ = ["counted", "jobs_wait", "late_answer", "publish_execution", "servers_reader"]

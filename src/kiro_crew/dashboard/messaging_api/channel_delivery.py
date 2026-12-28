@@ -1017,8 +1017,8 @@ def _vet_app_messaging(
     ``update_message``'s edit route asks it too, under its own *tool_name* in the
     audit row: an edit publishes new text to the audience the message already has.
 
-    An empty *request_app* is the person, whose surface profile the MCP tool
-    already vets, so it is not re-asked here. Fail-closed like the ``channels``
+    An empty *request_app* is answered ``""`` here: a route asks such a caller
+    :func:`_vet_sender_messaging` instead. Fail-closed like the ``channels``
     vet beside it: this is an egress chokepoint, and an evaluation that errored
     must deny.
     """
@@ -1041,3 +1041,114 @@ def _vet_app_messaging(
         logger.warning("app messaging governance check failed", exc_info=True)
         return "governance evaluation unavailable"
     return ""
+
+
+def _caller_agents(state: DashboardState, session_key: str) -> tuple[str, ...]:
+    """The agents a caller under *session_key* runs as, from the sources the other gates read.
+
+    A ``subagent:`` or ``cron:`` key: the spawning agents the spawn gate judges
+    (``agent_policy._spawning_agents``). Any other key: the agent of the open tab
+    whose turns run on it (``_displaying_slot``), even one not named after the key,
+    as a Task Runner result chat is not. Read on the event loop, where the run
+    registry is changed.
+    """
+    from kiro_crew.dashboard.state import _displaying_slot
+    from kiro_crew.subagent import _spawning_agents
+
+    if not isinstance(session_key, str):
+        return ()
+    if session_key.startswith(("subagent:", "cron:")):
+        runs = getattr(getattr(state, "subagents", None), "_agents", None)
+        agents = _spawning_agents(runs.values() if isinstance(runs, dict) else (), session_key)
+    else:
+        slot = _displaying_slot(state, session_key)
+        agents = (getattr(slot, "agent", ""),) if slot is not None else ()
+    return tuple(agent for agent in agents if isinstance(agent, str) and agent)
+
+
+def _vet_caller_messaging(
+    request_app: str,
+    session_key: str,
+    agents: tuple[str, ...],
+    tool_name: str,
+    app_grant: bool = True,
+) -> str:
+    """The sender's ``capabilities.messaging``: its app's grant, its key's, its agents'.
+
+    An app caller is asked its app's grant (:func:`_vet_app_messaging`), unless
+    *app_grant* is false for a leg that asks it itself; any other caller is asked
+    under *session_key*. Then each of *agents* that has a ``task`` profile is asked
+    under that profile alone (with no ``app``, whose profile would answer first),
+    which can refuse here but never permit what the first answer refused. An app
+    caller stays fail-closed; any other caller degrades as the MCP tool's ask
+    does: an invalid composition refuses, and any other evaluation error permits,
+    audited, so a broken policy never starts refusing a send that was delivered
+    before. ``""`` when permitted.
+    """
+    if (
+        request_app
+        and app_grant
+        and (refusal := _vet_app_messaging(request_app, session_key, tool_name=tool_name))
+    ):
+        return refusal
+    from kiro_crew.platform.context import PlatformCompositionError
+    from kiro_crew.platform.governance_profiles import (
+        audit_governance_degraded,
+        resolve_task_bound_profile,
+        vet_and_audit,
+    )
+
+    key = session_key if isinstance(session_key, str) and session_key else HOST_SESSION_KEY
+    try:
+        bound = [agent for agent in agents if resolve_task_bound_profile(agent) is not None]
+        for agent in bound if request_app else ["", *bound]:
+            decision = vet_and_audit(
+                "capabilities.messaging",
+                "",
+                session_key=key,
+                tool_name=tool_name,
+                agent=agent,
+                fail_closed=bool(request_app),
+            )
+            if not getattr(decision, "permitted", False):
+                return "outbound messaging is denied by the active governance profile"
+    except PlatformCompositionError:
+        logger.warning("sender messaging governance is misconfigured", exc_info=True)
+        return "governance evaluation unavailable"
+    except Exception:
+        logger.warning("sender messaging governance check failed", exc_info=True)
+        audit_governance_degraded(
+            tool_name,
+            session_key=key,
+            scope="capabilities.messaging",
+            app=request_app,
+            log_warning=False,
+            failed_closed=bool(request_app),
+        )
+        if request_app:
+            return "governance evaluation unavailable"
+    return ""
+
+
+async def _vet_sender_messaging(
+    state: DashboardState,
+    request_app: str,
+    session_key: str,
+    *,
+    tool_name: str = "send_message",
+    app_grant: bool = True,
+) -> str:
+    """:func:`_vet_caller_messaging` at a route's egress leg; ``""`` when permitted.
+
+    The MCP tool asks ``capabilities.messaging`` too, but in a process that knows
+    no app and no agent, and a script cron's ``notify()`` posts here with no tool in
+    front of it. A caller with no app and no key, or the host's own key, is a
+    direct send by the operator, which is not asked, as before. *app_grant* false
+    leaves the app's own grant to a leg that asks it itself.
+    """
+    if not request_app and (not session_key or session_key == HOST_SESSION_KEY):
+        return ""
+    agents = _caller_agents(state, session_key)
+    return await asyncio.to_thread(
+        _vet_caller_messaging, request_app, session_key, agents, tool_name, app_grant
+    )

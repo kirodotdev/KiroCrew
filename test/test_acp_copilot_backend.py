@@ -176,7 +176,7 @@ def _prompt_client(tmp_path: Path, backend: str) -> tuple[AcpClient, list]:
     client._session_id = "copilot-session-1"
     sent: list = []
 
-    async def _send(method: str, params: dict) -> int:
+    async def _send(method: str, params: dict, **_kwargs: object) -> int:
         sent.append((method, params))
         return len(sent)
 
@@ -463,6 +463,28 @@ def test_the_child_never_inherits_a_permission_source() -> None:
     assert {"COPILOT_ALLOW_ALL", "COPILOT_CLI_DIST_DIR", "COPILOT_PLAN_THEN_AUTOPILOT"} <= set(
         copilot_mod.COPILOT_DROPPED_ENV
     )
+
+
+def test_windows_drops_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", True)
+    env = {
+        "copilot_allow_all": "x",
+        "Copilot_Assisted_Approval": "x",
+        "git_dir": "x",
+        "COPILOT_CLI_DIST_DIR": "x",
+        "KEEP": "k",
+    }
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"KEEP": "k"}
+
+
+def test_posix_drops_only_the_exact_spelling(monkeypatch) -> None:
+    """``PATH`` and ``Path`` are different variables on POSIX; keep the match exact."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"copilot_allow_all": "x", "COPILOT_ALLOW_ALL": "x"}
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"copilot_allow_all": "x"}
 
 
 # ── repository configuration Copilot CLI would run unasked ───────────────────
@@ -942,6 +964,41 @@ async def test_the_spawn_hands_the_config_back_to_this_child_alone(tmp_path, mon
         await client._discard_copilot_mcp_config()
 
 
+@pytest.mark.asyncio
+async def test_a_windows_npm_shim_is_replaced_by_its_native_binary(tmp_path, monkeypatch) -> None:
+    """The session runs the ``copilot.exe`` the npm ``.cmd`` shim's loader starts."""
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.acp.harness.base import SpawnContext
+
+    npm_dir = tmp_path / "npm"
+    exe = npm_dir.joinpath(
+        "node_modules", "@github", "copilot", "node_modules", "@github", "copilot-win32-x64"
+    )
+    exe.mkdir(parents=True)
+    exe = exe / "copilot.exe"
+    exe.write_bytes(b"MZ")
+    shim = npm_dir / "copilot.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
+
+    async def _resolve(_backend):
+        return (str(shim), [str(shim), "--acp"], "copilot", "copilot")
+
+    monkeypatch.setattr(launch_mod, "resolve_self_served_launch", _resolve)
+    monkeypatch.setattr(launch_mod, "_run_preflight_bounded", AsyncMock(return_value=()))
+    monkeypatch.setattr(copilot_mod, "copilot_repo_config_issue", lambda _folder: "")
+    client._prepare_session_mcp = AsyncMock()  # type: ignore[method-assign]
+    client._session_mcp_servers = lambda: []  # type: ignore[method-assign]
+    ctx = SpawnContext.__new__(SpawnContext)
+    object.__setattr__(ctx, "session", client)
+    object.__setattr__(ctx, "work_dir", tmp_path)
+    object.__setattr__(ctx, "sandbox_mode", "auto")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+
+    plan = await copilot_mod.CopilotLaunch().resolve_spawn(ctx)
+    assert plan.argv == [str(exe.resolve()), "--acp"]
+
+
 @requires_symlinks
 def test_the_config_path_is_the_resolved_spelling(tmp_path, monkeypatch) -> None:
     """The sandbox carve-out matches the realpath spelling, so the file must use it."""
@@ -1261,14 +1318,6 @@ def test_a_nested_path_spelling_is_a_target(tmp_path) -> None:
     raw = {"fileName": "/w/x.txt", "edits": [{"filePath": "/w/nested.txt"}]}
     event = _event_for(tmp_path, _edit_frame_with(raw))
     assert "/w/nested.txt" in event.raw_tool_params["path"]
-
-
-def test_a_copilot_delete_keeps_its_caution_badge() -> None:
-    from kiro_crew.platform.tool_paths import is_workspace_edit_call
-
-    assert not is_workspace_edit_call("delete", "/w/x.txt")
-    assert not is_workspace_edit_call("move", "/w/x.txt")
-    assert is_workspace_edit_call("", "/w/x.txt") and is_workspace_edit_call("other", "/w/x.txt")
 
 
 def test_a_relative_location_is_unresolved(tmp_path) -> None:

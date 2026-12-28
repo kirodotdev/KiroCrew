@@ -153,12 +153,6 @@
     "session_update": "session_info_update"
   },
   {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
-  },
-  {
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
@@ -168,5 +162,11 @@
       0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

@@ -735,7 +735,9 @@ class TestBrazilInstallAndDeps:
     def test_console_script_repair_is_scheduled_only_after_http_bind(self):
         """The potentially 300-second repair must never gate socket readiness."""
         source = inspect.getsource(GatewayOrchestrator.run)
-        scheduled = source.index("self._schedule_console_script_repair()")
+        behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+        assert "self._schedule_console_script_repair()" in behind
+        scheduled = source.index("self._start_behind_saved_chats()")
         assert source.index("await self._init_dashboard()") < scheduled
         assert source.index("await self._init_api_server()") < scheduled
 
@@ -824,9 +826,13 @@ class TestCheckMissingDepsPip:
         proc.kill = MagicMock()
         proc.communicate = MagicMock(side_effect=_communicate)
         orch = _make_orchestrator()
-        with patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"):
-            with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
-                await orch._warn_if_kiro_cli_outdated()  # must not raise
+        with (
+            patch("kiro_crew.kiro_cli.resolve_kiro_cli", return_value="/opt/pinned/bin/kiro-cli"),
+            # A role runs kiro-cli, so the probe is not skipped.
+            patch("kiro_crew.crewmate_harness.kiro_cli_outside_installation", return_value=False),
+            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
+        ):
+            await orch._warn_if_kiro_cli_outdated()  # must not raise
         proc.kill.assert_called_once()
 
     @pytest.mark.asyncio

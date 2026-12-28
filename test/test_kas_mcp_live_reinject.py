@@ -12,8 +12,10 @@ engine is spawned; the runtime is a fake that records the verbs.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -22,7 +24,7 @@ import pytest
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
-from acp_runtime_helpers import _make_runtime
+from acp_runtime_helpers import _drain, _feed, _make_runtime, _start_reader, _stop_reader
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -94,7 +96,13 @@ def _provider(
 
 
 async def _passthrough(
-    message, send, _incarnation, *, requests_model=True, cancel_keeps_history=False
+    message,
+    send,
+    _incarnation,
+    *,
+    requests_model=True,
+    cancel_keeps_history=False,
+    unanswered_failure_keeps_history=False,
 ):
     """An essential delivery that hands the message straight to the send."""
     async for event in send(message):
@@ -811,6 +819,75 @@ class TestTheTurnBoundary:
             await await_until(turn, what="the direct client's gated prompt")
         client._process.stdin.write.assert_not_called()
         assert client._turn_done.is_set()
+
+
+def _the_reloads_replay() -> list[dict]:
+    """What the engine sent between the close's answer and the load's, as measured.
+
+    Each frame is a turn KAS replays on ``session/load``, marked
+    ``_meta.kiro.replay``, sent before the load is answered.
+    """
+    fixture = Path(__file__).parent / "fixtures/acp_frames/kas/mcp-live-apply-live.jsonl"
+    frames = [json.loads(line) for line in fixture.read_text().splitlines()]
+    close_answered = next(i for i, f in enumerate(frames) if f.get("id") == 7)
+    load_answered = next(i for i, f in enumerate(frames) if f.get("id") == 8)
+    replay = frames[close_answered + 1 : load_answered]
+    for frame in replay:
+        frame["params"]["sessionId"] = _SID
+    return replay
+
+
+class TestTheReloadsReplay:
+    @pytest.mark.asyncio
+    async def test_the_reloads_replay_is_no_lost_update(self, monkeypatch) -> None:
+        """The reload's ``session/load`` replays the conversation before it is
+        answered, after the close took the session's queue, so the reader drops
+        each replayed turn. That replay is the load's own, as a resume's is: counted
+        ``method_class=replay``, apart from the ``update`` hang signature, and no
+        frame lost on its way to a session (``unrouted_child_frames``)."""
+        from kiro_crew.acp import runtime as runtime_mod
+        from kiro_crew.acp.harness import SessionExtras
+        from kiro_crew.metrics.events import DROPPED_FRAMES
+
+        recorded: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            runtime_mod, "emit_counter", lambda name, attrs: recorded.append((name, dict(attrs)))
+        )
+        replay = _the_reloads_replay()
+        assert len(replay) == 6
+        rt, reader, _ = _make_runtime()
+        rt._acp_backend = ACP_BACKEND_KAS
+        rt._can_load_session = True
+
+        async def _send(method: str, params: dict, timeout: float | None = None) -> dict:
+            if method == METHOD_SESSION_LOAD:
+                for frame in replay:
+                    _feed(reader, frame)
+                await _drain(reader)
+                return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+            return {}
+
+        async def _agents(agent: str, **_kw: Any) -> SessionExtras:
+            return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": []}])
+
+        monkeypatch.setattr(rt, "_send_and_await", _send)
+        monkeypatch.setattr(rt, "_kas_custom_agents", _agents)
+        provider = _provider(rt)  # type: ignore[arg-type]
+        old = provider._handle
+        provider.mark_mcp_config_changed()
+        reader_task = await _start_reader(rt)
+        try:
+            await provider.apply_pending_mcp_reinjection()
+        finally:
+            await _stop_reader(reader_task)
+        assert provider._handle is not old
+        assert provider._handle.session_id == _SID
+        classes = [attrs["method_class"] for name, attrs in recorded if name == DROPPED_FRAMES]
+        assert classes == ["replay"] * len(replay)
+        assert rt.unrouted_child_frames() == 0
+        assert rt._load_replay_frames == {}
+        # The reload replayed turns, so the engine holds this conversation.
+        assert provider._handle.holds_engine_state is True
 
 
 class TestKeepRecordOnTeardown:

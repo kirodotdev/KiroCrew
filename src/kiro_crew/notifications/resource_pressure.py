@@ -35,14 +35,21 @@ Episode model (the dedupe/hysteresis core, kept pure for testability):
 * Hysteresis falls out of the model: critical↔tight oscillation re-alerts
   nothing because an episode only ends at ample.
 
+On macOS the kernel's own pressure level stands in for the posture in the episode
+(:func:`~kiro_crew.resource_status_advice.bell_posture`), while it can be read: available
+memory reads low on a small Mac that is not short of it. Such a note names the level and
+prints no GB figure. The guard, the sampling cadence and the conductor wake below keep
+the figure.
+
 A note names the memory its figure measured. When the agent slice's ceiling is
 the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
 gauge shows; otherwise it says "Host memory".
 
-Thresholds are the existing ``agent.resource_pressure_gb`` /
-``agent.resource_critical_gb`` config keys (read by ``resource_status.probe``
-on every sample — config is fingerprint-cached, so this is cheap and live).
+Thresholds are the posture's tight and critical lines: ``agent.resource_pressure_gb`` /
+``agent.resource_critical_gb``, scaled by their ``_pct`` pair
+(``resource_status.resolve_memory_lines``), read by ``resource_status.probe``
+on every sample — config is fingerprint-cached, so this is cheap and live.
 The off-switch is the standard per-channel control: muting
 ``system.resources`` in Settings → Notifications silences every surface
 (badge, sound, native banner) via :class:`ChannelSettings`, the same
@@ -84,6 +91,7 @@ from kiro_crew.resource_status import (
     temp_headroom,
     temp_roots,
 )
+from kiro_crew.resource_status_advice import advised_level, bell_posture
 from kiro_crew.resource_status_agent_ceiling import gb_text
 from kiro_crew.sandbox import check_agents_slice_pressure, reclaim_agents_slice_page_cache
 
@@ -392,10 +400,20 @@ def _pull_watching_conductors() -> None:
         logger.debug("posture-change wake could not be scheduled", exc_info=True)
 
 
+def _level_decided(status: ResourceStatus) -> bool:
+    """Whether the macOS pressure level decides *status*'s notes, not the GB figure."""
+    return status.memory_pressure_level is not None
+
+
 def _fmt_load(status: ResourceStatus) -> str:
     if status.load_per_cpu is None:
         return ""
     return f", load {status.load_per_cpu}/core"
+
+
+def _note_meta(status: ResourceStatus) -> dict[str, object]:
+    posture = bell_posture(status) if _level_decided(status) else status.posture
+    return {"posture": posture, "available_gb": status.available_gb}
 
 
 def _agent_ceiling_context(status: ResourceStatus) -> str:
@@ -546,6 +564,9 @@ class ResourcePressureNotifier:
         # recovery note names the same memory the alert did. The recovery
         # reading itself is ample and carries no attribution.
         self._alerted_agent_ceiling = False
+        # Whether the gateway's own memory cap was reported low; cleared when it
+        # recovers, so one note goes out per low spell (observe_gateway_cap).
+        self._gateway_cap_alerted = False
         # Slice OOM reports captured by the worker thread, consumed (and
         # cleared) on the loop side so the bus is only touched from the loop.
         # The loop takes them only after a probe returned in time, when no
@@ -611,7 +632,7 @@ class ResourcePressureNotifier:
             self._view_share = stall_share(self._view_base, reading)
             self._view_base = reading
             if (
-                status.posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
+                bell_posture(status) in (POSTURE_TIGHT, POSTURE_CRITICAL)
                 and not self._hint_inflight
                 and (
                     self._hint_read_at is None
@@ -632,6 +653,10 @@ class ResourcePressureNotifier:
                         self._hint_inflight = False
             self.observe(status, now)
             self.observe_posture(status)
+            try:
+                self.observe_gateway_cap(status)
+            except Exception:
+                logger.debug("gateway memory cap note failed", exc_info=True)
             if self.prewarm_pressure is not None:
                 try:
                     self.prewarm_pressure(status)
@@ -848,8 +873,8 @@ class ResourcePressureNotifier:
             logger.warning("memory guard request failed", exc_info=True)
 
     def observe(self, status: ResourceStatus, now: float) -> None:
-        """Advance the episode state machine with one decision-posture reading."""
-        posture = status.decision_posture
+        """Advance the episode state machine with one bell-posture reading."""
+        posture = bell_posture(status)
         if posture == POSTURE_CRITICAL:
             if self._episode_since is None:
                 self._episode_since = now
@@ -884,10 +909,43 @@ class ResourcePressureNotifier:
                 self._critical_alerted = False
                 self._tight_alerted = False
                 self._alerted_agent_ceiling = False
-                if alerted:
+                # A tier switched off mid-episode ends it with memory still short.
+                if alerted and advised_level(status) is None:
                     self._push_recovery(status, agent_ceiling=agent_ceiling)
         # unknown: non-signal — keep the episode state untouched (see module
         # docstring).
+
+    def observe_gateway_cap(self, status: ResourceStatus) -> None:
+        """One note when the gateway's own memory cap turns low, re-armed when it clears.
+
+        Apart from :meth:`observe` on purpose: the cap bounds this process, not its
+        agents, so it moves no posture, wakes no guard and closes no gate.
+        """
+        cap = status.gateway_cap
+        if cap is None or not status.gateway_cap_low:
+            self._gateway_cap_alerted = False
+            return
+        if self._gateway_cap_alerted:
+            return
+        self._gateway_cap_alerted = True
+        self._bus.push(
+            NotificationPayload(
+                source="system",
+                channel=CHANNEL,
+                title="Gateway process near its own memory limit",
+                body=(
+                    f"The gateway process has {cap.reading()}; past it the kernel kills "
+                    "the gateway. Agent work runs outside that limit, so stopping agents "
+                    "frees nothing there. Restart the gateway or raise its memory limit."
+                ),
+                group_key="gateway-memory-cap",
+                meta={
+                    "kind": "gateway-memory-cap",
+                    "limit_gb": cap.limit_gb,
+                    "headroom_gb": cap.headroom_gb,
+                },
+            )
+        )
 
     def observe_posture(self, status: ResourceStatus) -> None:
         """Publish the combined memory-and-disk posture; pull conductors on a change.
@@ -1070,13 +1128,17 @@ class ResourcePressureNotifier:
         self._alerted_agent_ceiling = ceiling is not None
         # The ceiling keeps the host responsive, so only a host-bound reading
         # warns that the host itself may stop answering.
-        if ceiling is None:
-            figure = f"Available memory is down to {status.available_gb:.1f} GB"
+        line = f" (critical threshold {status.critical_gb:g} GB{_fmt_load(status)})"
+        if _level_decided(status):
+            figure = f"macOS reports critical memory pressure{_fmt_load(status)}"
+            risk = "Programs may be killed and the host can become unresponsive"
+        elif ceiling is None:
+            figure = f"Available memory is down to {status.available_gb:.1f} GB{line}"
             risk = "Agent processes may be killed and the host can become unresponsive"
         else:
             figure = (
                 f"Agent processes have {status.available_gb:.1f} GB left under their "
-                f"{gb_text(ceiling.ceiling_gb)} GB memory ceiling"
+                f"{gb_text(ceiling.ceiling_gb)} GB memory ceiling{line}"
             )
             risk = "Agent processes may be killed if their memory keeps growing"
         hint = self._read_sharing_hint()
@@ -1087,14 +1149,13 @@ class ResourcePressureNotifier:
                 priority="critical",
                 title=title,
                 body=(
-                    f"{figure} (critical threshold {status.critical_gb:g} GB"
-                    f"{_fmt_load(status)}).{_agent_ceiling_context(status)} {risk} — "
+                    f"{figure}.{_agent_ceiling_context(status)} {risk} — "
                     "stop or defer heavy work (builds, full test suites, sub-agent "
                     "waves) or free memory now."
                 ),
                 actions=hint.actions() if hint else None,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )
 
@@ -1102,7 +1163,9 @@ class ResourcePressureNotifier:
         minutes = int(sustained_secs // 60)
         ceiling = status.agent_ceiling
         self._alerted_agent_ceiling = ceiling is not None
-        if ceiling is None:
+        if _level_decided(status):
+            figure = f"macOS reports critical memory pressure (tight for ~{minutes} minutes"
+        elif ceiling is None:
             figure = (
                 f"Available memory has stayed at or below {status.pressure_gb:g} GB "
                 f"for ~{minutes} minutes (currently {status.available_gb:.1f} GB free"
@@ -1125,7 +1188,7 @@ class ResourcePressureNotifier:
                 ),
                 actions=hint.actions() if hint else None,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )
 
@@ -1153,16 +1216,20 @@ class ResourcePressureNotifier:
 
     def _push_recovery(self, status: ResourceStatus, *, agent_ceiling: bool = False) -> None:
         subject = "Agent memory" if agent_ceiling else "Host memory"
+        if _level_decided(status):
+            body = f"macOS reports no critical memory pressure{_fmt_load(status)}."
+        else:
+            body = (
+                f"Available memory recovered to {status.available_gb:.1f} GB "
+                f"free{_fmt_load(status)}."
+            )
         self._bus.push(
             NotificationPayload(
                 source="system",
                 channel=CHANNEL,
                 title=f"{subject} pressure resolved",
-                body=(
-                    f"Available memory recovered to {status.available_gb:.1f} GB "
-                    f"free{_fmt_load(status)}."
-                ),
+                body=body,
                 group_key="resource-pressure",
-                meta={"posture": status.posture, "available_gb": status.available_gb},
+                meta=_note_meta(status),
             )
         )

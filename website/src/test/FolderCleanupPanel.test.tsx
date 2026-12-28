@@ -16,6 +16,7 @@
 //   and sends their keys (the open chat last) with the previewed ids in ONE
 //   request: the server closes them and deletes the folders. A session the
 //   server could not close is named.
+// - a channel's folder it keeps names Delete folder as the way to remove it
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -465,6 +466,15 @@ describe('FolderCleanupPanel on one folder', () => {
     fireEvent.click(screen.getByTestId('folder-cleanup-confirm'))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(closedKeys(spy)).toEqual([['s1', 's2', 's3']])
+  })
+
+  it('on an empty channel folder it keeps, names Delete folder as the way to remove the folder', async () => {
+    vi.spyOn(api, 'cleanupChatFolders').mockResolvedValue({ ids: [], archived: {}, root_kept: 'channel' } as unknown as Cleanup)
+    mount(vi.fn(), { root: FOLDERS[0] })
+    expect((await screen.findByTestId('folder-cleanup-root-kept')).textContent)
+      .toBe('oss stays: a channel files its chats here. To remove it anyway, use “Delete folder” in its menu; the channel can make it again later.')
+    expect(screen.getByText('Nothing to close or delete in this folder.')).toBeTruthy()
+    expect(screen.queryByTestId('folder-cleanup-confirm')).toBeNull()
   })
 
   it('sends the open chat last, and stays open naming a session the server could not close', async () => {

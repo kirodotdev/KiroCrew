@@ -42,9 +42,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
 
 from .model import (
@@ -208,7 +208,7 @@ class DependencySignal:
         if self.retry_at is not None:
             object.__setattr__(self, "retry_at", float(self.retry_at))
         if len(self.detail) > 500:
-            object.__setattr__(self, "detail", self.detail[:500])
+            object.__setattr__(self, "detail", cut_head(self.detail, 500))
 
     @property
     def terminal(self) -> bool:
@@ -360,6 +360,12 @@ class ScopeSchedule:
     #: Bumped by each ``waiting -> probe`` move in :meth:`DependencyCoordinator.tick`.
     wave: int = 0
 
+    def deadline_start(self) -> float:
+        """When the wall-clock budget starts: the first report, or a stated quota reset."""
+        if self.last_kind == KIND_QUOTA_EXHAUSTED and self.server_retry_at is not None:
+            return max(self.since, self.server_retry_at)  # down until then, by its own word
+        return self.since
+
     def public(self) -> dict[str, Any]:
         return {
             "scope": self.scope,
@@ -382,6 +388,7 @@ class ScopeSchedule:
             server_retry_at=self.server_retry_at,
             attempts=self.attempts,
             phase=self.phase,
+            deadline_start=self.deadline_start(),
         )
 
 
@@ -401,6 +408,7 @@ class ScopeInstant:
     server_retry_at: float | None
     attempts: int
     phase: str
+    deadline_start: float = 0.0  # ScopeSchedule.deadline_start at the snapshot
 
 
 @dataclass(frozen=True)
@@ -722,7 +730,7 @@ class DependencyCoordinator:
         before :meth:`rebuild` runs, not the normal path.
         """
         if self._wait_deadline > 0:
-            return sched.since + self._wait_deadline
+            return sched.deadline_start + self._wait_deadline
         return sched.retry_at + self.backoff_max_secs
 
     # -- reporting -----------------------------------------------------------
@@ -907,7 +915,7 @@ class DependencyCoordinator:
         return now + self.backoff_delay(sched.attempts)
 
     def _deadline_passed(self, sched: ScopeSchedule, now: float) -> bool:
-        return self._wait_deadline > 0 and (now - sched.since) > self._wait_deadline
+        return self._wait_deadline > 0 and (now - sched.deadline_start()) > self._wait_deadline
 
     def _attempts_exhausted(self, sched: ScopeSchedule) -> bool:
         """The probe-count cap; our own infrastructure scopes have none.
@@ -942,9 +950,12 @@ class DependencyCoordinator:
             self._append_event(task_id, EVENT_FAILED, {**signal.to_dict(), "reason": reason})
         with self._lock:
             self._rowless.discard(task_id)
-            for sched in self._scopes.values():
+            for scope in list(self._scopes):
+                sched = self._scopes[scope]
                 sched.waiters.pop(task_id, None)
                 sched.in_flight.pop(task_id, None)
+                if not sched.waiters and not sched.in_flight:
+                    del self._scopes[scope]
         return Verdict(
             outcome=OUTCOME_TERMINAL, state=state, scope=signal.dependency_scope, reason=reason
         )
@@ -978,7 +989,13 @@ class DependencyCoordinator:
         """
         if self._store is None:
             return WAIT_STATE  # store-less by construction: the schedule is the record
-        deadline_at = sched.since + self._wait_deadline if self._wait_deadline > 0 else None
+        # A quota wait's reset can move out with a later report, which rewrites only
+        # that reporter's row: its row keeps no deadline, and the scope's own
+        # (``_deadline_passed``, from the latest reset) bounds every waiter at once.
+        quota = sched.deadline_start != sched.since
+        deadline_at = (
+            sched.since + self._wait_deadline if self._wait_deadline > 0 and not quota else None
+        )
         record = WaitRecord.dependency(
             sched.scope,
             since=sched.since,
@@ -1514,37 +1531,8 @@ def shared_retry_at(scope: str) -> float | None:
     return None if sched is None else float(sched.retry_at)
 
 
-def coordinator_from_config(
-    store: TaskStore | None,
-    agent_config: Any,
-    *,
-    capacity: Callable[[], int] | None = None,
-    on_wake: Callable[[str], None] | None = None,
-    wake_through: Callable[[str, int | None], bool] | None = None,
-    on_fail: Callable[[str, str], None] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> DependencyCoordinator:
-    """Build a coordinator from an ``AgentConfig``: the ``dependency_*`` keys and
-    the shared ``recovery_backoff_*`` schedule."""
-
-    def _get(name: str, default: Any) -> Any:
-        return getattr(agent_config, name, default)
-
-    schedule = RecoveryPolicy.from_config(SimpleNamespace(agent=agent_config))
-    return DependencyCoordinator(
-        store,
-        clock=clock,
-        backoff=dependency_backoff(schedule),
-        max_attempts=_get("dependency_max_attempts", DEFAULT_MAX_ATTEMPTS),
-        wait_deadline_secs=_get("dependency_wait_deadline_secs", DEFAULT_WAIT_DEADLINE_SECS),
-        wake_per_tick=_get("dependency_wake_per_tick", DEFAULT_WAKE_PER_TICK),
-        wake_spacing_secs=_get("dependency_wake_spacing_secs", DEFAULT_WAKE_SPACING_SECS),
-        capacity=capacity,
-        on_wake=on_wake,
-        wake_through=wake_through,
-        on_fail=on_fail,
-    )
-
+# The config reader lives beside this module; bound here, its import path.
+from .dependency_config import coordinator_from_config  # noqa: E402
 
 __all__ = [
     "AUTH_STATE",

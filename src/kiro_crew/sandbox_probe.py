@@ -21,7 +21,7 @@ import tempfile
 import time
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, supervised_tree
 from kiro_crew.sandbox_tiers import _IN_SANDBOX_LEVEL_VAR, _IN_SANDBOX_MARKER, _TIER_ORDINALS
 
 if TYPE_CHECKING:
@@ -764,9 +764,12 @@ def _probe_unshare_once() -> tuple[bool, bool, str, str]:
 #: removes the FALSE EINVAL, not the real one.
 #:
 #: It is also the more faithful probe. The real launcher is already a fresh
-#: interpreter -- ``wrap_argv`` returns ``[sys.executable, launcher_path, ...]`` --
+#: interpreter -- ``wrap_argv`` returns ``[<interpreter>, launcher_path, ...]`` --
 #: which then forks and unshares. So the fork-based probe was strictly MORE
-#: pessimistic than the spawn it predicts, and this makes the two agree.
+#: pessimistic than the spawn it predicts, and this makes the two agree. It starts the
+#: launcher's interpreter too (``supervised_tree.running_interpreter_prefix``): on Linux
+#: the program the gateway runs, never a virtual environment's ``bin/python``, and under
+#: a dynamic loader that loader with its library options, as the launcher starts.
 #:
 #: Kept deliberately free of ``kiro_crew`` imports and run under ``-I -S``, like
 #: ``_SPAWN_SHIM_CODE``: no site directory, no ``PYTHON*`` environment influence,
@@ -871,7 +874,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
     become a sandbox verdict.
     """
     global _probe_spawn_unavailable_logged
-    if not sys.executable:
+    if not all(supervised_tree._started_from()):
         if not _probe_spawn_unavailable_logged:
             _probe_spawn_unavailable_logged = True
             logger.warning(
@@ -887,7 +890,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
         # by hand: the child gets only its standard streams, so an orphaned probe
         # cannot hold the gateway lock fd or the dashboard listen socket open.
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _PROBE_SHIM_CODE],
+            [*supervised_tree.running_interpreter_prefix(), "-I", "-S", "-c", _PROBE_SHIM_CODE],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

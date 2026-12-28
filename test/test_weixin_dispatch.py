@@ -1184,6 +1184,32 @@ def test_a_failed_dashboard_link_is_audited_and_sends_no_link(tmp_path, monkeypa
     assert provider.prompts == [], "a command must not spend a turn"
 
 
+def test_the_local_dashboard_link_names_the_held_loopback_literal(tmp_path, monkeypatch):
+    """With no ``dashboard.url`` the link falls back to the local port. While
+    another process holds the loopback family the gateway could not bind, it
+    names the literal the gateway holds rather than ``localhost``."""
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+    from kiro_crew.dashboard.urls import parse_dashboard_url
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.delenv("KIROCREW_PORT", raising=False)
+    _, port = parse_dashboard_url("")
+    # ``getattr``: prove.py runs this against the base, which has no writer.
+    getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+    d, client, _sessions = _make(tmp_path, provider=FakeProvider())
+    d.transport = WeixinTransport(
+        client, account_id="acct1", ctx_store=d.ctx_store, allowed_user_ids=["userA"]
+    )
+    d.cfg.dashboard = SimpleNamespace(url="")
+    monkeypatch.setattr(token_auth, "generate_token", lambda *_a, **_kw: "tok123")
+    monkeypatch.setattr(td, "sel", lambda: SimpleNamespace(log_api_access=lambda **_kw: None))
+
+    asyncio.run(d.handle_message(_msg("/dashboard")))
+
+    assert f"http://127.0.0.1:{port}/?token=tok123" in client.sent[-1]["text"]
+
+
 def test_help_replies_with_the_card_and_runs_no_turn(tmp_path):
     provider = FakeProvider()
     d, client, sessions = _make(tmp_path, provider=provider)

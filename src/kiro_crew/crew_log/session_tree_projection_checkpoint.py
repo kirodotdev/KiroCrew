@@ -10,10 +10,11 @@ to date with the state. Each function here whose first parameter is ``self`` is 
 the ``SessionTreeProjection`` attribute of the same name in
 :mod:`kiro_crew.crew_log.session_tree_projection`, which keeps the projection's state,
 so ``self.<name>(...)`` calls and instance and class patches reach it as they reach a
-method defined in the class body. They read ``_cancel_epoch``, ``_dirty``, ``_edges``,
-``_lock``, ``_marks``, ``_records``, ``_root``, ``_seed_retry_timer``, ``_spawned`` and
-``_write_scheduled``, and write ``_cancel_epoch``, ``_dirty``,
-``_seed_retry_timer`` and ``_write_scheduled``. New checkpoint work goes here.
+method defined in the class body. They read ``_cancel_epoch``, ``_cancelled``,
+``_dirty``, ``_edges``, ``_lock``, ``_marks``, ``_records``, ``_root``,
+``_seed_retry_timer``, ``_spawned`` and ``_write_scheduled``, and write
+``_cancel_epoch``, ``_dirty``, ``_pending_write``, ``_seed_retry_timer`` and
+``_write_scheduled``. New checkpoint work goes here.
 """
 
 from __future__ import annotations
@@ -303,7 +304,9 @@ def _schedule_checkpoint(self: SessionTreeProjection) -> None:
     try:
         from kiro_crew.executors import maintenance_executor
 
-        maintenance_executor().submit(self._debounced_write, target, epoch, root)
+        self._pending_write = maintenance_executor().submit(
+            self._debounced_write, target, epoch, root
+        )
     except Exception:
         # Including a pool shut down during teardown, which is ordinary at exit.
         with self._lock:
@@ -323,7 +326,8 @@ def cancel_pending_checkpoint(self: SessionTreeProjection) -> None:
     For a caller discarding this projection -- a test tearing down its data home, a
     shutdown -- that must not leave a worker sleeping on the maintenance pool with a
     write still owed. The worker is not interrupted (nothing here joins a pool
-    thread); it is made a no-op, so it wakes, sees the epoch moved, and returns.
+    thread); it is woken and made a no-op, so it sees the epoch moved and returns
+    without waiting out the rest of its debounce.
 
     ``dirty`` is deliberately left alone. Cancelling says "not this write", not
     "the state is saved": a projection that keeps being used re-arms on its next
@@ -331,6 +335,7 @@ def cancel_pending_checkpoint(self: SessionTreeProjection) -> None:
     """
     with self._lock:
         self._cancel_epoch += 1
+        self._cancelled.notify_all()
         timer = self._seed_retry_timer
         self._seed_retry_timer = None
     if timer is not None:
@@ -356,11 +361,11 @@ def _debounced_write(
     waited, so it returns having written nothing. Nothing here resolves the data
     home: every path this worker touches was decided by the caller that armed it.
     """
-    try:
-        time.sleep(CHECKPOINT_DEBOUNCE_SECS)
-    except Exception:  # pragma: no cover -- defensive
-        pass
     with self._lock:
+        # A wait on the lock's condition rather than a sleep, so a cancel wakes it.
+        self._cancelled.wait_for(
+            lambda: epoch != self._cancel_epoch, timeout=CHECKPOINT_DEBOUNCE_SECS
+        )
         self._write_scheduled = False
         if epoch != self._cancel_epoch:
             return

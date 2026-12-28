@@ -56,6 +56,7 @@ DNS rebinding, unauthenticated remote access, and the rest) is in
 | Agent output ↔ any human or external service | nothing | all agent-derived text | `redact_credentials` / `redact_exfiltration_urls` / `StreamRedactor` |
 | Browser ↔ dashboard | authenticated session | any other origin or host | token auth, CSRF Origin check, Host allowlist |
 | Slack workspace ↔ gateway | owner, plus `slack.shared_access` users when the owner turns it on (off by default; they act as the owner) | every other Slack sender | owner lock, `is_allowed_user` / `is_shared_user`, Enterprise Grid check |
+| Telegram, Teams, Webex and Discord ↔ gateway | every identity on the channel's allow-list, for their own turns, which run the operator's tools under `agent.approval_mode`; `/yolo`, tool approvals, Trust and the owner's own sessions stay with the channel's owner | every other sender | the channel's allow-list (`allowed_user_ids` / `allowed_emails`), owner check `messaging/commands.py:is_channel_owner` |
 | Remote gateway ↔ a connected computer (preview `connected_computers`) | the local user's native consent and the one folder it picked | every request the remote gateway sends | local grant store + OS fence per command (`bwrap` + seccomp on Linux; none, so unavailable, on macOS and Windows), scoped credential proof-of-possession (bearer never sent) plus nonce-bound, directional sequenced MACs on every frame after `hello` on its own connect route (exempt from the dashboard gate only while the preview is on; off, that path meets the gate and then 404s like any unserved path), and authenticated heartbeats so a relay dropping the tail cannot hold a connection open (a missed deadline interrupts, never refuses); only an authenticated `admitted` resets back-off and only an authenticated `refusal` naming an explicit end (revoked, removed, replaced, another computer) ends a grant (close codes and upgrade statuses are relay-forgeable and never read); sharing renews automatically over SSH, before or after expiry, presenting the old credential, accepted iff the device record is still active at that credential's `cgen`; Disconnect, Remove and a local Off's queued forget write the revocation on the record at once, and a dashboard logout neither accepts, revokes nor ends a connector credential (every dashboard sink refuses its audience); terminal states persist on the grant, a failed write retried while it stays stopped ([providers](../system-specs/modules/providers.md#connected-computers-handshake-and-confinement)) |
 
 The single most important structural property: **the PreToolUse gate is
@@ -304,6 +305,24 @@ read these could forge tokens or impersonate internal callers; one that could
 write them could set `disable_all: true` and neuter the deny gate after a
 restart. Every legitimate reader and writer opens these paths directly rather
 than through the shared gate, so real functionality is unaffected.
+
+That block is the file-tool path, and at the OS layer the SEL HMAC key
+(`trust/sel_hmac.key`) and the event log it signs are `VISIBLE`, not hidden:
+in-sandbox code reads the key to verify signed session mappings and the
+in-sandbox MCP servers append to the log, so a sandboxed shell reaches both
+through an `open()` the tool gate never sees. The key has no OS fence
+(`AGENTS.md` carries this residual); only an enforced harness's credential
+mask withholds it from that harness's child. Closing it means moving the
+in-sandbox readers behind the gateway so the leaf can become `HIDDEN`
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), never another
+command matcher.
+
+**On Windows, an unconfined harness meets this block at the tool gate alone.**
+Windows has no Kiro Crew OS sandbox, and a shell command is not path-matched
+(Layer 2), so the shell of a harness that runs unconfined there (KAS, the
+default, among them) can open these files as the owner can. The Windows harness
+mask covers Codex, OpenCode and Copilot CLI. The opt-ins that narrow this are in
+[windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in).
 
 Each leaf is registered under every known data-home prefix, so a not-yet-migrated
 legacy home is fenced identically to the current `~/.kiro/crew`.
@@ -619,6 +638,15 @@ rejects with 403 plus a SEL event. The sole exemption is the three liveness
 probes, whose handlers compensate by stripping build-identity fields unless the
 caller is direct-local, so a rebound request learns only the liveness bit.
 
+A Crew API (`/v1/`) request that sends `Authorization: Bearer` and no access or
+refresh cookie skips the Origin check: a page on another site cannot set that
+header, and token auth judges the request by the bearer alone, never a cookie.
+So an app server on another machine behind an authenticated ingress, which sends
+no `Origin`, is judged by its token. A request with a session cookie keeps the
+Origin check whether or not it also sends a bearer, and `/api/` is unchanged.
+So does a request on the direct tailnet listener or the SSM listener, or one a
+relay delivered: those paths admit by their own identity, not by the bearer.
+
 ### Slack
 
 Deny-by-default owner lock: socket mode refuses to connect without an owner id,
@@ -692,20 +720,18 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
-The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except that Trust leaves
-the maintainer's held set to a person (a live YOLO answers it too,
-[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
-A live YOLO also answers the override card for the chat's sub-agents and its
-background turns, while Trust leaves those cards to a person
-([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
-a new limit beyond what the decisions name (a held rule id, held under Trust
-only, in a category they already hold, or a scope check that closes a leak to a
-caller they do not name, is within them) needs a decision entry that supersedes
-[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
-([security](../system-specs/modules/security.md), "What YOLO and Trust may not
-gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+The duration is the one limit on a live grant's reach. In every kind of session (the
+owner's chat, a conductor, a worker, a Bot, a job's wake, a loop, a sub-agent, a
+workflow's step, a cron run) neither YOLO nor Trust shows a card for an ordinary tool, a browser operation or
+the AWS access tool. Trust shows one card a session for a dangerous cloud command (per
+CLI and service), a kind of denied command and a held Bot limit; YOLO shows none for
+these. A deny rule held for a person (a disk or home wipe, a refused protected-branch
+push, a reverse shell) shows its card on every call under both; a new limit beyond that
+(a held rule id in a category already held, or a scope check that closes a leak to a
+caller the decision does not name, is within it) needs a decision entry that supersedes
+[2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+([security](../system-specs/modules/security.md), "What Trust and YOLO ask, in every
+kind of session"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
@@ -769,7 +795,16 @@ non-credential data to an arbitrary host. Redaction blunts the credential case
 and the `network.egress` governance scope can bound hosts where a policy is
 configured, but there is no default-on egress boundary. A network namespace
 (Linux) or host firewall rules with a trusted-destination allowlist would close
-it.
+it. On Windows, opening a network share (`\\host\share`) signs in to that host,
+so a read of a share outside the usual places (the session's project folder, the
+home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
+asks first rather than running as a read where someone can answer the card; a
+turn with nobody to answer runs it with no card. Redaction does not cover the
+sign-in Windows sends, an approved read still opens the share, and a share named
+through a variable is not followed. Outside Kiro Crew, restricting outgoing NTLM
+to a list of servers limits where the NTLM sign-in goes, and blocking outbound
+TCP 445 and 139 with the WebClient service off blocks SMB over TCP and WebDAV,
+not SMB over QUIC (UDP 443).
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,
@@ -777,9 +812,12 @@ mid-word empty substitutions, local assignment inlining, literal interpreter
 payloads) and adds argv-structural floors for the self-protection rules, which
 closes the well-known evasion families. It is still not a bash AST: a payload
 assembled at runtime (string concatenation, a base64 blob, an indirect `eval
-"$CMD"`) contains nothing for a pattern to find. The un-disableable guarantee for
-the signing credential is the keystone path floor, which these rules do not
-replace.
+"$CMD"`) contains nothing for a pattern to find. The guarantee for the signing
+credential is the sensitive-path floor, which these rules do not replace. It
+cannot be turned off, but it covers the file tools only, on every platform. A
+shell is kept from the key only where Kiro Crew's sandbox or the Windows harness
+mask hides the file, and an unconfined shell on Windows can read the key
+([windows-install](../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
 
 **A connected computer runs whatever turn its chat runs.** A chat bound to the
 owner's own computer (feature preview `connected_computers`) is bound by the
@@ -790,15 +828,30 @@ obvious fix, refusing every turn whose initiator is not the owner, needs the
 initiator on every turn path, which unattributed single-user turns do not carry
 yet; it is an open decision, not an oversight.
 
+**A sandboxed shell can name another local session of the same operator.** The
+key that signs session mappings, `sel_hmac.key`, is `VISIBLE` inside the sandbox
+(see the keystone above), and an internal call over loopback TCP whose
+`X-Session-Key` no transport attests is logged, not refused, by default
+(`dashboard.unattested_session_keys` is `log`; `enforce` is the opt-in that
+refuses it). So, where a session identity is the only check, a same-uid shell
+in one session's sandbox can name another of the operator's local sessions. The
+default stays `log` until the would-refuse log shows which callers `enforce`
+would break. The closure is structural: move the in-sandbox readers of
+`sel_hmac.key` behind the gateway
+([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)), make the leaf
+`HIDDEN`, then have the MCP gateway daemon's peer walk use the signed mapping
+read instead of the bare one.
+
 **Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
 commands cannot reach the user service manager or the session and accessibility
 buses, because their sockets are masked when the sandbox starts. A host process
 that removes the session bus socket and binds a new one at the same name makes
 the new one reachable to a sandbox started earlier (the manager's own socket sits
-in a directory masked whole, which that does not undo), and a session bus on an
-abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
-signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
-covered by this control.
+in a directory masked whole, which that does not undo). A session bus or an
+accessibility bus on an abstract socket has no name to mask, and the sandbox
+shares the host's network namespace, so either stays reachable. Scoping the
+sandbox's abstract sockets and signals with Landlock (kernel 6.12+) would close
+both abstract-socket cases; the macOS backend is not covered by this control.
 
 **Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
 program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
@@ -836,13 +889,58 @@ judged by its entropy, so an unlabelled secret in a format the table does not
 know reaches the output; see
 [the redaction tier decision](../decisions/2026-10-20-redaction-classifies-by-what-a-value-can-do.md).
 
+**An installed app's code is read-only to a sandboxed shell, with gaps.** Every
+`apps/<name>/` folder is sealed read-only for a sandboxed spawn and its `data/`
+stays writable (`sandbox_app_seal`, through the same layer as
+`agent.sandbox_readonly_paths`). The gateway starts an app's backend and loads
+its hooks and seams from that folder, so a write there would have run later
+outside the sandbox. The gateway's own installs and updates write it outside the
+sandbox. Three sandboxed gateway steps name their own app's folder in
+`extra_writable_dirs`, and that folder alone stays writable while they run: the
+spawn-time `npm install` of a Node backend, an app's lifecycle script
+(`setup.onEnable` and the like) and Python dependency provisioning. An app's long-running backend names nothing, so
+it can write only its `data/`. What stays open:
+
+- An app whose `data/` holds a mask or a seal of its own (a declared
+  `credentialMasks` or `agentReadOnlyDirs`, or a core leaf such as
+  `apps/aws-control/data`), an app with no real `data/` folder, and an app
+  installed during a running session are not sealed until their next spawn. A
+  `data/` exception over a seal would be refused and leave the app's data
+  unwritable, so these apps keep the access they had.
+- The seal binds the folder a spawn started on. A session that is already
+  running keeps writing the old folder after an update swaps it.
+- A lifecycle script or `npm install` can rewrite its own app's folder, which is
+  the code the owner approved to run there.
+- An app's provisioned Python packages live in `data/.kirocrew-deps`
+  (`app_deps_dir`), inside the writable `data/`. A sandboxed shell can still add
+  or change a module or a `.pth` file there, and the app's backend loads it on its
+  next start. This is unchanged from before the seal and is not closed yet.
+- The seal is not enforced on Windows, with `agent.sandbox` `off`, or for a
+  macOS spawn delegated to kiro-cli's own sandbox.
+
 **Write protection covers Kiro Crew's own trust root, not the user's shell
-startup files.** Credential directories and the keystone are read+write blocked,
-and `config.json` plus the migration marker are write-blocked, but ordinary
+startup files.** The agent's file tools refuse both reads and writes of the
+credential directories and the keystone. For a command the agent spawns, the OS
+sandbox hides the credential directories its tier masks from reads (the default
+`standard` tier leaves `~/.aws`, `~/.ssh` and `~/.kube` readable; `strict` hides
+those too), and the keystone's governance trust root (`security_policy.json`,
+`profiles/`, `admission_policy.json`) is `READONLY`; each tier's masks and how
+each backend enforces them are in
+[`security.md` § OS-Level Sandbox](../system-specs/modules/security.md).
+`config.json` plus the migration marker are write-blocked, but ordinary
 persistence targets such as `~/.bashrc` or `~/.zshrc` are not: they are not
 credential stores, and blocking the whole home directory would make the agent
 useless for its normal work. An agent write there is therefore a real persistence
 vector, mitigated only by the approval gate and the destructive-command rules.
+On Linux the namespace sandbox narrows this: the folders whose files a program
+outside the sandbox runs later (user units, session-bus services, autostart, user
+tmpfiles rules) and the existing files their links reach are read-only at every tier, and existing shell start files and global git files are
+read-only at `cc` and `strict`. A start file that does not exist yet can still be
+created there, and at `standard` they stay writable
+(`docs/system-specs/modules/security.md`, `sandbox_run_later`). The one
+exception is a spawn that keeps the session services (`keep_session_services`,
+the pod tools): it writes its own user units, so none of these files or folders
+are read-only for it (`sandbox_argv._live_plan_host`).
 
 **Resource ceilings depend on the platform.** Linux uses cgroup v2 for
 subtree process and memory ceilings when delegation is available. Windows ACP
@@ -946,16 +1044,42 @@ launcher unshares only the user and mount namespaces. It deliberately adds no
 PID namespace: an earlier PID-namespace version broke session identity, which is
 keyed on host pids, and seccomp denies the host-wide `kill(-1)` broadcast
 instead. A process that detaches from a sandboxed command, such as a build
-daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server), keeps running
+daemon (the Gradle or Kotlin daemon, `mvnd`, the Bazel server) or a terminal
+multiplexer server (`tmux`, GNU `screen`), keeps running
 after the command and can outlive its agent runtime's teardown, under the
 confinement it was spawned with (on Linux, inside the sandbox's mount
 namespace). A later `agent.sandbox` change does not re-confine it. On Linux
 with systemd, the agent-scope reaper keeps an intentional detached server left
 after its agent runtime exits
 ([session.md § Reaping abandoned agent scopes](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)).
-A later build that connects to it runs under that confinement, not its own.
+A later build that connects to it, or a window or command that a later `tmux`
+or `screen` call opens in it, runs under that confinement, not its own. A
+tmux server started in the sandbox keeps its socket in
+`/tmp/kirocrew-<uid>/tmux-<uid>/` (`/private/tmp/...` on macOS), so the
+user's own `tmux` and `tmux -L <socket-name>` do not reach it; only a call
+that names its socket path does
+([security.md](../system-specs/modules/security.md), "Sandboxed commands get a
+tmux socket directory of their own"). A sandboxed command that names the
+user's socket path itself (`tmux -S`) still reaches the user's server, by
+design: hiding the user's socket directory would stop agents from working in the
+user's own tmux pane.
 Only Gradle has a guard, on Linux: the launcher adds
 `-Dorg.gradle.daemon=false` to `GRADLE_OPTS`. No other tool has one and the
 macOS path has none, because each guard covers one tool and the class is
-open-ended. Stopping the daemon (`gradle --stop`, `mvnd --stop`,
-`bazel shutdown`) ends it. **Status: ACCEPTED.**
+open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
+`mvnd --stop`, `bazel shutdown`,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> kill-server`,
+`screen -S <session> -X quit`) ends it, with no reboot. To find a multiplexer
+server,
+`tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
+prints a tmux server's pid (the socket names are the files in that directory;
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
+`$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
+`/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
+`screen -ls` lists screen's sessions. On Linux with systemd,
+the `kept scopes:` row of `kirocrew doctor` names each runtime scope the reaper
+keeps, with the `systemctl --user stop <unit>` command that ends everything
+left in it ([cli.md](../system-specs/modules/cli.md) doctor item 24).
+**Status: ACCEPTED.**

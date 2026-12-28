@@ -1,12 +1,14 @@
 """A host suspend or a wall-clock step spends none of a structured watch's runtime budget.
 
 A prompt loop's runtime budget is awake time while the gateway runs
-(``test_autonudge_budget.py``): ``time.monotonic()`` stops while the host is
-suspended on Linux and macOS, and does not step. A structured watch read its
+(``test_autonudge_budget.py``): ``platform_compat.awake_now()`` stops while the
+host is suspended, and does not step. A structured watch read its
 budget as ``now - created_ts`` on the wall clock alone, so a laptop closed for the
 night retired every pull-request watch armed before it, at the first probe after
-the lid opened. These tests move the wall clock and the monotonic clock apart, the
-way a suspend and a clock step do, and drive the real service and controller.
+the lid opened. These tests move the wall clock and the awake clock apart, the
+way a suspend and a clock step do, with
+``time.monotonic()`` counting a suspend as on Windows or not as on Linux and macOS,
+and drive the real service and controller.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import time
 import pytest
 from monitor_controller_helpers import _Provider, _result
 
+from kiro_crew import platform_compat
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.autonudge_service import model as model_module
 from kiro_crew.monitoring.controller import MonitorController
@@ -35,15 +38,17 @@ _CADENCE_SECS = 300
 
 
 class _Clocks:
-    """A ``time`` whose ``time()`` and ``monotonic()`` move only when the test says.
+    """A ``time`` whose ``time()`` and ``monotonic()``, and an awake clock, move only when told.
 
-    Bound as the budget model's own ``time``, never over the stdlib clock, so the
-    event loop and every other module keep real time.
+    Bound as the budget model's own ``time`` and as ``platform_compat.awake_now``, never
+    over the stdlib clock, so the event loop and every other module keep real time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, monotonic_counts_suspend: bool) -> None:
         self._wall = 1_800_000_000.0
         self._mono = 5_000.0
+        self._awake = 5_000.0
+        self._monotonic_counts_suspend = monotonic_counts_suspend
 
     def time(self) -> float:
         return self._wall
@@ -51,23 +56,33 @@ class _Clocks:
     def monotonic(self) -> float:
         return self._mono
 
+    def awake_now(self) -> float:
+        return self._awake
+
     def run(self, secs: float) -> None:
-        """The host is awake: both clocks move."""
+        """The host is awake: every clock moves."""
         self._wall += secs
         self._mono += secs
+        self._awake += secs
 
     def suspend(self, secs: float) -> None:
-        """The host sleeps (a positive span) or the wall clock steps (either sign)."""
+        """The host sleeps (a positive span) or the wall clock steps (either sign).
+
+        A sleep moves ``time.monotonic()`` too where it counts one; a step never does.
+        """
         self._wall += secs
+        if self._monotonic_counts_suspend and secs > 0:
+            self._mono += secs
 
     def __getattr__(self, name: str):
         return getattr(time, name)
 
 
-@pytest.fixture
-def clocks(monkeypatch):
-    clocks = _Clocks()
+@pytest.fixture(params=[False, True], ids=["linux_macos", "windows"])
+def clocks(request, monkeypatch):
+    clocks = _Clocks(monotonic_counts_suspend=request.param)
     monkeypatch.setattr(model_module, "time", clocks)
+    monkeypatch.setattr(platform_compat, "awake_now", clocks.awake_now)
     return clocks
 
 

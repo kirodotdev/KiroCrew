@@ -25,7 +25,7 @@ import logging
 import threading
 from pathlib import Path
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import discard_replacement, replace_with_retry, stage_replacement
 
 logger = logging.getLogger(__name__)
 
@@ -166,10 +166,14 @@ def persist_next_revocation_gen() -> int:
             # then-write torn by process termination would leave an empty file
             # that a later boot must treat as unreadable — with the atomic
             # rename, the file on disk always carries either the old or the
-            # new complete value.
-            tmp = p.with_suffix(p.suffix + ".tmp")
-            tmp.write_text(str(new_gen), encoding="utf-8")
-            replace_with_retry(tmp, p)
+            # new complete value. The temp name is random and opened O_EXCL, so a
+            # link planted at a fixed temp name cannot redirect the write.
+            staged = stage_replacement(p, str(new_gen))
+            try:
+                replace_with_retry(staged, p)
+            except BaseException:
+                discard_replacement(staged)
+                raise
         except OSError:
             logger.warning("could not persist token revocation counter", exc_info=True)
             raise

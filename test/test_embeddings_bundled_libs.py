@@ -14,6 +14,7 @@ import importlib
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -735,7 +736,15 @@ class TestBundledWindowsX86CpuGate:
         with caplog.at_level("WARNING", logger=embeddings_mod.__name__):
             assert _load_bundled_windows_llama(monkeypatch, tmp_path, lambda: missing) is None
 
-        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        # This thread's records on the loader's logger only: caplog takes every logger's
+        # records from every thread, so a shared pool's queue-wait warning, or an earlier
+        # test's embedding thread, can land here (testing-conventions.md, K25).
+        me = threading.get_ident()
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == embeddings_mod.__name__ and r.thread == me and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         assert logged in warnings[0]
         assert "keyword search" in warnings[0]

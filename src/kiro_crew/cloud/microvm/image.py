@@ -132,8 +132,7 @@ GUEST_ENVIRONMENT: dict[str, str] = {
     # The MicroVM is the isolation boundary, so the guest does not also need a user
     # namespace around the model subprocess.
     "KIROCREW_ALLOW_UNSANDBOXED": "1",
-    # Without it the guest fetches a 639 MB embedding model minutes into its life,
-    # inside the window a pack runs in.
+    # Without it the guest fetches a 639 MB embedding model minutes into its life.
     "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
 }
 

@@ -1,4 +1,6 @@
-import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
+import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction, type ReactNode } from 'react'
+import { offlineProps } from '../../../utils/offline'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import { CrewWorkerBreadcrumb } from '../../../components/crew/CrewWorkerBreadcrumb'
 import { Undo2, ExternalLink, Columns2, Search } from 'lucide-react'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
@@ -16,6 +18,7 @@ import { CodeChannelBadge, SlackThreadLink } from '../../../components/CodeChann
 import { PinnedPrompt } from '..'
 import { pinCandidateKey } from '../usePinnedPrompt'
 import SessionTitleControl from '../SessionTitleControl'
+import { heldLook } from './OpeningSession'
 import { EdgeFade } from '../../../app-sdk/ChatScrollChrome'
 import { SidePanelGlyph } from '../../../components/SidePanelGlyph'
 import Clickable from '../../../components/Clickable'
@@ -42,8 +45,15 @@ interface ChatTitleOverlayProps {
   pinExpanded: boolean
   pinFoldRef: MutableRefObject<HTMLDivElement | null>
   pinned: PinnedPromptState | null
+  /** The page's older-messages spinner, drawn in the pinned card while one is shown. */
+  pinnedSpinner?: ReactNode
+  /** The page's older-messages spinner for a waiting jump while no pinned card is shown:
+   *  in its own spot after the title, apart from the row's trailing controls. */
+  headerSpinner?: ReactNode
   scrollToPinnedPrompt: (target: number) => void
-  scrollTranscriptBy: (dy: number) => void
+  scrollTranscriptBy: (dy: number) => boolean | void
+  /** Counts a gesture the pinned card forwards as the reader's own input. */
+  noteReaderInput?: () => void
   setPinExpanded: Dispatch<SetStateAction<boolean>>
   activePoppedOut: boolean
   focusActivePopout: (id: string) => void
@@ -56,6 +66,8 @@ interface ChatTitleOverlayProps {
   headerBand?: boolean
   effectiveMode: string | undefined
   title: string
+  /** The host holds the row (`heldWhile`): its controls are drawn faint, the title is not. */
+  held?: boolean
   activeIsSplitAnchor: boolean
   editingTitle: boolean
   enterSplit: (anchor: string | null, dir?: SplitDir) => void
@@ -105,11 +117,12 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  * The session title row over the transcript (header menu, title, pop-out, side panel and split controls, the header fade), the pinned-prompt fold sentinel, and the pinned prompt.
  */
 export default function ChatTitleOverlay({
-  embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned,
-  scrollToPinnedPrompt, scrollTranscriptBy, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
+  embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned, pinnedSpinner, headerSpinner,
+  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title, held = false,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
+  const paneOnline = usePaneOnline()
   const currentCrewRoot = crewRootOf(currentSlot)
   // A crewmate's session, which its Bot's Sessions tab lists: the same
   // breadcrumb, back to the mate.
@@ -159,7 +172,7 @@ export default function ChatTitleOverlay({
             row on every width (on a phone it sits under the shell bar), so whose
             worker this is and the way back are always on screen. */}
         {breadcrumbRoot && currentSlot && (
-          <div className={`relative pr-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
+          <div className={`relative pr-rail-offset-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-rail-offset-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
             <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
             {/* A phone has Search in the shell bar's ⋯ menu (MobileTopBar). */}
@@ -177,10 +190,13 @@ export default function ChatTitleOverlay({
                 <SidePanelGlyph size={15} />
               </Clickable>
             )}
+            {/* At the row's far end, set apart from Search and the panel opener
+                by the free space, so nothing before it moves when it appears. */}
+            {headerSpinner && <span className="ml-auto flex shrink-0" data-testid="header-jump-spinner">{headerSpinner}</span>}
           </div>
         )}
         {!titleInTopbar && !breadcrumbRoot && (
-        <div style={headerColorStyle} className={`@container/chathead relative pr-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-4' : 'pl-3') : 'pl-5'}`}>
+        <div style={headerColorStyle} className={`@container/chathead relative pr-rail-offset-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-rail-offset-4' : 'pl-rail-offset-3') : 'pl-5'}`}>
           {/* Divider between toggle and title — ALWAYS mounted and
               absolute (zero width, no flex-gap participation) so it can
               never change the row's layout; it rides the row (title
@@ -195,6 +211,7 @@ export default function ChatTitleOverlay({
           <div className="flex items-center rounded-l-md rounded-r-[2px] px-1.5 py-0.5 group-hover/header:bg-bg-hover transition-colors">
           <ChatHeaderMenu
             activeSlot={activeSlot}
+            arrowClass={heldLook(held)}
             agent={currentSlot?.agent}
             onReveal={activeSlot && embedMode !== 'chat' ? () => {
               // The request rides the store, not a window event: with the
@@ -245,6 +262,10 @@ export default function ChatTitleOverlay({
             chip, never the controls. Empty, it is hidden and the controls'
             ml-auto takes the space. */}
         <div className="flex min-w-0 grow items-center justify-end empty:hidden">
+          {/* A waiting jump's spinner with no pinned card to sit in: its own
+              spot after the title, set apart from the trailing controls by the
+              row's free space, so neither the title nor those controls move. */}
+          {headerSpinner && <span className="mr-auto flex shrink-0" data-testid="header-jump-spinner">{headerSpinner}</span>}
           {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
           <SlackThreadLink slot={currentSlot} />
         </div>
@@ -258,7 +279,7 @@ export default function ChatTitleOverlay({
             below) or docked at the bottom. Right-docked and showing, the
             panel is at that edge instead and carries the reserve itself, so
             reserving here too would indent these controls for nothing. */}
-        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
+        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none ${heldLook(held)}${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
         {/* Pop-out control, promoted to the title bar (menu items remain for
             sidebar parity). Mirrors the split-view pattern to its left: a
             dimmed icon to act, an accent chip when the state is active.
@@ -272,7 +293,7 @@ export default function ChatTitleOverlay({
             <ExternalLink size={13} /> {i18nT('pages.chatPage.popped_out')}
           </Clickable>
         ) : (
-          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')}>
+          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.pop_out_sessions')))}>
             <ExternalLink size={15} />
           </TipClickable>
         ))}
@@ -341,6 +362,8 @@ export default function ChatTitleOverlay({
             onCollapsedHeight={onPinCollapsedHeight}
             promptKey={pinCandidateKey(pinned.idx, pinned.ts)}
             scrollTranscriptBy={scrollTranscriptBy}
+            onReaderInput={noteReaderInput}
+            spinner={pinnedSpinner}
           />
         )}
       </div>

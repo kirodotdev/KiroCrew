@@ -494,7 +494,7 @@ class TestTheInstancesHooksRegisterTheTeardown:
         (tmp_path / "config.json").write_text('{"instances": {"enabled": true}}', encoding="utf-8")
         loader._invalidate_config_cache()
 
-        async def _no_revive(_registry, _manager, _state=None):
+        async def _no_revive(_registry, _manager, _state=None, **_budget):
             return None
 
         monkeypatch.setattr(server, "_retake_hops_then_revive", _no_revive)

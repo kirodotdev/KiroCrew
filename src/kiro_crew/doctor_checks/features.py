@@ -133,8 +133,17 @@ def _doctor_model_refused(path: Path, issues: list[str]) -> None:
 
 
 def _doctor_vector_memory(issues: list[str]) -> None:
-    """Render the ``Vector Memory (in-process embeddings)`` section."""
+    """Render the ``Vector Memory (in-process embeddings)`` section.
+
+    With ``memory.embedding_provider: "ollama_http"`` neither the in-process
+    runtime nor its model file is used, so neither is loaded, judged or fetched
+    here, nor is its lib path noted, and their rows say only that; whether the
+    Ollama server serves is not this section's to claim.
+    """
+    from kiro_crew.embeddings import ollama_backend_selected
+
     print("\nVector Memory (in-process embeddings)")
+    server_backend = ollama_backend_selected()
 
     # Through the startup leaf's rule for what counts as an override, so the
     # report and the loader cannot disagree about which directory the libs came
@@ -159,12 +168,14 @@ def _doctor_vector_memory(issues: list[str]) -> None:
         loader_log.propagate = False
     loader_log.addHandler(refusals)
     try:
-        runtime_loaded = cli_doctor._load_llama_class() is not None
+        runtime_loaded = not server_backend and cli_doctor._load_llama_class() is not None
     finally:
         loader_log.removeHandler(refusals)
         loader_log.setLevel(saved_level)
         loader_log.propagate = saved_propagate
-    if runtime_loaded:
+    if server_backend:
+        print("  runtime:     ⏹ not used: memory.embedding_provider is ollama_http")
+    elif runtime_loaded:
         print("  runtime:     ✅ vendored llama-cpp-python importable")
     elif cli_doctor._platform_libs_dirname() is None:
         # Designed degradation, not a defect: no vendored native libs exist for
@@ -213,7 +224,7 @@ def _doctor_vector_memory(issues: list[str]) -> None:
                     print(f"               {reason}")
         issues.append("embedding runtime")
 
-    if _lib_path_raw is not None and not _lib_path_override:
+    if not server_backend and _lib_path_raw is not None and not _lib_path_override:
         # Set, yet not an override by the shared rule: a bundled directory of
         # some Kiro Crew install or an empty value. This remains a note rather
         # than an issue because this install uses its own bundled tree.
@@ -259,27 +270,30 @@ def _doctor_vector_memory(issues: list[str]) -> None:
         if cli_doctor.pip_install_channel_available():
             print(f"               Install: {cli_doctor.pip_install_command_for('faiss-cpu')}")
 
-    _custom = cli_doctor.resolve_custom_model()
-    if _custom is not None:
-        # A custom model is configured. Never suggest the CDN here: the default
-        # model is deliberately not downloaded in this mode, so its reachability
-        # is irrelevant and pointing at it would be misleading advice.
-        if _custom.error:
-            print(f"  model:       ❌ custom model unusable — {_custom.error}")
-            issues.append("custom embedding model unusable")
+    if not server_backend:
+        _custom = cli_doctor.resolve_custom_model()
+        if _custom is not None:
+            # A custom model is configured. Never suggest the CDN here: the default
+            # model is deliberately not downloaded in this mode, so its reachability
+            # is irrelevant and pointing at it would be misleading advice.
+            if _custom.error:
+                print(f"  model:       ❌ custom model unusable — {_custom.error}")
+                issues.append("custom embedding model unusable")
+            elif cli_doctor.model_file_present():
+                print(f"  model:       ✅ {_custom.path} (custom)")
+                print(f"  vector space: {_custom.model_id} @ {_custom.dim}d")
+                _doctor_model_refused(_custom.path, issues)
+            else:
+                print(f"  model:       ❌ custom model not readable: {_custom.path}")
+                issues.append("custom embedding model unreadable")
         elif cli_doctor.model_file_present():
-            print(f"  model:       ✅ {_custom.path} (custom)")
-            print(f"  vector space: {_custom.model_id} @ {_custom.dim}d")
-            _doctor_model_refused(_custom.path, issues)
+            print(f"  model:       ✅ {cli_doctor.default_model_path()}")
+            _doctor_model_refused(cli_doctor.default_model_path(), issues)
         else:
-            print(f"  model:       ❌ custom model not readable: {_custom.path}")
-            issues.append("custom embedding model unreadable")
-    elif cli_doctor.model_file_present():
-        print(f"  model:       ✅ {cli_doctor.default_model_path()}")
-        _doctor_model_refused(cli_doctor.default_model_path(), issues)
+            print("  model:       ⏹ not downloaded yet (downloads in background on gateway start)")
+            cli_doctor._doctor_model_url_reachable(issues)
     else:
-        print("  model:       ⏹ not downloaded yet (downloads in background on gateway start)")
-        cli_doctor._doctor_model_url_reachable(issues)
+        print("  model:       ⏹ not used: memory.embedding_provider is ollama_http")
 
     print("  embeddings:  ✅ always-on")
 

@@ -30,6 +30,7 @@ from kiro_crew.subprocess_pool.executor import (
     unpack_strings,
 )
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _CHILD = pathlib.Path(child_mod.__file__)
@@ -154,7 +155,7 @@ class TestResolutionParity:
         target = tmp_path / "target"
         target.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         assert pool.realpath_spellings(str(link)) == _resolved_spellings(str(link))
         assert str(target.resolve()) in pool.realpath_spellings(str(link))
 
@@ -187,10 +188,10 @@ class TestResolutionParity:
         first.mkdir()
         second.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(first)
+        make_dir_link(link, first)
         assert str(first.resolve()) in pool.realpath_spellings(str(link))
         link.unlink()
-        link.symlink_to(second)
+        make_dir_link(link, second)
         answer = pool.realpath_spellings(str(link))
         assert str(second.resolve()) in answer
         assert str(first.resolve()) not in answer
@@ -222,7 +223,7 @@ class TestRelativePathsResolveLikeTheParent:
         secret = tmp_path / "credential-store"
         secret.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(secret)
+        make_dir_link(link, secret)
         monkeypatch.chdir(tmp_path)
         answer = pool.realpath_spellings("link")
         assert str(secret.resolve()) in answer
@@ -1396,7 +1397,7 @@ class TestChildFunctionsInProcess:
         target = tmp_path / "target"
         target.mkdir()
         link = tmp_path / "link"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         spellings = {os.fsdecode(v) for v in child_mod.realpath_spellings(os.fsencode(str(link)))}
         assert spellings == _resolved_spellings(str(link))
 
@@ -1443,7 +1444,7 @@ class TestChildFunctionsInProcess:
         target = tmp_path / "t"
         target.mkdir()
         link = tmp_path / "l"
-        link.symlink_to(target)
+        make_dir_link(link, target)
         raws = [os.fsencode(str(link)), b"\x00bad", os.fsencode(str(tmp_path / "missing"))]
         out = child_mod.realpath_many(raws)
         assert out[0] == os.fsencode(os.path.realpath(str(link)))

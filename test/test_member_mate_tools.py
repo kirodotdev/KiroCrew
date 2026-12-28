@@ -162,6 +162,17 @@ def test_a_found_capability_goes_straight_to_its_card():
     assert "straight away" in find["description"]
 
 
+def test_every_mate_tool_says_first_that_it_works_only_in_a_bots_own_chat():
+    """Each one refuses elsewhere, so the agent must not learn it by calling."""
+    from kiro_crew import mcp_mate
+
+    tools = mcp_mate._tool_definitions()
+    assert {"key_result_progress", "request_capabilities"} <= {t["name"] for t in tools}
+    for tool in tools:
+        first = tool["description"].split(". ", 1)[0] + "."
+        assert first == "Only in a Bot's own dashboard chat.", tool["name"]
+
+
 def test_an_unreadable_or_missing_template_keeps_the_default_wording(monkeypatch) -> None:
     def boom(*_a):
         raise OSError("unreadable")

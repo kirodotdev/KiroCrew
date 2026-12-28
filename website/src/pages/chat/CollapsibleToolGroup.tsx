@@ -3,6 +3,7 @@ import { CheckCircle, ChevronRight, Handshake, Ban, Wrench, AlertTriangle } from
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { purposeFromToolArgs } from '../../utils/toolPurpose'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
@@ -309,20 +310,20 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
               <div className="max-h-[15em] overflow-y-auto mb-2">
                 {batchPreviews.map((p, i) => (
                   p
-                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} /></pre>
+                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} escapeHidden /></pre>
                     : <div key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 italic text-muted mb-2 last:mb-0">{i18nT('pages.chat.collapsibleToolGroup.batch_preview_none')}</div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{heading}</div>}
+              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{showInvisible(heading)}</div>}
               {/* The FULL command, for the same reason the batch rows are full: a
                   cut preview can hide a destructive suffix behind a benign prefix
                   at the one point the human vets what will run. The box is
                   height-bounded and scrolls, so a long call cannot push the
                   buttons below the fold. */}
-              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} /></pre>
+              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} escapeHidden /></pre>
             </>
           )}
         </div>

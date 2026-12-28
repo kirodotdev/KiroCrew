@@ -69,6 +69,15 @@ def test_the_estimate_counts_prompt_and_result_and_warns_once() -> None:
     assert watch.estimated == 111  # 10 + 1 (at least one per call) + 401 // 4
 
 
+def test_the_workflow_run_schema_says_the_budget_only_warns() -> None:
+    from kiro_crew.mcp_tools.catalog.workflows import schemas
+
+    run = next(s for s in schemas() if s["name"] == "workflow_run")
+    text = run["inputSchema"]["properties"]["budget_total"]["description"]
+    assert "ceiling" not in text
+    assert "warning" in text and "not stopped" in text
+
+
 @pytest.mark.asyncio
 async def test_each_schema_re_ask_is_metered() -> None:
     replies = iter(["x" * 400, '{"a": 1}'])  # one invalid turn, then a valid one

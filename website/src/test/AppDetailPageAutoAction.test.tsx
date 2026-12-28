@@ -86,8 +86,8 @@ describe('AppDetailPage — auto-action deep links', () => {
   it('starts the install when navigated in-app with autoAction state', async () => {
     renderDetail({ state: { autoAction: 'install' } })
     await waitFor(() => expect(installFromRegistryStream).toHaveBeenCalledWith(
-      // No trust card preceded this install, so it names no agent tool to approve.
-      'secretary', expect.any(Function), expect.anything(), undefined,
+      // No trust card preceded this install, so it names no agent tool and no held grant.
+      'secretary', expect.any(Function), expect.anything(), undefined, undefined,
     ))
   })
 

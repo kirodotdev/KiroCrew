@@ -48,6 +48,7 @@ from kiro_crew.dashboard.chat_handlers import (
     deliver_note,
 )
 from kiro_crew.dashboard.chat_persistence import DeleteWitness, session_delete_witness
+from kiro_crew.dashboard.chat_regenerate import opens_turn_without_person as _opener
 from kiro_crew.dashboard.chat_utils import (
     apply_pending_slot_memory_mode,
     effective_session_key,
@@ -241,7 +242,7 @@ class MergePlan:
     """Index in the fork's rows of the last message the parent already has, or -1."""
 
     rows: list[dict]
-    """The fork's rows after ``cursor``: what a merge brings back."""
+    """What a merge brings back: the fork's rows after ``cursor`` the parent lacks."""
 
     context: list[dict]
     """The last few messages before ``cursor``, for the summarizer to read only."""
@@ -383,6 +384,18 @@ def _copied_prefix(fork_rows: list[dict], parent_rows: list[dict]) -> int:
     return fork_end
 
 
+def _copied_openers(rows: list[dict], parent_rows: list[dict]) -> set[int]:
+    """Indexes in *rows* of the openers the parent holds, matched as messages are."""
+    held = [row for row in parent_rows if _opener(row)]
+    ids = {mid for row in held if (mid := _message_id(row))}
+    pre_id = _pre_id_pool((index, row) for index, row in enumerate(held) if not _message_id(row))
+    return {
+        index
+        for index, row in enumerate(rows)
+        if _opener(row) and (_message_id(row) in ids or _take_pre_id_match(pre_id, row) is not None)
+    }
+
+
 def _through_cards(fork_rows: list[dict], cursor: int, cards: list[dict[str, Any]]) -> int:
     """*cursor* moved past every range earlier merges covered that still reads as it did.
 
@@ -433,6 +446,8 @@ def plan_merge(
     """
     cursor = _through_cards(fork_rows, _copied_prefix(fork_rows, parent_rows), cards)
     rows = list(fork_rows[cursor + 1 :])
+    copies = _copied_openers(rows, parent_rows)
+    rows = [row for index, row in enumerate(rows) if index not in copies]
     new_messages = [row for row in rows if _visible(row)]
     through = message_key(new_messages[-1]) if new_messages else None
     context = [row for row in fork_rows[: cursor + 1] if _visible(row)][-_CONTEXT_MESSAGES:]
@@ -984,8 +999,20 @@ def _fit_summary(text: str) -> tuple[str, bool]:
     return cut.rstrip() + "…", True
 
 
+def _summary_rows(rows: list[dict]) -> list[dict]:
+    """*rows* with each turn opener in place as a ``[system]`` user row: automation."""
+    read: list[dict] = []
+    for row in rows:
+        text = row.get("content") if _opener(row) else None
+        if isinstance(text, str) and text.strip():
+            row = {"role": "user", "content": f"[system] {text}", "ts": row.get("ts")}
+        read.append(row)
+    return read
+
+
 def _full_branch_input(rows: list[dict]) -> str:
     """Render every summarizable message in *rows* without excerpts or omissions."""
+    rows = _summary_rows(rows)
     max_content_chars = max(
         (
             len(content)
@@ -1047,7 +1074,9 @@ def _fit_draft_prefix(plan: MergePlan) -> tuple[MergePlan, int]:
 
 def _summary_prompt(plan: MergePlan) -> str | None:
     """The summarizer's prompt, or None when the new rows hold no text to summarize."""
-    branch = extract_turns(plan.rows, assistant_excerpt_chars=_ASSISTANT_EXCERPT_CHARS)
+    branch = extract_turns(
+        _summary_rows(plan.rows), assistant_excerpt_chars=_ASSISTANT_EXCERPT_CHARS
+    )
     if not branch:
         return None
     parts = [_PROMPT]

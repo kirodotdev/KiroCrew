@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import source_corpus
 from session_helpers import cfg_fixture  # noqa: F401 - the cfg fixture, by name
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
 from test_slack_sender_trust import Sessions
@@ -299,6 +300,18 @@ async def test_without_verify_a_malformed_or_owner_id_is_still_refused(_gateway)
         verdict = await shared_access.check(None, user_id, owner_id=OWNER, verify=False)
         assert not verdict.ok and verdict.reason == reason, user_id
     assert _gateway.calls == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_leading_u_or_w_may_differ_from_the_owners_id() -> None:
+    # One member under Slack's two prefixes: only the first letter differs.
+    assert shared_access.is_owner_id("W01AU23", "U01AU23")
+    assert shared_access.is_owner_id("U01AU23", "W01AU23")
+    # A U or W further in names another member, who is listed like anyone else.
+    for user_id, owner_id in (("U01AW23", "U01AU23"), ("W01AU23", "W01AW23")):
+        assert not shared_access.is_owner_id(user_id, owner_id), user_id
+        verdict = await shared_access.lookup(None, user_id, owner_id=owner_id, verify=False)
+        assert verdict.ok and verdict.reason == shared_access.REASON_LISTED, user_id
 
 
 @pytest.mark.asyncio
@@ -1390,7 +1403,7 @@ def _linked_thread_turn(text: str, user_id: str) -> SimpleNamespace:
     names = (
         "sessions thread_ts msg_ts context_builder cron_service conversation_log "
         "subagent_manager task_runner channel_agent target_slot_name route_pinned "
-        "asker_key spool_text user_meta action_context"
+        "asker_key spool_text user_meta action_context team_id"
     ).split()
     return SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock()),
@@ -1511,17 +1524,16 @@ _ADMISSION_SITES = {
 
 def test_only_the_named_sites_admit_a_shared_user() -> None:
     import ast
-    from pathlib import Path
 
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     callers = set()
-    for path in root.rglob("*.py"):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("is_shared_user",), skip_syntax_errors=False
+    ):
         rel = path.relative_to(root).as_posix()
         if rel in ("slack/handler_runtime/access.py", "slack/shared_access.py"):
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 fn = node.func
                 name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")

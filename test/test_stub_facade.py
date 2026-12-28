@@ -62,6 +62,10 @@ class _Run:
         #: What each ``run_bridge`` call leaves on the session, in call order.
         self.bridges: list[dict[str, Any]] = [{"reason": "stdin_eof"}]
         self.reattach: list[Any] = []
+        #: Session attributes the fake reconnect sets before it returns.
+        self.reconnect_marks: dict[str, Any] = {}
+        #: Each ``_emit_error_frames`` call's ids and message, in call order.
+        self.error_messages: list[tuple[list[Any], str]] = []
         self.payload_error: BaseException | None = None
         self.recaller_started = asyncio.Event()
         self.reconnect_payloads: list[dict[str, Any]] = []
@@ -139,12 +143,19 @@ class _Run:
 
         async def emit_error_frames(ids, message, *, pool_label):
             events.append(("errors", list(ids)))
+            self.error_messages.append((list(ids), message))
+
+        async def serve_terminal_error(session, stop, *, message, pool_label):
+            events.append(("serve", message))
+            return 5
 
         async def reconnect_while_draining(
             socket_path, payload, session, stop, *, poolable, pool_label
         ):
             events.append(("reconnect", session.reason))
             self.reconnect_payloads.append(payload)
+            for name, value in self.reconnect_marks.items():
+                setattr(session, name, value)
             return self.reattach.pop(0)
 
         def recaller_loop(writer, channel_id, stop):
@@ -173,6 +184,7 @@ class _Run:
             "_keep_socket_across_exec": keep_socket,
             "run_bridge": run_bridge,
             "_emit_error_frames": emit_error_frames,
+            "_serve_terminal_error": serve_terminal_error,
             "_reconnect_while_draining": reconnect_while_draining,
             "_recaller_loop": recaller_loop,
         }.items():
@@ -193,7 +205,14 @@ class _Run:
 def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     monkeypatch.delenv("KIROCREW_MCP_LOG", raising=False)
     monkeypatch.delenv("MC_MCP_LOG", raising=False)
+    monkeypatch.delenv(stub._KIRO_CLI_CLIENT_APPLICATION_ENV, raising=False)
     return _Run(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def kiro_cli(run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stub runs under a kiro-cli the Kiro CLI harness started (after ``run`` clears it)."""
+    monkeypatch.setenv(stub._KIRO_CLI_CLIENT_APPLICATION_ENV, stub._KIRO_CLI_CLIENT_APPLICATION)
 
 
 # _amain: the ways out before any bridge runs
@@ -347,6 +366,47 @@ async def test_a_reconnect_that_cannot_reattach_ends_the_stub_with_an_error(run:
     run.reattach = [None]
     assert await run() == 1
     assert run.events[-1] == ("alog", "bridge_dead_peer_dead", "uuid-1", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_cli")
+async def test_under_kiro_cli_a_reconnect_that_cannot_reattach_keeps_answering(
+    run: _Run,
+) -> None:
+    run.bridges = [{"reason": "peer_dead", "init": b'{"id": 1}\n'}]
+    run.reattach = [None]
+    assert await run() == 5
+    assert run.events[-2] == ("alog", "bridge_dead_peer_dead", "uuid-1", False)
+    assert run.events[-1][0] == "serve"
+    assert "could not be reached again" in run.events[-1][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("kiro_cli")
+@pytest.mark.parametrize(
+    ("marks", "words"),
+    [
+        ({"server_replaced": True}, "was replaced by one that answers differently"),
+        ({"target_withdrawn": True}, "stopped being shared"),
+        ({}, "could not be reached again"),
+    ],
+)
+async def test_each_terminal_ending_answers_held_and_later_calls_with_its_own_error(
+    run: _Run, marks: dict[str, bool], words: str
+) -> None:
+    run.bridges = [
+        {
+            "reason": "socket_eof",
+            "init": b'{"id": 1}\n',
+            "held": [b'{"jsonrpc": "2.0", "id": 9, "method": "tools/call"}\n'],
+        }
+    ]
+    run.reattach = [None]
+    run.reconnect_marks = marks
+    assert await run() == 5
+    held = [message for ids, message in run.error_messages if ids == [9]]
+    assert len(held) == 1 and words in held[0], run.error_messages
+    assert run.events[-1] == ("serve", held[0])
 
 
 @pytest.mark.asyncio

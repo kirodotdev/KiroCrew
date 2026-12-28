@@ -415,10 +415,17 @@ def init(self: VectorMemoryStore) -> None:
             self._episodic_scoring_refused = None
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # The lesson candidate index is current by the same token. Imported
+            # here: it loads the lesson runtime, which importing this module alone
+            # leaves out.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # The row counts' token is per-connection too (see close()).
             self._connection_generation += 1
             self._count_cache = {}
             self._count_cache_ignored = 0
+            self._fact_rows_ignored = 0
     try:
         self._init_database()
         # Hand plain reads to the pool only once the file is open, migrated and in
@@ -430,7 +437,7 @@ def init(self: VectorMemoryStore) -> None:
         in_wal = row is not None and str(row[0]).lower() == "wal"
         # SQLite names the -wal and -shm after the path it opened, which database_list gives.
         opened = str(main[2]) if in_wal and main is not None and main[2] else ""
-        self._wal_files = (opened, _wal_files_on_disk(opened)) if opened else None
+        self._wal_files = (opened, sqlite_wal.wal_files_on_disk(opened)) if opened else None
         if in_wal:
             self._readers.enable(self._db_path)
     except BaseException:
@@ -484,18 +491,18 @@ def _init_database(self: VectorMemoryStore) -> None:
                     exc,
                 )
         # A store provisioned before records kept an incarnation token gets the table
-        # here, before any write: every accepted write records a token in it.
-        if not self._db.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'"
-        ).fetchone():
-            from kiro_crew.memory_record_metadata import INCARNATION_TABLE_SQL
-
+        # here, before any write: every accepted write records a token in it. This path
+        # never reconciles, so the triggers that start and keep a life are installed here.
+        if not record_meta.life_trigger_is_current(self._db):
             try:
                 with self._db:
-                    self._db.execute(INCARNATION_TABLE_SQL)
+                    self._db.execute("BEGIN IMMEDIATE")  # no writer lands between the DDL
+                    self._db.execute(record_meta.INCARNATION_TABLE_SQL)
+                    record_meta.install_life_trigger(self._db)
             except sqlite3.OperationalError as exc:
                 logger.warning(
-                    "member memory: could not add the incarnation table to %s; will retry: %s",
+                    "member memory: could not add the incarnation table or its triggers "
+                    "to %s; will retry: %s",
                     self._db_path,
                     exc,
                 )
@@ -765,25 +772,18 @@ def close(self: VectorMemoryStore) -> None:
             # must not survive a connection swap.
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # And for the lesson candidate index, which a later init() would find.
+            from kiro_crew.vector_memory_runtime import lesson_candidates
+
+            lesson_candidates.drop(self)
             # Same reason for the row counts: a reopened (or restored) file starts
             # its change counters again, so an old token could match it.
             self._connection_generation += 1
             self._count_cache = {}
             self._count_cache_ignored = 0
+            self._fact_rows_ignored = 0
         finally:
             self._release_store_use_lock()
-
-
-def _wal_files_on_disk(db_path: str) -> tuple[tuple[int, int] | None, ...]:
-    files: list[tuple[int, int] | None] = []
-    for suffix in ("-wal", "-shm"):
-        try:
-            st = Path(f"{db_path}{suffix}").stat()
-        except FileNotFoundError:
-            files.append(None)
-            continue
-        files.append((st.st_dev, st.st_ino))
-    return tuple(files)
 
 
 def reopen_if_wal_unlinked(self: VectorMemoryStore) -> None:
@@ -797,7 +797,7 @@ def reopen_if_wal_unlinked(self: VectorMemoryStore) -> None:
     call tries again, as it does when the checkpoint cannot finish.
     """
     held = self._wal_files
-    if held is None or (None not in held[1] and _wal_files_on_disk(held[0]) == held[1]):
+    if not sqlite_wal.wal_files_replaced(held):
         return
     logger.error(
         "memory store %s: its -wal or -shm was deleted while open; reopening", self._db_path

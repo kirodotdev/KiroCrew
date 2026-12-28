@@ -90,6 +90,7 @@ VALUE_KEYS = frozenset(
         "last_activity",
         "run_started_ts",
         "tags_revision",
+        "turn_started_ts",
         "ts",
         "ttft_ms",
         "updated_at",

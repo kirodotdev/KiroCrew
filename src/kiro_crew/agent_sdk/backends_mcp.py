@@ -43,7 +43,7 @@ from kiro_crew.agent_sdk.backends import (
 #: the array is the only channel CREW has onto the session's MCP surface (the harness
 #: mounts what its own user- and project-scope ``mcpServers`` and plugins declare
 #: beside it): an empty one means the harness works while every Crew tool is
-#: silently absent. The round trip is recorded live on claude-agent-acp 0.113.0
+#: silently absent. The round trip is recorded live on claude-agent-acp 0.115.0
 #: (``test/fixtures/acp_frames/claude/mcp-stdio-mount-live.jsonl``): one element
 #: shaped by ``_acp_server_entry`` mounted, and its tool ran as
 #: ``mcp__crew-probe__crew_probe_echo`` (titled ``crew-probe: crew_probe_echo``)
@@ -84,7 +84,7 @@ from kiro_crew.agent_sdk.backends import (
 # entry with pi's built-in MCP support (``pi.registerMcpServer``; the release that
 # carries it is ``PI_MIN_VERSION``). The array still travels on the wire because
 # the session report reads its roster from it. Captured as a ROUND TRIP against
-# pi-acp 0.0.35 over pi 1.7.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
+# pi-acp 0.0.35 over pi 1.10.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
 # -- the server is asked ``initialize``, ``tools/list`` and ``tools/call``, the call
 # raises ``session/request_permission`` through the gate first, and the tool's own
 # result reaches the turn. A same-named server in pi's own ``mcp.json`` (user-level,
@@ -92,7 +92,7 @@ from kiro_crew.agent_sdk.backends import (
 # refuses that name's tools.
 # goose is the fourth member and it joins on a ROUND TRIP rather than on an accepted
 # element, which is the distinction pi's exclusion exists to draw. Measured on
-# goose 1.61.1: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
+# goose 1.63.0: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
 # placed on ``session/new``, and goose asks the named stdio child ``initialize``,
 # ``notifications/initialized``, ``tools/list`` and ``tools/call``, with the tool's
 # own result arriving back on ``tool_call_update``. Its ``initialize`` advertises
@@ -387,7 +387,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # spec's ``tools`` is read beside the member mounts and ``_deny_zero_tools`` answers
 # every request with the reject option. Measured end to end on a zero-tool spec:
 # ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.35 over
-# pi 1.7.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
+# pi 1.10.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
 # and a tool pi does not have, each ended ``failed`` with nothing on disk, and a
 # session with no gate extension is refused before its first prompt by the routing.
 #
@@ -402,7 +402,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # empty (``refuse_claude_zero_tool_mounts``), and an adapter below
 # ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`` is stopped before its first prompt.
 # Membership also binds ``_deny_zero_tools``, for any request that still arrives.
-# Measured on claude-agent-acp 0.113.0, the installers' pin:
+# Measured on claude-agent-acp 0.115.0, the installers' pin:
 # ``test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl``. With a project
 # allow rule for Bash, Write and WebFetch in force, a prompt asking for all three
 # raised no ``tool_call`` and no permission request and nothing reached the disk;
@@ -556,6 +556,43 @@ ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP = frozenset(
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_COPILOT,
     }
+)
+
+# Backends that have no client for the older HTTP+SSE transport, so Crew's relay
+# (``acp.mcp_relay_launch``) stands between them and a server that speaks only that.
+# MEASURED on each with one such server beside a streamable HTTP one, whose tools
+# worked: codex and pi start the session without the server and name it nowhere, and
+# goose and deepseek refuse a ``session/new`` that types an element ``sse``. claude,
+# opencode and mimocode find the transport themselves; kiro-cli and KAS read their
+# servers from their own files.
+ACP_BACKENDS_MCP_SSE_RELAY = frozenset(
+    {ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE, ACP_BACKEND_DEEPSEEK, ACP_BACKEND_PI}
+)
+
+# Backends that connect to such a server only when its element is typed ``sse``: MEASURED
+# on copilot and strands, which leave an untyped one out of the session without a word
+# and list and call its tools once it is typed. An MCP entry seldom says which transport
+# its address speaks, so Crew types the element (``acp.mcp_relay_launch``).
+ACP_BACKENDS_MCP_SSE_BY_TYPE = frozenset({ACP_BACKEND_COPILOT, ACP_BACKEND_STRANDS})
+
+# Backends that refuse the whole ``session/new`` when one server of its array does not
+# come up, so the user gets no chat at all for one broken server. MEASURED on deepseek
+# with a server that answers 500, one that answers 401, a refused connection, a process
+# that exits at once, one that never answers and one whose file does not exist: each
+# time the start failed, and the working server beside it was lost with it. Crew's relay
+# starts every server of such a session (``acp.mcp_relay_launch``) and answers in the
+# place of one that did not come up, with no tools.
+ACP_BACKENDS_MCP_FAILURE_ENDS_START = frozenset({ACP_BACKEND_DEEPSEEK})
+
+# Backends that start a chat past a server that fails, but wait for one that never
+# answers for longer than a user waits. MEASURED with a process that reads its input and
+# says nothing: goose and copilot had not started after 150 s, and strands ended its
+# process with "Python agent loading timed out". claude, codex, opencode and pi give such
+# a server up within 45 s and go on. Crew's relay answers in its place, for a server
+# whose last status check failed and for a local one with no check yet
+# (``acp.mcp_relay_launch``).
+ACP_BACKENDS_MCP_SILENCE_HOLDS_START = frozenset(
+    {ACP_BACKEND_GOOSE, ACP_BACKEND_COPILOT, ACP_BACKEND_STRANDS}
 )
 
 # Backends that send no MCP init frame over ACP: no server-initialized, init-failure
@@ -715,9 +752,8 @@ ACP_BACKENDS_MCP_RELAUNCH_RELOAD = frozenset({ACP_BACKEND_STRANDS})
 # ``test/fixtures/acp_frames/codex/saved-spec-projection-live.jsonl``).
 # kiro-cli is not a member: it reads ``--agent`` off disk at spawn and has no
 # per-session channel for a whole spec, and Crew never writes a spec it does not
-# own. pi is not a member: its projection is broker-only, so a declared server does
-# not reach it. deepseek, opencode, goose and copilot read the same array but have no
-# live capture of a spec-declared server running, so none inherits the claim.
+# own. pi, deepseek, opencode, goose and copilot are handed the spec's servers too but
+# have no live capture of a spec-declared server running, so none inherits the claim.
 # Templates Crew owns (default, worker, conductors) are merged by their installer and
 # reach every backend; this set is only about the others.
 ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN = frozenset(

@@ -116,7 +116,8 @@ async def test_a_cold_slot_judges_effort_on_the_model_a_foreign_pin_falls_to(mon
 
     data = await _caps(_state(slot), slot.key)
 
-    assert data["backend"] == ""
+    # A stored Kiro CLI pick (``""``) runs on KAS.
+    assert data["backend"] == "kas"
     assert data["effort_supported"] is False
 
 

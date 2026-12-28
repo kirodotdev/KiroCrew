@@ -197,7 +197,7 @@ def _wire_handler(
     import kiro_crew.dashboard.handlers.source_providers as sp
     import kiro_crew.dashboard.handlers_instances as hi
 
-    monkeypatch.setattr(hi, "_guard", lambda request, operation: denied)
+    monkeypatch.setattr(hi, "_guard", AsyncMock(return_value=denied))
     monkeypatch.setattr(sp, "is_owner_dashboard_request", lambda request: owner)
     monkeypatch.setattr(
         sh,

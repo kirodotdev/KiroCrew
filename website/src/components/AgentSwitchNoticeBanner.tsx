@@ -6,6 +6,7 @@ import { setAgentSwitchNotice, switchSlot } from '../store/chatSlice'
 import { createChatForView, showCreatedChat } from '../lib/createdChatView'
 import { isChatPath } from '../hooks/notificationBanner'
 import { appPathname } from '../lib/basePath'
+import { isFramedOrEmbeddedPath } from '../lib/framedWindow'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { errMessage } from '../utils/thunkError'
 import ErrorNotice from './ErrorNotice'
@@ -63,7 +64,7 @@ export default function AgentSwitchNoticeBanner({ notice }: { notice: AgentSwitc
   // the embed tab strip), which a bare switch would bypass, so the offer is
   // made only in the dashboard window.
   const path = appPathname()
-  const framed = path.startsWith('/popout/') || path.startsWith('/embed/')
+  const framed = isFramedOrEmbeddedPath(path)
   const openSlot = framed ? undefined : notice.openSlot
   const undoClose = framed ? undefined : notice.undoClose
   const shortcutsOn = useShortcutsEnabled()

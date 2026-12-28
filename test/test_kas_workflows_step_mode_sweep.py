@@ -25,6 +25,7 @@ from chat_mode_security_helpers import (  # noqa: F401 -- fixtures are requested
 from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
+from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.chat_runner import _kas_step_identity_reader, _kas_step_mode_reader
 from kiro_crew.dashboard.state import SlotOrigin, row_mid
@@ -133,8 +134,10 @@ async def test_a_change_to_trust_reads_leaves_a_held_step_held(state, held):
 @pytest.mark.parametrize("action", ["trust", "trust_reads", "yolo"])
 @pytest.mark.asyncio
 async def test_a_trust_press_on_one_of_the_chats_requests_leaves_a_held_step_held(
-    state, held, action
+    state, held, action, monkeypatch
 ):
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     # Given: a step's ls held while the chat was in Normal
     router, rt, slot, _refuse = await _hold(held)
     # When: the person presses Trust, Trust reads or YOLO on one of the chat's own requests

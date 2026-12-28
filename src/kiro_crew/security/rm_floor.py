@@ -50,6 +50,18 @@ _EXPANDED_HOME = "\2"  # a ``$HOME`` its carrier expands: home whatever quotes t
 #: reports ``(is_redirection, consumes_next_word)``; it reads a WHOLE token, so
 #: :func:`_segments` keeps a redirection and its fd prefix in one word (below).
 _HOME_WORDS = frozenset({"~", "$HOME", "${HOME}", _EXPANDED_HOME})
+#: Windows only. PowerShell's own names for the profile folder, upper-cased as
+#: :func:`_ps_target_kind` reads a ``$`` word, each also braced (``${env:HOME}``).
+_PS_HOME_WORDS = frozenset(
+    {"$ENV:USERPROFILE", "${ENV:USERPROFILE}", "$ENV:HOME", "${ENV:HOME}"}
+    | {
+        d + p
+        for d in ("$ENV:HOMEDRIVE", "${ENV:HOMEDRIVE}")
+        for p in ("$ENV:HOMEPATH", "${ENV:HOMEPATH}")
+    }
+)
+#: Windows only. cmd's names for the profile folder, upper-cased.
+_CMD_HOME_WORDS = frozenset({"%USERPROFILE%", "%HOMEDRIVE%%HOMEPATH%"})
 _LITERAL_SHELLS = _shell._NESTED_SHELL_PROGRAMS - {"busybox"}  # busybox's next word is the applet
 _PRINTERS = frozenset({"echo", "printf"})  # a pipe stage whose own words are what it prints
 _SUBST = _commands.SUBST  # a substitution: may expand to nothing, unlike a literal ``\0``
@@ -90,12 +102,43 @@ def _pull_trailing_fd_prefix(seg: "list[str]") -> str:
 
 
 def _can_fire(command: str) -> bool:
-    if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(command):
-        return True
-    if _CAN_FIRE_RE.search(command):
-        return True
-    # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
-    return "\\\n" in command and bool(_CAN_FIRE_RE.search(_shell._fold_line_continuations(command)))
+    # on Windows also with cmd's and PowerShell's escapes applied: ``r^d`` runs ``rd``
+    for text in dict.fromkeys((command, _windows_escapes_applied(command))):
+        if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(text):
+            return True
+        if _CAN_FIRE_RE.search(text):
+            return True
+        # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
+        if "\\\n" in text and _CAN_FIRE_RE.search(_shell._fold_line_continuations(text)):
+            return True
+    # a substitution in the program word, or one that prints nothing, splits no word
+    # (``r$(true)m -rf ~``), and an unset parameter expands to nothing (``r${x}m``)
+    if "$" in command or "`" in command:
+        try:
+            read_out = _commands.substitutions_read_out(command)
+        except Exception:  # incl. RecursionError: the floor's own read fails closed
+            return True
+        # a nested script's own spans too (``sh -c 'r"$(true)"m -rf ~'``), read quote-blind
+        views = (
+            read_out,
+            _PARAM_RE.sub("", read_out),
+            _commands._bare_word(command, quote_blind=True),
+        )
+        return any(_CAN_FIRE_RE.search(t) for t in views)
+    return False
+
+
+def _windows_escapes_applied(command: str) -> str:
+    """*command* with cmd's ``^`` and PowerShell's backtick escapes applied, on Windows
+    only: each mark is dropped and the character after it kept (``r^d`` runs ``rd``), and
+    a ``^`` before a newline joins the two lines (one at the end is dropped). A backtick
+    before a newline stays for the continuation reading (:data:`_PS_CONTINUATION_RE`),
+    and a backtick before a backtick, ``$`` or a double quotation mark is read as a plain ``_``:
+    PowerShell reads that pair as the literal mark (``"`$HOME"`` names a folder called
+    ``$HOME``). Elsewhere *command* itself."""
+    if not platform_compat.IS_WINDOWS:
+        return command
+    return _WINDOWS_ESCAPE_RE.sub(lambda m: "_" if m[1] else m[2] or "", command)
 
 
 #: The scratch roots whose direct entries an ``rm`` may remove without the rm rows asking.
@@ -148,14 +191,126 @@ _DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
 #: shortcut: a PowerShell line ending in ``~\`` with more lines after it is not read as
 #: home, because bash would fold it; reading it needs to know which shell runs the text.
 _ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}))\\(?!\n)")
+#: Windows only. The same, also after a profile variable (``$env:USERPROFILE\``,
+#: ``%USERPROFILE%\``), for one more view: the first view keeps its reading of that ``\``.
+_PROFILE_BACKSLASH_RE = re.compile(
+    r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}|"
+    + "|".join(map(re.escape, sorted(_PS_HOME_WORDS | _CMD_HOME_WORDS)))
+    + r"))\\(?!\n)"
+)
 #: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
 #: CRLF), which joins the two lines into one command.
 _PS_CONTINUATION_RE = re.compile(r"`\r?\n")
+#: Windows only. An escape the floor applies (:func:`_windows_escapes_applied`): a ``^``
+#: before a newline or at the end, or a ``^`` or backtick before any other character
+#: (group 2); a backtick before a backtick, ``$`` or a double quotation mark is a literal (group 1).
+_WINDOWS_ESCAPE_RE = re.compile(r"(`[`$\"])|\^(?:\r?\n|\Z)|[\^`]([^\r\n])")
+#: Windows only. Where a PowerShell comment (``#`` or ``<#``) may start: right after one of
+#: these. Glued to the word before it, ``<#`` is part of that word (``-Recurse<##>-Force``);
+#: one more reading also starts one right after a ``,`` or a parameter's ``:``.
+_PS_TOKEN_ENDS = ("", " ", "\t", "\r", "\n", ";", "|", "&", "(", ")", "{", "}")
+#: Windows only. PowerShell's other quotation marks, each as the ASCII quote of its family.
+_PS_QUOTE_FAMILY = str.maketrans("\u2018\u2019\u201a\u201b\u201c\u201d\u201e", "''''\"\"\"")
+#: Windows only. What ends a PowerShell parameter word before its ``:`` (a quote makes the
+#: word an argument), so a ``:`` after one of these is not a parameter's.
+_PS_PARAMETER_STOPS = frozenset(" \t\r\n;|&(){},.[:'\"").union(map(chr, _PS_QUOTE_FAMILY))
 #: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
 #: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
 _GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
 #: The glued values that turn a PowerShell switch on: ``-WhatIf:$true``, ``-WhatIf:1``.
 _PS_TRUE_VALUES = frozenset({"$true", "1"})
+
+
+def _ps_here_string_at(plain: str, i: int) -> bool:
+    """*plain*[i] opens a PowerShell here-string: ``@'`` or ``@"``, then blanks to the line end."""
+    if not plain.startswith(("@'", '@"'), i):
+        return False
+    j = i + 2
+    while plain[j : j + 1] in (" ", "\t"):
+        j += 1
+    return plain[j : j + 1] in ("\r", "\n")
+
+
+def _ps_parameter_colon(out: "list[str]") -> bool:
+    """*out*, the text read so far, ends in the ``:`` that closes a PowerShell parameter
+    word (``-Path:``): a ``-`` at a token start, then a letter, ``_`` or ``?``. PowerShell
+    starts a new token right after that ``:``."""
+    k = len(out) - 1
+    while k and len(out[k - 1]) == 1 and out[k - 1] not in _PS_PARAMETER_STOPS:
+        k -= 1
+    word, before = "".join(out[k:-1]), out[k - 1][-1:] if k else ""
+    return (
+        word[:1] == "-"
+        and (word[1:2].isalpha() or word[1:2] in ("_", "?"))
+        and before in _PS_TOKEN_ENDS
+    )
+
+
+def _ps_token_start(out: "list[str]", before: str, glued: bool) -> bool:
+    """PowerShell starts a token after *out*, the text read so far, which ends in *before*:
+    after one of ``_PS_TOKEN_ENDS`` or, with *glued*, after a ``,`` or a parameter's ``:``."""
+    return before in _PS_TOKEN_ENDS or (
+        glued and (out[-1] == "," or (out[-1] == ":" and _ps_parameter_colon(out)))
+    )
+
+
+def _ps_without_block_comments(text: str, glued: bool = False) -> str:
+    """*text* with each PowerShell block comment ``<# … #>`` blanked (*glued*: any comment cut).
+
+    Only a comment PowerShell reads counts: none inside ``'…'`` (literal, ``''`` is a
+    quote), ``"…"`` (a backtick escapes, a ``$( )`` body is code again), a here-string,
+    ``${…}`` or a ``#`` line comment, nor one glued to the word before it; the typographic
+    quotes count as quotes. Block comments do not nest, so the first ``#>`` ends one, and
+    an unterminated ``<#`` hides the rest of the text. With *glued*, the token starts right
+    after a ``,`` and a parameter's ``:`` (``-Path:<# #>~``) count too, for a ``<#`` and a
+    ``#`` line comment alike, and nothing replaces a comment of either kind (a line comment's
+    newline stays), so it reads as the text without its comments: ``-WhatIf:<##>$true``
+    as ``-WhatIf:$true``, as PowerShell binds it.
+    """
+    out: list[str] = []
+    frames = [("code", 0)]  # code with its open ``(`` count, or an open ``'`` / ``"`` string
+    plain = text.translate(_PS_QUOTE_FAMILY)  # read for quotes only; the output keeps text's
+    i, n = 0, len(text)
+    while i < n:
+        ch, quote, (kind, depth) = text[i], plain[i], frames[-1]
+        before = out[-1][-1:] if out else ""  # a removed comment's blank ends a token too
+        step = 1
+        if ch == "`" and kind != "'":
+            step = 2  # a backtick escapes the next character
+        elif kind != "code":
+            if quote == kind and plain[i + 1 : i + 2] == kind:
+                step = 2  # a doubled quote is the quote character itself
+            elif quote == kind:
+                frames.pop()
+            elif kind == '"' and text.startswith("$(", i):
+                frames.append(("code", 0))
+                step = 2
+        elif text.startswith("<#", i) and _ps_token_start(out, before, glued):
+            end = text.find("#>", i + 2)
+            out.append("" if glued else " ")
+            i = n if end < 0 else end + 2
+            continue
+        elif _ps_here_string_at(plain, i) or (ch == "#" and _ps_token_start(out, before, glued)):
+            mark = "\n" if ch == "#" else "\n" + plain[i + 1] + "@"
+            end = plain.find(mark, i + 1)
+            step = (n if end < 0 else end + len(mark)) - i
+            if glued and ch == "#":  # *glued*: a line comment goes too; its newline stays
+                out.append("\n" if end >= 0 else "")
+                i += step
+                continue
+        elif quote in "'\"":
+            frames.append((quote, 0))
+        elif text.startswith("${", i):
+            step = (text.find("}", i) + 1 or n) - i
+        elif ch == "(":
+            frames[-1] = (kind, depth + 1)
+        elif ch == ")" and depth:
+            frames[-1] = (kind, depth - 1)
+        elif ch == ")" and len(frames) > 1:
+            frames.pop()  # the end of a ``$( )`` body inside double quotes
+        out.append(text[i : i + step])
+        i += step
+    return "".join(out)
 
 
 def _is_scratch_entry(word: str) -> bool:
@@ -228,10 +383,13 @@ def _is_drive_root(word: str) -> bool:
     return platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word) is not None
 
 
-def _target_kind(word: str, git_bash: bool = True) -> "str | None":
+def _target_kind(
+    word: str, git_bash: bool = True, home_words: "frozenset[str]" = _HOME_WORDS
+) -> "str | None":
     """``root`` / ``home`` when *word* is that dir itself, with an optional ``/`` or ``/*``.
     On Windows a drive root counts as ``root``, and with *git_bash* so does ``/c``, which
-    only a Git Bash ``rm`` spells that way (PowerShell and cmd read it as a folder)."""
+    only a Git Bash ``rm`` spells that way (PowerShell and cmd read it as a folder).
+    *home_words* are the spellings of home the reading shell expands."""
     if _is_drive_root(word):
         return "root"
     base = word[:-2] if word.endswith("/*") else word
@@ -241,7 +399,7 @@ def _target_kind(word: str, git_bash: bool = True) -> "str | None":
     drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
     if drive and git_bash and platform_compat.IS_WINDOWS:
         return "root"
-    return "home" if base in _HOME_WORDS else None
+    return "home" if base in home_words else None
 
 
 def _segments(command: str, track: bool = True) -> "list[str]":
@@ -340,7 +498,7 @@ def _past_wrappers(words: "list[str]") -> "list[str]":
     no wrapper, or names no program after its launchers, comes back unchanged; one
     whose launcher runs nothing (``sudo -l``, ``command -v``) comes back empty.
     """
-    if not words or _shell._program_basename(words[0]) not in _wrappers():
+    if not words or _shell._program_basename(words[0]).lower() not in _wrappers():
         return words
     launched = _launched(words, _wrappers())
     return [] if launched is None else launched or words
@@ -369,7 +527,8 @@ def _launched(
     i = 0
     while i < len(words):
         word = words[i]
-        program = _shell._program_basename(word)
+        # any case, as ``RM`` (``SUDO rm``); an option word keeps its case (``-l``, not ``-L``)
+        program = _shell._program_basename(word).lower()
         keyword = word in _shell._KEEPS_COMMAND_POSITION and program not in wrappers
         if not word or ENV_ASSIGNMENT_RE.match(word) or keyword:  # ``env A=1 sudo …``
             i += 1
@@ -452,79 +611,138 @@ def _rm_wipe_targets(command: str) -> "set[str]":
     kinds: set[str] = set()
     # read with and without ``${…}`` tracking: the untracked reading is the
     # base one, so tracking can only add refusals
-    # each segment with whether the rm reading reads it too (the Windows reader reads all)
+    # each segment with whether the rm reading reads it too (the Windows reader reads all;
+    # ``None``: only for a Windows spelling of rm, see below)
     # Bash drops a redirection anywhere in a command before it runs the program, so
     # ``sudo 2>/dev/null rm -rf /`` runs the same ``rm`` as ``sudo rm -rf /``: each
     # command with one is also rendered without the live redirections the reader
     # found, so a quoted ``'>'`` stays a word. The reading as written still stands.
-    segments = [
+    segments: "list[tuple[str, bool | None]]" = [
         (s, True)
         for track in (True, False)
         for s in _render_segments(command, track, quoted_tilde=False, also_dropped=True)
     ]
+    escaped_segments: "list[tuple[str, bool | None]]" = []  # read after the others, see below
     if platform_compat.IS_WINDOWS:
         # PowerShell joins a line that ends in a backtick to the next one, so
         # ``Remove-Item -Recurse -Force `` + backtick-newline + ``~`` is one command; the
         # shared reader splits it at the newline, so the joined text is read as well.
         joined = _PS_CONTINUATION_RE.sub(" ", command)
-        for text in dict.fromkeys((command, joined)):
-            if text is not command:
-                segments += [(s, True) for s in _segments(text)]
-            # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``
-            view = _ROOT_BACKSLASH_RE.sub(r"\1/", text)
-            segments += [(s, True) for s in _segments(view)] if view != text else []
-            if "~" in text:  # PowerShell resolves a quoted ``~``; rm does not
-                segments += [(s, False) for s in _render_segments(view, True, quoted_tilde=True)]
-    for segment, rm_reads in segments:
+        # PowerShell reads a block comment ``<# … #>`` as a blank and runs what follows it,
+        # while the shared reader ends the line at its ``#``; that text is read as well,
+        # from the command as written and as joined, and once more as the text without its
+        # comments, those right after a ``,`` or a parameter's ``:`` too; each only adds targets
+        uncommented = [
+            _ps_without_block_comments(t, glued)
+            for t in (command, joined)
+            if "<#" in t
+            for glued in (False, True)
+        ]
+        # cmd drops a ``^`` and PowerShell a backtick and keeps the next character, so each
+        # text above is read once more that way, by their delete readings and, for a Windows
+        # spelling of rm (``rm.exe``), the rm reading: a bare ``rm`` is Git Bash's, which
+        # keeps a ``^`` and runs a backtick span as a command (``rm -rf `find ~ -name x` ``)
+        texts: "dict[str, bool | None]" = dict.fromkeys((command, joined, *uncommented), True)
+        for text in [_windows_escapes_applied(t) for t in texts]:
+            texts.setdefault(text, None)
+        for text, rm_reads in texts.items():
+            into = segments if rm_reads else escaped_segments  # list ``+=`` extends in place
+            try:
+                if text is not command:
+                    into += [(s, rm_reads) for s in _segments(text)]
+                # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``;
+                # the view after a profile variable is one more view, so it only adds targets
+                views = (rx.sub(r"\1/", text) for rx in (_ROOT_BACKSLASH_RE, _PROFILE_BACKSLASH_RE))
+                for n, view in enumerate(dict.fromkeys(views)):
+                    try:
+                        into += [(s, rm_reads) for s in _segments(view)] if view != text else []
+                        if "~" in text:  # PowerShell resolves a quoted ``~``; rm does not
+                            into += [
+                                (s, False) for s in _render_segments(view, True, quoted_tilde=True)
+                            ]
+                    except Exception:  # incl. RecursionError
+                        if n == 0:  # an error in the profile view leaves the first view's targets
+                            raise
+            except Exception:  # incl. RecursionError
+                # A comment or escape reading only adds: text it cannot read (the depth
+                # cap stops at that ``#``) leaves the other readings' targets standing.
+                if text in (command, joined):
+                    raise
+    for i, (segment, rm_reads) in enumerate([*segments, *escaped_segments]):
+        try:
+            tokens = _shell._shell_tokens(segment)
+        except Exception:  # incl. RecursionError
+            if i < len(segments):
+                raise
+            continue  # an escaped text's segment only adds targets too
+        # bash expands a brace group before anything else: ``r{m,} -rf {~,}`` runs ``rm r -rf ~``
+        braced = _commands.brace_expanded(segment, _shell._shell_tokens) if "{" in segment else None
+        for argv in filter(None, (tokens, braced)):
+            kinds |= _argv_wipe_targets(argv, rm_reads, i < len(segments))
+    return kinds
+
+
+def _argv_wipe_targets(tokens: "list[str]", rm_reads: "bool | None", must_read: bool) -> "set[str]":
+    """The targets one segment's argv *tokens* wipes, for :func:`_rm_wipe_targets`; an error
+    is raised only when *must_read* (an escaped text's segment only adds targets)."""
+    kinds: set[str] = set()
+    try:
         # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
         # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
-        words = _program_words(_shell._shell_tokens(segment))
+        words = _program_words(tokens)
         while (launched := _program_words(_past_wrappers(words))) != words:
             words = launched
         name = _shell._program_basename(words[0]) if words else ""
         if platform_compat.IS_WINDOWS:
             kinds |= _windows_wipe_targets(name.lower(), words[1:])
-        if not rm_reads:
-            continue
-        if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
-            continue
-        recursive = force = done = False
-        sure_force = False  # force from a word GNU rm itself reads as options
-        operands = []
-        for arg in words[1:]:
-            if done or not arg.startswith("-") or arg == "-":
-                operands.append(arg)
-            elif arg == "--":
-                done = True
-            elif arg.startswith("--"):
-                recursive = recursive or arg == "--recursive"
-                force = force or arg == "--force"
-                sure_force = sure_force or arg == "--force"
-            else:
-                recursive = recursive or "r" in arg or "R" in arg
-                if "f" in arg:
-                    force = True
-                    sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
-        if recursive and force:
-            # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
-            # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
-            # or reads it as a file name after the first operand. So a drive root, which
-            # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
-            # ``--force``); PowerShell's own reading of the same words is
-            # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
-            # that f is force.
-            kinds |= {
-                kind
-                for arg in operands
-                if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
-            }
+    except Exception:  # incl. RecursionError
+        if must_read:
+            raise
+        return kinds
+    if not (rm_reads or (rm_reads is None and name.lower() in _RM_WORDS - {"rm"})):
+        return kinds
+    # any case: a case-insensitive file system (macOS, Windows) runs ``RM`` as ``rm``
+    if name.lower() not in _RM_WORDS:
+        return kinds
+    recursive = force = done = False
+    sure_force = False  # force from a word GNU rm itself reads as options
+    operands = []
+    for arg in words[1:]:
+        if done or not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+        elif arg == "--":
+            done = True
+        elif arg.startswith("--"):
+            recursive = recursive or arg == "--recursive"
+            force = force or arg == "--force"
+            sure_force = sure_force or arg == "--force"
+        else:
+            recursive = recursive or "r" in arg or "R" in arg
+            if "f" in arg:
+                force = True
+                sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
+    if recursive and force:
+        # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
+        # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
+        # or reads it as a file name after the first operand. So a drive root, which
+        # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
+        # ``--force``); PowerShell's own reading of the same words is
+        # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
+        # that f is force.
+        kinds |= {
+            kind
+            for arg in operands
+            if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
+        }
     return kinds
 
 
 def _ps_target_kind(word: str) -> "str | None":
-    """:func:`_target_kind` for PowerShell, whose variable names ignore case: ``$home``
-    and ``${Home}/*`` are home there, while the rm reading keeps ``$HOME`` exact."""
-    return _target_kind(word.upper() if word[:1] == "$" else word, git_bash=False)
+    """:func:`_target_kind` for PowerShell, whose variable names ignore case: ``$home``,
+    ``${Home}/*`` and ``$env:UserProfile`` are home there, while the rm reading keeps
+    ``$HOME`` exact."""
+    upper = word.upper() if word[:1] == "$" else word
+    return _target_kind(upper, git_bash=False, home_words=_HOME_WORDS | _PS_HOME_WORDS)
 
 
 def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
@@ -577,11 +795,12 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
-            # cmd never expands ``~``: only a drive root is a root there
+            # cmd never expands ``~`` or ``$HOME``: its home is ``%USERPROFILE%``, any case
             kinds |= {
-                "root"
+                kind
                 for arg in args
-                if arg not in switches and _target_kind(arg, git_bash=False) == "root"
+                if arg not in switches
+                and (kind := _target_kind(arg.upper(), git_bash=False, home_words=_CMD_HOME_WORDS))
             }
     return kinds
 
@@ -864,6 +1083,12 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
             _without_bodies(source) if "<<" in source else source
         )
         kinds |= _rm_wipe_targets(folded) if folded != source else set()  # bash folds them
+        # a ``$(…)`` / backtick span whose output is known is that output (``$HOME$()``)
+        try:
+            read_out = _commands.substitutions_read_out(source)
+        except Exception:  # incl. RecursionError: this reading only adds targets
+            read_out = source
+        kinds |= _rm_wipe_targets(read_out) if read_out != source else set()
         for payload in _heredoc_payloads(source) if "<<" in source else ():
             if len(payload) < len(source) and payload not in seen:
                 seen.add(payload)

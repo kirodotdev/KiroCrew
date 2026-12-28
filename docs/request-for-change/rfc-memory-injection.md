@@ -384,7 +384,7 @@ unchanged. Existing rows are unchanged.
 | Where | What runs | Effect |
 |---|---|---|
 | Private consolidation, in the write transaction | P3 steps 1-2 (normalized text) | a textual copy merges into the existing row |
-| Private consolidation, when backfill gives the new row its vector | P3 step 3, only for rows this consolidation wrote and that are not yet served | a match retires the new row with a revision and counts it; the leader is untouched |
+| Private consolidation, when backfill gives the new row its vector | P3 step 3, only for rows this consolidation wrote and that are not yet served | a match whose group leader comes first in P3's visit order (an L1 row, or one newer than the new row) retires the new row with a revision and counts it; a match with an older L3 leader keeps both, since the new row may correct it and R4 shows the newer in the rule block; the leader is untouched |
 | Render, rule block | P3 leader fold | duplicates take no room; the block prints "folded N near-duplicate rules; learn_list shows all" |
 | Maintain | P3 plus an uncertain band | proposals only (section 7) |
 
@@ -692,8 +692,14 @@ sign-off):
   both steps admit only rows the rule block would serve (the renderer's own
   eligibility and render filters), so a row no prompt shows never leads;
   a match retires the new row under `enforce` with a revision, and the leader
-  is untouched. "Not yet served" means no dashboard turn's injection receipt
-  names it; an unreadable or oversized receipt set counts as served. Known gap:
+  is untouched, but only when the group's leader comes before the new row in
+  P3's visit order (an L1 row, or one newer than the new row). A match with an
+  older L3 leader keeps both rows and is counted (`kept_newer`): with the shipped
+  embedding model a reversed rule or a changed number scores 0.95 to 0.99, so
+  the new row may be a correction, and R4 already shows the newer in the rule
+  block (the findings tier and explicit recall list both).
+  "Not yet served" means no dashboard turn's injection receipt names it; an
+  unreadable or oversized receipt set counts as served. Known gap:
   only dashboard turns write receipts, and on a worker thread, so a row a CLI,
   task-runner or incognito session was given can still be retired; its leader
   stays served and the revision restores it.

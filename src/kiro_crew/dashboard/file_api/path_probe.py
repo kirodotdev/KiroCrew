@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _PATH_PROBE_EXEC_CEILING_SECS,
         _PATH_PROBE_STALL_SECS,
         _PATH_PROBE_STUCK_TO_REFUSE,
+        _drive_spelling,
         _path_probe_inflight,
         _path_probe_inflight_lock,
         _ProbeT,
@@ -78,11 +79,17 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
 
     *canonical_gate* is :func:`kiro_crew.hooks.validate_file_path`'s keyword, for a
     caller on a worker thread that judges the returned path again itself.
+
+    On Windows a share path the validator would refuse is judged in the spelling of the
+    drive letter mapped to it, when there is one: a mapped drive's folders resolve to
+    the share, so the file browser and search hand them back spelled as the share.
     """
     from kiro_crew.hooks import validate_file_path  # noqa: F811
 
     if _CONTROL_CHARS_RE.search(raw):
         return None
+    if _unc_path_refused(raw):
+        raw = _drive_spelling(raw) or raw
     # Passed only when set: a default call keeps the one-argument shape stand-ins take.
     if canonical_gate:
         validated = validate_file_path(raw, canonical_gate=True)
@@ -104,8 +111,47 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
     return validated
 
 
+def _refuse_if_unverified(raw: str) -> None:
+    """Raise :class:`_PathProbeBusy` when the path gate's refusal of *raw* was a stall.
+
+    Asked only after :func:`_validate_dashboard_path` or the sensitive-path recheck
+    refused *raw*. The sensitive-path gate refuses a path it could not verify within
+    the resolver budget exactly as it refuses a match, which is right: nothing is
+    served. But while every resolver child is leased the gate cannot judge ANY path,
+    so answering that refusal as "invalid or forbidden" tells the dashboard an
+    ordinary file is permanently off limits. Raised here, the refusal reaches every
+    file route as the busy answer its own probe pool gives: a coded 503, retry
+    shortly. While the resolver is saturated that answer is the same for every path,
+    a credential file included, so it tells a caller nothing about the path.
+
+    The second reading is :func:`kiro_crew.hooks.screen_file_path`'s own classifier,
+    which reads the list again only because the first reading refused. A confirmed
+    match and a failed fixed check keep the caller's own answer. A refusal the
+    second reading does not reproduce means the first check did not complete, and
+    a Windows link whose own target cannot be read is UNCHECKED there too, so both
+    answer retry; neither is ever served.
+    Blocking: it runs on the worker thread the refused validation ran on.
+    """
+    from kiro_crew.hooks import PathDecline, screen_file_path  # noqa: F811
+
+    if _CONTROL_CHARS_RE.search(raw):
+        return
+    try:
+        screened = screen_file_path(raw)
+    except ValueError:  # a NUL byte: the caller's malformed-path answer stands
+        return
+    if screened is PathDecline.UNCHECKED:
+        raise _PathProbeBusy()
+
+
 class _PathProbeBusy(Exception):
-    """No worker on the chosen pool freed up within the admission window."""
+    """No worker freed up in time: the chosen pool's, or the path gate's resolver.
+
+    Raised by :func:`_run_path_probe` when the probe pool does not admit the call
+    within its window, and from inside a probe by :func:`_refuse_if_unverified`
+    when the sensitive-path resolver could not verify the path within its budget.
+    Every file route answers both with :func:`_probe_busy_response`.
+    """
 
 
 # Named by the path callers import it from: a traceback or an error chain renders a raised
@@ -319,6 +365,7 @@ def _probe_busy_response(
     *,
     resource: str,
     tool_name: str = "",
+    tool_kind: str = "",
     operation: str = "",
     caller: str = "dashboard",
     session_key: str = "dashboard",
@@ -328,14 +375,16 @@ def _probe_busy_response(
 
     Pass ``tool_name`` for endpoints that audit through ``log_tool_invocation``
     and ``operation`` for those that use ``log_api_access``, matching whichever
-    the endpoint's other outcomes already use. One ``json_response`` site, so the
-    error-code contract counts every adopter as one.
+    the endpoint's other outcomes already use, and the ``tool_kind`` they log
+    with. One ``json_response`` site, so the error-code contract counts every
+    adopter as one.
     """
     if tool_name:
         _sel().log_tool_invocation(
             session_key=session_key,
             source=source,
             tool_name=tool_name,
+            tool_kind=tool_kind,
             outcome="failure",
             error="path_probe_busy",
             resources=resource,
@@ -403,5 +452,6 @@ def _probe_request_path(raw: str) -> _PathProbe:
     """
     path = _validate_dashboard_path(raw)
     if not path:
+        _refuse_if_unverified(raw)
         return _PathProbe("", False, False)
     return _PathProbe(path, os.path.isfile(path), os.path.isdir(path))

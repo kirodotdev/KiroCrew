@@ -33,7 +33,21 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
     api_mcp_discover_install,
 )
 from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
+from kiro_crew.dashboard.handlers.mcp_sources import (
+    api_mcp_source_add,
+    api_mcp_source_remove,
+    api_mcp_source_update,
+    api_mcp_sources,
+)
 from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
+from kiro_crew.dashboard.handlers.strands_provider_check import (
+    api_strands_provider_models,
+    api_strands_provider_test,
+)
+from kiro_crew.dashboard.handlers.strands_python_env import (
+    api_strands_python_env_install,
+    api_strands_python_env_status,
+)
 
 
 def register(app: web.Application) -> None:
@@ -55,6 +69,12 @@ def register(app: web.Application) -> None:
     # dropped first. A POST because it mutates spawn-path state: the GET above may
     # only report the divergence, which is what ``restart_required`` is for.
     app.router.add_post("/api/acp-backends/recheck", api_acp_backend_recheck)
+    # Test connection for one saved agent.strands_providers entry; owner-only.
+    app.router.add_post("/api/strands-providers/test", api_strands_provider_test)
+    # Fetch models for the same entry, under the same rules; owner-only.
+    app.router.add_post("/api/strands-providers/models", api_strands_provider_models)
+    app.router.add_get("/api/strands-python-env", api_strands_python_env_status)
+    app.router.add_post("/api/strands-python-env/install", api_strands_python_env_install)
     app.router.add_get("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_put("/api/config/kirocrew", handlers.api_kirocrew_config)
     app.router.add_patch("/api/config/kirocrew", handlers.api_kirocrew_config_patch)
@@ -86,10 +106,15 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/mcp/scopes", handlers.api_mcp_global_scopes)
     app.router.add_get("/api/mcp/unreadable", handlers.api_mcp_unreadable_files)
     app.router.add_get("/api/mcp/active", handlers.api_mcp_active)
-    # Multi-provider MCP discovery (official registry + optional edition capability provider)
+    # Multi-provider MCP discovery (built-in registries, the owner's own, the edition's)
     app.router.add_get("/api/mcp/discover", api_mcp_discover)
     app.router.add_get("/api/mcp/discover/detail", api_mcp_discover_detail)
     app.router.add_post("/api/mcp/discover/install", api_mcp_discover_install)
+    # The catalogs that search reads: list, add one's own, switch, remove
+    app.router.add_get("/api/mcp/sources", api_mcp_sources)
+    app.router.add_post("/api/mcp/sources", api_mcp_source_add)
+    app.router.add_patch("/api/mcp/sources/{id}", api_mcp_source_update)
+    app.router.add_delete("/api/mcp/sources/{id}", api_mcp_source_remove)
     # Manual MCP server management (Add Custom modal + per-server JSON edit)
     app.router.add_post("/api/mcp/custom", api_mcp_custom_add)
     app.router.add_get("/api/mcp/custom/{name}", api_mcp_custom_get)
@@ -134,6 +159,12 @@ def register(app: web.Application) -> None:
     )
     app.router.add_delete(
         "/api/connections/oauth-clients/{slug}", handlers.api_connections_oauth_client_delete
+    )
+    app.router.add_post(
+        "/api/connections/{slug}/access-token", handlers.api_connections_access_token_post
+    )
+    app.router.add_delete(
+        "/api/connections/{slug}/access-token", handlers.api_connections_access_token_delete
     )
     # REST-style MCP server registration (App Kit)
     app.router.add_put("/api/mcp/servers/{name}", handlers.api_mcp_server_detail)

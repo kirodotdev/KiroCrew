@@ -81,19 +81,24 @@ _V1_TABLES = frozenset(
         "memory_reconcile_dirty",
         "memory_reconcile_state",
         "memory_record_incarnation",
+        "memory_record_life_note",
         "memory_record_meta",
         "memory_revisions",
         "sqlite_sequence",
     }
 )
 
-#: The change-noting triggers the startup reconcile installs on a marked store.
+#: The triggers the startup reconcile installs on a marked store: four that note
+#: changes and the three that start and keep a record's life.
 _RECONCILE_TRIGGERS = frozenset(
     {
         "memory_reconcile_semantic_memory_ins",
         "memory_reconcile_semantic_memory_upd",
         "memory_reconcile_episodic_memories_ins",
         "memory_reconcile_episodic_memories_upd",
+        "memory_reconcile_new_life",
+        "memory_reconcile_life_kept",
+        "memory_reconcile_life_restored",
     }
 )
 
@@ -112,6 +117,7 @@ _CREW_TABLES = frozenset(
         "memory_reconcile_dirty",
         "memory_reconcile_state",
         "memory_record_incarnation",
+        "memory_record_life_note",
         "memory_record_meta",
         "memory_revisions",
         "schema_version",
@@ -449,7 +455,7 @@ class TestTheDefaultStoreNeverGetsTheCrewLineage:
         assert tables == set(_V1_TABLES)
         assert "memory_items" not in tables
         assert _objects(default.db, "view") == set()
-        # Only the startup reconcile's change-noting triggers; the schema adds none.
+        # Only the startup reconcile's triggers; the schema adds none.
         assert _objects(default.db, "trigger") == _RECONCILE_TRIGGERS
         assert _versions(default.db) == set(_V1_SCHEMA_VERSIONS)
         # v1's two relations are real TABLES here, which is also what makes

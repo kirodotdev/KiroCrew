@@ -1,7 +1,7 @@
-"""Per-test reset of the ``tasks.db`` journal choices ``kiro_crew.taskq`` keeps per file.
+"""Per-test resets of what ``kiro_crew.taskq`` keeps per ``tasks.db`` file across tests.
 
-Part of ``test/conftest.py``, which imports and re-binds this name so pytest registers
-the fixture as the suite conftest's own; see the import block there. Plain module,
+Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
+the fixtures as the suite conftest's own; see the import block there. Plain module,
 never collected.
 """
 
@@ -26,3 +26,24 @@ def _forget_taskq_journal_choices():
     if choices is not None:
         choices.clear()
     yield
+
+
+@per_test_guard
+def _forget_open_task_stores():
+    """Start and end each test with no task store registered for the ``-wal`` check.
+
+    ``kiro_crew.taskq.store_wal._OPEN`` holds every store that opened in the process. A
+    store an earlier test never closed stays there until the collector runs, and once
+    that test's ``tmp_path`` is gone a later test's check would reopen it there. Only
+    when already imported, and read with ``getattr`` so a tree without the set still runs.
+    """
+
+    def forget() -> None:
+        store_wal = sys.modules.get("kiro_crew.taskq.store_wal")
+        if getattr(store_wal, "_OPEN", None) is not None:
+            with store_wal._OPEN_LOCK:
+                store_wal._OPEN.clear()
+
+    forget()
+    yield
+    forget()

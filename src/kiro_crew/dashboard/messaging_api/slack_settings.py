@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
         logger,
         run_to_completion,
         stored_folder_name,
@@ -48,7 +49,13 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
     from slack_sdk.errors import SlackApiError
     from slack_sdk.web.async_client import AsyncWebClient
 
-    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT)
+    from kiro_crew.slack.web_api import proxy_kwargs
+
+    # The running channel's proxy rule, so a host that reaches Slack only through
+    # the system proxy verifies the token the way the channel will use it. Reading
+    # the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(proxy_kwargs)
+    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT, **proxy)
     try:
         if key == "SLACK_APP_TOKEN":
             await client.apps_connections_open(app_token=token)
@@ -74,15 +81,9 @@ async def api_slack_config_get(request: web.Request) -> web.Response:
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
         CRED_SLACK_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     bot = creds.get(CRED_SLACK_BOT_TOKEN, "")
     app = creds.get(CRED_SLACK_APP_TOKEN, "")
     owner = creds.get(CRED_OWNER_ID, "")
@@ -187,6 +188,13 @@ async def _slack_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: like /reveal, config writes are accepted
     # only from the machine running the gateway, so a remote or tunneled
@@ -640,13 +648,10 @@ async def api_slack_manifest_status(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "slack.manifest_status.read")
     if owner_denied is not None:
         return owner_denied
-    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN  # noqa: F811
     from kiro_crew.dashboard.slack_code_settings import manifest_status
 
-    cfg = KiroCrewConfig.load()
-    # A post-boot read: a propagating one could put back a bot token the live
-    # watcher just removed from the environment, as every channel reader here avoids.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     refresh = request.query.get("refresh", "") in ("1", "true")
     body = await manifest_status(cfg, creds.get(CRED_SLACK_BOT_TOKEN, ""), refresh=refresh)
     return web.json_response(body)
@@ -698,6 +703,13 @@ async def api_slack_reconnect(request: web.Request) -> web.Response:
             error=code,
         )
         return web.json_response({"error": msg, "code": code}, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.reconnect")
+    if owner_denied is not None:
+        return owner_denied
 
     if not is_direct_local_request(request):
         return _deny("read-only from remote sessions (local machine only)", "remote_read_only", 403)

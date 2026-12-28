@@ -9,21 +9,23 @@ swallow it, so neither the lines within this function nor the order in which
 
 from __future__ import annotations
 
-import importlib
-import logging
 import os
 
 from aiohttp import web
 
-from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
-from kiro_crew.apps.builtins import BUILTIN_NAMES
+# A restart asks ``stop_report_hold`` what a queue holds, when an installer may have removed
+# the files this gateway runs from, so it is loaded with the restart's route.
+import kiro_crew.dashboard.stop_report_hold  # noqa: F401
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
-from kiro_crew.dashboard import handlers
+from kiro_crew.dashboard import app_token_denials, handlers, handlers_hosts_attach
 from kiro_crew.dashboard.handlers import agent_plugins_list
+from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers import webhook_connections
+from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
     api_remote_control_put,
@@ -36,20 +38,59 @@ from kiro_crew.dashboard.handlers.soft_confirm_rows import (
     api_soft_confirm_toggle,
 )
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
-from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
+from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH, SEND_HOOK_PATH
 from kiro_crew.edition_locks import local_enable_locked
 
-_log = logging.getLogger(__name__)
 
-#: The ``BUILTIN_NAMES`` packages whose wheel copy is released on this boot
-#: (``builtin_adoption.released_builtin_packages``). ``start_dashboard`` sets it
-#: off the event loop, after APPLY and before ``register_all``; absent, every
-#: package registers as before.
-RELEASED_BUILTIN_PACKAGES = web.AppKey("released_builtin_packages", frozenset)
+async def _desktop_agent_opened(request: web.Request) -> web.StreamResponse:
+    """The panel's answer to an ``open_in_app``. Its module loads with the first open, as the
+    session tools' own routes do, never at gateway boot."""
+    from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import (
+        api_desktop_agent_opened,
+    )
+
+    return await api_desktop_agent_opened(request)
+
+
+#: ``handlers.notification_inbox.PATH``, spelled here so registering the route imports
+#: nothing (``test_notification_inbox_route`` checks the two agree).
+NOTIFICATION_INBOX_PATH = "/api/notifications/inbox"
+
+
+async def _lazy_notification_inbox(request: web.Request) -> web.Response:
+    """The Smart notification inbox, imported on its first request.
+
+    The setting is off by default, so the route's module graph stays off the gateway's
+    boot path until a device reads it.
+    """
+    from kiro_crew.dashboard.handlers import notification_inbox
+
+    return await notification_inbox.api_notification_inbox(request)
+
+
+async def _voice_session(request: web.Request) -> web.StreamResponse:
+    """The duplex voice routes' module, too, loads with the first request."""
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_desktop_agent_voice(request)
+
+
+async def _voice_provider_get(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_get(request)
+
+
+async def _voice_provider_put(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_put(request)
 
 
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
+    # Every trigger store, for the Automations tab (Feature Preview ``automations``).
+    automations_handlers.register(app)
     # Blocked link cards: allowed hosts (Settings -> Security).
     app.router.add_get(
         "/api/redaction/allowed-hosts", redaction_handlers.api_redaction_allowed_hosts
@@ -70,6 +111,10 @@ def register(app: web.Application) -> None:
     )
     app.router.add_get("/api/notifications/dnd", handlers.api_notification_dnd_get)
     app.router.add_put("/api/notifications/dnd", handlers.api_notification_dnd_put)
+    # Smart notification's waiting list for a phone or another device: a literal
+    # path, so it needs no place before a pattern.
+    app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
+    app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -116,6 +161,20 @@ def register(app: web.Application) -> None:
     # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
     # other two answer only an app token holding the route's exact entry.
     gateway_cutover_handlers.register(app)
+    # Attach a machine the owner already has for an app, list, check and detach it
+    # (dashboard/handlers_hosts_attach.py): the machine owner's own session alone.
+    handlers_hosts_attach.register(app)
+    # The one step of an owner action card (dashboard/handlers/owner_actions.py): it runs
+    # only as a step of that card, which the change-card hook admits for the owner alone.
+    from kiro_crew.dashboard.handlers import owner_actions as owner_action_routes
+
+    app.router.add_post("/api/owner-actions/perform", owner_action_routes.api_owner_action_perform)
+    # Standing grants: listed and ended on the app's page, made only by a grant card.
+    app.router.add_get("/api/owner-actions/grants", owner_action_routes.api_owner_action_grants)
+    app.router.add_post("/api/owner-actions/grants", owner_action_routes.api_owner_action_grant)
+    app.router.add_post(
+        "/api/owner-actions/grants/revoke", owner_action_routes.api_owner_action_revoke
+    )
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")
@@ -205,6 +264,7 @@ def register(app: web.Application) -> None:
     app.router.add_patch(
         "/api/security/denied-commands/builtins/{id}", handlers.api_denied_command_builtin_toggle
     )
+    app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
     app.router.add_post("/api/security/denied-commands/user", handlers.api_denied_command_user_add)
     app.router.add_patch(
         "/api/security/denied-commands/user/{id}", handlers.api_denied_command_user_toggle
@@ -221,6 +281,12 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/security/config-pending/{leaf}/discard", handlers.api_config_pending_discard
     )
+    # Put back the settings from before something else took Bots out of config.json:
+    # machine owner only, never reachable by an agent or MCP tool (handlers/bots_missing.py).
+    app.router.add_get("/api/security/bots-missing", handlers.api_bots_missing)
+    app.router.add_post("/api/security/bots-missing/put-back", handlers.api_bots_missing_put_back)
+    app.router.add_post("/api/security/bots-missing/undo", handlers.api_bots_missing_undo)
+    app.router.add_post("/api/security/bots-missing/keep", handlers.api_bots_missing_keep)
     # Per-app third-party execution grants (Settings > Security opt-IN). The
     # blanket flag is a PUT on a fixed sub-path; grant/revoke are POST/DELETE on
     # {name}, so the two never collide on method+path.
@@ -259,6 +325,33 @@ def register(app: web.Application) -> None:
     )
     app.router.add_post("/api/computer-use/live/ack", handlers.api_computer_use_live_ack)
     handlers.bind_computer_use_live_hub(app)
+    # The owner's desktop agent panel (macOS): the machine owner's own session only,
+    # refused to teammates by path and 404 off macOS
+    # (``handlers/computer_use_desktop_agent.py``).
+    app.router.add_get("/api/computer-use/desktop-agent", handlers.api_desktop_agent_read)
+    app.router.add_post("/api/computer-use/desktop-agent/summon", handlers.api_desktop_agent_summon)
+    app.router.add_post("/api/computer-use/desktop-agent/ask", handlers.api_desktop_agent_ask)
+    app.router.add_post("/api/computer-use/desktop-agent/stop", handlers.api_desktop_agent_stop)
+    app.router.add_post("/api/computer-use/desktop-agent/pause", handlers.api_desktop_agent_pause)
+    app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
+    app.router.add_post(
+        "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
+    )
+    app.router.add_post(
+        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
+    )
+    app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
+    # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).
+    app.router.add_get("/api/computer-use/desktop-agent/voice", _voice_session)
+    app.router.add_get("/api/computer-use/desktop-agent/voice-provider", _voice_provider_get)
+    app.router.add_put("/api/computer-use/desktop-agent/voice-provider", _voice_provider_put)
+    # System Settings' window frame for the permission guide, under the same gate
+    # (``handlers/computer_use_settings_window.py``).
+    app.router.add_get(
+        "/api/computer-use/desktop-agent/settings-window",
+        handlers.api_desktop_agent_settings_window,
+    )
+    handlers.bind_desktop_agent(app)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and
     # cookie-authed like the computer-use pair above, and for the same reason:
@@ -344,48 +437,12 @@ def register(app: web.Application) -> None:
     # Webhook hooks (external triggers)
     app.router.add_post("/api/hooks/agent", handlers.api_hooks_agent)
     app.router.add_get(AGENT_HOOK_STATUS_PATH, handlers.api_hooks_agent_status)
+    app.router.add_post(SEND_HOOK_PATH, webhook_connections.api_hooks_send)
 
     # App Platform
     register_app_routes(app)
 
-    # Built-in app routes — register at startup (handlers check enabled state).
-    # A released package (its app adopted from its own repository, or uninstalled
-    # after that) registers nothing: its routes, and its on_startup/on_cleanup
-    # callbacks, would otherwise serve beside the app that owns the name.
-    _released = app.get(RELEASED_BUILTIN_PACKAGES, frozenset())
-    for _builtin_name in BUILTIN_NAMES:
-        if _builtin_name in _released:
-            continue
-        try:
-            _mod = importlib.import_module(f"kiro_crew.apps.builtins.{_builtin_name}")
-            # A package may serve ``register_routes`` through a lazy module
-            # ``__getattr__`` that imports its routes file on first access, so the
-            # lookup reads files too and belongs inside the same guard.
-            _register = getattr(_mod, "register_routes", None)
-        except ModuleNotFoundError as exc:
-            if exc.name != f"kiro_crew.apps.builtins.{_builtin_name}":
-                raise
-            continue
-        except OSError as exc:
-            # One optional app whose files cannot be READ -- an endpoint security
-            # agent denying a path, a damaged install -- must not take the gateway,
-            # the dashboard and every session down with it. Its routes stay
-            # unregistered and the reason is logged; every other app still loads.
-            # Only the import and the ``register_routes`` lookup are guarded: an
-            # error while registering routes would leave the app half-registered,
-            # so it still aborts boot.
-            _log.warning(
-                "built-in app %r is unavailable: reading it failed (%s: %s); its routes "
-                "are not registered and the gateway continues without it",
-                _builtin_name,
-                type(exc).__name__,
-                exc,
-            )
-            # The App Store reads this to show the app as unavailable, with why.
-            record_unavailable_builtin(app, _builtin_name, exc)
-            continue
-        if _register is not None:
-            _register(app)
-
     # App token exchange (App Kit §5.1 — must be before auth middleware bypass)
     app.router.add_post("/api/apps/{name}/token", handlers.api_app_token)
+    # Refusals it is still counting are written before the process exits.
+    app_token_denials.install(app)

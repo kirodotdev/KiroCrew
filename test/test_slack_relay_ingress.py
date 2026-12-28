@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
 from relay_client_helpers import ready_frame, valid_message
+from slack_gateway_helpers import _HungUpTerminal
 
 from kiro_crew.relay_client import services
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings
@@ -238,6 +240,64 @@ async def test_the_door_answers_at_once_and_routes_like_the_socket(dispatched, b
     assert dispatched == [(orch, seen, kind, body)]
 
 
+def _event(event: Dict[str, Any]) -> Dict[str, Any]:
+    return {**EVENT, "event": event}
+
+
+REACTION = _event(
+    {
+        "type": "reaction_added",
+        "user": "U0OWNER",
+        "reaction": "eyes",
+        "item": {"type": "message", "channel": CHANNEL, "ts": "1.1"},
+        "event_ts": "3.3",
+    }
+)
+STOPPED = _event(
+    {"type": "agent_session_stopped", "user": "U0OWNER", "channel": CHANNEL, "thread_ts": "1.1"}
+)
+RENAMED = _event(
+    {
+        "type": "agent_session_title_changed",
+        "user": "U0OWNER",
+        "channel": CHANNEL,
+        "thread_ts": "1.1",
+        "title": "t",
+    }
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [REACTION, STOPPED, RENAMED])
+async def test_a_reaction_and_agent_session_events_route_by_their_channel(dispatched, body) -> None:
+    orch, seen = _orch(), SeenCache()
+    assert await asyncio.wait_for(SlackRelayDoor(orch, seen)(_request(body)), timeout=30) == 200
+    await asyncio.wait_for(asyncio.gather(*orch._handler_tasks), timeout=30)
+    assert dispatched == [(orch, seen, "events_api", body)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event",
+    [
+        # A reaction's channel is its item's, never another field's.
+        {
+            **REACTION["event"],
+            "channel": CHANNEL,
+            "item": {**REACTION["event"]["item"], "channel": "C0OTHER"},
+        },
+        # A reaction to a file names no channel.
+        {**REACTION["event"], "item": {"type": "file", "file": "F0FILE"}},
+        {**REACTION["event"], "item": {"type": "file", "channel": CHANNEL}},
+        {k: v for k, v in REACTION["event"].items() if k != "item"},
+    ],
+)
+async def test_a_reaction_off_its_callers_channel_is_refused(dispatched, event) -> None:
+    orch = _orch()
+    assert await SlackRelayDoor(orch, SeenCache())(_request(_event(event))) == 400
+    assert not orch._handler_tasks and not dispatched
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("request_", "status"),
@@ -363,6 +423,20 @@ async def test_the_door_opens_only_when_it_can_answer(slack, permitted, opened, 
 
 
 @pytest.mark.asyncio
+async def test_a_hung_up_terminal_does_not_stop_the_door_opening(monkeypatch) -> None:
+    """A gateway whose terminal has closed fails every write to stdout; the door's
+    line is best-effort, so the door still opens and takes the relayed events."""
+    orch = _boot_orch(slack=object())
+    monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+    try:
+        opened = connect_relay_door(orch, True)
+    except OSError as exc:
+        pytest.fail(f"the door's line print stopped the door opening: {exc}")
+    assert opened is True
+    assert services.service_handler("slack") is orch._slack_relay_door
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bot_token", ["xoxb-own", ""])
 async def test_relay_start_up_installs_shared_access_like_the_socket(
     monkeypatch, bot_token
@@ -378,7 +452,9 @@ async def test_relay_start_up_installs_shared_access_like_the_socket(
         return True
 
     monkeypatch.setattr(events, "prepare_slack", prepared)
-    monkeypatch.setattr("kiro_crew.slack.web_api.async_web_client", lambda token: ("client", token))
+    monkeypatch.setattr(
+        "kiro_crew.slack.web_api.async_web_client", lambda token, proxy=None: ("client", token)
+    )
     monkeypatch.setattr(events, "_wire_slack_code_capability_probe", lambda o, c: probed.append(c))
     monkeypatch.setattr("kiro_crew.slack.shared_access.install", installed.append)
     monkeypatch.setattr("kiro_crew.messaging.queue_drain.register_drain", lambda *_a: None)

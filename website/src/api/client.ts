@@ -17,7 +17,9 @@
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { sendWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
@@ -26,16 +28,18 @@ import {
 } from './staleOwnerSignal'
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
+import { CREW_INBOX_POLL_ROUTINE, CREW_POLL_ROUTINE, CREW_ROOM_POLL_ROUTINE, type BenignDenial } from './crewPollDenials'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
-import { announceCallerChange, openCallerChannel } from './callerChannel'
+import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
-import { withDeadline } from '../lib/withDeadline'
+import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
-import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
+import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
+import { offlineWriteRefusal, paneOfflineNow } from '../lib/paneOffline'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -43,7 +47,8 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
-import { gatedRead } from './readGate'
+import { sendResendable } from './readResend'
+import { gatedRead, keepReadLine } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
 import { createChatEndpoints } from './client/chat'
@@ -61,6 +66,8 @@ import { createAgentsEndpoints } from './client/agents'
 import { createChatSlotSettingsEndpoints } from './client/chatSlotSettings'
 import { createFilesEndpoints } from './client/files'
 import { createCronEndpoints } from './client/cron'
+export type { AutomationRow, AutomationStore, AutomationsResponse } from './client/cron'
+export type { GitLoginStatus, SessionEnvironmentProfile, SessionEnvironmentStartStage, SessionEnvironmentsCheck, SessionEnvironmentWorkspace, SlotEnvironment } from './sessionEnvironment'
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
@@ -73,6 +80,8 @@ import { createMonitorsEndpoints } from './client/monitors'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
+import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
+import { createRunBackgroundJobsEndpoints } from './client/runBackgroundJobs'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -97,6 +106,7 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -135,6 +145,8 @@ export type {
   DeniedCommandRule,
   DeniedUserRule,
   AwsConsentStatus,
+  BotsMissingData,
+  BotsMissingLoss,
   ConfigPendingChange,
   ConfigPendingData,
   ConfigPendingLeaf,
@@ -250,6 +262,8 @@ export type {
   WebhookContextEntry,
   WebhookRunRecord,
   WebhooksView,
+  WebhookTarget,
+  WebhookTargetKind,
   WebhookTokenCreated,
   WebhookTestResult,
 } from './client/hooks'
@@ -265,7 +279,7 @@ export type {
   ConnectionOAuthClientSave,
   ConnectionTestResult,
 } from './client/connections'
-export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout } from './client/config'
+export type { AcpBackendInstalled, AcpBackendProbe, CrewmateHarnessReadout, StrandsProviderModelsCode, StrandsProviderModelsResult, StrandsProviderTestCode, StrandsProviderTestResult } from './client/config'
 export type { MonitorWrite, MonitorResponse } from './client/monitors'
 export type {
   ChannelFolderBackfillMoved,
@@ -366,6 +380,10 @@ export function isAuthBannerShown(): boolean {
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
+ *
+ * A refresh that rotated the session, silent or scheduled, is
+ * `mc-auth-renewed`, emitted by `refreshOnce` itself: with no banner up,
+ * `removeAuthBanner` returns before `mc-auth-recovered`.
  */
 function _emitAuthEvent(
   kind: 'mc-auth-required' | 'mc-auth-cleared' | 'mc-auth-recovered',
@@ -397,6 +415,7 @@ export function removeAuthBanner(): void {
   // hand-off. Deliberately after the stale-owner return above: that denial is not
   // disproved by an unrelated success, and re-asking the hub for it loops forever.
   _embeddedHandoffPosted = false
+  noteNotSignedIn(false)
   if (!_sessionExpiredShown) return
   _sessionExpiredShown = false
   const el = document.getElementById('mc-session-expired')
@@ -588,7 +607,9 @@ function showSessionExpiredBanner(lead?: string): void {
   el.id = 'mc-session-expired'
   el.style.cssText = AUTH_BANNER_CSS
   const b = document.createElement('b')
-  b.textContent = lead ?? i18nT('api.client.session_expired')
+  // Raised once the refresh answered: with no refresh cookie at all nothing expired.
+  b.textContent = lead
+    ?? (isNotSignedIn() ? i18nT('api.client.browser_not_signed_in') : i18nT('api.client.session_expired'))
   const input = document.createElement('input')
   input.type = 'text'
   input.placeholder = i18nT('api.client.paste_token_url_or_raw_token')
@@ -615,10 +636,9 @@ function showSessionExpiredBanner(lead?: string): void {
    * Both entry points share this ONE body on purpose: the parse, the exchange, the
    * refusal wording, the owner-latch rule and the query invalidation below are
    * single-sourced, so a scan cannot drift from a paste. Answers null when *raw*
-   * carried nothing to send (a URL with no `token`), without touching the screen:
-   * the paste path treats that as a no-op, and the scan path words it, since a
-   * scanned code that is not a sign-in code needs an answer. Otherwise answers the
-   * exchange that settles the attempt.
+   * carried nothing to send (a URL with no `token`), after saying so on the status
+   * line: a paste or a scanned code that silently does nothing reads as a broken
+   * banner. Otherwise answers the exchange that settles the attempt.
    *
    * One exchange at a time. A second submit while one is in flight gets the running
    * exchange back and sends nothing: the first answer is the answer, and two
@@ -630,8 +650,11 @@ function showSessionExpiredBanner(lead?: string): void {
   const submitToken = (raw: string): Promise<void> | null => {
     let t: string | null = null
     try { t = new URL(raw).searchParams.get('token') } catch { t = raw }
-    if (!t) return null
     if (exchange) return exchange
+    if (!t) {
+      failure.textContent = signInSentence(i18nT('api.client.not_a_sign_in_url'))
+      return null
+    }
     // Disabled for the round trip so a second Enter cannot start a second
     // exchange. The pasted text is left in the field: on a refusal the user
     // corrects it rather than re-pasting from scratch.
@@ -756,10 +779,7 @@ function showSessionExpiredBanner(lead?: string): void {
           if (raw === null) return
           // The decoded string is never logged: in the intended use it IS the token.
           const settled = submitToken(raw.trim())
-          if (!settled) {
-            failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
-            return
-          }
+          if (!settled) return
           scan.disabled = true
           void settled.finally(() => { scan.disabled = false })
         },
@@ -1022,16 +1042,10 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     && !authRequired
     && !staleOwnerSession
     && !edgeAuthExpired
-  const report = expectedBenign
-    ? undefined
-    : recordError({
-      source: 'api',
-      message,
-      status: r.status,
-      code,
-      endpoint: requestPath(r.url),
-      detail: errText,
-    })
+  const failure = {
+    source: 'api' as const, message, status: r.status, code, endpoint: requestPath(r.url), detail: errText,
+  }
+  const report = expectedBenign ? buildErrorReport(failure) : recordError(failure)
   // A stale-owner denial is authRequired in the sense call sites care about:
   // no retry can succeed until the user signs in again.
   //
@@ -1039,13 +1053,13 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // resolved by exact message, newest first, so two reads refused with the same
   // server line ("Access denied") would otherwise both resolve to whichever failed
   // LAST and hand the agent the wrong endpoint. `reportForError` reads this first.
-  // A benign denial is not journaled, so it has no report to pin.
+  // A benign denial is not journaled, but its report is still pinned for a notice that shows it.
   const error = new ApiError(
     r.status, message, errText,
     authRequired || staleOwnerSession || edgeAuthExpired,
     edgeAuthExpired,
   )
-  return report ? attachReport(error, report) : error
+  return attachReport(error, report)
 }
 
 /**
@@ -1067,15 +1081,6 @@ function sendResponseAuthRecovery(r: Response): Response {
     } catch { /* not a real Response; nothing to read */ }
   }
   return r
-}
-
-export interface SessionEnvironmentProfile {
-  id: string
-  name: string
-  provider: string
-  workdir: string
-  /** Template name, what tells two profiles apart; older gateways omit it. */
-  template?: string
 }
 
 export interface RemoteDirListing {
@@ -1119,70 +1124,6 @@ export interface RemoteGitResult {
   truncated?: boolean
 }
 
-/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
- *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
-export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
-
-export interface SessionEnvironmentsCheck {
-  coder: { ok: boolean; owner?: string; error?: string }
-  profiles: { id: string; ok: boolean; error?: string }[]
-  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
-  sprites?: { id: string; ok: boolean; error?: string }[]
-  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
-  boxd?: { id: string; ok: boolean; error?: string }[]
-  /** Absent from a gateway that predates the git rows. */
-  git?: Record<string, GitLoginStatus>
-}
-
-export interface SessionEnvironmentWorkspace {
-  workspace: string
-  /** Older gateways omit it; those rows are Coder workspaces. */
-  provider?: 'coder' | 'sprites' | 'boxd'
-  slot: string
-  /** The profile the chat is bound to; empty when unknown. */
-  profile?: string
-  state: string
-  template: string
-  created_at: string
-  /** Set once the owning session is archived: when the workspace is deleted. */
-  deletion_due_at: string
-}
-
-/** Provider-neutral stages of a remote session's start, in order. */
-export type SessionEnvironmentStartStage = 'checking' | 'provisioning' | 'connecting' | 'starting_agent'
-
-export interface SlotEnvironment {
-  /** Recorded placement survives a profile being removed or reused. */
-  provider?: string | null
-  profile: string | null
-  profiles: SessionEnvironmentProfile[]
-  /** True once the session has a message: its environment can no longer change. */
-  locked?: boolean
-  /** A runtime in this gateway is attached to the remote workspace. */
-  attached?: boolean
-  /** Set while this session's environment is starting in THIS gateway. */
-  starting?: {
-    stage: SessionEnvironmentStartStage
-    stage_elapsed_s: number
-    elapsed_s: number
-    /** Every stage this start has entered, in order. Older gateways omit it. */
-    entered?: SessionEnvironmentStartStage[]
-    /** The gateway already had this session attached: an engine restart. */
-    reconnect?: boolean
-  } | null
-}
-
-/**
- * A non-2xx this endpoint's caller handles itself, identified by the denial it
- * IS rather than by the status it arrives with.
- *
- * Status alone is not enough to identify a denial, and on the motivating
- * endpoint it is actively wrong: `/api/instances` answers 403 for a disabled
- * feature, for a non-owner caller, and for a Slack-origin request, and only the
- * first is routine. `code` is the machine-readable discriminator the gateway
- * emits for exactly that case, so both must match before anything is opted out.
- */
-type BenignDenial = { readonly status: number; readonly code: string }
 /** One benign denial, or the few one endpoint answers routinely (the relay viewer's list). */
 type Benign = BenignDenial | readonly BenignDenial[]
 
@@ -1308,6 +1249,14 @@ const SLOT_ENVIRONMENT_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_onl
 const jSlotEnvironment = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
 
 /**
+ * `GET /api/spawn/{id}/background-jobs` (and the cron list's twin) answering `owner_only`
+ * to a teammate who can see a running run but may not stop it. The list reads it on mount and then
+ * hides itself, so journaling it would file one error report per card. Any other failure
+ * of the list, and every refusal of its Stop, journals normally.
+ */
+const jRunBackgroundJobs = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
+
+/**
  * The fifth: `GET /api/shared-crew/preview` answering `owner_only` to a caller that is not
  * the dashboard owner. Settings > Developer > Feature Previews reads it on every visit and
  * hides the card on that refusal, so journaling it would file one error report per visit
@@ -1365,6 +1314,7 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
  * not the dashboard owner. The shell reads it on every page for the Settings nav dot, and for
  * a guest that refusal means "nothing to review", so journaling it would file one error report
  * per page load. Apply and Discard keep `j`: a refusal there is a real failure.
+ * `GET /api/security/bots-missing`, the card beside it, answers the same way.
  */
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
@@ -1379,26 +1329,23 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
-/**
- * The eleventh: the hub's routine answers to the sidebar's two polls of a crew it still calls
- * connected, the folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`, every minute)
- * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
- * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
- * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
- * Update or Restart). The hook keeps the `ApiError` and shows the failure in that crew's own
- * group, so journaling them filed a dashboard-wide error report on whatever route was open.
- * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
- * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
- * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
- * `proxy_no_credential` and `proxy_unauthorized` need a person, and `proxy_peer_unreachable`
- * is a crew failing to answer outside a restart the hub runs.
- */
-const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
-  { status: 503, code: 'proxy_peer_not_connected' },
-  { status: 503, code: 'proxy_peer_restarting' },
-]
+// The eleventh: the hub's routine answers to the polls of a crew (`crewPollDenials`).
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_ROOM_POLL_ROUTINE)
+const jCrewPeerInbox = (r: Response) => parseJson(r, CREW_INBOX_POLL_ROUTINE)
+export { isCrewInboxPollRoutine, isCrewRoomPollRoutine, isCrewWithoutInbox } from './crewPollDenials'
+
+/**
+ * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
+ * caller's own session did not lend. The Connect-your-phone dialog asks about every
+ * code it shows and reads that answer as "keep the code up", and a dashboard reached
+ * without a session token of its own (over the tailnet, through the relay) gets it for
+ * every code, so journaling it would file one error report per code shown on a
+ * dashboard that works. Any other failure of that read journals normally.
+ */
+const MOBILE_LINK_NOT_LENT: BenignDenial = { status: 404, code: 'not_found' }
+const jMobileLinkStatus = (r: Response) => parseJson(r, MOBILE_LINK_NOT_LENT)
 
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
@@ -1411,8 +1358,9 @@ function withJournaledDeadline<T>(
   outer: AbortSignal | undefined,
   endpoint: string,
   attempt: (signal: AbortSignal) => Promise<T>,
+  options?: DeadlineOptions,
 ): Promise<T> {
-  return withDeadline(ms, outer, attempt).catch((error: unknown) => {
+  return withDeadline(ms, outer, attempt, options).catch((error: unknown) => {
     if (isDeadlineError(error)) {
       // `jfetch` already journals and pins a report when the inner fetch rejects
       // with a TimeoutError, so an attempt that uses `jfetch` arrives here with
@@ -1501,6 +1449,8 @@ let callerGeneration = 0
 function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
+  resetCrewChatIdCache()
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
 }
 
 /**
@@ -1546,9 +1496,10 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
  * `send` replaces the global `fetch` for a request that needs another transport
  * (the composer upload's XMLHttpRequest), so it is journaled the same way.
  */
-function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
+function jfetchOnce(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
+  if (!isRead && paneOfflineNow()) return offlineWriteRefusal()
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)
@@ -1563,10 +1514,9 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     if (hold && 'held' in hold) { sent.held = true; return hold.held }
     sent.probe = hold
     sent.at = Date.now()
-    return init === undefined ? send(input) : send(input, init)
+    return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
-  // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
+  // A read takes its turn among the reads that are out; a write goes straight out, re-sent if the tunnel edge throttled it.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
@@ -1587,6 +1537,8 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     throw error
   }).finally(() => sent.probe?.done())
 }
+/** `jfetchOnce`, asked again while the chats the request needs are loading. */
+const jfetch: typeof jfetchOnce = (input, init, send) => sendWhileSessionLoads(input, init, keepReadLine(() => jfetchOnce(input, init, send)))
 
 /**
  * Count a mutating request against the artifact it targets, so the leave-time
@@ -1672,73 +1624,25 @@ installApiTransport({
   request: (input, init) => jfetch(input, init),
 })
 
-// The Kiro credit-usage wire payload and the view model normalized from it stay
-// defined here, side by side: `KiroAccountModal` and `api/kiroUsage.ts` read
-// them from this module, and `./client/telemetry` imports them as types.
-export interface KiroBonusCreditGrantPayload {
-  name: string
-  used: number
-  total: number
-  days_left?: number
-}
-
-export interface KiroUsagePayload {
-  available?: boolean
-  /**
-   * Why usage is unavailable when `available` is false (`signin_required`,
-   * `account_unproven` when the account is named but its reading could not be
-   * tied to it, `api_key` when the sessions run on a `KIRO_API_KEY` whose balance
-   * cannot be read, or `plan_without_limit` when the account's plan reports no
-   * credit limit); absent when the gateway simply holds no reading.
-   */
-  reason?: string
-  /** With `reason: signin_required`: the API refused a credential it was shown. */
-  credential_rejected?: boolean
-  credits_used?: number
-  credits_covered?: number
-  credits_overage?: number
-  credits_plan?: number
-  resets?: string
-  plan?: string
-  cost_usd?: number
-  overage_rate?: number | string
-  bonus_credits?: KiroBonusCreditGrantPayload[]
-  stale?: boolean
-  account?: string
-  email?: string
-  account_type?: string
-  start_url?: string
-}
-
-/** `POST /api/sessions/usage/refresh` — the GET envelope plus the declined-scrape marker. */
-export interface KiroUsageRefreshResponse {
-  usage?: KiroUsagePayload
-  skipped?: 'scrape_parked'
-  retry_after?: number
-}
-
-export interface KiroBonusCreditGrant {
-  name: string
-  used: number
-  total: number
-  daysLeft?: number
-}
-
-export interface KiroCreditUsage {
-  used: number
-  limit: number
-  overage: number
-  resets?: string
-  plan?: string
-  costUsd?: number
-  overageRate?: number
-  bonusCredits: KiroBonusCreditGrant[]
-  stale: boolean
-  account?: string
-  email?: string
-  accountType?: string
-  startUrl?: string
-}
+// The Kiro credit-usage wire payload and its view model live in
+// `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
+// `./client/telemetry` read them from this module.
+export type {
+  KiroAddOnCredits,
+  KiroAddOnCreditsPayload,
+  KiroAmounts,
+  KiroAmountsPayload,
+  KiroBonusCreditGrant,
+  KiroBonusCreditGrantPayload,
+  KiroCreditPool,
+  KiroCreditPoolPayload,
+  KiroCreditUsage,
+  KiroUsageBar,
+  KiroUsagePayload,
+  KiroUsageRefreshResponse,
+  KiroUsageWindow,
+  KiroUsageWindowPayload,
+} from './kiroUsageTypes'
 
 // Every endpoint owner under `./client/` is built on this one transport: the
 // helper objects just installed as the blessed `apiTransport`, plus the recovery
@@ -1756,6 +1660,7 @@ const transport: ClientTransport = {
   jfetch,
   jCrewBoard,
   jSlotEnvironment,
+  jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
   jApps,
@@ -1764,6 +1669,9 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jCrewPeerRooms,
+  jCrewPeerInbox,
+  jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
@@ -1800,6 +1708,8 @@ const monitors = createMonitorsEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
+const backgroundTasks = createBackgroundTasksEndpoints(transport)
+const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1917,6 +1827,8 @@ export const api = {
   ...sessions.historyDetail,
   ...chat.composerAutocomplete,
   ...subagents.spawned,
+  ...backgroundTasks.backgroundTasks,
+  ...runBackgroundJobs.runBackgroundJobs,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,
@@ -1970,14 +1882,12 @@ export const api = {
     endpoint?: string,
     toolArgs?: boolean,
     compaction?: boolean,
-    memoryText?: boolean,
   ) =>
     put('/api/decisions/consent', enabled === undefined
       ? {
         endpoint,
         ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
         ...(compaction === undefined ? {} : { compaction }),
-        ...(memoryText === undefined ? {} : { memory_text: memoryText }),
       }
       : enabled
         ? {
@@ -1985,7 +1895,6 @@ export const api = {
           endpoint,
           ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
           ...(compaction === undefined ? {} : { compaction }),
-          ...(memoryText === undefined ? {} : { memory_text: memoryText }),
         }
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,

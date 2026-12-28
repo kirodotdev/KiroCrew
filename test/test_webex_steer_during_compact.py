@@ -27,7 +27,7 @@ from webex_dispatch_helpers import (
 
 from kiro_crew.messaging.queue_drain import reset_drains
 from kiro_crew.testing.wait import async_wait_until, await_until
-from kiro_crew.webex.transport_dispatch import WebexDispatcher
+from kiro_crew.webex.transport_dispatch import WebexDispatcher, _route_of
 
 
 @pytest.fixture(autouse=True)
@@ -112,8 +112,10 @@ async def test_a_message_during_the_hard_threshold_compaction_is_queued() -> Non
     sessions = _Permit(provider, ctx_pct=96.0)
     d, handle, client, replayed = _setup(sessions)
     sessions._busy = True  # the answered turn still holds the session for its notice
+    inbound = _inbound("hello")
+    gen = d._conv.current_gen(_route_of(inbound))
     notice = asyncio.create_task(
-        d._maybe_notice(_inbound("hello"), d._session_key(_EMAIL), provider)
+        d._maybe_notice(inbound, d._session_key(_EMAIL), provider, gen=gen)
     )
     try:
         await await_until(provider.running, what="the hard-threshold compaction to start")

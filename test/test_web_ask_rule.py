@@ -361,6 +361,7 @@ async def _turn(tmp_path, mode: str, event) -> tuple:
     with (
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
         patch.object(chat_runner, "safety_override") as override,
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=mode == "yolo"),
     ):
         override.return_value.is_scope_active.return_value = mode == "scoped"
         override.return_value.is_active.return_value = mode == "yolo"

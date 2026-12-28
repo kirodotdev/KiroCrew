@@ -51,6 +51,9 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_MCP_INSTALL,
     KIND_MCP_SERVER,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
+    KIND_OWNER_ACTION_GRANT,
+    KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
@@ -166,9 +169,31 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
     return RISK_NORMAL
 
 
+#: Listener ports where 0 is off and every other port opens a way in.
+_LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+
+
+def _listener_port_risk(before: Any, after: Any) -> str:
+    """Rank a listener port: a new port widens, 0 tightens, the same port is normal.
+
+    A value that is not a number reads as 0, the loader's off.
+    """
+
+    def port(value: Any) -> Any:
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if number else 0
+
+    b, a = port(before), port(after)
+    if a == b:
+        return RISK_NORMAL
+    return RISK_TIGHTEN if a == 0 else RISK_WIDEN
+
+
 def _setting_risk(path: str, before: Any, after: Any) -> str:
     if path in _CODE_EXEC_SETTINGS:
         return RISK_CODE_EXEC
+    if path in _LISTENER_PORT_SETTINGS:
+        return _listener_port_risk(before, after)
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -434,6 +459,14 @@ def build_preview(
                 f"{risk_key} is set in Settings > Agent Harness > "
                 f"{DASHBOARD_KEYED_ENV_MAPS[risk_key]}, one key at a time",
             )
+        if risk_key == "agent.strands_providers":
+            # Keyed by entry id the same way, and an entry's base URL is where its
+            # vault key is sent, so an agent cannot propose one: a person adds it.
+            raise _fail(
+                "setting_not_editable",
+                f"{risk_key} is set in Settings > Agent Harness > Strands > Your "
+                "providers, one entry at a time",
+            )
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
@@ -456,6 +489,11 @@ def build_preview(
             {"label": "Message", "after": _display(p["message"])},
         ]
         body = {"name": p["name"], "message": p["message"], "timezone": tz, "at": int(at_ts)}
+        if context.get("fixed_utc"):
+            # The card was read in fixed UTC because the host cannot load UTC,
+            # so the route would refuse the name; with none it takes the epoch
+            # ``at`` as is and stores the default zone.
+            del body["timezone"]
         out["apply"] = [step("POST", "/api/crons", body)]
     elif kind == KIND_SCHEDULE_CREATE:
         out["title"] = f"Create schedule “{p['name']}”"
@@ -925,6 +963,10 @@ def build_preview(
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out)
+    elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
+        from kiro_crew import change_card_owner_kinds
+
+        change_card_owner_kinds.build_preview(kind, p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
     elif kind == _memory_send_kind.KIND_MEMORY_SEND:
@@ -945,10 +987,12 @@ def build_preview(
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
-        if snapshot.get("granted"):
+        reconnect = bool(snapshot.get("granted") and snapshot.get("needs_auth"))
+        if snapshot.get("granted") and not reconnect:
             raise _fail("no_change", f"'{p['slug']}' is already connected")
-        out["title"] = f"Connect {p['slug']}"
-        out["changes"] = [{"label": "Account", "before": "not connected", "after": "connected"}]
+        out["title"] = f"{'Reconnect' if reconnect else 'Connect'} {p['slug']}"
+        before = "sign-in no longer works" if reconnect else "not connected"
+        out["changes"] = [{"label": "Account", "before": before, "after": "connected"}]
         out["apply"] = [
             step("POST", "/api/connections/mint", {"slug": p["slug"]}),
             step(
@@ -1201,7 +1245,8 @@ def _template_server_preview(
     origin = p["origin"]
     registry = origin.get("source") == "registry"
     where = (
-        f"from the MCP registry ({origin.get('registry_id')}), new to this machine"
+        f"from {origin.get('registry_name') or 'the MCP registry'} "
+        f"({origin.get('registry_id')}), new to this machine"
         if registry
         else "already installed on this machine"
     )
@@ -1293,6 +1338,9 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        KIND_OWNER_ACTION,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
         KIND_CONNECTION_CONNECT,
         KIND_TRUST_APP,
         KIND_SCHEDULE_UPDATE,

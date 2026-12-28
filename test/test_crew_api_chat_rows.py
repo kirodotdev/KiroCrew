@@ -91,7 +91,8 @@ def _build(rows: list[dict], slots: dict | None = None, **kw: Any) -> list[dict]
 
 def test_the_allowlist_is_the_schema() -> None:
     schema = _COMPONENTS["schemas"][names.SCHEMA]
-    assert set(rows_mod.FIELDS) == set(schema["properties"]) == set(schema["required"])
+    # ``crew`` is only in the answer to a change of a chat (test_crew_api_chat_edit.py).
+    assert set(rows_mod.FIELDS) == set(schema["properties"]) - {"crew"} == set(schema["required"])
     assert schema["additionalProperties"] is False
     assert schema["properties"]["object"]["const"] == names.OBJECT
     assert schema["properties"]["id"]["pattern"].startswith("^" + names.ID_PREFIX)
@@ -316,6 +317,14 @@ def test_only_a_listed_creator_is_a_parent(ancestor: bool) -> None:
     assert child["parent_id"] == expected
 
 
+def test_a_tab_the_owner_nested_names_no_parent() -> None:
+    """``via: "nest"`` is the sidebar's display nesting; the parent created nothing."""
+    edge = {"slot": "parent", "key": "parent", "via": "nest"}
+    built = _build([_row("parent"), _row("child", parent=edge)])
+    child = next(row for row in built if row["id"] == rows_mod.chat_id(KEY, "dashboard:child"))
+    assert child["parent_id"] is None
+
+
 def test_a_parent_the_list_does_not_show_is_null() -> None:
     slots = {"parent": _slot(), "child": _slot(), "orphan": _slot(), "hidden": _slot()}
     rows = [
@@ -370,3 +379,12 @@ def test_a_hydrated_chat_with_a_recorded_creation_time_keeps_it() -> None:
     slot = _slot(created_at=created, _disk_meta_observed=True, _disk_meta_created_at=created)
     (row,) = _build([_row("a", created=created)], {"a": slot})
     assert row["created_at"] == rows_mod.unix_seconds(created)
+
+
+def test_redacted_title_never_cuts_through_a_flag():
+    stem = "a" * (rows_mod.TITLE_MAX_CHARS - 1)
+    assert rows_mod.redacted_title(stem + "\U0001f1fa\U0001f1f8b") == stem
+
+
+def test_redacted_title_is_none_when_the_first_cluster_is_too_long():
+    assert rows_mod.redacted_title("e" + "\u0301" * 100) is None

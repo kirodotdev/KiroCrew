@@ -269,6 +269,87 @@ def test_a_kas_runtime_is_born_with_the_routers_sink(monkeypatch):
     assert rt in set(router._runtimes)
 
 
+def test_a_kas_runtime_builds_the_router_only_at_its_first_workflow_frame():
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: no workflow router yet, as on a gateway with Kiro Workflows off
+    # When: a Kiro Agent runtime starts and a chat's own frames go through it
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    sink = rt._workflow_sink
+    assert router_mod._ROUTER is None
+    assert sink is not None
+    assert not sink.watches_notification("session/update")
+    assert not sink.claims_step_request("s1", "session/request_permission")
+    # Then: still no router; a run's first notification builds it, and it knows the runtime
+    assert router_mod._ROUTER is None
+    assert sink.claims_notification("_kiro/workflow/run_start")
+    assert router_mod._ROUTER is not None and rt in set(router_mod._ROUTER._runtimes)
+
+
+def test_a_router_that_cannot_be_built_is_logged_once_per_runtime_and_tried_again(
+    monkeypatch, caplog
+):
+    import logging
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent runtime started with no router, whose router cannot be built
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    sink = rt._workflow_sink
+    built = router_mod.KasWorkflowRouter
+
+    def _broken(*_args, **_kwargs):
+        raise RuntimeError("router constructor failed")
+
+    monkeypatch.setattr(router_mod, "KasWorkflowRouter", _broken)
+    # When: two workflow notifications arrive, then a third once the router can be built
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.acp.workflow_sink"):
+        assert not sink.claims_notification("_kiro/workflow/run_start")
+        assert not sink.claims_notification("_kiro/workflow/run_start")
+        monkeypatch.setattr(router_mod, "KasWorkflowRouter", built)
+        assert sink.claims_notification("_kiro/workflow/run_start")
+    # Then: the two failures gave one warning with its traceback, and the third bound the router
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.acp.workflow_sink" and record.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1 and warnings[0].exc_info is not None
+    assert rt in set(router_mod._ROUTER._runtimes)
+
+
+def test_a_kas_runtime_started_while_the_router_module_imports_gets_the_stand_in(monkeypatch):
+    import sys
+    import types
+
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.acp.workflow_sink import _SinkUntilRouter
+
+    # Given: the router module registered before its body ran, as while the gateway's
+    # start-up thread still imports it
+    name = "kiro_crew.kas_workflows.router"
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    # When: a Kiro Agent runtime starts
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    # Then: it starts, with the sink that builds the router at its first workflow frame
+    assert isinstance(rt._workflow_sink, _SinkUntilRouter)
+
+
+def test_a_router_built_after_a_kas_runtime_started_knows_that_runtime():
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+    from kiro_crew.kas_workflows import router as router_mod
+
+    # Given: a Kiro Agent runtime started before any workflow router existed
+    rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KAS)
+    # When: the router is built, as turning Kiro Workflows on and opening a run list does
+    router = router_mod.get_router()
+    # Then: the router reads and routes through that runtime, as it would have from its start
+    assert rt in set(router._runtimes)
+    assert rt._workflow_sink.watches_notification("session/update")
+
+
 # ── A step is claimed only while its chat can answer it ──
 #
 # The REAL router's sink on the REAL reader loop: with no mode reader registered for

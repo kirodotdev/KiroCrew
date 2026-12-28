@@ -1,7 +1,9 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
+import { readsOfflineNow } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { selectOpeningSession, switchSlot, openActivityToTab } from '../store/chatSlice'
+import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
@@ -53,13 +55,14 @@ import { stepTurn } from '../pages/chat/turnStep'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
+import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
-/** Shortcuts scoped to the session on screen (see the crew-window guard). */
+/** Shortcuts scoped to the session on screen (see the two guards where one is hit). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
   'cycle-approval', 'cycle-prev-approval', 'cycle-model', 'cycle-prev-model',
-  'pop-out-session',
+  'pop-out-session', 'move-to-background',
 ])
 
 /**
@@ -321,10 +324,12 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'edit-last-message': 'hooks.useKeyboardShortcuts.edit_last_message',
   // Reused: the "+" menu tile this chord opens.
   'upload-file': 'components.chatInput.upload_file',
+  'submit-comments': 'hooks.useKeyboardShortcuts.submit_all_comments',
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
+  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',
@@ -777,9 +782,13 @@ interface UseKeyboardShortcutsOpts {
   /** Show this session's terminal in the side panel, or hide the panel when it is showing. */
   onToggleSideTerminal?: () => void
   disabled?: boolean
+  /** This window answers no shell chord, the ones that ignore `disabled`
+   *  included: the desktop agent's panel holds one chat, and its own keys are
+   *  the only ones there. Escape still stops a reply being read aloud. */
+  off?: boolean
 }
 
-export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled }: UseKeyboardShortcutsOpts) {
+export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycleAgent, onCyclePrevAgent, onCycleReasoningEffort, onCyclePrevReasoningEffort, onCycleApprovalMode, onCyclePrevApprovalMode, onCycleModel, onCyclePrevModel, onToggleFocusMode, onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onPopOutSession, onToggleSideTerminal, disabled, off = false }: UseKeyboardShortcutsOpts) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const guardedHistoryStep = useGuardedHistoryStep()
@@ -882,6 +891,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // here and keep their type-immediately autofocus. Live isMacPlatform()
     // call, not IS_MAC, so tests can exercise the Mac side via setPlatform.
     const kbSwitch = (key: string) => {
+      // Inert under a remote Crew, whose local chat is hidden but still mounted.
+      if (localCovered(appStore.getState())) return
+      // Offline a session row refuses the switch, so the chord does too: an
+      // unloaded session would replace the readable transcript with a failed load.
+      if (readsOfflineNow(appStore.getState().dashboard)) return
       // Release only on a REAL target change: a same-key switch (self-jump,
       // or a single-session bracket/arrow wrap) produces no autoFocusKey
       // transition, so ChatInput's effect would never consume the one-shot —
@@ -928,6 +942,10 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // With no pop-out control in this window, or no session to pop out, ⌘O /
     // Ctrl+O stays with the browser.
     if (hit === 'pop-out-session' && (!onPopOutSession || !activeSlot)) hit = null
+    // With no open chat able to move a call (the background jobs preview off, or
+    // another engine), the chord stays what it is without the feature.
+    // Nor under a remote Crew, whose local chat is hidden but still mounted.
+    if (hit === 'move-to-background' && (!moveToBackgroundAnswered() || localCovered(appStore.getState()) || readsOfflineNow(appStore.getState().dashboard))) hit = null
 
     if (ctrlDigits && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
       const jumpIdx = jumpIndexForCode(code)
@@ -1020,7 +1038,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // yields to a terminal, as every chord outside the skip-shell set does, and
     // to a crew window, which covers the main chat's Stop.
     if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
-        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+        && !isTerminalTarget(e.target) && !crewWindowShown()
+        && !selectOpeningSession(appStore.getState()) && requestStopTurn(e.repeat)) {
       e.preventDefault()
       return
     }
@@ -1087,6 +1106,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         'cycle-model': () => onCycleModel?.(),
         'cycle-prev-model': () => onCyclePrevModel?.(),
         'toggle-focus-mode': () => onToggleFocusMode?.(),
+        // A held chord's auto-repeat moves nothing more.
+        'move-to-background': () => requestMoveToBackground(e.repeat),
         // The composer that owns the live recording answers; with none, the
         // chord is claimed and does nothing. A held chord's auto-repeat would
         // flip the mute back and forth.
@@ -1140,12 +1161,17 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
+          // Offline the visible Close is held, so the chord is too: the close
+          // would switch away and drop the row before the gateway answers.
+          if (readsOfflineNow(appStore.getState().dashboard)) return
           const modChord = e.metaKey || e.ctrlKey
           const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
           // The slot captured here is the one the chord closed, even if the
           // user switches sessions while the dialog is open.
           const slot = activeSlot
-          const closeSlot = () => closeSessionForUndo(dispatch, appStore.getState, slot)
+          // Checked again at close: a confirm opened online can be answered
+          // after the link dropped.
+          const closeSlot = () => { if (!readsOfflineNow(appStore.getState().dashboard)) closeSessionForUndo(dispatch, appStore.getState, slot) }
           // A conductor with workers asks the server how many its close takes first.
           decideClosePrompt(appStore.getState, slot, opts, ask => {
             if (ask === null) { closeSlot(); return }
@@ -1179,6 +1205,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         if (hit === 'close-chat') closeShownCrewWindow()
         return
       }
+      // The same while a closed session opens in the pane: the page names that one, and
+      // the current session is still the one being left.
+      if (CREW_WINDOW_SCOPED.has(hit) && selectOpeningSession(appStore.getState())) {
+        e.preventDefault()
+        return
+      }
       const action = Object.prototype.hasOwnProperty.call(actions, hit) ? actions[hit] : undefined
       if (action) {
         e.preventDefault()
@@ -1197,7 +1229,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       e.preventDefault()
       if (e.shiftKey) {
         // Walk back MRU history
-        if (slotHistory.length === 0) return
+        // Not even the cursor moves under a remote Crew (see kbSwitch).
+        if (slotHistory.length === 0 || localCovered(appStore.getState())) return
         mruIndexRef.current = Math.min(mruIndexRef.current + 1, slotHistory.length - 1)
         const target = slotHistory[slotHistory.length - 1 - mruIndexRef.current]
         if (target) kbSwitch(target)
@@ -1331,7 +1364,7 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
   // Scoped to terminal targets on purpose: everywhere else the bubble path still
   // owns these chords, so `defaultPrevented` deference and ordering are unchanged.
   useEffect(() => {
-    if (!enabled || disabled) return
+    if (!enabled || disabled || off) return
     const onSkipShell = (e: KeyboardEvent) => {
       if (!isTerminalTarget(e.target)) return
       const id = matchPanelToggleEvent(e, panelBindings)
@@ -1348,10 +1381,11 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     }
     document.addEventListener('keydown', onSkipShell, true)
     return () => document.removeEventListener('keydown', onSkipShell, true)
-  }, [enabled, disabled, panelBindings, panelToggleActions])
+  }, [enabled, disabled, off, panelBindings, panelToggleActions])
 
   useEffect(() => {
+    if (off) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [handler, off])
 }

@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 import kiro_crew.apps.registry as registry
 from kiro_crew.apps.registry_pipeline import checkout, recovery
@@ -109,7 +110,7 @@ def recorder(monkeypatch):
         rec.release.set()
 
 
-class _Proc:
+class _Proc(CommunicatedProc):
     def __init__(self, returncode: int, output: bytes = b"") -> None:
         self.returncode = returncode
         self.pid = UNALLOCATABLE_PID
@@ -247,10 +248,7 @@ class TestTheFinallyProbeHoldsACancel:
         _install_git(monkeypatch, dest, fail="clone")
         _origin(monkeypatch, _STALE_URL)
 
-        async def leave_in_place(_path):
-            return None
-
-        monkeypatch.setattr(registry, "_rmtree_force_settled", leave_in_place)
+        monkeypatch.setattr(registry, "_rmtree_force_waiting", lambda _path: False)
         return dest
 
     @pytest.mark.asyncio

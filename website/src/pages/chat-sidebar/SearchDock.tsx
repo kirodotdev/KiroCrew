@@ -6,10 +6,13 @@
  *  status, hides) and the
  *  list-level notices (seed, crew names, read failures, close refusal, folder
  *  writes and order, create, rename, title, peer sessions). */
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { NewChatNoticeBanner } from './NewChatNoticeBanner'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
@@ -153,6 +156,8 @@ const SORT_OPTIONS: { value: SortKey }[] = [
   // The running sessions on top, the rest newest first. Last, so the rows above
   // keep the places people know them by.
   { value: 'active-then-date' },
+  // The unread sessions on top, the rest newest first.
+  { value: 'unread-then-date' },
 ]
 // Kept beside `SortKey`, where the manual order's notice reads it too.
 export { SORT_LABEL_KEY }
@@ -253,14 +258,20 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     folderFilterRows, folderOfflineNotice, gatewayConnecting, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
     folderSortMut, folderSortRead, folders, foldersError, foldersFailed, foldersShelved,
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
-    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
+    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, newChatNotice, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
     renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
-    setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError,
+    setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError, setNewChatNotice,
     setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
     toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
+  // The folder order is saved on the gateway, so an embedded pane offline
+  // holds the reorder hint's switch.
+  const sortHeld = readsOffline() && !connected && !gatewayConnecting
+  // Each list read's notice text, also given to the Retry beside it (HiddenWhileWaiting).
+  const foldersNotice = errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong')
+  const columnsNotice = errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong')
   // The Pinned wording only when pins really follow the other chips; otherwise a plain pause.
   const pinsFollow = shell.sidebarRows.pinsFollowStatus
   const pausedSuffix = (key: SessionFilterKey): string => key === 'pinned' && pinsFollow
@@ -287,6 +298,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
         aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
+        readOnly={(readsOffline() && !connected && !gatewayConnecting) || undefined}
+        {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.search_sessions')) : {})}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(
           <>
@@ -363,6 +376,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     ? i18nT('pages.chatSidebar.sort_filter_sessions_hidden', { count: hiddenFolderCount })
                     : i18nT('pages.chatSidebar.sort_filter_sessions')}
                   aria-label={i18nT('pages.chatSidebar.sort_and_filter_sessions')}
+                  {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.filter_sessions')) : {})}
                   badge={filterCounts['unread']}
                   className={hiddenFolderCount > 0 ? 'text-warn' : undefined}
                   data-folder-hide-active={hiddenFolderCount > 0 ? String(hiddenFolderCount) : undefined}
@@ -730,6 +744,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                       // a no-op against the still-Custom cache. A pick that is a
                       // change goes into `folderSortMut`'s one-at-a-time queue.
                       onSelect={() => {
+                        if (readsOffline() && !connected && !gatewayConnecting) return
                         const current = folderSortMut.isPending ? folderSortMut.variables : folderSortMode
                         if (mode !== current) folderSortMut.mutate(mode)
                       }}
@@ -1393,33 +1408,39 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
        *  not a failed read: this caller is not given the list, a Retry cannot
        *  change that, and the chats still list unfiled, so no notice (#32031). */}
       {foldersFailed && !isPermissionRefusal(foldersError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.folders_load_failed')}
-            message={(errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong'))}
+            message={foldersNotice}
+            read
             askAgent
             testId="chat-folders-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={foldersNotice} read>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </div>
       )}
       {columnsFailed && !isPermissionRefusal(columnsError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.columns_load_failed')}
-            message={(errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong'))}
+            message={columnsNotice}
+            read
             askAgent
             testId="tag-columns-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <HiddenWhileWaiting message={columnsNotice} read>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </HiddenWhileWaiting>
         </div>
       )}
       {/* Folder writes (create / delete / update) and local "New chat" creates.
@@ -1514,6 +1535,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         <ErrorNotice
           title={i18nT('pages.chatSidebar.folder_order_unavailable')}
           message={folderSortRead.error}
+          read
           // The server's own words ("config store", "gateway") stay the message --
           // they are the journal key the hand-off reads -- but under the title as
           // a smaller line, not as the lead: the title says what happened.
@@ -1555,7 +1577,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             className="mt-1 ml-[22px] p-0 border-none bg-transparent rounded-none text-accent hover:bg-transparent hover:underline text-[12px] font-medium active:scale-100"
             data-testid="folder-reorder-hint-switch"
             disabled={folderSortMut.isPending}
-            onClick={() => { if (folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
+            {...(sortHeld ? offlineProps(false, i18nT('utils.offline.move_folders')) : {})}
+            onClick={() => { if (!sortHeld && folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
           >
             {i18nT('pages.chatSidebar.folder_order_switch_custom')}
           </Btn>
@@ -1592,6 +1615,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         className="mx-2 mt-2 shrink-0"
         testId="new-chat-error"
       />
+      <NewChatNoticeBanner notice={newChatNotice} onDismiss={() => setNewChatNotice(null)} />
       <ErrorNotice
         title={i18nT('pages.chatSidebar.refresh_pr_status_failed')}
         message={prStatusRefreshError}
@@ -1662,6 +1686,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={remoteSessionsError.title}
             message={remoteSessionsError.message}
+            report={remoteSessionsError.report}
             askAgent
             actionPlacement="below"
             className="mx-2 mt-2 shrink-0"

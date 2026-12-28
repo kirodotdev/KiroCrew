@@ -368,3 +368,50 @@ async def test_a_persons_message_in_an_open_run_sends_its_own_start_to_the_dashb
     running_starts = [entry[2] for entry in before_done if entry[0] == "push" and entry[1]]
     assert own_start in running_starts
     assert running_starts[-1] == own_start
+
+
+# ── the chat's live clock: the running turn's own start ─────────────────────
+#
+# While a loop keeps a run open, each of its turns is a turn of its own on the
+# chat's clock: the row carries that turn's start (``turn_started_ts``) beside the
+# run's start, which the run's final ``chat_done`` still measures ``run_seconds``
+# from.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opener", ["wake", "message"])
+async def test_a_turn_in_a_looping_run_sends_its_own_start_for_the_chat_clock(opener, clock):
+    pending = _Pending("loop")
+    first_stamp: list[float] = []
+    rows: list[dict] = []
+    wake = opener == "wake"
+    record = await run_turn(
+        TurnScript(
+            events=[Do(pending.arm), _REPLY, _DONE],
+            then=TurnScript(
+                message="[auto-nudge cycle 1] keep going" if wake else "how is it going?",
+                user_row=not wake,
+                run_kwargs={"_directive_self_wake": True} if wake else {},
+                setup=_then(
+                    lambda ctx: first_stamp.append(ctx.slot._run_started_wall),
+                    _an_hour_later(clock),
+                ),
+                events=[
+                    Do(lambda ctx: rows.append(ctx.slot.to_dict())),
+                    Do(lambda _ctx: pending.end_without_a_turn()),
+                    _runs_for(clock, 2),
+                    _REPLY,
+                    _DONE,
+                ],
+            ),
+        ),
+        slot=SlotSpec(autonudge=True),
+    )
+    assert _done_frame(record)["continuing"] is True
+    own_start = first_stamp[0] + _HOUR
+    [row] = rows
+    assert row["running"] is True
+    assert row.get("turn_started_ts") == own_start
+    # The run is measured as before: a wake continues it, a person's message restarts it.
+    assert row["run_started_ts"] == (first_stamp[0] if wake else own_start)
+    assert _done_frame(record.then)["run_seconds"] == (_HOUR + 2 if wake else 2)

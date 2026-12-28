@@ -77,6 +77,7 @@ _SOURCES = (
     _SRC / "mcp_secrets.py",
     _SRC / "kas_connection_bridge.py",
     _SRC / "mcp_dashboard.py",
+    _SRC / "remote_turn.py",
     _SRC / "mcp_shared.py",
     _SRC / "mcp_shared_policy.py",
     _SRC / "mcp_listing_relay.py",
@@ -98,6 +99,7 @@ _SOURCES = (
     _SRC / "cli_server.py",
     _SRC / "cli_server_peer.py",
     _SRC / "cli_server_requests.py",
+    _SRC / "cli_server_status.py",
     _SRC / "cli_server_stop.py",
     _SRC / "cli_server_restart.py",
     _SRC / "cli_restart_idle.py",
@@ -162,7 +164,8 @@ _KNOWN_UNRESOLVED = frozenset(
         # /api path to resolve because the peer is the CDN, and no secret is
         # attached (the feed is unauthenticated display metadata; the signed
         # manifest is verified by the wheel engine before anything installs).
-        "cli_server_update.py:_update_wheel",
+        # The fetch runs in ``_update_wheel``'s nested ``_fetch``, on a daemon thread.
+        "cli_server_update.py:_fetch",
     }
 )
 

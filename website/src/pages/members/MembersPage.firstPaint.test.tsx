@@ -9,7 +9,6 @@ import { ThemeProvider } from '../../hooks/useTheme'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { TEAMS_QUERY_KEY } from '../../api/teamsQuery'
 import { defaultAgentQuery } from '../../api/defaultAgentQuery'
-import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 
 /* The first frame of the Crewmates page must already be its final layout.
  * A switch back to this tab finds the roster, the team list and the default
@@ -48,6 +47,7 @@ vi.mock('../../components/ChatPane', () => ({
 
 import { api } from '../../api/client'
 import MembersPage from './MembersPage'
+import { ROSTER_PINNED_KEY } from './useMembersPageLayout'
 
 function row(name: string, lastActive: number) {
   return {
@@ -139,8 +139,8 @@ describe('MembersPage first paint', () => {
     expect(snapshot()).toEqual({ ...frames[0], waiting: false })
   })
 
-  it('with "Keep the roster open on the Bots page" on, the first frame already draws the roster column, and the landing keeps it', async () => {
-    localStorage.setItem(ROSTER_KEEP_OPEN_KEY, '1')
+  it('with the roster left open, the first frame already draws the roster column, and the landing keeps it', async () => {
+    localStorage.setItem(ROSTER_PINNED_KEY, '1')
     const frames = renderPage({ members: ROSTER, teams: [], defaultAgent: '' })
     expect(frames).toHaveLength(1)
     expect(frames[0].folded).toBe(false)
@@ -150,13 +150,13 @@ describe('MembersPage first paint', () => {
 
   it.each([
     ['', false],
-    [', with "Keep the roster open on the Bots page" on', true],
+    [', with the roster left open on desktop', true],
   ])('a phone paints no roster page before it lands either%s: the roster goes straight to the closed drawer', async (_on, keepOpen) => {
     // Below md the page lands on a crewmate too, with the roster in a drawer.
     // Its first frame must not draw the roster as the page, only for the next
-    // frame to move it into the drawer. The keep-open setting pins the column
-    // off the phone layout only, so it changes none of this.
-    if (keepOpen) localStorage.setItem(ROSTER_KEEP_OPEN_KEY, '1')
+    // frame to move it into the drawer. The saved pin opens the column off
+    // the phone layout only, so it changes none of this.
+    if (keepOpen) localStorage.setItem(ROSTER_PINNED_KEY, '1')
     const realMatchMedia = window.matchMedia
     window.matchMedia = vi.fn().mockImplementation((q: string) => ({
       matches: /max-width/.test(q),

@@ -46,6 +46,7 @@ from unittest import mock
 import owner_import_scan
 import pytest
 import source_corpus
+from transport_dispatch_class_only_scan import _class_only_constructs
 from webex_dispatch_helpers import (
     FakeClient,
     FakeCtx,
@@ -461,27 +462,6 @@ def test_every_owner_function_taking_self_is_a_bound_member() -> None:
             name for name, spec in MOVED_MEMBERS.get(stem, {}).items() if spec[0] == "function"
         }
         assert sorted(fn.name for fn in _self_functions(source)) == sorted(bound), stem
-
-
-def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-    """What breaks when a method body leaves its class: ``super()`` with no arguments, the
-    ``__class__`` cell, and a name-mangled ``__attr`` (``__x`` without a trailing ``__``)."""
-    found: list[str] = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "super" and not node.args:
-                found.append("super()")
-        if isinstance(node, ast.Name) and node.id == "__class__":
-            found.append("__class__")
-        spelled = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-        if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
-            found.append(spelled)
-    return found
-
-
-def test_the_class_only_scan_can_fail() -> None:
-    tree = ast.parse("def f(self):\n    super().g()\n    return __class__, self.__hidden\n")
-    assert sorted(_class_only_constructs(tree.body[0])) == ["__class__", "__hidden", "super()"]
 
 
 @pytest.mark.parametrize("stem", OWNERS)

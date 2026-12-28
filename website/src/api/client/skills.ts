@@ -6,6 +6,7 @@
  */
 
 import { withDeadline } from '../../lib/withDeadline'
+import { asFrontRead } from '../readGate'
 import type { ClientTransport } from './transport'
 
 /** Deadline for `api.skills`. Measured on one host inside twenty minutes: 0.62s
@@ -40,6 +41,8 @@ export interface AgentPluginRecord {
   legacy_power: boolean
   loaded: boolean
   version: string | null
+  /** The 1.1.0 `displayName`, or null when there is none to show. */
+  display_name: string | null
   description: string | null
   servers: { name: string; type: string; command?: string; url?: string }[]
   skills: { name: string; description: string }[]
@@ -80,10 +83,11 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     // Consume through lib/skillsPayload.ts unwrapSkills() rather than assuming an array.
     // Bounded HERE, not per initiator: react-query dedupes on the key, so the
     // weakest initiator would otherwise decide whether the promise is bounded.
+    // Ahead of the background re-reads at the read gate: the `$` menu and the Skills lists wait on it.
     skills: (sessionKey?: string, agent?: string, signal?: AbortSignal) =>
-      withDeadline(SKILLS_TIMEOUT_MS, signal, s =>
+      asFrontRead(() => withDeadline(SKILLS_TIMEOUT_MS, signal, s =>
         get('/api/skills' + (agent ? '?agent=' + encodeURIComponent(agent) : ''),
-            sessionKey, s).then(j)),
+            sessionKey, s).then(j))),
     /** Project-skills trust: this chat's grant state plus every stored grant. */
     skillTrust: (sessionKey?: string) => get('/api/skills/-/trust', sessionKey).then(j),
     /** Grant trust to THIS chat's project. The server takes the directory from
@@ -99,7 +103,7 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
       del('/api/skills/-/trust' + (path ? '?path=' + encodeURIComponent(path) : ''),
           undefined, sessionKey).then(j),
     /** `hash` is the sha256 of `content`, the edit base `updateSkill` sends. */
-    skill: (name: string): Promise<{ name: string; content: string; hash: string }> =>
+    skill: (name: string): Promise<{ name: string; content: string; hash: string; eol?: 'crlf' | 'lf' }> =>
       fetch('/api/skills/' + name.split('/').map(encodeURIComponent).join('/')).then(j),
     /** List the file tree under a skill's directory.  The ``/-/`` separator
      *  disambiguates from a nested skill whose last segment is ``tree``. */
@@ -166,9 +170,10 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** Preview a skill's description, full SKILL.md, and bundle manifest before installing */
     previewDiscoveredSkill: (provider: string, id: string) =>
       get(`/api/skills/-/discover/preview?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').DiscoverSkillPreview>,
-    /** Install a skill from a provider by ID. Throws ApiError(409) when already installed and overwrite is not set. */
-    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean }) =>
-      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
+    /** Install a skill from a provider by ID. Throws ApiError(409) `exists` when already installed and
+     *  overwrite is not set, and 409 `bundle_changed` when `bundleSha256` (the preview's) no longer matches. */
+    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean; bundleSha256?: string }) =>
+      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite, bundle_sha256: opts?.bundleSha256 }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
   }
 
   return { library, curation }

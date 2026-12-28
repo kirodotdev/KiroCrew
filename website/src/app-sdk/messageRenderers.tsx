@@ -14,7 +14,7 @@
  * state is supplied BY the host as a registry entry instead.
  */
 import React, { lazy, memo, Suspense } from 'react'
-import { Clock, AppWindow, LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, Copy, Check, ChevronDown, ChevronUp } from 'lucide-react'
+import { Clock, AppWindow, LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, Copy, Check, ChevronDown, ChevronUp, Webhook } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import type { MessageQuote } from '../chat-core/composer/messageQuote'
 import { isNoteRow } from '../lib/noteContract'
@@ -25,7 +25,7 @@ import { extractToolFilePath } from '../utils/toolFilePath'
 import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
-import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, showInvisible } from '../utils/invisibleText'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
@@ -57,6 +57,7 @@ import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
 import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
+import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -64,7 +65,7 @@ import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
 import { ToolDetails } from '../pages/chat/ToolDetails'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
-import { REASONING_ROLES, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { REASONING_ROLES, stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import MessageErrorBoundary from '../components/MessageErrorBoundary'
 import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
@@ -81,6 +82,9 @@ import { isToolCallRow, stripToolCallLead } from '../lib/toolRowContract'
 // Lazy: only a KAS session with a folder agent's hooks ever draws this row, so it
 // stays out of the App chunk (Bundle Size Gate).
 const ProjectHooksNotice = lazy(() => import('../pages/chat/ProjectHooksNotice'))
+// Lazy for the same reason: only a hand-off to an agent whose guards its harness
+// does not run draws this row.
+const BackendGuardNotice = lazy(() => import('../pages/chat/BackendGuardNotice'))
 
 /** Everything a renderer may read. Passed per row so entries stay pure functions. */
 /** What a host that offers reply threads hands the rows: the footer data per
@@ -403,7 +407,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   const pillBody = (
     <>
       <Icon size={12} className={iconClass} />
-      <span className="truncate">{label}</span>
+      <span className="truncate">{hasPendingPerm ? showInvisible(label) : label}</span>
     </>
   )
 
@@ -430,11 +434,11 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
       {filePath && onFileOpen && (
         <button
           onClick={() => onFileOpen(filePath)}
-          title={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
+          title={i18nT('appSdk.chatMessageList.open_path', { path: hasPendingPerm ? showInvisible(filePath) : filePath })}
           aria-label={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
           className="inline-flex items-center gap-1 text-[12px] leading-5 font-mono px-1.5 py-0.5 rounded-md border border-border text-muted cursor-pointer hover:text-text hover:border-border-strong transition-all"
         >
-          {pathBasename(filePath)}
+          {hasPendingPerm ? showInvisible(pathBasename(filePath)) : pathBasename(filePath)}
           <PanelRight size={11} />
         </button>
       )}
@@ -464,7 +468,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
             />
           ) : (
             <pre ref={panelRef} className={`w-full text-[11px] leading-4 font-mono text-muted bg-bg-elevated rounded-md p-2 ${showAll ? TOOL_PANEL_EXPANDED_MAX_H : 'max-h-40'} overflow-auto whitespace-pre-wrap break-all border border-border`}>
-              {panelText}
+              {hasPendingPerm ? showInvisible(panelText) : panelText}
             </pre>
           )}
           {/* A row of its OWN, below the panel. `website/AUTOSDE.yaml`'s
@@ -883,20 +887,24 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => {
       const cronLabel = (m.meta?.cronLabel as string) || ''
       const appLabel = (m.meta?.appLabel as string) || ''
+      const webhookLabel = m.meta?.injectKind === 'webhook' ? String(m.meta.webhookLabel || i18nT('nav.webhooks')) : ''
       const stripped = cronLabel
         ? m.content.replace(/^\[Cron notification from ".*"\]\n/, '').replace(/\n\[End of cron notification\]$/, '')
         : appLabel
           ? stripAppEnvelope(m.content)
-          : m.content
+          : webhookLabel
+            ? stripWebhookFrame(m.content)
+            : m.content
       // A note's marker is consumed into the pill row, so rendering it too would show the
       // same choices twice. Non-note inject rows keep it: there it is prose, not syntax.
       const cleanContent = isNoteRow(m) ? parseOptions(stripped).text : stripped
       return ctx.wrapper(
         <>
           {cronLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1"><Clock size={11} className="inline mr-0.5" />{cronLabel}</span>}
+          {webhookLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1" data-testid="webhook-message-label"><Webhook size={11} className="inline mr-0.5" aria-hidden="true" />{webhookLabel}</span>}
           {!cronLabel && appLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1 cursor-help" title={i18nT('components.mcpApp.from_app_tooltip')}><AppWindow size={11} className="inline mr-0.5" />{i18nT('components.mcpApp.from_app', { app: appLabel.split('/')[0] })}</span>}
           <div className="mc-message-font-scope msg-content px-4 py-3 leading-relaxed rounded-lg bg-warn-subtle text-text ring-1 ring-inset forced-colors:border ring-warn/30 rounded-bl-[4px] overflow-hidden min-w-0" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
-            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks /></MessageErrorBoundary>
+            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks claimChatLinks /></MessageErrorBoundary>
           </div>
         </>,
       )
@@ -983,6 +991,18 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
         <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
       )
     },
+  },
+  {
+    // The notice that an agent's own guards do not run on its harness, with a
+    // link to Settings > Agent Harness. Matched on its tags, like the rows above.
+    id: 'backend_guards',
+    roles: ['*'],
+    match: m => backendGuardNoticeCopy(m) !== null,
+    render: (m, ctx) => ctx.row(
+      <Suspense fallback={null}>
+        <BackendGuardNotice message={m} />
+      </Suspense>,
+    ),
   },
   {
     id: 'notice',

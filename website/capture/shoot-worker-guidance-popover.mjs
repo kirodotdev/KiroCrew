@@ -3,7 +3,8 @@
  *
  * Opens the chip on capture/conductor-worker-guidance.html (`?ticked=1`, so a
  * build that still has tick boxes shows one ticked) and photographs the open
- * popover at its full height. Reads are stubbed in the entry: no gateway or token.
+ * popover at its full height; on a build that folds its long text, opens the
+ * picking note and one file and photographs it again. Reads are stubbed in the entry: no gateway or token.
  *
  * Usage (from website/): SHOT_PREFIX=before|after node capture/shoot-worker-guidance-popover.mjs [outDir]
  */
@@ -37,6 +38,15 @@ for (const theme of ['dark', 'light']) {
   await page.mouse.move(0, 0)
   console.log(`[${theme}] chip: ${await chip.textContent()} · checkboxes: ${await pop.locator('input[type="checkbox"]').count()}`)
   await pop.screenshot({ path: `${OUT}/${PREFIX}-${theme}-popover.png` })
+  // A build that folds its long text: open the picking note and one file, then shoot again.
+  const how = pop.getByTestId('worker-guidance-how-toggle')
+  if (await how.count()) {
+    await how.click()
+    await pop.getByTestId('worker-guidance-file-toggle-test-writer').click()
+    await page.waitForTimeout(300)
+    await page.mouse.move(0, 0)
+    await pop.screenshot({ path: `${OUT}/${PREFIX}-${theme}-popover-open.png` })
+  }
 }
 await browser.close()
 await server.close()

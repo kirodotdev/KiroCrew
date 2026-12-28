@@ -20,10 +20,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from kiro_crew.history import HistoryConsolidator
-from kiro_crew.history_consolidation_memory import (
-    _bounded_semantic_table,
-    _semantic_snapshot_in_pages,
-)
+from kiro_crew.history_consolidation_memory import _semantic_snapshot_in_pages
+from kiro_crew.history_consolidation_selection import _newest_semantic_table
 from kiro_crew.vector_memory import VectorMemoryStore
 
 KEY = "project.x.status"
@@ -49,7 +47,7 @@ def _snapshot_and_visible(store: VectorMemoryStore) -> tuple[dict, frozenset[str
         {"key": r["key"], "value_json": r["value_json"], "confidence": r["confidence"]}
         for r in rows
     ]
-    _text, _omitted, visible = _bounded_semantic_table(rows, entries, 65_536)
+    _text, _omitted, visible, _reached = _newest_semantic_table(rows, entries, 65_536)
     snapshot = {
         r["key"]: {f: r[f] for f in ("value_json", "updated_at", "record_revision") if f in r}
         for r in rows
@@ -149,3 +147,31 @@ def test_a_delete_without_a_snapshot_stays_unconditional(tmp_path) -> None:
         assert store.get_semantic("project.y.status") is None
     finally:
         store.close()
+
+
+def _write_with_delete(tmp_path, delete: object) -> str | None:
+    """The stored value after the V1 writer reads one update item carrying *delete*."""
+    store = _store(tmp_path)
+    try:
+        assert store.set_semantic(KEY, "active", 0.9, source="consolidation:s0") is None
+        item = {"key": KEY, "value": "paused until Q3", "confidence": 0.9, "delete": delete}
+        _consolidator(store)._write_structured_memory({"semantic": [item]}, "s1", store)
+        row = store.get_semantic(KEY)
+        return None if row is None else row["value_json"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("delete", [False, None, "false", " False "])
+def test_a_delete_that_reads_as_false_applies_the_update(tmp_path, delete) -> None:
+    assert _write_with_delete(tmp_path, delete) == '"paused until Q3"'
+
+
+@pytest.mark.parametrize("delete", [True, "true", "TRUE"])
+def test_a_delete_that_reads_as_true_deletes(tmp_path, delete) -> None:
+    assert _write_with_delete(tmp_path, delete) is None
+
+
+@pytest.mark.parametrize("delete", ["maybe", "", 1, 0, ["false"]])
+def test_an_unreadable_delete_leaves_the_fact_as_it_was(tmp_path, delete) -> None:
+    assert _write_with_delete(tmp_path, delete) == '"active"'

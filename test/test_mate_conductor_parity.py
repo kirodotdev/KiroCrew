@@ -521,8 +521,11 @@ def test_both_conductors_give_a_one_item_goal_no_review_item(specs) -> None:
     root_spec, _mate = specs
     rule = _words(agent._LEDGER_CONDUCTOR_RULES["plan_reviewer"])
     assert "for a goal of more than one item" in rule
-    assert "a goal of one item gets no reviewer and no separate review or test item" in rule
+    assert "a goal of one item gets no reviewer and no separate review item" in rule
     assert "unless the person asks for one" in rule
+    # A one-item goal nothing else exercises still gets its check item.
+    assert "it still gets a check item when nothing else exercises its result" in rule
+    assert "review or test item" not in rule
     for side, text in (
         (_ROOT, _words(root_spec["prompt"])),
         ("kirocrew-mate-conductor", _words(_mate_ledger_text())),
@@ -531,6 +534,39 @@ def test_both_conductors_give_a_one_item_goal_no_review_item(specs) -> None:
     assert "a one-item goal gets no reviewer or review item" in _words(
         (_SKILLS_DIR / "goal-conductor" / "references" / "verify-done.md").read_text("utf-8")
     )
+
+
+def test_both_conductors_give_an_unexercised_result_a_check_by_a_non_author(specs) -> None:
+    """The check rule's hard bounds, on every conductor: someone other than the
+    author uses the result for real, no mock or pasted output counts, a fail goes
+    back into the plan the same turn, and AWS only under the owner's bounds."""
+    root_spec, _mate = specs
+    rule = _words(agent._LEDGER_CONDUCTOR_RULES["check_item"])
+    for phrase in (
+        "when nothing that already runs (ci that exercises the change) shows the result works",
+        "for a session that wrote none of the work",
+        "uses the result for real",
+        "first line verdict: pass or verdict: fail",
+        "a mock, a skip or the author's pasted output is not a check",
+        "tell the person in your next report that the check cannot start until a seat frees",
+        "keep the author's item open while its check runs and read that line yourself: only verdict: pass passes",
+        "re-plan, steer or replace the item yourself in that turn; nothing waits on the author",
+        "never report a fail, or a check that could not run, as success",
+        "a dev account the owner confirmed, under a spend cap they approved",
+    ):
+        assert phrase in rule, phrase
+    assert "check_item" in crewmate_prompts.placeholders(_MATE_PIECE)
+    # The one-write settle defers to the verdict line for a check item.
+    settle = _words(agent._LEDGER_CONDUCTOR_RULES["act_by_status"])
+    assert (
+        "except that a check item and the item it checks pass only once the check "
+        "file's first line reads verdict: pass" in settle
+    )
+    for side, text in (
+        (_ROOT, _words(root_spec["prompt"])),
+        ("kirocrew-mate-conductor", _words(_mate_ledger_text())),
+    ):
+        assert rule in text, side
 
 
 #: Rules this change made shared, from the team lead and the long-task conductor.
@@ -565,7 +601,10 @@ def test_a_patrol_wake_gets_one_line_in_conductor_mode_and_none_on_a_bot(specs) 
     assert root_rule not in mate_text
     mate_words = _words(mate_text)
     assert "on a patrol wake, speak only for news." in mate_words
-    assert "a finished task is always reported in full" in mate_words
+    assert "on their behalf that they need to know" in mate_words
+    assert "a finished task is always reported in that same turn" in mate_words
+    assert "report it with its evidence" in mate_words
+    assert "reported in full" not in mate_words
     assert "then write no text at all and end with nothing_to_do." in mate_words
     assert "its wakes are the one exception" not in _words(
         crewmate_prompts.text("conductor.how_you_work")
@@ -577,7 +616,9 @@ def test_a_patrol_wake_gets_one_line_in_conductor_mode_and_none_on_a_bot(specs) 
     )
     assert "as your prompt's patrol-reply rule says" in _skill_text("goal-conductor")
     words = _words(root_rule)
-    assert "a task starting, finishing or getting stuck is reported in full" in words
+    assert "on their behalf that they need to know" in words
+    assert "a task starting, finishing or getting stuck is reported with its evidence" in words
+    assert "reported in full" not in words
     assert "a heartbeat or [worker report] turn keeps its own quiet end" in words
     talking = dict(agent._CONDUCTOR_PROMPT_SECTIONS)["talking_to_the_person"]
     assert "patrol wake with no milestone" in _words(talking)
@@ -709,12 +750,14 @@ SKILL_POINTERS: dict[str, str] = {
     "item_budget": "your prompt's item-budget rule",
     "bind_before_seed": "bind before you seed, as your prompt's rule says",
     "send_files": "as your prompt's send-files rule says",
+    "name_deliverable": "as your prompt's deliverable rule says",
     "patrol_watch": "exactly as your prompt's patrol rules say",
     "routine_incidents": "your prompt's routine-incidents rule lists them",
     "report_before_park": "report before you park, as your prompt's rule says",
     "claimed_pr": "your prompt's claimed-pr rule",
     "bar_pr_merged": "as your prompt's rule on landed code says",
     "plan_reviewer": "as your prompt's plan-reviewer rule says",
+    "check_item": "your prompt's check-item rule",
     "wake_check": "a wake with no news is a check, as your prompt's rule says",
     "host_health": "keep the host healthy, as your prompt's host-health rule says",
     "reuse_worker": "your prompt's worker-reuse rule",

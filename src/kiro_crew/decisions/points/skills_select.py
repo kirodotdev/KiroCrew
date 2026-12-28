@@ -20,7 +20,8 @@ Everything is a REFUSAL back to the baseline
 --------------------------------------------
 :func:`selected_skills` returns ``None`` for "keep exactly what trigger matching
 chose" — the point is off, this session is not sampled, the cap is zero, the menu
-is empty, the answer is unusable, the transport failed, the budget expired, or
+is empty, the answer is unusable, a pick over an empty word-overlap baseline is
+below :data:`EMPTY_BASELINE_MIN_P`, the transport failed, the budget expired, or
 there is no usable loop. It returns ``[]`` only for a real answer of "no skill
 applies", and ``[key]`` for a real pick. A caller needs no try/except of its own.
 
@@ -67,13 +68,15 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import cut_head, without_unread_keys
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history
+from kiro_crew.decisions.points import MAX_KEY_CHARS, build_history, clip_message
 from kiro_crew.decisions.points import history_budget as _history_budget
 from kiro_crew.decisions.points import prior_turns as _prior_turns
 from kiro_crew.decisions.types import Answer, Choice, Question
+from kiro_crew.frontmatter import user_only
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of
 
 logger = logging.getLogger(__name__)
@@ -95,6 +98,18 @@ MAX_CANDIDATES = 99
 #: most :data:`MAX_WAIT_SECS`, so a full menu would time out on every turn. The menu
 #: is sorted best-scoring first, so the cut keeps the strongest candidates.
 LOCAL_MAX_CANDIDATES = 10
+
+#: Probability a pick needs when word overlap matched NO skill. With nothing
+#: matched, a pick is the only skill the turn loads, so a wrong one costs its whole
+#: body, and no skill on the menu reached the trigger threshold. A choice among up
+#: to 100 options needs a higher bar than ``memory_recall.KEEP_THRESHOLD``'s 0.5 on
+#: a yes/no. On
+#: one host's week of rows, 22 of 44 no-match turns picked a skill at p 0.31..0.82,
+#: and this bar keeps 1 of them. A pick over a non-empty baseline is not held to
+#: it. A CONSTANT, not a setting, for the reason ``KEEP_THRESHOLD`` is one: it is
+#: the meaning of the answer rather than a knob.
+EMPTY_BASELINE_MIN_P = 0.80
+
 MAX_MESSAGE_CHARS = 2000
 MAX_DESCRIPTION_CHARS = 200
 
@@ -114,6 +129,9 @@ CHARS_PER_TOKEN = 4
 #: declining to pick one.
 NONE_OPTION = "/no skill applies"
 
+#: The rubric sent for :data:`NONE_OPTION`, beside each skill's own description.
+NONE_CRITERION = "None of the listed skills fits this message."
+
 #: Scheduling slack added to the provider budget. The coroutine is submitted to a
 #: loop that may be mid-task, so a wait of exactly ``timeout_ms`` would expire on
 #: a call the gate itself would have allowed to finish.
@@ -129,6 +147,12 @@ MAX_WAIT_SECS = 10.0
 #: change that breaks enumeration shows up as rows saying so, not as a log that
 #: stays as empty as an unsampled session's would.
 ERROR_CANDIDATES = "candidates-failed"
+
+#: Row ``error`` when a pick over an empty baseline is held back by
+#: :data:`EMPTY_BASELINE_MIN_P`. Written because the gate's call row records that
+#: decision as a success, so without it a held pick reads the same as an outcome
+#: row that failed to write.
+ERROR_BELOW_FLOOR = "pick-below-floor"
 
 #: The module H2 owns and this one only ever READS: an outcome published here
 #: reaches the dashboard through it. Resolved by name at call time inside a
@@ -244,6 +268,16 @@ def selected_skills(
             return None
         if picked is None:
             return None
+        if picked and not baseline:
+            p = trace.get("p")
+            # ``not p >= floor`` rather than ``p < floor``: a NaN refuses too.
+            if p is None or not p >= EMPTY_BASELINE_MIN_P:
+                _record_below_floor(
+                    session_key,
+                    trace,
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                )
+                return None
         injected = list(picked)[:cap]
         _record_outcome(
             skills_loader,
@@ -332,19 +366,33 @@ async def _ask_one(
         return None, None
     keys = [row["key"] for row in batch]
     state = build_state_rows(text, batch, history_rows)
-    questions: list[Question] = [
-        Choice(
-            "pick",
-            "Which skill should be loaded for this message? "
-            f"Answer {NONE_OPTION} if none of them apply.",
-            options=keys + [NONE_OPTION],
-        )
-    ]
+    questions = build_questions(batch)
     answers = await core.decide(
         POINT, state, questions, session_key=session_key, extra=extra, unclipped=text
     )
     picked = read_answer(answers, keys)
     return picked, (_probability_of(answers) if picked is not None else None)
+
+
+def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
+    """The one question over screened *rows*, each description as its option's rubric.
+
+    A model reads an option's ``criteria`` beside its name, and a local server that
+    clips its state would cut a menu carried there. A skill with no description has
+    no rubric, which the wire sends as ``None``.
+    """
+    keys = [row["key"] for row in rows]
+    criteria = {row["key"]: row["description"] for row in rows if row["description"].strip()}
+    criteria[NONE_OPTION] = NONE_CRITERION
+    return [
+        Choice(
+            "pick",
+            "Which skill should be loaded for this message? "
+            f"Answer {NONE_OPTION} if none of them apply.",
+            options=keys + [NONE_OPTION],
+            criteria=criteria,
+        )
+    ]
 
 
 def _probability_of(answers: Any) -> float | None:
@@ -376,6 +424,27 @@ def read_answer(answers: Any, keys: Sequence[str]) -> list[str] | None:
     return [value] if value in keys else None
 
 
+def _record_below_floor(
+    session_key: str | None, trace: Mapping[str, Any], *, latency_ms: int
+) -> None:
+    """One ``ERROR_BELOW_FLOOR`` row carrying the held pick's ``p``. Never raises.
+
+    Publishes nothing: the strip would show a pick that was not injected.
+    """
+    try:
+        _log.append(
+            _log.build_row(
+                point=POINT,
+                session_key=session_key,
+                latency_ms=latency_ms,
+                error=ERROR_BELOW_FLOOR,
+                extra={"turn_id": trace.get("turn_id"), "p": trace.get("p")},
+            )
+        )
+    except Exception:
+        logger.debug("skills.select: could not record the held pick", exc_info=True)
+
+
 def _record_menu_failure(session_key: str | None) -> None:
     """One ``ERROR_CANDIDATES`` row, written on this (executor) thread. Never raises."""
     try:
@@ -396,6 +465,11 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
     are truncated because they are prose. Keys are not, for the reason
     :data:`~kiro_crew.decisions.points.MAX_KEY_CHARS` exists: an over-long key is
     dropped by the enumerator instead.
+
+    A description is a skill file's own text, not redacted, so it is cut with
+    ``credential_cut.cut_head``: a key in it is sent whole, and the gate refuses
+    the request, or not at all. One it would not read behind the quotes of a JSON field
+    is replaced (``without_unread_keys``).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -404,12 +478,8 @@ def screen_candidates(candidates: Sequence[dict[str, str]]) -> list[dict[str, st
         key = str(candidate.get("key", ""))
         if not key or len(key) > MAX_KEY_CHARS:
             continue
-        rows.append(
-            {
-                "key": key,
-                "description": str(candidate.get("description", ""))[:MAX_DESCRIPTION_CHARS],
-            }
-        )
+        description = cut_head(str(candidate.get("description", "")), MAX_DESCRIPTION_CHARS)
+        rows.append({"key": key, "description": without_unread_keys(description)})
     return rows
 
 
@@ -421,7 +491,7 @@ def build_state(
     history_budget_chars: int | None = None,
     trace: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The state sent to the oracle: this message, the prior turns, and the menu.
+    """The state sent to the oracle: this message, the prior turns, and the menu's keys.
 
     Nothing else, and ``history`` only when there are prior turns to send -- see
     :func:`build_state_rows` for why absence is the right default shape.
@@ -440,7 +510,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state_rows` sends this, and
     :func:`message_chars` measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:
@@ -460,6 +530,8 @@ def build_state_rows(
 ) -> dict[str, Any]:
     """The state sent to the oracle, over already-screened rows and history.
 
+    Each candidate carries its key alone: :func:`build_questions` sends its description.
+
     ``history`` is OMITTED when there is none, so the request at the shipped
     default carries exactly the shape that shipped before prior turns existed.
     An always-present empty list would change the wire for every consented owner
@@ -469,7 +541,7 @@ def build_state_rows(
     """
     state: dict[str, Any] = {
         "message": message_excerpt(text),
-        "candidates": [dict(row) for row in rows],
+        "candidates": [{"key": row["key"]} for row in rows],
     }
     if history_rows:
         state["history"] = [dict(entry) for entry in history_rows]
@@ -547,7 +619,7 @@ def candidates_from_loader(
         if str(meta.get("always", "")).strip().lower() == "true":
             continue
         triggers = str(meta.get("triggers", "") or "")
-        if not triggers.strip():
+        if not triggers.strip() or user_only(meta):
             continue
         scope = str(meta.get("repo_scope", "") or "").strip()
         if scope and not _repo_scope_ok(skills_loader, scope, project_dir):
@@ -578,8 +650,9 @@ def candidates_from_loader(
     # Score descending, then key, so the cap keeps the same menu on every run for
     # the same tree and message.
     scored.sort(key=lambda row: (-row[0], row[1]))
+    # Descriptions go whole: screen_candidates cuts each one where no key is halved.
     return [
-        {"key": key, "description": description[:MAX_DESCRIPTION_CHARS]}
+        {"key": key, "description": description}
         for _score, key, description in scored[:MAX_CANDIDATES]
     ]
 
@@ -594,7 +667,7 @@ def injected_chars(skills_loader: Any, key: str, project_dir: str | Path | None)
     is about.
     """
     try:
-        content = skills_loader.load_skill(key, project_dir)
+        content = skills_loader.load_visible_skill(key, project_dir)
         if not content:
             return 0
         return len(skills_loader.strip_frontmatter(content))

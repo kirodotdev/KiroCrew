@@ -5,7 +5,7 @@ refusal.
 import json
 import threading
 import types
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
@@ -15,6 +15,7 @@ from redaction_structured_cases import github_classic
 import kiro_crew.acp.client as acp_client
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # A GitHub token with a valid checksum: the plan redacts it, while an AWS key ID
 # stays visible as an identifier.
@@ -45,7 +46,7 @@ class TestAcpClientToolAudit:
         assert calls[0]["session_key"] == "sk"
         assert calls[0]["tool_name"] == "Reading /x/SKILL.md"
         assert calls[0]["tool_kind"] == "read"
-        assert calls[0]["outcome"] == "auto_approved"
+        assert calls[0]["outcome"] == "invoked"
 
     @pytest.mark.asyncio
     async def test_none_title_kind_fall_back(self, monkeypatch):
@@ -145,6 +146,7 @@ class TestAcpClientUnaskedClaudeAutoAudit:
         kw.setdefault("permission_mode", "auto")
         client = AcpClient(session_key="sk", agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, **kw)
         client._claude_confirmed_mode = confirmed
+        client._claude_reported_mode = confirmed
         return client
 
     @staticmethod
@@ -315,10 +317,79 @@ class TestAcpClientUnaskedClaudeAutoAudit:
     @pytest.mark.asyncio
     async def test_a_session_not_in_auto_mode_writes_nothing(self, monkeypatch):
         calls = self._sel_calls(monkeypatch)
-        client = self._client(permission_mode=None)
+        client = self._client(confirmed="default", permission_mode=None)
         client._observed_tool_calls["tc1"] = ("Bash", "execute")
         await client._maybe_audit_unasked_tool_call(self._result_ev())
         assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_started_in_auto_unrequested_is_recorded(self, monkeypatch):
+        """No ``auto`` was requested, but the session started there (from the user's own
+        Claude settings, or resumed from its transcript): its unasked call gets the same row."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed="auto", permission_mode=None)
+        client._observed_tool_calls["tc1"] = ("Bash", "execute")
+        await client._maybe_audit_unasked_tool_call(self._result_ev())
+        assert len(calls) == 1
+        row = calls[0]
+        assert row["outcome"] == "auto_approved"
+        assert row["request_id"] == "tc1"
+        assert row["metadata"]["reason"] == "claude_auto_mode"
+        assert row["metadata"]["decided_by"] == "claude_classifier"
+        assert row["metadata"]["permission_mode"] == "auto"
+        assert row["metadata"]["tool_status"] == "completed"
+
+    @pytest.mark.asyncio
+    async def test_an_unrequested_auto_session_moved_to_default_writes_nothing(self, monkeypatch):
+        """The Auto mode switch moved it out of ``auto`` (``leave_claude_auto_mode``
+        leaves the confirmed mode at ``default``): its later unasked calls get no row."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed="auto", permission_mode=None)
+        client._observed_tool_calls["tc1"] = ("Bash", "execute")
+        client._observed_tool_calls["tc2"] = ("Bash", "execute")
+        await client._maybe_audit_unasked_tool_call(self._result_ev(call_id="tc1"))
+        client._claude_confirmed_mode = "default"
+        await client._maybe_audit_unasked_tool_call(self._result_ev(call_id="tc2"))
+        assert [c["request_id"] for c in calls] == ["tc1"]
+
+    @staticmethod
+    def _mode_report_line(mode: str) -> bytes:
+        update = {"sessionUpdate": "current_mode_update", "currentModeId": mode}
+        frame = {"jsonrpc": "2.0", "method": "session/update"}
+        frame["params"] = {"sessionId": "s-1", "update": update}
+        return (json.dumps(frame) + "\n").encode()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reported", ["plan", "acceptEdits"])
+    async def test_an_unrequested_auto_session_reported_out_of_auto_writes_nothing(
+        self, monkeypatch, reported
+    ):
+        """It started in ``auto`` and the wire reader reads a report of another mode
+        (EnterPlanMode, or a model switch onto one without Auto mode support): its
+        unasked call gets no row until a later report names ``auto`` again."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed=None, permission_mode=None)
+        client._session_id = "s-1"
+        client._track_claude_starting_mode({"modes": {"currentModeId": "auto"}})
+        process = MagicMock()
+        process.returncode = None
+        process.stdout.readline = AsyncMock(
+            side_effect=[self._mode_report_line(reported), self._mode_report_line("auto")]
+        )
+        client._process = process
+        client._observed_tool_calls["tc1"] = ("Read", "read")
+        client._observed_tool_calls["tc2"] = ("Read", "read")
+
+        assert await client._read_message(timeout=FALLBACK_TIMEOUT_SECS) is not None
+        await client._maybe_audit_unasked_tool_call(self._result_ev(call_id="tc1"))
+        assert calls == []
+        assert client._claude_confirmed_mode == "auto"
+
+        assert await client._read_message(timeout=FALLBACK_TIMEOUT_SECS) is not None
+        await client._maybe_audit_unasked_tool_call(self._result_ev(call_id="tc2"))
+        assert [c["request_id"] for c in calls] == ["tc2"]
+        assert calls[0]["metadata"]["decided_by"] == "claude_classifier"
+        assert calls[0]["metadata"]["permission_mode"] == "auto"
 
     @pytest.mark.asyncio
     async def test_an_audit_source_client_is_not_double_logged(self, monkeypatch):

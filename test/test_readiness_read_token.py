@@ -332,7 +332,12 @@ def test_the_sweep_reads_through_the_token_and_writes_without_it() -> None:
     for command in wrapped:
         assert not _WRITE.search(command), command
     assert any("readiness_sweep_scan.py" in c for c in wrapped)
-    for marker in ("gh workflow run", "republish_withheld_verdict.py", "gh api rate_limit"):
+    for marker in (
+        "gh workflow run",
+        "republish_withheld_verdict.py",
+        "rerun_stranded_fork_lanes.py",
+        "gh api rate_limit",
+    ):
         commands = _commands(script, marker)
         assert commands, marker
         for command in commands:

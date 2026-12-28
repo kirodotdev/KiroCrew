@@ -61,7 +61,7 @@ ALLOWED_ROUTES: dict[str, frozenset[str]] = {
     # Tells the SPA to show the sign-in screen (``lts_sign_in_only``).
     "/api/kiro-prerequisite": _GET,
     # The desktop window's token mint: loopback, the listener credential and a
-    # host-process check (``core_local_token``). Answers 503 off the desktop app,
+    # host-process check (``local_secret_routes``). Answers 503 off the desktop app,
     # where no credential is published.
     "/api/token/local": _GET,
     # Crew's own organisation sign-in (Identity Center device code). Sign-out and
@@ -111,9 +111,10 @@ def signed_in() -> bool:
     the same answer the boot login check and the rules fetch read. "Signed out" is
     its "no sign-in" refusal, and a stored sign-in that has lapsed (expired and
     cannot be renewed): signing in again fixes both. An unreadable vault, one with
-    no profile or two accounts count as signed in, so they error and exit as before
-    instead of showing a sign-in screen that cannot fix them. A sign-in that can
-    still renew is signed in; the rules fetch renews it.
+    no profile or two accounts count as signed in (a kiro-cli sign-in with no
+    profile is "no sign-in": signing in to Kiro Crew fixes it), so they error and
+    exit as before instead of showing a sign-in screen that cannot fix them. A
+    sign-in that can still renew is signed in; the rules fetch renews it.
     """
     from kiro_crew import lts_sign_in as sign_in
 

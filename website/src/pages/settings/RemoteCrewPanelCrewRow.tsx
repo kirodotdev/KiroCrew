@@ -7,6 +7,7 @@
  * connected fargate crew shows. One of the owners `RemoteCrewPanel.tsx`
  * composes; the facade re-exports `TurnUrlField`.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Server,
@@ -52,7 +53,7 @@ import { getCrewRowActions } from '../../components/remoteCrewRowActions'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { guideCaution } from '../../guide/trustRoot'
@@ -301,6 +302,7 @@ export function CrewRow({
 }) {
   const connected = inst.status.state === 'connected'
   const isCloud = cloudTag !== null
+  const deleteHeld = useOwnerOnlyAction('remote_crew.delete')
   // The owner stopped this cloud crew's machine from this menu. Its tunnel is
   // refused until Start, so the row reads Stopped with Start as the next step
   // rather than as a failed connection.
@@ -375,7 +377,8 @@ export function CrewRow({
   // naming why on the control. Arming a confirm and opening the editor write
   // nothing, so they stay live.
   const online = useConnected()
-  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label)
+  const connecting = useGatewayConnecting()
+  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label, connecting)
   const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
   const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
@@ -714,7 +717,8 @@ export function CrewRow({
                     </Btn>
                   </>
                 )}
-                <Btn danger onClick={() => onRequestDelete(cloudTag)} disabled={actionsDisabled}
+                <Btn danger onClick={() => onRequestDelete(cloudTag)} disabled={actionsDisabled || deleteHeld}
+                  title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined}
                   aria-label={i18nT('pages.settings.remoteCrewPanel.delete_crew', { name: inst.name })}>
                   <Trash2 className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.delete')}
                 </Btn>

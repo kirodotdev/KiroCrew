@@ -279,6 +279,61 @@ class TestUnpinAndList:
         assert _call(world, monkeypatch, _STARTER, theirs, state)["reason"] == "not_pinned"
         assert len(pm.load(_KEY).pins) == 2
 
+    def test_the_starter_lists_its_replaced_lesson_as_the_one_sent(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        state = _state(world)
+        store = world.store("")
+        old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
+        new = store.write_lesson("Never push without review", "knowledge", None, "user_explicit")
+        pin = {"op": "pin", "kind": "directive", "id": old.key, "chat": _WORKER}
+        assert _call(world, monkeypatch, _STARTER, pin, state)["outcome"] == "pinned"
+        assert store.delete_semantic(old.key, "user_explicit", superseded_by=new.key)
+        listing = _call(world, monkeypatch, _STARTER, {"op": "list", "chat": _WORKER}, state)
+        (row,) = listing["pins"]
+        assert (row["id"], row["live"]) == (old.key, True)
+        assert "Never push without review" in row["text"]
+
+    def test_the_starter_lists_its_lesson_replaced_by_one_the_worker_pins(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        """The send drops the starter's pin and hands its mark to the worker's pin of
+        the lesson that replaced it, so the starter is shown that lesson."""
+        state = _state(world)
+        store = world.store("")
+        old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
+        new = store.write_lesson("Never push without review", "knowledge", None, "user_explicit")
+        pin = {"op": "pin", "kind": "directive", "id": old.key, "chat": _WORKER}
+        assert _call(world, monkeypatch, _STARTER, pin, state)["outcome"] == "pinned"
+        own = {"op": "pin", "kind": "directive", "id": new.key}
+        assert _call(world, monkeypatch, _KEY, own, state)["outcome"] == "pinned"
+        assert store.delete_semantic(old.key, "user_explicit", superseded_by=new.key)
+        listing = _call(world, monkeypatch, _STARTER, {"op": "list", "chat": _WORKER}, state)
+        (row,) = listing["pins"]
+        assert (row["id"], row["live"]) == (old.key, True)
+        assert "Never push without review" in row["text"]
+        pm.compaction_block(_KEY)
+        (kept,) = pm.load(_KEY).pins
+        assert (kept.id, kept.by) == (new.key, "starter")
+
+    def test_a_starter_listing_refuses_if_its_chat_turns_temporary_meanwhile(
+        self, world, monkeypatch  # noqa: F811
+    ):
+        """The starter's binding is checked again after the next send was read."""
+        state = _state(world)
+        _fact(world.store(""))
+        assert _call(world, monkeypatch, _STARTER, _pin(), state)["outcome"] == "pinned"
+        preview = pm.preview
+
+        def _preview(pins, vectors):
+            world.modes[_STARTER] = "temporary"
+            return preview(pins, vectors)
+
+        monkeypatch.setattr(pm, "preview", _preview)
+        listing = {"op": "list", "chat": _WORKER}
+        refused = {"ok": False, "reason": "not_your_worker"}
+        assert _call(world, monkeypatch, _STARTER, listing, state) == refused
+
     def test_the_starter_takes_over_a_pin_the_worker_made(self, world, monkeypatch):  # noqa: F811
         state = _state(world)
         _fact(world.store(""))

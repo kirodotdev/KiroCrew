@@ -86,11 +86,18 @@ order:
    `session/set_mode`, `session/set_model`, `session/prompt`) and switches
    behavior on bracket markers in the prompt (the full marker set, such as
    `[[TOOL]]` and `[[SLOW]]`, is documented in the `fake_acp_backend.py` module
-   docstring), which is what makes agent-driven specs deterministic offline. Spawned as the KAS relay (the
-   `acp --agent-engine v3` argv, which is how crew-member DMs run by default) it
-   also reports every managed MCP server the session declared as `connected`
-   through `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's
-   readiness barrier releases the first prompt instead of timing out.
+   docstring), which is what makes agent-driven specs deterministic offline.
+   KAS chats (the default harness, and how crew-member DMs run) never run
+   kiro-cli: they run Kiro Crew's own engine. `spawn_feature_gateway` therefore
+   also lays down a fake engine root beside the throwaway home
+   (`kiro_crew.testing.fake_kas_engine`) and points the gateway at it through
+   the desktop app's existing engine-root variable, `KIROCREW_BUNDLED_KAS_DIR`:
+   its install record names a launcher for the same fake backend. Spawned with
+   the engine's argv (`... --transport=stdio ...`), the fake also reports every
+   managed MCP server the session declared as `connected` through
+   `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's readiness
+   barrier releases the first prompt instead of timing out. A pod gets the same
+   root through `KIROCREW_POD_KAS_ENGINE_DIR`.
 3. Boots a real gateway with `spawn_feature_gateway(fixture="minimal",
    approval="reads")`, on an isolated temporary `KIROCREW_HOME` seeded
    atomically with gateway startup.
@@ -122,6 +129,7 @@ Config facts worth knowing before you touch a spec:
 | `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
+| `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
 | `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
@@ -590,7 +598,7 @@ Two legs cover it, and neither costs a PR any minutes: both live in
 | Leg | Job | Script | What only a real install shows |
 | --- | --- | --- | --- |
 | Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>`, and the beacon stamp names THIS format |
-| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/health`, and that a silent uninstall removes the registration, the install-info key and the tree |
+| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/ready`, and that a silent uninstall removes the registration, the install-info key and the tree |
 
 The Windows leg is gated on the build job's `artifact_uploaded` output rather
 than on `needs` alone: publish runs build Windows under `continue-on-error`
@@ -620,11 +628,9 @@ so the file on disk still says `KiroCrew` while the artifact says otherwise.
 
 There is no `PATH` edit to assert. The `nsis` block in
 `website/electron/package.json` declares no PATH handling and
-`website/electron/build/installer.nsh` touches only shortcuts, the
-electron-updater cache and installed files too deep for the previous
-uninstaller to move (`KiroClearUnmovableFiles`), so a desktop install puts no
-`kirocrew` on `PATH`. The
-bundled CLI is exercised at its packaged path
+`website/electron/build/installer.nsh` touches only the install folder,
+shortcuts, its registry keys and the electron-updater cache, so a desktop install
+puts no `kirocrew` on `PATH`. The bundled CLI is exercised at its packaged path
 (`resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`) as its own new
 process instead, which is the path
 [windows-install.md](../guides/windows-install.md) describes and the one the
@@ -641,10 +647,21 @@ installs it silently, and runs
 The script starts the just-installed bundled interpreter against an isolated data
 home and requires `/api/ready` within 50 seconds, so an artifact that installs
 but cannot boot fails at review time.
-It also plants an over-budget bytecode cache and an over-budget ordinary file in
-the installed tree and re-runs the installer over each: the cache must be deleted
-and the update go through, and the other file must stop the installer with exit
-code 2 before any file is moved.
+It then re-runs the installer over the install in the ways an update meets it
+([installer-switch.nsh](../../website/electron/build/installer-switch.nsh)): over a
+file too deep for a plain path, with no registration left, over a file another
+program holds open and over a folder that a person uses for something else by now (each
+must end with exit code 2 and an unchanged tree), over an install with the
+`EXTERNALLY-MANAGED` marker (as the app starts it, `--updated` and `--prepare`, it must
+end with exit code 2 or 3 and an unchanged tree; as a person or a packager starts it, it
+must install), after a run that was killed while it unpacked, prepared with
+`--prepare` while the app is opened again after a quit, which must keep running, and
+then switched in under 20 seconds, over the running app with a shell in the install,
+and beside a running sibling install, which must keep running. No run may leave one of
+its `.0` to `.9` folders behind. After the uninstall it installs once more for one person
+and then for all users. Setup removes the person's own install only when it was started
+without administrator rights. The job has them, so the first install must stay whole,
+also after an update for all users, which must replace the other one.
 
 Its backend payload is a real python-build-standalone runtime carrying the wheel
 `build-wheel` produced (the job `needs` it, so the bundled bytes are the ones
@@ -771,6 +788,11 @@ first line. Every module sharing `_booted` gets that for free
 becomes ready fails in the wait, carrying the gateway's own body and
 diagnostics, rather than at whichever line happened to write first.
 
+**Nor is it "every chat is back".** Ready comes with the chats on screen. A test that
+restarts a gateway and then needs all of its saved chats waits until `/api/ready` no longer
+carries `restoring`; one that opens a chat by its key needs no wait of its own, because that
+request waits for the chat.
+
 **A restart re-enters the window.** `handle.restart()` boots a second gateway on
 the same `KIROCREW_HOME`, so a client built from the new handle is back before
 recovery — and it does not come from `_booted`, so nothing waits for it.
@@ -828,6 +850,14 @@ the machine owner (a session minted through `/api/token/local`), an app the
 owner approved through local authorization, a call with no credential and a
 call with a credential the gateway did not sign.
 
+That gateway turns the `bot_messaging` Feature Preview off in its overlay, so the
+bot messaging operations' `CASES` read the off answers (404 `not_found`). The
+preview is on by default, so the module boots a second gateway with nothing set
+and, once its chat server listens, runs the `ON_CASES` in
+`test/e2e/crew_api_contract_bot_messaging_on.py`: a read, a write, and an
+unknown id that answers 404, for every bot messaging operation. A 204 the spec
+documents with no body passes only when the answer has none.
+
 To cover an operation, add
 `test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
 that needs something on the gateway first (a grant, a grant request nobody
@@ -874,6 +904,11 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- KAS never runs kiro-cli, so the smoke selects the Kiro CLI harness in the
+  harness-owned `config.json` and boots with `fake_kas_engine=False`, so no fake
+  engine root is planted. A kiro-cli that offers engine v3 moves that pick onto
+  KAS (`kiro_cli_pick_backend`), which then runs Kiro Crew's own engine and needs
+  Kiro Crew's own sign-in in the harness-owned home.
 - The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
   (where the vendor installer puts it) included: for any search of the real home,
   `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
@@ -1291,6 +1326,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
 - Re-running a completed run, in whole or failed-jobs-only, replays that run's
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
+
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
 
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and

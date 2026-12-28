@@ -61,6 +61,9 @@ _KEPT_WHOLE = {
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "remedy"): (
         "the masked leaf and the data home its find command searches"
     ),
+    ("doctor_checks/confinement.py", "_doctor_sandbox_backend", "config_file"): (
+        "the data home's config.json"
+    ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "directory"): "the agents directory",
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "body"): "a request body to paste",
     ("doctor_checks/mcp.py", "_doctor_mcp_share_refused", "store"): "the launch approvals file",
@@ -104,6 +107,9 @@ _NO_PATH = {
     ),
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "' '.join(reasons)"): (
         "fixed sentences"
+    ),
+    ("doctor_checks/install.py", "_doctor_data_home_open", "FOREIGN_OWNER_REMEDY"): (
+        "fixed text, the move-your-data remedy"
     ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "json.dumps(plain[0])"): (
         "an MCP tool ref"

@@ -1,3 +1,5 @@
 # Build output of the TypeScript client.
 typescript/dist/
 tools/.venv/
+tools/.cargo/
+rust/target/

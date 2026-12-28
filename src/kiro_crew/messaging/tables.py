@@ -364,6 +364,48 @@ def render_tables_with_metadata(
     return "\n".join(out), has_generated_grid
 
 
+def trailing_run_stays_open(text: str, start: int) -> bool:
+    """Whether a trailing table run open in ``text[:start]`` is still open in *text*.
+
+    ``final=False`` leaves that run raw until a complete line that is not a row
+    follows it, or non-blank text follows a blank line. Neither can happen while
+    every line completed from the last one before *start* on could be a row. The
+    line still open at *start* must not be a separator row: it may be the run's own
+    separator, and its next characters can stop it being one. A streaming caller
+    can skip re-rendering the run for as long as this holds.
+    """
+    before = text.rfind("\n", 0, start)
+    if _is_separator_row(text[before + 1 : start]):
+        return False
+    tail = text[text.rfind("\n", 0, max(before, 0)) + 1 :]
+    return all(_is_row_candidate(line) for line in tail.split("\n")[:-1])
+
+
+def growth_touches_no_run(text: str, start: int) -> bool:
+    """Whether ``final=False`` renders *text* as ``text[:start]`` with the rest appended.
+
+    A run starts, grows or ends only at a line that could be a row: a line the
+    growth completes, or the last non-blank line completed before *start*, whose
+    run ends once what follows it settles. That run has already ended when a blank
+    line follows it and non-blank text follows the blank. While none of these can
+    change, a streaming caller holding the rendering of ``text[:start]`` can skip
+    rendering *text* again.
+    """
+    line_start = text.rfind("\n", 0, start) + 1
+    done = text.rfind("\n", line_start)
+    if done != -1 and any(_is_row_candidate(line) for line in text[line_start:done].split("\n")):
+        return False
+    end, blank = line_start - 1, False
+    while end >= 0:
+        begin = text.rfind("\n", 0, end) + 1
+        line = text[begin:end]
+        if line.strip():
+            settled = blank and bool(text[line_start:start].strip())
+            return settled or not _is_row_candidate(line)
+        blank, end = True, begin - 1
+    return True
+
+
 # -- fence + table grammar -------------------------------------------------
 
 

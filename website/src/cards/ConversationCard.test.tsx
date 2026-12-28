@@ -20,9 +20,9 @@ import { i18nT } from '../i18n/t'
 import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card, type CardChange } from '../api/cards'
 import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
-import ConversationCard, { readCardRef } from './ConversationCard'
+import ConversationCard, { CardRecordLine, readCardRef } from './ConversationCard'
 import { cardsRereadMs } from './useChangeCards'
-import { answerWindow } from './ChangeCard'
+import { answerWindow, STOPPED_LINE_GRACE_MS } from './ChangeCard'
 import type { ChatMessage } from '../types'
 import { CardAuthorContext, cardProposer } from './cardAuthor'
 import { mergeRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
@@ -348,6 +348,28 @@ describe('shared change card layout', () => {
     expect(await screen.findByTestId('change-card-roster-error', {}, ROSTER_CHAIN)).toBeInTheDocument()
     expect(screen.getByTestId('change-card-apply')).toBeInTheDocument()
     expect(screen.getByText(L('reason_label', { name: 'Kiro Crew' }))).toBeInTheDocument()
+  })
+
+  // A re-read of a roster that never loaded clears `error` while it runs (the
+  // failed read re-reads every 30s): the notice and its text hold through it.
+  it('keeps the crewmate list notice up while the failed list re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('*/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'roster down' }, { status: 500 })
+    }))
+    pending = [card({ reason: 'You asked for shorter replies.' })]
+    renderCards()
+    const notice = await screen.findByTestId('change-card-roster-error', {}, ROSTER_CHAIN)
+    const text = notice.textContent
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('change-card-roster-error').textContent).toBe(text)
   })
 
   it('keeps the product name for a card the main assistant proposed, and while the roster is unknown', async () => {
@@ -783,6 +805,66 @@ describe('change card', () => {
     }
   })
 
+  it('keeps a failed status read\'s notice and its report while the read re-reads', async () => {
+    let fail = true
+    let release: (() => void) | undefined
+    server.use(http.get('/api/connections/status', async () => {
+      if (fail) return HttpResponse.json({ detail: 'status feed down' }, { status: 503 })
+      await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: [] })
+    }))
+    pending = [connectFailed('mint_no_sign_in_request')]
+    renderCards()
+    try {
+      await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain(RECORDED), { timeout: CARD_THEN_STATUS_MS })
+      // The next read hangs, as the 30 s re-read of a failed read does while it runs.
+      fail = false
+      act(() => { void qc.refetchQueries({ queryKey: ROW_KEY }) })
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(qc.getQueryState(ROW_KEY)?.status).toBe('pending')
+      expect(screen.getByTestId('change-card-error').textContent).toContain(RECORDED)
+      reduxStore.dispatch({ type: 'chat/stageToMainComposer', payload: null })
+      fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button', { name: ASK }))
+      expect(reduxStore.getState().chat.mainComposerAppend?.text).toContain('HTTP 503')
+    } finally {
+      release?.()
+    }
+  })
+
+  it('holds Connect on a card shown again while its failed status read re-reads', async () => {
+    let fail = true
+    let release: (() => void) | undefined
+    server.use(http.get('/api/connections/status', async () => {
+      if (fail) return HttpResponse.json({ detail: 'status feed down' }, { status: 503 })
+      await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: [gmail({})] })
+    }))
+    pending = [card({
+      kind: 'connection.connect',
+      params: { slug: 'gmail' },
+      plan: { apply: [{ method: 'POST', path: '/api/connections/mint', body: { slug: 'gmail' } }], undo: null },
+    })]
+    const first = renderCards()
+    try {
+      await waitFor(() => expect(qc.getQueryState(ROW_KEY)?.status).toBe('error'), { timeout: CARD_THEN_STATUS_MS })
+      const client = qc
+      first.unmount()
+      // Shown again, the card's read re-reads at once and hangs: it never saw the error.
+      fail = false
+      renderCards(undefined, {}, client)
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(qc.getQueryState(ROW_KEY)?.status).toBe('pending')
+      expect(qc.getQueryState(ROW_KEY)?.errorUpdateCount).toBeGreaterThan(0)
+      expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(true)
+      release?.()
+      await waitFor(() => expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false), { timeout: CARD_THEN_STATUS_MS })
+    } finally {
+      release?.()
+    }
+  })
+
   // Row 8 (switch offered) turns into row 7 (Crew holds it) once the switch is on elsewhere.
   const offeredThenHeld = () => {
     let feed = [gmail({ backendLacksOauth: true, crewSignInOffered: true })]
@@ -941,6 +1023,15 @@ describe('change card', () => {
     expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('names the attached machine, not this one, in an attach card\'s code warning', async () => {
+    pending = [card({ kind: 'owner.action', risk: 'code_exec', params: { kind: 'host.attach', facts: { name: 'builder@lab-1', user: 'builder', notice_id: 'attach_notice' } } })]
+    renderCards()
+    const risk = (await screen.findByTestId('change-card-risk')).textContent
+    expect(risk).toBe(L('risk_code_exec_on', { machine: 'builder@lab-1' }))
+    expect(risk).toContain('builder@lab-1')
+    expect(risk).not.toContain(L('risk_code_exec'))
+  })
+
   it('names the servers an import card would run without asking in its widen warning', async () => {
     pending = [card({ kind: 'crewmate.import', risk: 'widen', changes: [{ field: 'template_auto_approve', label: 'Runs without asking', after: [{ name: 'github', host: 'api.github.com' }] }] })]
     renderCards()
@@ -1042,10 +1133,22 @@ describe('change card', () => {
       progress: { op: 'apply', done: 1, total: 2 },
       resume: { step: 1, responses: [{ member_id: 'm-7', name: 'scout' }] },
     })]
-    renderCards()
-    const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
-    expect(go.textContent).toBe(L('continue_apply'))
-    expect(go.disabled).toBe(false)
+    // Cached before the first commit, so the card's stop timer runs on a clock
+    // only this test moves; the file's Date-only clock is back before the press.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: NOW })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(cardsQueryKey(SLOT), pending)
+    renderCards(undefined, {}, client)
+    const go = screen.getByTestId('change-card-apply') as HTMLButtonElement
+    // Between two steps of another view's apply the card looks the same, so it reads
+    // as applying first (its line and its button), and as stopped only once that lasts.
+    const line = screen.getByTestId('change-card-status')
+    expect(line.textContent).toBe(L('status_applying_step', { done: 2, total: 2 }))
+    expect([go.textContent === L('continue_apply'), go.disabled]).toEqual([false, true])
+    await act(async () => { await vi.advanceTimersByTimeAsync(STOPPED_LINE_GRACE_MS) })
+    expect(line.textContent).toBe(L('status_stopped_step', { step: 2, total: 2 }))
+    expect([go.textContent, go.disabled]).toEqual([L('continue_apply'), false])
+    vi.useFakeTimers({ toFake: ['Date'], now: NOW + STOPPED_LINE_GRACE_MS })
     fireEvent.click(go)
     await waitFor(() => expect(stepCalls()).toHaveLength(1))
     const sent = stepCalls()[0]
@@ -1314,6 +1417,12 @@ describe('one-shot schedule', () => {
     expect(screen.queryByTestId('change-card-expires')).toBeNull()
   })
 
+  it('rounds the due line to the nearest unit from an hour up', async () => {
+    pending = [once({ next_run_at: Math.floor(NOW / 1000) + 2 * 86_400 + 23 * 3600 })]
+    renderCards()
+    expect((await screen.findByTestId('change-card-due')).textContent).toMatch(/in 3 days/)
+  })
+
   it('takes the button away the moment the run time passes, says so aloud, and keeps focus on the card', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
     try {
@@ -1524,5 +1633,21 @@ describe('card re-read', () => {
     expect(cardsRereadMs([card({ status: 'applied', step_running: true })])).toBe(60_000)
     expect(cardsRereadMs([card({ status: 'applied' })])).toBe(false)
     expect(cardsRereadMs([card({ status: 'pending' })])).toBe(60_000)
+  })
+})
+
+describe('the record of a card the store no longer holds', () => {
+  it('keeps the gateway summary of an outcome nobody knows', () => {
+    const summary = 'The owner said yes, but whether it was done is not known, so check it: Restart the gateway'
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart the gateway', status: 'partial' }, { summary }))
+    expect(ref?.summary).toBe(summary)
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe(summary)
+  })
+
+  it('words a partial record with no summary as before', () => {
+    const ref = readCardRef(row({ id: 'gone', kind: 'owner.action', title: 'Restart', status: 'partial' }))
+    render(<CardRecordLine card={ref!} />)
+    expect(screen.getByTestId('change-card-record').textContent).toBe('Partly done: Restart')
   })
 })

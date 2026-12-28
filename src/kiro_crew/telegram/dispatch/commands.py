@@ -80,7 +80,11 @@ async def _handle_dashboard(
         owner_mint_extra,
         parse_duration,
     )
-    from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+    from kiro_crew.dashboard.urls import (
+        dashboard_origin,
+        login_link_host,
+        parse_dashboard_url,
+    )
 
     thread = self._route_thread(route)
     if not self._is_private_route(route):
@@ -119,7 +123,7 @@ async def _handle_dashboard(
             # No configured dashboard.url: fall back to the local port
             # (parse_dashboard_url applies the KIROCREW_PORT override).
             _, port = parse_dashboard_url(self.cfg.dashboard.url)
-            origin = f"http://localhost:{port}"
+            origin = f"http://{login_link_host('localhost', port)}:{port}"
         url = f"{origin}/?token={token}"
         ttl_display = format_ttl(ttl_secs)
         # Credential issuance MUST be audited (backend-security-controls):
@@ -240,7 +244,11 @@ async def _handle_spawn(
         target=target,
     ):
         return
-    reply = await spawn_task_reply(arg, self.subagent_manager, key)
+    from kiro_crew.messaging import owner_grants
+
+    # A task someone else starts gets none of the owner's grants, as their turn's spawn.
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await spawn_task_reply(arg, self.subagent_manager, key)
     if reply is None:
         await self._reply(chat_id, "Usage: /spawn <task>  ·  /spawn list", thread=thread)
         return
@@ -286,7 +294,10 @@ async def _handle_task(
         target=target,
     ):
         return
-    reply = await task_arg_reply(arg, self.task_runner, session_key=key)
+    from kiro_crew.messaging import owner_grants
+
+    with owner_grants.dispatching(user_id is None or not self._is_owner(user_id)):
+        reply = await task_arg_reply(arg, self.task_runner, session_key=key)
     if reply is None:
         await self._reply(
             chat_id,

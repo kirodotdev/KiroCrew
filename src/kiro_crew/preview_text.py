@@ -94,6 +94,15 @@ def _fence_placeholder(m: re.Match) -> str:
     return " (diff) " if lang == "diff" else " (code) "
 
 
+def collapse_fences(text: str) -> str:
+    """*text* with each fenced block replaced by its ``(code)`` or ``(diff)`` placeholder.
+
+    For a caller that splits *text* into lines before :func:`strip_markdown_preview`,
+    which sees a fence only when the whole block reaches it at once.
+    """
+    return _FENCE_RE.sub(_fence_placeholder, text)
+
+
 def _protect_inline_code(text: str, spans: list[str]) -> str:
     """Swap each inline code span in *text* for a ``\\x00<n>\\x00`` token.
 

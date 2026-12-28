@@ -142,6 +142,18 @@ describe('useInstanceShortcuts — top-level (Electron)', () => {
     expect(store.getState().instances.activeId).toBeNull()
   })
 
+  it('switches nothing in a window that binds no chord (the desktop agent panel)', () => {
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 't' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, host: null },
+    })
+    renderHookWithProviders(() => useInstanceShortcuts(false), { store })
+
+    const ev = pressDigit(1)
+    expect(ev.defaultPrevented).toBe(false)
+    expect(store.getState().instances.activeId).toBe('cd-1')
+    expect(api.listInstances).not.toHaveBeenCalled()
+  })
+
   it('digit 2 switches to the first remote instance (no reconnect when warm+live)', async () => {
     vi.mocked(api.listInstances).mockResolvedValue(listResp([conn()]))
     const store = createTestStore({

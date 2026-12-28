@@ -634,6 +634,8 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         # The KAS ``toolsSettings`` translation: three ``deniedCommands`` entries
         # travel as kiro-cli sends them while the preview is on.
         "acp/kas_deny_cli_forms.py",
+        # The KAS spawn's deferral gate: the preview on keeps every MCP tool loaded.
+        "acp/kas_engine_loader.py",
         "acp/kas_native_batch.py",
         # A spawn_run run approved as its founding chat is, with the preview on.
         "acp/kas_parent_grants.py",

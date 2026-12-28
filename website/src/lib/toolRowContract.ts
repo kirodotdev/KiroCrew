@@ -49,6 +49,13 @@ export function stripToolRowLead(content: string | null | undefined): string {
   return lead ? text.slice(lead[0].length).replace(/^\s+/, '') : text
 }
 
+/** The lead and the whitespace after it, exactly as written (what
+ *  {@link stripToolRowLead} removes), or `''` when the content has no lead. */
+export function toolRowLead(content: string | null | undefined): string {
+  const text = content ?? ''
+  return text.slice(0, text.length - stripToolRowLead(text).length)
+}
+
 /**
  * Only the call lead removed: the form the label readers want, which leave an
  * `Approved:` or `Refused:` row's text as it is (they only ever read call rows,

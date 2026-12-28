@@ -56,12 +56,12 @@ export function parseTs(ts: string | number): Date {
 
 export function dateGroup(d: Date): string {
   const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today.getTime() - 86400000)
-  const weekAgo = new Date(today.getTime() - 6 * 86400000)
-  if (d >= today) return i18nT('components.notifications.notifMeta.today')
-  if (d >= yesterday) return i18nT('components.notifications.notifMeta.yesterday')
-  if (d >= weekAgo) return i18nT('components.notifications.notifMeta.this_week')
+  // Civil-day count: a local day is 23h or 25h across a DST change, so subtracting 86400000 ms drifts an hour.
+  const dayOf = (x: Date) => Math.floor(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86_400_000)
+  const daysAgo = dayOf(now) - dayOf(d)
+  if (daysAgo <= 0) return i18nT('components.notifications.notifMeta.today')
+  if (daysAgo === 1) return i18nT('components.notifications.notifMeta.yesterday')
+  if (daysAgo <= 6) return i18nT('components.notifications.notifMeta.this_week')
   return fmtDateFields(d, { year: 'numeric', month: 'short' })
 }
 
@@ -109,6 +109,7 @@ export function notePriority(n: { priority?: string }): Priority {
  *  maps do not hold falls back to them. */
 const SYSTEM_NOTE_TITLE_KEY = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_title',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_title',
   turn_limit: 'components.notifications.systemNote.turn_limit_title',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_title',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_title',
@@ -120,9 +121,12 @@ const SYSTEM_NOTE_TITLE_KEY = {
   chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_title',
   chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_title',
   chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_time_limit: 'components.notifications.systemNote.chat_stopped_title',
+  chat_stopped_step_limit: 'components.notifications.systemNote.chat_stopped_title',
   folder_agent_label: 'components.notifications.systemNote.folder_agent_label_title',
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_title',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_title',
+  low_battery: 'components.notifications.systemNote.low_battery_title',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_title',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_title',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_title',
@@ -135,7 +139,6 @@ const SYSTEM_NOTE_TITLE_KEY = {
   knowledge_reset: 'components.notifications.systemNote.knowledge_reset_title',
   skill_set_aside: 'components.notifications.systemNote.skill_set_aside_title',
   kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_title',
-  kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_title',
   bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_title',
   terminal_exited_code: 'components.notifications.systemNote.terminal_exited_title',
   terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_title',
@@ -144,6 +147,8 @@ const SYSTEM_NOTE_TITLE_KEY = {
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_title',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
+  trust_turned_off_in_chats: 'components.notifications.systemNote.trust_turned_off_by_restart_title',
+  reads_turned_off_in_chats: 'components.notifications.systemNote.reads_turned_off_by_restart_title',
   auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_title',
   auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_title',
   auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_title',
@@ -169,12 +174,17 @@ const SYSTEM_NOTE_TITLE_KEY = {
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_title',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_title',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_title',
+  bots_missing: 'components.notifications.systemNote.bots_missing_title',
+  bots_loss_stopped: 'components.notifications.systemNote.bots_loss_stopped_title',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_title',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
  *  its title is copy and its body shows as stored. */
 const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_body',
   turn_limit: 'components.notifications.systemNote.turn_limit_body',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_body',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_body',
@@ -186,9 +196,12 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   chat_stopped_busy: 'components.notifications.systemNote.chat_stopped_busy_body',
   chat_stopped_refused: 'components.notifications.systemNote.chat_stopped_refused_body',
   chat_stopped_stalled: 'components.notifications.systemNote.chat_stopped_stalled_body',
+  chat_stopped_time_limit: 'components.notifications.systemNote.chat_stopped_time_limit_body',
+  chat_stopped_step_limit: 'components.notifications.systemNote.chat_stopped_step_limit_body',
   folder_agent_label: 'components.notifications.systemNote.folder_agent_label_body',
   folder_agent_key: 'components.notifications.systemNote.folder_agent_key_body',
   repeated_failures: 'components.notifications.systemNote.repeated_failures_body',
+  low_battery: 'components.notifications.systemNote.low_battery_body',
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_body',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_body',
   moved_to_history_startup: 'components.notifications.systemNote.moved_to_history_startup_body',
@@ -200,7 +213,6 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   knowledge_reset: 'components.notifications.systemNote.knowledge_reset_body',
   skill_set_aside: 'components.notifications.systemNote.skill_set_aside_body',
   kas_telemetry_unconfirmed: 'components.notifications.systemNote.kas_telemetry_unconfirmed_body',
-  kiro_cli_on_kas: 'components.notifications.systemNote.kiro_cli_on_kas_body',
   bots_follow_settings_harness: 'components.notifications.systemNote.bots_follow_settings_harness_body',
   terminal_exited_code: 'components.notifications.systemNote.terminal_exited_code_body',
   terminal_exited_signal: 'components.notifications.systemNote.terminal_exited_signal_body',
@@ -209,6 +221,8 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   reads_kept_after_restart: 'components.notifications.systemNote.reads_kept_after_restart_body',
   trust_turned_off_by_restart: 'components.notifications.systemNote.trust_turned_off_by_restart_body',
   reads_turned_off_by_restart: 'components.notifications.systemNote.reads_turned_off_by_restart_body',
+  trust_turned_off_in_chats: 'components.notifications.systemNote.trust_turned_off_in_chats_body',
+  reads_turned_off_in_chats: 'components.notifications.systemNote.reads_turned_off_in_chats_body',
   auto_approve_kept_until_stop: 'components.notifications.systemNote.auto_approve_kept_until_stop_body',
   auto_approve_kept_timed: 'components.notifications.systemNote.auto_approve_kept_timed_body',
   auto_approve_dropped_hours: 'components.notifications.systemNote.auto_approve_dropped_hours_body',
@@ -234,6 +248,10 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   slack_undelivered_message_channel: 'components.notifications.systemNote.slack_undelivered_message_channel_body',
   cron_deny_refused_offer: 'components.notifications.systemNote.cron_deny_refused_offer_body',
   cron_deny_refused: 'components.notifications.systemNote.cron_deny_refused_body',
+  bots_missing: 'components.notifications.systemNote.bots_missing_body',
+  bots_loss_stopped: 'components.notifications.systemNote.loss_stopped_body',
+  stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_body',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -266,6 +284,8 @@ export function noteText(n: Notification): { title: string; body: string } {
 const SYSTEM_NOTE_LINK_KEY: Partial<Record<SystemNoteId, string>> = {
   mcp_share_paused: 'components.notifications.systemNote.mcp_share_paused_link',
   app_permissions_waiting: 'components.notifications.systemNote.app_permissions_waiting_link',
+  bots_missing: 'components.notifications.systemNote.bots_missing_link',
+  sandbox_off: 'components.notifications.systemNote.sandbox_off_link',
 }
 
 export function noteLinkLabel(n: Notification): string {
@@ -317,12 +337,14 @@ export function fmtFull(ts: string | number): string {
 /** Markdown → plain-text excerpt: images keep their alt text, links
  *  their label. Paired formatting delimiters are unwrapped; code contents and
  *  unpaired markers remain literal. Prose paragraphs are joined with a visible
- *  separator. Shared by notification previews and the transcript turn minimap. */
+ *  separator. Shared by notification previews, the transcript turn minimap,
+ *  and the desktop agent's caption under its mark. */
 export function stripMd(text: string): string {
   // A body arrives from persisted rows and the API, so the type is a hope,
   // not a guarantee: a legacy or corrupted row can carry a truthy non-string.
-  // Three consumers call this (OS banner, feed excerpt, minimap); guarding
-  // here keeps a bad row from throwing past any of them.
+  // Four consumers call this (OS banner, feed excerpt, minimap, the desktop
+  // agent's caption); guarding here keeps a bad row from throwing past any of
+  // them.
   if (typeof text !== 'string') return ''
   // The separator idiom the detail panel already uses between a label and a
   // session title. Punctuation, not copy.

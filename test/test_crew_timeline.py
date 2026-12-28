@@ -660,6 +660,46 @@ async def test_the_route_draws_the_root_then_its_workers_then_closed_ones(_route
 
 
 @pytest.mark.asyncio
+async def test_a_lane_groups_an_interrupted_worker_as_the_workers_list_does(_route, monkeypatch):
+    monkeypatch.setattr(_route, "_looping", lambda key: False)
+    rows = [
+        _slot_row("root", agent="kirocrew-conductor", interrupted=True),
+        _slot_row("w1", created_by="root", interrupted=True),
+        _slot_row("w2", created_by="root"),
+    ]
+    resp = await _route.api_crew_timeline(_get(_state(rows, {}), "root"))
+    group = {lane["key"]: lane["group"] for lane in json.loads(resp.text)["lanes"]}
+    assert (group["w1"], group["w2"]) == ("interrupted", "waiting")
+    # The rule is the Workers list's, which lists workers only.
+    assert group["root"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_a_lane_reads_a_running_workflow_as_the_workers_list_does(_route, monkeypatch):
+    monkeypatch.setattr(_route, "_looping", lambda key: False)
+    rows = [
+        _slot_row("root", agent="kirocrew-conductor"),
+        _slot_row("w1", created_by="root", interrupted=True),
+        _slot_row("w2", created_by="root", interrupted=True),
+    ]
+    state = _state(rows, {})
+    live = {
+        key: SimpleNamespace(key=key, linked_session_key="", running=False, messages=[])
+        for key in ("w1", "w2")
+    }
+    state.get_slot = live.get
+    state.subagents = None
+    # w1's turn ended with no reply, but its background workflow still runs.
+    state.workflow_service = SimpleNamespace(
+        registry=SimpleNamespace(has_pending_work_for=lambda key: key == "dashboard:w1")
+    )
+    resp = await _route.api_crew_timeline(_get(state, "root"))
+    lanes = {lane["key"]: lane for lane in json.loads(resp.text)["lanes"]}
+    assert (lanes["w1"]["status"], lanes["w1"]["group"]) == ("working", "working")
+    assert (lanes["w2"]["status"], lanes["w2"]["group"]) == ("idle", "interrupted")
+
+
+@pytest.mark.asyncio
 async def test_the_route_counts_billed_turns_that_left_no_reply(_route, monkeypatch):
     rows = [_slot_row("root", agent="kirocrew-conductor")]
     windows = {

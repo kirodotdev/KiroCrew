@@ -288,7 +288,10 @@ export function useResizeObserver(ctx: {
       const batch = measureResizeEntries(entries, el)
       // A write here moves every row; the last seen positions move with it,
       // so a further callback of this same layout measures only what it adds.
-      if (compensateAboveFold(el, batch.aboveFoldReprice)) shiftRowTops(batch.aboveFoldReprice)
+      // By what the write moved, not what it asked for: scrollTop is whole
+      // pixels, and the record must match the rows the next callback reads.
+      const moved = compensateAboveFold(el, batch.aboveFoldReprice)
+      if (moved !== 0) shiftRowTops(moved, batch.aboveFoldReprice - moved)
       if (deferForRailSettle(batch)) return
       followResizeBatch(batch)
       scheduleResizeSync(batch)

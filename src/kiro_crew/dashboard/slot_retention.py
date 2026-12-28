@@ -33,6 +33,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard.owed_tabs import RESTORE_SLOT_BUDGET  # noqa: F401 -- served from here
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _normalize_slot_key
@@ -41,10 +43,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger(__name__)
-
-#: How many slots the open-tab restore fills before it stops building ordinary
-#: tabs. Below ``MAX_LIVE_SLOTS`` so a fresh boot leaves room for new chats.
-RESTORE_SLOT_BUDGET = 400
 
 #: The live-slot count at which the idle sweep starts archiving (90% of the cap).
 #: Above :data:`RESTORE_SLOT_BUDGET`, so the first pass after a full restore has
@@ -248,13 +246,9 @@ def crew_bound_on_disk(slot_key: str) -> bool:
 
     The work-ledger wake gate reads a worker whose slot is gone as closed
     (``ledger_wake.worker_closed``), so a worker tab left unbuilt or archived
-    would report a live worker as ended. The store is read by the work-ledger
-    handler module, its one dashboard seam
-    (:func:`~kiro_crew.dashboard.handlers.work_ledger.worker_holds_open_item`).
+    would report a live worker as ended.
     """
-    from kiro_crew.dashboard.handlers.work_ledger import (  # circular: handlers -> state
-        worker_holds_open_item,
-    )
+    from kiro_crew.work_ledger import worker_holds_open_item  # deferred: the ledger
 
     return worker_holds_open_item(slot_key)
 
@@ -339,16 +333,8 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
-        # A tab the restore still owes moves to the front of what is left of it.
-        if (
-            getattr(state, "restoring_open_slots", False)
-            and slot_key in state.restoring_open_slot_keys
-            and slot_key not in state._slots
-        ):
-            # The latest focus is the tab the person is on, so it goes first.
-            if slot_key in state.restore_front_keys:
-                state.restore_front_keys.remove(slot_key)
-            state.restore_front_keys.insert(0, slot_key)
+        # A tab the restore still owes is built next, whether or not it has started.
+        owed_tabs.ask(state, slot_key)
     else:
         slots.pop(conn, None)
     # Emptied by a blur or a closed socket, the last answer stays: it is what the
@@ -365,16 +351,27 @@ def foreground_slot_keys(state: "DashboardState") -> set[str]:
     return set(slots.values()) if isinstance(slots, dict) else set()
 
 
-def has_pending_approval(state: "DashboardState", slot: "_ChatSlot") -> bool:
+def has_pending_approval(
+    state: "DashboardState", slot: "_ChatSlot", *, count_deferred: bool = False
+) -> bool:
     """Whether *slot* waits on an approval, its own or a coordinator one routed to it.
+
+    A card whose turn went on without the answer does not count: no work waits on it, and
+    it has no deadline. *count_deferred* counts it, for a caller about to close the slot
+    and the card with it.
 
     A coordinator approval (a child's gateway approval routed to its parent)
     writes no transcript row and does not make the parent ``running``, so only
     ``pending_coordinator_approvals`` shows it. Closing the slot would reject it.
     A registry that cannot answer counts as pending.
     """
+    from kiro_crew.dashboard.deferred_approvals import is_deferred  # circular: state
+
     futures = getattr(slot, "_approval_futures", None) or {}
-    if any(not fut.done() for fut in futures.values()):
+    if any(
+        not fut.done() and (count_deferred or not is_deferred(slot, rid, fut))
+        for rid, fut in futures.items()
+    ):
         return True
     pending_for = getattr(state, "pending_coordinator_approvals", None)
     if not callable(pending_for):
@@ -422,8 +419,10 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     The run lives in the chat's Kiro Agent process, which closing the slot stops,
     and nothing reconnects a run a teardown the gateway chose ended. The chats
     are the session manager's idle hold's (``idle_held_sessions``). Run rows
-    that cannot be read keep the slot.
+    that cannot be read keep the slot. A running background job holds the chat the
+    same way (``agent_sdk.background_tasks``, the ``background_jobs`` idle hold).
     """
+    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
     from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
     from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
     from kiro_crew.kas_workflows import router as router_mod
@@ -435,7 +434,8 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
         logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
         return True
-    return effective_session_key(slot) in idle_held_sessions(state)
+    key = effective_session_key(slot)
+    return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
 
 
 def select_idle_slot_keys(
@@ -495,7 +495,7 @@ def select_idle_slot_keys(
             continue
         if skip_busy and (
             name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):
@@ -558,7 +558,7 @@ def _still_idle_check(
             or slot_last_activity(slot) >= held_to
             or (folder_id is not None and _slot_folder_id(slot) != folder_id)
             or name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot)
+            or has_pending_approval(state, slot, count_deferred=True)
             or subagents_attached_now(state, slot)
             or kas_run_held(state, slot)
         ):

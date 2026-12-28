@@ -700,6 +700,63 @@ class TestLaunchResume:
         assert proc.closed is True
         assert "reopen anytime" in capsys.readouterr().out
 
+    def _new_launch(self, monkeypatch, fake_deploy) -> None:
+        """A launch with no saved stack, drawing the tag ``kc-new``."""
+        _patch_post_launch(monkeypatch)
+        monkeypatch.setattr(wizard.LaunchState, "load", classmethod(lambda cls, *a: LaunchState()))
+        monkeypatch.setattr(wizard.LaunchState, "record", classmethod(lambda cls, **_k: None))
+        monkeypatch.setattr(wizard, "_new_tag", lambda: "kc-new")
+        monkeypatch.setattr(ec2, "list_stacks", lambda *_a, **_k: [])
+        monkeypatch.setattr(ec2, "deploy", fake_deploy)
+
+    def test_a_new_launch_only_creates(self, monkeypatch):
+        seen: dict = {}
+
+        def fake_deploy(**kw):
+            seen.update(kw)
+            return ec2.DeployResult(
+                tag=kw["tag"], stack_name="s", region="us-west-2", instance_id="i-new"
+            )
+
+        self._new_launch(monkeypatch, fake_deploy)
+        assert wizard.launch(profile="dev", region="us-west-2", assume_yes=True) == 0
+        assert seen["create_only"] is True
+
+    def test_a_taken_name_keeps_no_pointer_and_names_no_stack(self, monkeypatch, capsys):
+        def fake_deploy(**_kw):
+            raise ec2.TagInUse("kc-new")
+
+        cleared: list[str] = []
+        self._new_launch(monkeypatch, fake_deploy)
+        monkeypatch.setattr(
+            wizard.LaunchState,
+            "try_clear_tag",
+            classmethod(lambda cls, tag, path=None: cleared.append(tag) or (True, "")),
+        )
+        monkeypatch.setattr(ec2, "find_stack", lambda *_a, **_k: pytest.fail("read by name"))
+        monkeypatch.setattr(
+            ec2, "get_stack_failures", lambda *_a, **_k: pytest.fail("read by name")
+        )
+        assert wizard.launch(profile="dev", region="us-west-2", assume_yes=True) == 1
+        out = capsys.readouterr().out
+        assert cleared == ["kc-new"] and "destroy --tag kc-new" not in out
+
+    def test_a_launch_that_created_nothing_reads_nothing_by_name(self, monkeypatch, capsys):
+        def fake_deploy(**_kw):
+            exc = aws.AWSError("no subnet with egress")
+            exc.created_nothing = True
+            exc.source_left = "the archive at s3://b/k could not be deleted"
+            raise exc
+
+        self._new_launch(monkeypatch, fake_deploy)
+        monkeypatch.setattr(ec2, "find_stack", lambda *_a, **_k: pytest.fail("read by name"))
+        monkeypatch.setattr(
+            ec2, "get_stack_failures", lambda *_a, **_k: pytest.fail("read by name")
+        )
+        assert wizard.launch(profile="dev", region="us-west-2", assume_yes=True) == 1
+        out = capsys.readouterr().out
+        assert "Nothing was created" in out and "s3://b/k" in out
+
     def test_missing_saved_stack_falls_back_to_new_launch(self, monkeypatch):
         cfg = LaunchState(profile="dev", region="us-west-2", last_tag="kc-old")
         calls = _patch_post_launch(monkeypatch)
@@ -829,7 +886,7 @@ class TestLaunchResume:
             "find_stack",
             lambda *a, **_k: looked_up.append(a) or {"StackStatus": status},
         )
-        err = aws.AWSError("cloudformation deploy failed", missing_action=missing_action)
+        err = aws.AWSError("creating the stack failed", missing_action=missing_action)
         monkeypatch.setattr(ec2, "deploy", lambda **_k: (_ for _ in ()).throw(err))
 
         rc = wizard.launch(profile="dev", region="us-west-2", assume_yes=True, keep_on_failure=keep)

@@ -4,7 +4,7 @@ import { ChevronRight, History } from 'lucide-react'
 import { api } from '../api/client'
 import { useAppDispatch } from '../store'
 import { resumeFromHistory } from '../store/chatSlice'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineMenuRow, offlineProps } from '../utils/offline'
 import { OfflineReasonRow, REASON_ROW_WIDTH } from './OfflineMenuReason'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -44,6 +44,7 @@ export default function FolderRecentlyClosedSubmenu({ folderId, variant, testId 
   readonly testId: string
 }) {
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const dispatch = useAppDispatch()
   const errorId = useId()
   const [open, setOpen] = useState(false)
@@ -68,13 +69,13 @@ export default function FolderRecentlyClosedSubmenu({ folderId, variant, testId 
   const loadFailed = query.isError ? i18nT('components.jobLogsView.failed_to_load_history') : null
   return (
     <Sub open={open} onOpenChange={setOpen}>
-      <SubTrigger data-testid={testId} className={connected ? undefined : 'text-muted opacity-40'} {...offlineProps(connected, verb, label)}>
+      <SubTrigger data-testid={testId} className={connected ? undefined : 'text-muted opacity-40'} {...offlineProps(connected, verb, label, connecting)}>
         <History size={13} className="shrink-0 text-muted" />
         <span className="flex-1">{label}</span>
         <ChevronRight size={12} className="text-muted" />
       </SubTrigger>
       <SubContent className="min-w-[200px] max-w-[320px]" data-testid={`${testId}-list`}>
-        {!connected && <OfflineReasonRow testId={`${testId}-offline`} className={`${REASON_ROW_WIDTH} px-2 py-1`} message={i18nT('utils.offline.gateway_offline_reconnect', { action: verb })} />}
+        {!connected && <OfflineReasonRow testId={`${testId}-offline`} className={`${REASON_ROW_WIDTH} px-2 py-1`} message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: verb })} />}
         {connected && query.isPending && <Item disabled>{i18nT('components.chatHistorySearch.loading')}</Item>}
         {connected && loadFailed && (
           <>

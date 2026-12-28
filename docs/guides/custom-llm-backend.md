@@ -1,7 +1,7 @@
 # Running the agent on an Anthropic-compatible LLM endpoint
 
 Kiro Crew's model requests normally go to your Kiro account (the default
-harness is KAS; `kiro` selects kiro-cli). If you have
+harness is KAS). If you have
 your own endpoint that speaks the Anthropic API — DeepSeek, a self-hosted
 gateway, or another provider's Anthropic-compatible surface — you can point the
 agent at it by selecting the `claude` harness. The harness is
@@ -56,7 +56,7 @@ one is absent and, when the adapter is the missing half, the command that
 installs it.
 
 ```bash
-npm install -g @agentclientprotocol/claude-agent-acp
+npm i -g @agentclientprotocol/claude-agent-acp@0.115.0
 ```
 
 The harness also needs a `claude` CLI on `PATH` — `claude-agent-acp`'s SDK

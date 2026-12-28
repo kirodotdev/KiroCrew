@@ -34,6 +34,7 @@ from kiro_crew.monitoring.models import (
     DEFAULT_MONITOR_TOKENS,
     MAX_MONITOR_CHECK_NAMES,
     PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
+    agent_stop_admits_rearm,
     retained_outcome_blocks_rearm,
 )
 from kiro_crew.monitoring.targets import normalize_pull_request_target
@@ -346,6 +347,9 @@ def _arming_preflight_refusal(
 
     *also_wake_on* marks a ``monitor_update`` carrying that field, which the same
     reading refuses on a plain loop or on a watch of another kind.
+
+    A stop this session's own agent made (``agent_stop_admits_rearm``) blocks no
+    arm, as at the turn boundary; only ``monitor_update`` is told the watch ended.
     """
     if mcp_core.directive_capture_active():
         return ""
@@ -425,13 +429,20 @@ def _arming_preflight_refusal(
     if not retained_outcome_blocks_rearm(outcome, monitor.get("stopped_reason")):
         return ""
     target = str(monitor.get("target") or "").strip()
+    on_target = f" on {target}" if target else ""
+    if agent_stop_admits_rearm(outcome, monitor.get("stopped_reason")):
+        if tool_name != "monitor_update":
+            return ""
+        return (
+            f"monitor_update: NOT applied — this session stopped its own monitor"
+            f"{on_target}, so it has ended and cannot be updated or retargeted. To "
+            "watch a pull request, call monitor_watch in this turn; do NOT report "
+            "monitoring as changed."
+        )
     return (
         f"{tool_name}: NOT applied — this session's automation binding still holds a "
-        f"STOPPED monitor"
-        + (f" on {target}" if target else "")
-        + f" whose outcome ({outcome}) is retained as evidence, so a re-arm here is "
-        "refused and nothing would be watched. The record is deliberately not "
-        "replaceable by an agent: only the session's owner can clear it, from the "
+        f"STOPPED monitor{on_target} whose outcome ({outcome}) is retained as "
+        "evidence, so a re-arm here is refused and nothing would be watched. Only the session's owner can clear it, from the "
         "dashboard's goal/automation popover (Clear), after which this call will "
         "succeed. Tell the user that is the one step needed, and do NOT report "
         "monitoring as started. Use monitor_inspect to read the retained record."

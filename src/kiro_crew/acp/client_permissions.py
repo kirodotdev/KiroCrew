@@ -23,14 +23,14 @@ Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_mcp_server``, ``_tool_call_params``, ``_tool_call_tool_name``,
-``_tool_call_unclassified``, ``_unasked_shell_tripwire``.
+``_tool_call_unclassified``, ``_unasked_shell_tripwire``, ``_work_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
@@ -85,6 +85,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.deny_notice import host_reject_kwargs
+from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard
@@ -334,7 +335,11 @@ async def approve_tool(
             permission_floor.loggable_reason(reason),
         )
         await asyncio.to_thread(
-            permission_floor.audit_refusal, gate_event, reason, request_id=request_id
+            permission_floor.audit_refusal,
+            gate_event,
+            reason,
+            request_id=request_id,
+            session_key=getattr(self, "_session_key", "") or "",
         )
         # Redacted and clipped: the reason can quote the agent's own path or command,
         # and a consumer that never takes it leaves it held for the transport's life.
@@ -461,18 +466,13 @@ async def approve_tool(
     return True
 
 
-def _bridged_servers(client: AcpClient) -> tuple[str, ...]:
-    """The placed servers this session reaches through a Crew-owned Connection bridge."""
-    session_key = getattr(client, "_session_key", None) or ""
+def bridged_among(session_key: str, placed: Iterable[str]) -> tuple[str, ...]:
+    """Those of *placed* that *session_key* reaches through a Crew-owned Connection bridge."""
     if not session_key:
         return ()
     from kiro_crew.connections import crew_oauth_proxy
 
-    return tuple(
-        n
-        for n in client._placed_mcp_server_names()
-        if crew_oauth_proxy.is_connection_server(session_key, n)
-    )
+    return tuple(n for n in placed if crew_oauth_proxy.is_connection_server(session_key, n))
 
 
 def answered_once(backend: str | None) -> bool:
@@ -659,7 +659,11 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
             permission_floor.loggable_reason(reason),
         )
         await asyncio.to_thread(
-            permission_floor.audit_refusal, event, reason, request_id=request_id
+            permission_floor.audit_refusal,
+            event,
+            reason,
+            request_id=request_id,
+            session_key=self._session_key or "",
         )
         # No consumer answers this request, so the host notice is steered here
         # first: the reject alone reaches the model as a user's denial.
@@ -1601,7 +1605,9 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
             kas_consent_meta=self.backend == ACP_BACKEND_KAS,
             harness_backend=self.backend,
             harness_mcp_servers=self._harness_mcp_server_names(),
-            bridged_mcp_servers=_bridged_servers(self),
+            bridged_mcp_servers=bridged_among(
+                getattr(self, "_session_key", None) or "", self._placed_mcp_server_names()
+            ),
             side_read_only=getattr(self, "_side_read_only", False),
             deepseek_read_only_issue=getattr(
                 self, "_deepseek_read_only_issue", "the harness composition was not read back"
@@ -1635,6 +1641,15 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
         event.spec_shell_allowlist = getattr(self, "_spec_shell_allowlist", None)
         event.spec_write_allowlist = getattr(self, "_spec_write_allowlist", None)
         event.spec_write_cwd = str(getattr(self, "_spec_write_cwd", "") or "")
+    # The folder this client started its agent in: a Windows read of a share at or
+    # under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
+    event.session_cwd = str(getattr(self, "_work_dir", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
+    # The ``KIROCREW_SCRATCH`` this process was launched with (``launch.py`` exports
+    # exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when it has none, and
+    # for a call another process runs (an MCP server's, a remote workspace's).
+    if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
+        event.scratch_binding = str(getattr(self, "work_scratch_dir", None) or "")
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(

@@ -14,8 +14,11 @@ import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /**
  * Catalog KEY per tailnet `state`, and the badge tone that goes with it.
@@ -82,6 +85,7 @@ export function TailnetOriginCard() {
     mutationFn: (next: boolean) => api.patchConfig('dashboard.tailscale.enabled', next),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tailnet-status'] }),
   })
+  const held = useOwnerOnlyAction('config.access')
   const [copied, setCopied] = useState(false)
   // Separate from `!copied`: idle and failed both read as not-copied, but only
   // the failure needs a notice.
@@ -123,6 +127,8 @@ export function TailnetOriginCard() {
   const pinned = state === 'pinned'
 
   return (
+    <>
+    {held && <OwnerOnlyNotice askAgent />}
     <SettingsCard>
       {/* data-setting-label: deep-link anchor for the manual registry entry
           (settingsManual.ts) — the highlight hook queries the rendered label. */}
@@ -140,7 +146,7 @@ export function TailnetOriginCard() {
           <Toggle
             checked={effectiveOn}
             onChange={next => save.mutate(next)}
-            disabled={isLoading || pinned || save.isPending}
+            disabled={isLoading || pinned || save.isPending || held}
             label={i18nT('pages.settings.securityPanel.tailnet_title')}
           />
         </span>
@@ -186,8 +192,8 @@ export function TailnetOriginCard() {
             {i18nT('pages.settings.securityPanel.tailnet_origin_label')}
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap">
-            <code className="flex-1 min-w-0 truncate text-[13px] font-mono text-text-strong select-all" title={data.origin}>
-              {data.origin}
+            <code className="flex min-w-0 flex-1">
+              <TruncatedText full={data.origin} className="min-w-0 text-[13px] font-mono text-text-strong select-all" />
             </code>
             <Btn
               // Acknowledge only on RESOLUTION. Setting "Copied" synchronously
@@ -289,5 +295,6 @@ export function TailnetOriginCard() {
         <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.third_party_apps_save_failed')} askAgent />
       )}
     </SettingsCard>
+    </>
   )
 }

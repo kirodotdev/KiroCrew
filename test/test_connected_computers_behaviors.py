@@ -462,7 +462,10 @@ def test_b05_only_the_root_and_scratch_are_writable_in_the_linux_sandbox(tmp_pat
         for flag_name in ("--unshare-pid", "--die-with-parent", "--new-session"):
             assert flag_name in argv
         assert os.path.expanduser("~") not in writable
-        assert argv[argv.index("--") + 1 :] == ["/usr/bin/tool", "--x"]
+        st = os.stat(root)
+        env_fd = str(confined.pass_fds[1])
+        tail = [str(root), str(st.st_dev), str(st.st_ino), env_fd, "/usr/bin/tool", "--x"]
+        assert argv[argv.index("--") + 6 :] == tail
     finally:
         confined.close()
 

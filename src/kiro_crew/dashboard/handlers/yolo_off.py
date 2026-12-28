@@ -48,6 +48,10 @@ async def api_chat_yolo_off(request: web.Request) -> web.Response:
 
     state = request.app["state"]
     await asyncio.to_thread(safety_override().deactivate, "dashboard")
+    from kiro_crew.dashboard.mode_scope import cancel_old_yolo_move
+
+    # An old picker YOLO's pending move to Trust is turned off with it.
+    await cancel_old_yolo_move(state)
     try:
         sel().log_api_access(
             caller="dashboard:mode",

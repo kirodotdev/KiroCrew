@@ -426,9 +426,12 @@ describe('App on this machine with the gateway gone — one calm view over every
     act(() => { vi.advanceTimersByTime(QUIET_RECONNECT_GRACE_MS) })
     vi.useRealTimers()
     const view = screen.getByTestId('host-offline')
-    expect(view).toHaveTextContent("The gateway isn't running on this machine.")
-    // It names the way back, not just a wait.
+    // A loopback page may reach a gateway on another machine through a port
+    // forward, so the cover does not say where the gateway runs: it names both ways back.
+    expect(view).toHaveTextContent("Can't reach the gateway.")
+    expect(view).not.toHaveTextContent("isn't running on this machine")
     expect(view).toHaveTextContent('kirocrew gateway')
+    expect(view).toHaveTextContent('port forward')
     expect(view).toHaveTextContent(en.app.host_offline_sessions_kept)
     // No second live region: the top bar's status already speaks the drop,
     // and its "Gateway offline — reconnecting" stays.

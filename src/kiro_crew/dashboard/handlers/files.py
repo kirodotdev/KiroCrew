@@ -66,6 +66,7 @@ from kiro_crew import (  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    fsync_dir,
     open_access_control_source,
     pinned_parent_replace_supported,
 )
@@ -83,17 +84,22 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    ALL_CHATS_CHOICES,
     DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    all_chats_choice,
+    all_chats_stored,
     link_pattern_url_ok,
 )
+from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
@@ -104,6 +110,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
+)
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
 )
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
@@ -132,6 +141,8 @@ from kiro_crew.dashboard.file_api.browse import (  # noqa: F401
     _browse_parent,
     _create_browse_dir_sync,
     _is_windows_drive_root,
+    _PartialListing,
+    _scan_sorted,
     api_browse_create_dir,
 )
 from kiro_crew.dashboard.file_api.channel_upload import (  # noqa: F401
@@ -149,8 +160,10 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
     api_upload,
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
+    _decoded,
     _read_safe_end,
     _resolve_diff_path,
+    _too_large,
     api_file_diff,
     api_file_raw,
     api_file_read,
@@ -192,10 +205,13 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_rg_teardown,
     _grep_sensitive_globs,
     _grep_xlsx_segments,
+    _text_as_ripgrep_reads,
     api_file_grep,
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -224,6 +240,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _PathProbeBusy,
     _probe_busy_response,
     _probe_request_path,
+    _refuse_if_unverified,
     _run_path_probe,
     _tracked_path_probe,
     _unc_path_refused,
@@ -234,6 +251,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _CheckedFile,
     _classify_request_paths,
     _file_write_blocking,
+    _holds_text,
     _is_live_memory_store_file,
     _open_checked,
     _open_checked_file,
@@ -311,6 +329,7 @@ from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
     _close_late_media,
     _close_off_loop,
     _download_read_chunk,
+    _media_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
     api_file_download,
@@ -342,6 +361,14 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_create,
     api_workspaces_delete,
     api_workspaces_update,
+)
+from kiro_crew.dashboard.file_diff import (  # noqa: F401 - owner: editor
+    disposition as _diff_disposition,
+)
+from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
+from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
+    bytes_over_budget,
+    within_pair_budget,
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
@@ -378,16 +405,21 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     append_and_surface,
     load_window_off_loop,
 )
+from kiro_crew.dashboard.teammate_writes import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_admission,
+)
 from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     bytes_to_mb_figure,
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -408,8 +440,10 @@ from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
+    safe_read_file_bytes_nolink,
     safe_read_prefix,
     unc_probe_allowed,
+    unc_root_refused,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
@@ -431,11 +465,13 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    SandboxUnavailableError,
     cgroup_scope_argv,
     popen_limited,
     sandboxed_spawn_argv,
@@ -590,6 +626,13 @@ def _subagent_parent_session_key(state: DashboardState, session_key: str) -> str
     return ""
 
 
+def _slack_post_sender(sender: str) -> contextlib.AbstractContextManager[None]:
+    """``slack.sent_log.posted_by``, loaded with the first Slack upload, not on the start path."""
+    from kiro_crew.slack import sent_log
+
+    return sent_log.posted_by(sender)
+
+
 def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
@@ -726,16 +769,29 @@ _WALK_TIME_BUDGET_SECS = 10.0
 _WALK_DEADLINE_STRIDE = 512
 
 
-#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget,
-#: named on the module (the facade every owner function resolves against) rather
-#: than called as ``time.monotonic`` inline. A deadline test drives the walk's
-#: clock deterministically by patching THIS name -- advancing it per yielded
-#: directory so the budget crosses on a chosen directory -- which touches only
-#: the walk and leaves the stdlib ``time`` module untouched for the event loop
+#: The monotonic clock ``_walk_file_search`` reads for its wall-clock budget, and
+#: the browse listings for ``_BROWSE_DEADLINE_SECS``, named on the module (the
+#: facade every owner function resolves against) rather than called as
+#: ``time.monotonic`` inline. A deadline test drives that clock deterministically
+#: by patching THIS name -- advancing it per directory or entry so the budget
+#: crosses on a chosen one -- which touches only those two readers and leaves the
+#: stdlib ``time`` module untouched for the event loop
 #: and every other test (tests-are-deterministic). ``time.monotonic`` is a
 #: facade name no owner captures, so the patch cannot silently miss a caller.
 def _walk_monotonic() -> float:
     return time.monotonic()
+
+
+#: How long one ``/api/browse-dirs`` or ``/api/browse-files`` listing asked with
+#: ``deadline=1`` may hold its transfer-pool worker. Only the dashboard's own client
+#: asks for it: an app or another API caller may wait longer, so it keeps the whole
+#: listing. The dashboard gives up on a picker or panel read after
+#: 10 s (``BROWSE_FILES_TIMEOUT_MS`` in ``website/src/api/client/files.ts``),
+#: counted from before the request even queued for a worker, so a listing past
+#: this deadline is one no dashboard reader is still waiting for. The entry loop
+#: stops there and answers with what it kept. It reads ``_walk_monotonic``, so a
+#: deadline test drives it the same way. Module-level so a test can shrink it.
+_BROWSE_DEADLINE_SECS = 10.0
 
 
 # Hard ceiling on the caller-supplied ``limit`` of /api/file-search. The walk
@@ -978,6 +1034,53 @@ async def _owner_view_bypasses_credential_pass(request: web.Request) -> bool:
     return not switch.enabled
 
 
+async def _file_view_redactor(request: web.Request) -> Callable[[str], str] | None:
+    """The credential pass the file viewer runs for THIS request, or None for no pass.
+
+    None exactly when :func:`_owner_view_bypasses_credential_pass` holds: the
+    dashboard owner, with their switch OFF, reads their own files as written, and
+    no redaction pass of any kind runs over them, so a read of any size costs
+    what git and the disk cost. Every other requester gets ``redact``, the
+    unconditional pass, as before. ``api_file_read``, ``api_file_diff`` and the
+    ``/api/file-diff/*`` routes all take their verdict from here.
+    """
+    if await _owner_view_bypasses_credential_pass(request):
+        return _owner_view_redactor()
+    return redact
+
+
+def _owner_view_redactor() -> Callable[[str], str] | None:
+    """The owner-view pass with the switch OFF: ``redact_owner_view_via_context``, or None.
+
+    Inside ``owner_view()`` the core credential pass stands down, so with the
+    public edition's own credential policy the pass returns every text as it was
+    given; None says so without reading the text. A composed companion may add
+    its own patterns and exfiltration carve-outs, which still apply to the
+    owner's view, so its policy keeps the pass. A context that cannot be read
+    gets the full ``redact``.
+    """
+    from kiro_crew.platform.context import current_context  # lazy: import cycle
+    from kiro_crew.platform.defaults import DefaultCredentialPolicy  # lazy: import cycle
+
+    try:
+        policy = current_context().credentials
+    except Exception:  # noqa: BLE001 - no composed context: the unconditional pass
+        return redact
+    if type(policy) is DefaultCredentialPolicy:
+        return None
+    return _owner_view_pass
+
+
+def _owner_view_pass(text: str) -> str:
+    """``redact_owner_view_via_context``, marked so a cached diff keys apart from the full pass."""
+    return redact_owner_view_via_context(text)
+
+
+#: Read by ``file_diff.engine.redaction_mode``: text through this pass skipped the
+#: core credential plan, so it must never answer a request that needs the full pass.
+_owner_view_pass.redaction_mode = "owner_view"  # type: ignore[attr-defined]
+
+
 # Extensions previewable via kiro_crew.doc_parser (OOXML docx/pptx). Legacy
 # binary formats (.doc, .ppt), the OpenDocument family (.odt/.ods/.odp), and
 # spreadsheet formats (.xls/.xlsx) fall through to the download card because
@@ -1115,6 +1218,9 @@ _GREP_DOC_MAX_CHARS = 400_000
 #: the overshoot to a fixed row count without paying ``monotonic()`` per row.
 _GREP_ROW_DEADLINE_STRIDE = 512
 
+#: The kinds of sandbox refusal ``_grep_rg`` has logged in this process: a refusal
+#: answers every search the same way, and the rail searches on a keystroke debounce.
+_GREP_REFUSALS_LOGGED: set[str] = set()
 #: How long teardown waits for the reader thread and the killed child. Short:
 #: a search must not hold a transfer-pool worker on something being torn down.
 _GREP_RG_TEARDOWN_SECS = 2.0
@@ -1145,8 +1251,11 @@ _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
 _DocSegments = tuple[tuple[tuple[str, str], ...], bool]
 
 
-# Whole-text diff budget, independent of the file preview's smaller read cap.
-_FILE_DIFF_MAX_BYTES = 32 * 1024 * 1024
+#: The most bytes ``/api/file-diff`` reads of a pair: past it the pair is over the
+#: panel's own pair budget whatever it holds (``file_diff.pair_budget``), and the
+#: answer is ``reason: "too_large"`` with no body. The paged ``/api/file-diff/*``
+#: routes serve the diff when the panel asks.
+_FILE_DIFF_PAIR_MAX_BYTES = _pair_budget.bytes_bound()
 
 
 #: A Windows drive root -- ``C:``, ``C:\\`` or ``C:/`` -- with nothing after it.
@@ -1200,11 +1309,19 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
-        dirs = await _run_path_probe(_browse_dirs_sync, base, skip, transfer=True)
+        # Only a caller that gives up at the dashboard's read deadline asks for the
+        # bounded listing; an app or API caller keeps the whole listing.
+        listing: Callable[..., list[dict]] = _browse_dirs_sync
+        if request.query.get("deadline") == "1":
+            listing = functools.partial(_browse_dirs_sync, bounded=True)
+        dirs = await _run_path_probe(listing, base, skip, transfer=True)
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_dirs", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs})
+    payload: dict[str, object] = {"path": base, "parent": _browse_parent(base), "dirs": dirs}
+    if getattr(dirs, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 #: A HEAD file is one short line; cap the read so a hostile symlink to something
@@ -1250,13 +1367,25 @@ async def api_browse_files(request: web.Request) -> web.Response:
     skip = {".git", "node_modules", "__pycache__", ".cache", ".venv", "venv", "env", ".kirocrew", ".kiro", ".aim", "build", "dist", ".next"}
     skip |= _HIDDEN_TOOL_DIRS
     try:
+        listing: Callable[..., tuple[list[dict], list[dict]]] = _browse_files_sync
+        if request.query.get("deadline") == "1":
+            # The same opt-in as browse-dirs above.
+            listing = functools.partial(_browse_files_sync, bounded=True)
         dirs, files = await _run_path_probe(
-            _browse_files_sync, base, skip, request.query.get("hidden") == "1", transfer=True
+            listing, base, skip, request.query.get("hidden") == "1", transfer=True
         )
     except _PathProbeBusy:
         return _probe_busy_response(resource=base, operation="browse_files", caller=caller)
     _sel().log_api_access(caller=caller, operation="browse_files", outcome="allowed", resources=base)
-    return web.json_response({"path": base, "parent": _browse_parent(base), "dirs": dirs, "files": files})
+    payload: dict[str, object] = {
+        "path": base,
+        "parent": _browse_parent(base),
+        "dirs": dirs,
+        "files": files,
+    }
+    if getattr(dirs, "truncated", False) or getattr(files, "truncated", False):
+        payload["truncated"] = True
+    return web.json_response(payload)
 
 
 # ── /api/file-sheet: xlsx → JSON cell grid (file_api/sheet.py) ───────────────
@@ -1319,8 +1448,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 
@@ -1377,6 +1507,11 @@ _PROJECT_TREE_SKIP_DIRS = frozenset(
 # The dot-named tool folders of the tree's set, also hidden by the Open/Browse
 # picker and the file browser.
 _HIDDEN_TOOL_DIRS = frozenset(d for d in _PROJECT_TREE_SKIP_DIRS if d.startswith("."))
+
+
+#: The internal mark of an ``api_file_diff`` worker result whose HEAD body is not
+#: UTF-8, popped before the answer is sent.
+_LOSSY = "_lossy"
 
 
 # Every function the owners define runs on this module's globals, so a patch of

@@ -59,6 +59,12 @@ export interface VoiceControls {
    * discarded press transmits nothing.
    */
   cancel: () => void
+  /**
+   * The press turned out to be dictation (a hold, or a tap that latches it on),
+   * so whatever its capture held back while the press was undecided is reported
+   * now. A press discarded instead ends in `cancel`, which drops it.
+   */
+  confirm?: () => void
 }
 
 /** The gesture phase both transports share. */

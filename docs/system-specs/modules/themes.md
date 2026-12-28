@@ -109,6 +109,15 @@ and an appearance pack's `manifest.json`) are read with
 editor that writes one (Windows Notepad does) must not turn a valid hand-edited
 file into "not valid JSON" or drop the pack from the list.
 
+An appearance pack's other files (the art a slot names, a sound cue's base64
+text, a sprite source image) are read through `AppearanceStore._read_pack_file`,
+which decodes them as `utf-8-sig`: one leading UTF-8 byte-order mark is dropped,
+and a file without one reads exactly as `utf-8` reads it. Without that, the mark
+stays on the text as U+FEFF, base64 decoding refuses it, and a valid cue or
+sprite sheet saved by a tool that writes the mark (Windows PowerShell 5.1's
+`Out-File -Encoding utf8` does) is dropped as unreadable. Only the first mark is
+dropped, and a UTF-16 or UTF-32 pack file is still not decoded.
+
 A pack's text files (`persona.md`, `styles/overrides.css`, overlay and top-bar
 HTML) are read as bytes and checked with `user_json.wide_bom_reason` before they
 are decoded. A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes
@@ -151,6 +160,15 @@ scheme for that mode. The one highlighter pool every view shares starts on the
 active pack's pair and is re-themed when the pack changes, which re-renders the
 open views.
 
+A manifest at any level may declare `"settingsTiles": "palette"` to opt the
+Settings icon tiles into the pack's palette; the default, `"fixed"`, keeps the
+fixed system hues every theme paints. Install refuses any other value
+(`_validate_theme_dir(installing=True)`); a re-read keeps loading and treats an
+unknown value as `"fixed"`. `api_theme_detail` carries `settingsTiles: "palette"`
+only when the manifest says so, and `buildCustomThemeCss` then emits the
+tile-scoped role map (`website/docs/theming-contract.md`). Editor themes have no
+`theme.json` and keep the fixed hues.
+
 Installed packs may also supply the loader **art**, not just select symbols:
 `loader/*.png` `.webp` `.gif` `.svg` (1–8 images, Level 1) are the pack's own
 loader art: one image renders on its own, 2–8 are cycled by the stock carousel.
@@ -191,8 +209,8 @@ the stored art, as it keeps the render cache.
 in the shell's own userData directory and refuses any other type, an empty body
 or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
 `?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
-place of the ghosts and of the closing wordmark, over the theme accent the splash
-already follows; with no art, or art that fails to load, the stock ghosts play.
+place of the ghosts, over the theme accent the splash already follows; with no
+art, or art that fails to load, the stock ghosts play.
 Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
 decodes it, and one frame is painted onto a canvas, as the dashboard's
 `PackLoaderImage` does, so an animated SVG holds still.
@@ -255,6 +273,20 @@ as they did before. Only a compiled edition theme's own CSS can override the
 rule. An installed pack cannot: `chat-drop-art` is not an `overrides.css` class
 hook, so `scopeOverridesCss` drops any rule that targets it, and palette tokens
 cannot reach the hardcoded shadow value.
+
+## Terminal text contrast
+
+The built-in terminal's 16 ANSI colours come from the active theme
+(`website/src/utils/terminalPalette.ts`), and ANSI white is the light end of
+that palette, so on a light theme it is the terminal background itself. Shells
+paint ordinary text in it (PowerShell's PSReadLine draws arguments as `\e[37m`).
+`CliPanel` therefore builds its one xterm with `minimumContrastRatio: 4.5`
+(`TERMINAL_MIN_CONTRAST_RATIO`, WCAG AA). xterm darkens or lightens a cell's
+foreground at render time only when it falls below that ratio against the cell's
+background, so the floor holds in both polarities and for every theme, an
+installed pack included. Backgrounds and colours that already pass the floor are
+unchanged. The option is set at construction and a theme change only swaps
+`options.theme`, so the floor stays in force across theme switches.
 
 ## Install Pipeline
 
@@ -323,7 +355,7 @@ Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/
 | `POST` | `/api/themes/install` | Install from local dir or GitHub (overwrite on re-install) |
 | `POST` | `/api/themes/install-zip` | Install from an uploaded `.zip` body (overwrite on re-install) |
 | `DELETE` | `/api/themes/{slug}` | Remove an installed theme |
-| `GET` | `/api/themes` | List custom + installed themes (the frontend adds built-ins) |
+| `GET` | `/api/themes` | List official, custom and installed themes (the frontend adds built-ins) |
 | `GET` | `/api/themes/{slug}` | Theme detail + resolved `level` |
 | `GET` | `/api/theme/{slug}/assets/{path}` | Serve a pack asset (nosniff + content-type allowlist, validator + 304) |
 | `GET` | `/api/theme/{slug}/overlay/{id}` | Serve overlay HTML (locked CSP, validator + 304) |
@@ -399,9 +431,12 @@ dashboard load into header-only round trips.
   direction, from the parent to each live theme iframe.
 - **CSS containment** — install-time denylist (no `@import`, external `url()`,
   dangerous functions/bindings, forbidden selectors, `z-index` >
-  `_THEME_OVERLAY_MAX_ZINDEX`) via a string-aware top-level rule tokenizer, plus
+  `_THEME_OVERLAY_MAX_ZINDEX`; the layout rules live in
+  `dashboard/theme_css_layout.py`) via a string-aware rule tokenizer that also
+  reads a CSS Nesting rule's own declarations, plus
   a **runtime positive-selector scoper** (`scopeOverridesCss`, `website/src/hooks/themeCss.ts`) that keeps only
-  allowlisted selector forms and drops every non-`@media` at-rule.
+  allowlisted selector forms and drops every non-`@media` at-rule; a nested
+  inner rule is checked as the selector the browser resolves it to.
   The scoper is the **load-bearing runtime boundary** for attacker-authored
   `overrides.css` injected into the main document; both hand-rolled parsers are
   slated for consolidation onto CSSOM rule-walking as a **pre-1.0 blocker**,
@@ -570,6 +605,13 @@ this device keeps the new times, and leaving a time field saves them again.
   crew companion and Mochi windows, which paint from `localStorage["mc-theme"]`,
   resolve `schedule` the same way from the `mc-theme-schedule` copy, which
   carries the method and location as well as the two times.
+- **The desktop agent's panel follows the main window's pick.** An ordinary tab
+  reads the pick once, at mount, and keeps the workspace as its source of truth.
+  The desktop agent's panel window is a second document the desktop app keeps for
+  as long as it runs, so, like the look-preview frame, it follows each pick as it
+  is made (`hooks/themeFollowsStorage.ts`): the picking window writes `mc-theme`
+  and `mc-color-theme`, and their `storage` event repaints the panel. The panel
+  reads the new values and saves nothing to the workspace.
 - **A minute tick, not a timer to the next switch.** While Scheduled is active
   the dashboard (`useThemeSchedule.ts`) re-reads the clock every minute, so the
   switch lands within a minute of each time and of the device waking from sleep.
@@ -662,10 +704,27 @@ Contribute a theme ONE way. A pack is the right vehicle when it needs a persona
 cannot carry one); registration is the right vehicle when the theme needs
 structural CSS beyond the variable set.
 
+## Official Packs
+
+Two packs ship in the code package, under `src/kiro_crew/official_themes/<slug>/`:
+**Kiro Christmas** (`kiro-christmas`) and **Kiro New Year** (`kiro-new-year`).
+`_OFFICIAL_THEME_SLUGS` names them, and a request can reach no other directory
+there. They use the same read routes, checks and CSP as an installed pack.
+
+- `GET /api/themes` lists them first, with `official: true`. The picker offers them,
+  and the list with **Edit** and **Delete** leaves them out.
+- They are read-only: `DELETE` answers `400` `theme_official_read_only`, and the
+  editor cannot create a theme under their slug (`409`).
+- A pack or theme the person already has under the same slug wins, and the official
+  one is not listed. Deleting theirs brings the official one back.
+- Their files may be hard links, because an installer such as uv makes them. The
+  asset read accepts one, for these packs only, when its bytes match the digest in the
+  installed package's RECORD (`skills_discovery._recorded_bytes_match`).
+- An official pack carries no persona and no sound.
+
 ## Sample / Test Packs
 
-No theme-bearing packs ship in the code package (wheel/sdist/frozen). Sample
-and test packs live **outside the repo**; the full-L2 install/validate/persona
+Sample and test packs never ship in the code package (wheel/sdist/frozen). They live **outside the repo**; the full-L2 install/validate/persona
 regression is exercised entirely from fixtures built in a temp directory (see
 `test/test_theme_install.py::TestFullL2Fixture`), so nothing shippable carries
 a persona or third-party-derived branding.

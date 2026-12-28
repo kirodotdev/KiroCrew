@@ -36,7 +36,7 @@ from kiro_crew.shared_crew.contracts import (
     PrincipalKind,
     SessionAttribution,
 )
-from kiro_crew.testing.wait import await_until, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, wait_until
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -60,6 +60,10 @@ TEAMMATE = Principal(id="p_" + "b" * 32, kind=PrincipalKind.HUMAN)
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)
@@ -312,9 +316,9 @@ async def test_no_entry_point_names_a_chat_the_list_leaves_out(
     judged: list[str] = []
     real = rows_mod.listed
 
-    def spy(row, slot_, is_owner, *, shared):
+    def spy(row, slot_, is_owner, **rules):
         judged.append(row["key"])
-        return real(row, slot_, is_owner, shared=shared)
+        return real(row, slot_, is_owner, **rules)
 
     monkeypatch.setattr(rows_mod, "listed", spy)
     list_events.observe(state, state.serialize_slots())
@@ -400,6 +404,31 @@ def test_an_unreadable_grant_record_still_tells_the_owner(log, store, clock, mon
     world.put(_row("c2", 2))
     world.compare(book)
     assert [kind for kind, _d in _brief(_lines(log))] == ["chat.created"]
+
+
+@pytest.mark.parametrize("revoked", ["before_its_marker", "before_its_line"])
+def test_a_line_written_after_a_revoke_leaves_no_file_of_the_grant(
+    log, store, clock, monkeypatch, revoked
+) -> None:
+    store._instance_events = log
+    grant = _grant(store, clock)["grant_id"]
+    if revoked == "before_its_marker":
+        read = store.chat_list_readers
+
+        def read_then_revoke() -> list[str]:
+            found = read()
+            assert store.revoke_grant(grant, caller=OWNER_ID)
+            return found
+
+        monkeypatch.setattr(store, "chat_list_readers", read_then_revoke)
+    readers = list_events._readers()
+    if revoked == "before_its_line":
+        assert store.revoke_grant(grant, caller=OWNER_ID)
+    assert grant in readers.keys
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    list_events._write(list_events.CHAT_CREATED, readers.keys, chat=_chat("c1"), status="idle")
+    assert list(log._dir().glob(f"{grant}.*")) == []
+    assert _brief(_lines(log))[-1] == ("chat.created", {"chat": _chat("c1"), "status": "idle"})
 
 
 # -- the sources that write a chat event -----------------------------------------------
@@ -574,14 +603,15 @@ async def test_a_stuck_writer_caps_lists_and_reports_only_the_latest_diff(
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
     written = []
-    write = list_events._write
+    write_all = list_events._write_all
 
-    def record_write(kind, keys, **data):
+    def record_write(lines, keys):
         if OWNER_STREAM in keys:
-            written.append((kind, data))
-        write(kind, keys, **data)
+            written.extend(lines)
+        write_all(lines, keys)
 
-    monkeypatch.setattr(list_events, "_write", record_write)
+    # Every line goes through it, one alone or a list's opened chats together.
+    monkeypatch.setattr(list_events, "_write_all", record_write)
 
     world, book = _started(_row("c1", 1, title="Original"), _row("gone", 2))
     before = {chat: dict(row) for chat, row in book.rows.items()}

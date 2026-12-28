@@ -15,6 +15,7 @@ import warnings
 import pytest
 from conftest_guards import per_test_guard
 from conftest_opt_in import drain_breadcrumb_writes
+from conftest_resets_resource_subs import _reset_resource_subscription_state  # noqa: F401
 
 
 @per_test_guard
@@ -571,6 +572,10 @@ def _reset_kept_grants() -> None:
     chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
+    for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
+        # Per-chat YOLO; the move's _cached record, _pressed, _generation, _skipped_mark.
+        if (module := sys.modules.get(name)) is not None:
+            module._reset_for_tests()
 
 
 @per_test_guard
@@ -625,6 +630,7 @@ def _forget_pinned_gateway_spec_path():
         module = sys.modules.get("kiro_crew.env")
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
+            module._RESCANNED_NODE_DIRS = ()
 
     forget()
     yield
@@ -968,21 +974,6 @@ def _forget_app_turn_approver():
 
 
 @per_test_guard
-def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
-    """Stop dev-fleet's app-startup hook from starting its background loops.
-
-    A test that boots the real app via ``dev_fleet.server.create_app()`` (to
-    exercise middleware, for instance) otherwise starts ``_status_refresher``,
-    a genuine network ``git fetch``, as a fire-and-forget task. That task can
-    still be running when the test's client tears down, and cancelling it then
-    is what leaked into unrelated tests and flaked the macOS backend job. A
-    test that wants the real refresher overrides this itself
-    via ``monkeypatch.setattr(worktree_ops, "_background_tasks_disabled", lambda: False)``.
-    """
-    _floor_monkeypatch.setenv("KIROCREW_DEVFLEET_NO_BACKGROUND", "1")
-
-
-@per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
     """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
 
@@ -1133,14 +1124,6 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
 
 
 @per_test_guard
-def _isolate_member_records_seal(_floor_monkeypatch):
-    member_records = sys.modules.get("kiro_crew.member_records")
-    if member_records is None:
-        return
-    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
-
-
-@per_test_guard
 def _isolate_builtin_manifest_listing(_floor_monkeypatch):
     credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
     if credential_masks is None:
@@ -1245,10 +1228,16 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
         ):
             module = sys.modules.get(name)
             if module is not None:
                 getattr(module, attribute).clear()
+        # Guard lines on runs not yet reported; read softly, so prove.py's revert runs.
+        guards = sys.modules.get("kiro_crew.subagent_backend_guards")
+        getattr(guards, "_unreached", set()).clear()
         # The overflow throttle is scalar process state, not a container, so it
         # needs its own reset. A test that leaves the flag ARMED makes the next
         # test's first episode silent, which reads as a missing log line rather
@@ -1353,7 +1342,7 @@ def _reset_ws_close_log_budget():
 
 @per_test_guard
 def _reset_waiting_sends():
-    """Start each test with no dashboard send or channel message waiting in fair admission.
+    """Start each test with no send, channel message or turn tracked by fair admission.
 
     Each entry holds an admission bound to that test's own admission service, so an
     entry one test left would let a later test's Stop on the same key cancel work in
@@ -1363,7 +1352,7 @@ def _reset_waiting_sends():
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
         # getattr: prove.py runs the tests on a tree with these maps reverted away.
-        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+        for name in "_WAITING_SENDS _WAITING_CHANNEL_TURNS _PENDING_SLOTS _RUNNING_SLOTS".split():
             getattr(module, name, {}).clear()
 
     clear()
@@ -1433,6 +1422,9 @@ def _reset_chromium_opt_in_record():
             record = getattr(module, name, None)
             if record is not None:
                 record.clear()
+        pages = sys.modules.get("kiro_crew.computer_use.chromium_page_macos")
+        if pages is not None:
+            pages._processes.clear()
 
     clear()
     try:
@@ -1464,38 +1456,6 @@ def _reset_code_channel_owner_only_notices():
         publishing = sys.modules.get("kiro_crew.slack.code_channels.workspace.publishing")
         if publishing is not None:
             publishing._pr_status_held.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
-def _reset_resource_subscription_state():
-    """Start each test with no MCP resource-subscription state another test left.
-
-    A session whose store removal failed stays in ``_UNRETIRED``, and the next
-    service's start removes that key's records from its own store; a service left
-    in ``_ACTIVE`` answers ``retire_session`` for a later test. The late-close
-    sets and the daemon's live-connection table are process-wide the same way.
-    """
-    base = "kiro_crew.mcp_gateway."
-
-    def clear():
-        for module_name, name in (
-            ("resource_subscriptions", "_UNRETIRED"),
-            ("resource_subscriptions_retire", "_LATE_RETIRES"),
-            ("resource_subscriptions_budgets", "_LATE_HOLDER_CLOSES"),
-            ("daemon.session_describe", "_LIVE_CONNS"),
-        ):
-            module = sys.modules.get(base + module_name)
-            if module is not None:
-                getattr(module, name).clear()
-        retire = sys.modules.get(base + "resource_subscriptions_retire")
-        if retire is not None:
-            retire.set_active_service(None)
 
     clear()
     try:
@@ -1918,6 +1878,15 @@ def _forget_shared_crew_capability_sources():
 
     yield
     capabilities._reset_capability_sources_for_tests()
+
+
+@per_test_guard
+def _forget_crew_api_grant_request_counts():
+    """Drop the per-grant request counts app requests left (``crew_api_auth._requests``)."""
+    yield
+    auth = sys.modules.get("kiro_crew.dashboard.crew_api_auth")
+    if auth is not None:
+        auth._requests.clear()
 
 
 @per_test_guard

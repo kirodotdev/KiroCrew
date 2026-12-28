@@ -41,12 +41,12 @@ def _session_harness_preview_on(_floor_monkeypatch):
 
 @pytest.fixture
 def selectable(monkeypatch):
-    """Kiro, Claude and Codex are allowed and installed; Pi is allowed but missing."""
+    """KAS, Claude and Codex are allowed and installed; Pi is allowed but missing."""
     from kiro_crew import acp_backends
     from kiro_crew.agent_sdk import backend_install
     from kiro_crew.agent_sdk.backend_install import INSTALLED, MISSING, BackendInstallState
 
-    installs = {"": INSTALLED, "claude": INSTALLED, "codex": INSTALLED, "pi": MISSING}
+    installs = {"kas": INSTALLED, "claude": INSTALLED, "codex": INSTALLED, "pi": MISSING}
     monkeypatch.setattr(acp_backends, "selectable_backend_values", lambda: sorted(installs))
     monkeypatch.setattr(
         backend_install,
@@ -94,17 +94,17 @@ class TestTheRoute:
         assert written.get("backend") == "claude"
         assert members.session_backend_pick(f"dashboard:{child.key}") == "claude"
 
-    def test_kiro_is_stored_by_name_and_selects_kiros_id(self, tmp_path, selectable):
+    def test_a_kiro_cli_pick_creates_a_kas_session(self, tmp_path, selectable):
         state = _make_state(tmp_path)
         caller = state.get_or_create_slot("chat-1")
 
         status, payload = _post(state, caller, {"backend": "kiro"})
 
         assert status == 200, payload
+        assert payload["backend"] == "kas"
         child = state.get_slot(payload["target"])
-        assert child.backend == "kiro"
-        # "" is Kiro CLI's id, not "no pick".
-        assert members.session_backend_pick(f"dashboard:{child.key}") == ""
+        assert child.backend == "kas"
+        assert members.session_backend_pick(f"dashboard:{child.key}") == "kas"
 
     def test_no_pick_creates_what_it_did_before(self, tmp_path, selectable):
         state = _make_state(tmp_path)
@@ -137,7 +137,7 @@ class TestTheRoute:
 
         assert status == 400
         assert payload["code"] == code
-        assert payload["backends"] == ["claude", "codex", "kiro"]
+        assert payload["backends"] == ["claude", "codex", "kas"]
         assert state.live_slot_count() == before
 
     def test_a_non_string_backend_is_refused(self, tmp_path, selectable):
@@ -188,8 +188,9 @@ class TestTheSlotRunsOnItsPick:
         assert _slot_backend_allocation_kwargs(slot) == {}
         slot.backend = "codex"
         assert _slot_backend_allocation_kwargs(slot) == {"backend_override": "codex"}
+        # A pick restored from a Kiro CLI session runs on KAS.
         slot.backend = "kiro"
-        assert _slot_backend_allocation_kwargs(slot) == {"backend_override": ""}
+        assert _slot_backend_allocation_kwargs(slot) == {"backend_override": "kas"}
 
     def test_restore_reads_the_pick_back(self, tmp_path):
         from kiro_crew.dashboard.slot_persistence import metadata_codec as codec
@@ -279,7 +280,7 @@ class TestTheSlotRunsOnItsPick:
 
         assert chat_runner._live_session_off_slot_agent(state, slot, resolved) is reset
 
-    @pytest.mark.parametrize("pick, sent", [("kiro", {"backend_override": ""}), ("", {})])
+    @pytest.mark.parametrize("pick, sent", [("kiro", {"backend_override": "kas"}), ("", {})])
     def test_the_inherited_default_is_resolved_for_the_pick(
         self, tmp_path, monkeypatch, pick, sent
     ):

@@ -2,7 +2,8 @@
 
 ``OpencodeLaunch.resolve_spawn`` refuses a binary outside the tested major, or one
 that reports no readable version, with Kiro Crew's own wording: the major it found
-and the fix (a tested release, or ``OPENCODE_BIN``). The refusal is raised
+and the fix (a tested release, or ``OPENCODE_BIN``). A version check that did not
+finish is refused in its own words, asking for a retry. The refusal is raised
 ``transient=False, user_worded=True``, like Copilot CLI's version refusal, so the
 chat surfaces that key on that bit show it: Telegram's failed-turn reply, Slack's
 transport reply and the dashboard side chat. Without the bit each shows its generic
@@ -13,6 +14,8 @@ the adapter's own seams; no real binary starts.
 """
 
 from __future__ import annotations
+
+import subprocess
 
 import pytest
 from test_acp_opencode_backend import _OpencodeLaunchRig
@@ -25,10 +28,12 @@ from kiro_crew.telegram.transport_dispatch import _user_safe_failure_reason
 _ENV_CONFIG = "OPENCODE_CONFIG_CONTENT"
 
 
-def _refused(monkeypatch, tmp_path, **rig_kwargs) -> AcpToolGateUnroutable:
+def _refused(monkeypatch, tmp_path, *, probe_run=None, **rig_kwargs) -> AcpToolGateUnroutable:
     monkeypatch.delenv("OPENCODE_BIN", raising=False)
     monkeypatch.delenv(_ENV_CONFIG, raising=False)
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path, **rig_kwargs)
+    if probe_run is not None:
+        monkeypatch.setattr(opencode_mod.subprocess_mod, "run", probe_run)
     with pytest.raises(AcpToolGateUnroutable) as raised:
         rig.run()
     return raised.value
@@ -74,6 +79,34 @@ def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
         "show their generic try-again text for a start that refuses every time"
     )
     # A respawn probes the same binary, so the refusal is not a retry candidate.
+    assert exc.transient is False
+
+
+@pytest.mark.parametrize(
+    ("probe_exit", "probe_raise"),
+    [
+        (1, None),
+        (0, OSError("the sandbox could not start the probe")),
+        (0, subprocess.TimeoutExpired(["opencode", "--version"], 15.0)),
+    ],
+    ids=["probe-exited-non-zero", "probe-could-not-start", "probe-timed-out"],
+)
+def test_a_version_check_that_did_not_finish_asks_for_a_retry(
+    monkeypatch, tmp_path, probe_exit, probe_raise
+) -> None:
+    """A check that did not finish says nothing about the binary: it asks for a retry first."""
+
+    def _failing_probe(argv, **kwargs):
+        if probe_raise is not None:
+            raise probe_raise
+        return subprocess.CompletedProcess(argv, probe_exit, stdout="1.19.0", stderr="")
+
+    exc = _refused(monkeypatch, tmp_path, probe_run=_failing_probe)
+    text = str(exc)
+    assert "version check of the resolved binary did not finish" in text
+    assert "did not report a readable version" not in text
+    assert "Send the message again to retry" in text
+    assert _surfaces_showing(exc) == ["telegram", "slack", "side-chat"]
     assert exc.transient is False
 
 

@@ -42,11 +42,13 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
@@ -60,6 +62,7 @@ from kiro_crew.computer_use.backend import (
     get_shared_backend,
 )
 from kiro_crew.computer_use.point_click import PointHit
+from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -250,9 +253,35 @@ class ComputerUseService:
         """Whether computer use can run here, and why not if it can't."""
         return self.backend.status()
 
-    def session_refusal(self) -> "str | None":
-        """The backend's refusal for this desktop session, or ``None`` when it has none."""
+    def session_refusal(self, state: "dict | None" = None) -> "str | None":
+        """Why no call can run in this desktop session, or ``None`` when nothing refuses.
+
+        A read that starts no desktop and takes no notice a call is owed; the live view
+        asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
+        desktop session the native driver can use, while the keystone *state* (read here
+        when omitted) leaves the private desktop off, that is the offer to start one
+        (``private_desktop.offer_refusal``). Otherwise it is the backend's own read
+        (``backend.session_refusal``).
+        """
+        from kiro_crew.computer_use import private_desktop
+
+        offer = private_desktop.offer_refusal(state, self.backend)
+        if offer is not None:
+            return offer
         return self.backend.session_refusal()
+
+    def session_refusal_for_call(self, state: "dict | None" = None) -> "str | None":
+        """:meth:`session_refusal` for the tool call about to run; only dispatch asks it.
+
+        The same offer first, then the backend's answer for a call
+        (``backend.session_refusal_for_call``), which may start the private desktop.
+        """
+        from kiro_crew.computer_use import private_desktop
+
+        offer = private_desktop.offer_refusal(state, self.backend)
+        if offer is not None:
+            return offer
+        return self.backend.session_refusal_for_call()
 
     def point_click_roles(self) -> frozenset[str]:
         """The roles the backend lets a coordinate ``auto`` click press by element."""
@@ -309,10 +338,9 @@ class ComputerUseService:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control the backend's live hit test finds at *point*, or its refusal."""
-        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+        return self.backend.point_target(app, point, origin=origin)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
@@ -445,8 +473,14 @@ class ComputerUseService:
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
-        snap = replace(snap, walk_budget=req)
-        self.index.put(snap, session_key=session_key)
+        snap = render.cleaned(replace(snap, walk_budget=req))
+        turn = active_turn()
+        put = partial(self.index.put, snap, session_key=session_key, turn=turn)
+        if turn:
+            # The model never saw a walk its turn did not live to get: no later index names it.
+            live_source.driving().keep_in_turn(session_key, turn, put)
+        else:
+            put()
         return snap
 
     def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
@@ -457,7 +491,10 @@ class ComputerUseService:
         element indices exist to make impossible.
         """
         return self.index.require(
-            app.window_key, app.bundle_id or app.name, session_key=session_key
+            app.window_key,
+            app.bundle_id or app.name,
+            session_key=session_key,
+            turn=active_turn(),
         )
 
     def element(self, snap: Snapshot, element_index: int) -> ElementRec:
@@ -512,6 +549,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
             now_rec = self.index.resolve(fresh, rec.index)
@@ -541,8 +579,12 @@ class ComputerUseService:
             if rec is None:
                 raise
             now = exc.fact.now
-            described = None if now is None else render.describe_record(now)
-            raise self._drifted(app, rec, described, session_key=session_key) from None
+            # By its role: it was read alone, with nothing around it that would tell a
+            # credential, and the tree under the refusal shows it.
+            seen = None
+            if now is not None:
+                seen = f"another {render.describe_record(replace(now, title=''))}"
+            raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
         self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str
@@ -552,8 +594,9 @@ class ComputerUseService:
         The refusal carries the dropped snapshot's walk budget, so the read of the
         window that follows it (``tools._refusal_with_state``) reproduces that walk.
         """
-        held = self.index.held(app.window_key, session_key=session_key)
-        self.index.invalidate(app.window_key, session_key=session_key)
+        turn = active_turn()
+        held = self.index.held(app.window_key, session_key=session_key, turn=turn)
+        self.index.invalidate(app.window_key, session_key=session_key, turn=turn)
         return snapshot_index.ReadAgain(
             snapshot_index.drift_message(
                 app.bundle_id or app.name,
@@ -714,11 +757,36 @@ class ComputerUseService:
         return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
-        """Drop THIS session's cached snapshots (the explicit early release)."""
-        self.index.end_turn(session_key=session_key)
-        live_source.driving().turn_ended(session_key)
+        """Drop THIS session's cached snapshots (the explicit early release).
+
+        Those of the calling turn: each owner compares its number under its own lock, so a
+        call that the next turn overtook takes nothing of that turn.
+        """
+        turn = active_turn()
+        # The turn first: a walk that is still running then stores nothing after the drop.
+        live_source.driving().turn_ended(session_key, turn=turn)
+        self.index.end_turn(session_key=session_key, turn=turn)
 
     # ── the owner's live stream ──
+
+    def live_block(self, *, session_key: str, agent: str = "", scope_app: str = "") -> str:
+        """What keeps every frame of this session back, whatever window it drives, or ``""``.
+
+        One of ``live_source.BLOCK_REASONS``: no desktop session here until the person
+        acts, or a caller whose screenshots are withheld. Two reads that start and capture
+        nothing, which the live source also asks with no stream.
+        """
+        from kiro_crew.computer_use import gate, private_desktop
+
+        none_here = private_desktop.no_desktop_here(self.backend)
+        if none_here is None:
+            none_here = self.backend.session_refusal() is not None
+        if none_here:
+            return live_source.REASON_NO_DESKTOP_SESSION
+        channels = gate.permitted_observation_channels(
+            session_key=session_key, agent=agent, app=scope_app
+        )
+        return "" if OBS_SCREENSHOT in channels else live_source.REASON_OBSERVATION_WITHHELD
 
     def live_frame(
         self,
@@ -731,33 +799,36 @@ class ComputerUseService:
     ) -> live_source.LiveFrame:
         """One live-stream frame of *app*, under the model's own screenshot floors.
 
-        The keystone is read first, on every frame: Computer Use off, or kept off by a
-        policy, holds it ``disabled``. Then the screenshot channel and the desktop
-        session are asked, then the backend walks and captures once, and the result is
-        hardened and checked as the model's capture is: :func:`floors.harden_snapshot`,
-        then :func:`floors.live_hold_reason`, then the target policy on the title that
-        walk read. Nothing here writes the index, spools a file or relays a frame: the
-        JPEG goes back to the hub in memory and nowhere else. Never raises; a failure
+        The keystone is read first, on every frame: Computer Use off holds it
+        ``disabled``, or ``not_allowed`` when a policy keeps it off. Then the desktop
+        session and the screenshot channel are asked (:meth:`live_block`), then the
+        backend walks and captures once, and the result is hardened and checked as the
+        model's capture is: :func:`floors.harden_snapshot`, then
+        :func:`floors.live_hold_reason`, then the target policy on the title that walk
+        read. Nothing here writes the index, spools a file or relays a frame: the JPEG
+        goes back to the hub in memory and nowhere else. Never raises; a failure
         holds the frame.
         """
-        from kiro_crew.computer_use import enable_state, gate, policy
+        from kiro_crew.computer_use import enable_state, policy
 
         try:
             state = enable_state.load_state()
             if not enable_state.is_enabled(state):
-                return live_source.held(live_source.REASON_DISABLED)
-            channels = gate.permitted_observation_channels(
-                session_key=session_key, agent=agent, app=scope_app
-            )
-            if OBS_SCREENSHOT not in channels:
-                return live_source.held(live_source.REASON_OBSERVATION_WITHHELD)
-            if self.session_refusal() is not None:
-                return live_source.held(live_source.REASON_NO_DESKTOP_SESSION)
+                return live_source.held(
+                    live_source.REASON_NOT_ALLOWED
+                    if enable_state.locked_by_policy()
+                    else live_source.REASON_DISABLED
+                )
+            block = self.live_block(session_key=session_key, agent=agent, scope_app=scope_app)
+            if block:
+                return live_source.held(block)
             cfg = enable_state.load_policy_config(state)
             verify_anchor = self.anchor_verifier()
             if policy.check_app(app, cfg, verify_anchor=verify_anchor) is not None:
                 return live_source.held(live_source.REASON_DENIED_APP)
             result = self.backend.live_frame(app, req)
+            if not result.ok and result.text == live_source.TICK_YIELDED:
+                return live_source.LiveFrame(yielded=True)
             if not result.ok or result.snapshot is None:
                 return live_source.held(result.text if not result.ok else "")
             snap = floors.harden_snapshot(result.snapshot)
@@ -992,14 +1063,57 @@ def _posted_points(req: "ClickRequest | DragRequest") -> "tuple[tuple[float, flo
 
 
 def _shot_dir() -> str:
-    """The screenshot spool directory, created ``0o700`` on first use."""
+    """The screenshot spool directory: a folder this user owns, created ``0o700``.
+
+    The name is fixed and the temp folder is shared on Linux, so another account
+    can hold it first. A folder this account does not own is never used, since its
+    owner controls the entries: the spool moves to the session's own runtime folder
+    when there is one, and otherwise the raise degrades the capture to a tree-only
+    result.
+    """
     shot_dir = os.path.join(tempfile.gettempdir(), SCREENSHOT_DIR_NAME)
-    os.makedirs(shot_dir, mode=_SHOT_DIR_MODE, exist_ok=True)
+    if _own_spool(shot_dir):
+        return shot_dir
+    logger.warning(
+        "computer-use screenshot folder %s is not a folder this account owns; not using it",
+        shot_dir,
+    )
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and _private_dir(runtime):
+        fallback = os.path.join(runtime, SCREENSHOT_DIR_NAME)
+        if _own_spool(fallback):
+            return fallback
+    raise OSError(f"computer-use screenshot folder {shot_dir} is not a folder this account owns")
+
+
+def _own_spool(shot_dir: str) -> bool:
+    """Create *shot_dir* ``0o700`` and say whether it is a real folder this user owns."""
+    try:
+        os.makedirs(shot_dir, mode=_SHOT_DIR_MODE, exist_ok=True)
+    except FileExistsError:
+        # A file or a dangling link holds the name.
+        return False
+    st = os.lstat(shot_dir)
+    if not stat.S_ISDIR(st.st_mode) or not platform_compat.stat_owned_by_current_user(st):
+        return False
     # ``makedirs`` honors the umask, and ``exist_ok=True`` skips the mode
     # entirely for a directory that already exists (including one a previous
     # laxer build created), so re-assert the mode every time.
     platform_compat.chmod_safe(shot_dir, _SHOT_DIR_MODE)
-    return shot_dir
+    return True
+
+
+def _private_dir(path: str) -> bool:
+    """Whether *path* is a directory this user owns that no other account can write into."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and platform_compat.stat_owned_by_current_user(st)
+        and not st.st_mode & 0o022
+    )
 
 
 def _trim_ring(shot_dir: str) -> None:

@@ -10,8 +10,10 @@ import { slackRowHidden } from '../../lib/crewMode'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
+import type { ErrorReport } from '../../utils/errorReport'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { useDebouncedSessionSearchState } from './search'
+import { useOlderSearchWindows } from './olderWindows'
 import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
 
@@ -38,7 +40,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // so gating the render would gate the rows but not the wire. The SAME switch as
   // "New chat on crew": a chat started on a crew must have a group to return to.
   const instanceSessionsEnabled = useRemoteCrewChat()
-  const { result: historySearch, failed: historySearchFailed } = useDebouncedSessionSearchState(
+  const { result: historySearch, failed: historySearchFailed, answered: historySearchAnswered } = useDebouncedSessionSearchState(
     historyFilter, (rows, scan, semantic) => ({ rows, scan, semantic }), slotTitleDigest, hasWarmInstances, searchScopeId,
   )
   // Both are fields of one state value, so each keeps its identity until the
@@ -48,6 +50,11 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   const historySearchScan = historySearch?.scan ?? null
   // Set only while the meaning index behind the search is still being built.
   const historySearchSemantic = historySearch?.semantic ?? null
+  // The older scan windows the reader asked for. They are this machine's alone,
+  // like the scan note that offers them.
+  const historyOlder = useOlderSearchWindows<NonNullable<typeof historySearchResults>[number]>({
+    query: historyFilter, folderId: searchScopeId, scan: historySearchScan, answered: historySearchAnswered,
+  })
   // Shared ['instances'] cache + shared select-and-maybe-reconnect semantics for
   // activating a remote row. THE ONLY `['instances']` observer in this component:
   // the merged-sessions hook takes this list as a parameter rather than opening a
@@ -91,9 +98,10 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // `message` is the JOURNAL LOOKUP KEY, so it carries the underlying error text
   // whenever there is one — that is what recovers the failed endpoint, HTTP
   // status and backend `code` (`peer_slots_refused`, `proxy_not_connected`, a 403
-  // the user can fix by reconnecting) for the agent. The localized sentence rides
-  // as `title` beside it, and stands in AS the message only when nothing came
-  // back to look up, so the banner is never empty.
+  // the user can fix by reconnecting) for the agent. A peer read passes its
+  // pinned `report` too: the routine poll refusals are never journaled. The
+  // localized sentence rides as `title` beside it, and stands in AS the message
+  // only when nothing came back to look up, so the banner is never empty.
   //
   // ONE banner, not two: a failing instances list leaves `instancesList` empty,
   // so no peer query is ever created and `failed` cannot be non-empty at the same
@@ -104,7 +112,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // the flag off the sidebar makes no claim about peer sessions, and a new
   // sidebar-wide banner for the pre-existing warm-instance read would be a
   // different feature's decision to make.
-  const remoteSessionsError = useMemo((): { title?: string, message: string } | null => {
+  const remoteSessionsError = useMemo((): { title?: string, message: string, report?: ErrorReport } | null => {
     if (!instanceSessionsEnabled) return null
     // The gateway's own "feature off" 403 is routine, not a failed read.
     if (isInstancesDisabledError(instancesQuery.error)) return null
@@ -118,17 +126,20 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
       )
     }
     if (instanceSessions.failed.length > 0) {
-      return say(
-        i18nT('pages.chatSidebar.sessions_from_instance_unavailable', {
-          names: fmtList(instanceSessions.failed, { style: 'narrow' }),
-        }),
-        instanceSessions.failure,
-      )
+      return {
+        ...say(
+          i18nT('pages.chatSidebar.sessions_from_instance_unavailable', {
+            names: fmtList(instanceSessions.failed, { style: 'narrow' }),
+          }),
+          instanceSessions.failure,
+        ),
+        report: instanceSessions.failureReport,
+      }
     }
     return null
   }, [
     instanceSessionsEnabled, instancesQuery.isError, instancesQuery.error,
-    instanceSessions.failed, instanceSessions.failure,
+    instanceSessions.failed, instanceSessions.failure, instanceSessions.failureReport,
   ])
   // THE RENDERED COLLECTION: every row this sidebar may show, local tabs plus
   // live peer rows. Hoisted to a named memo rather than built inside
@@ -190,7 +201,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, 
   // adopt (see `adoptPeerSession` in ChatSidebar).
   const { selectInstance } = useSelectInstance(instancesList)
   return {
-    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, historyOlder, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
   }
 }

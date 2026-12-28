@@ -7,12 +7,14 @@ file SQLite reports as damaged must not raise out of that build.
 from __future__ import annotations
 
 import logging
+import os
 import types
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.platform_compat import IS_WINDOWS
@@ -175,10 +177,10 @@ def test_a_journal_that_will_not_move_puts_moved_files_back(tmp_path: Path, monk
     journal.write_bytes(b"journal pages")
     real_move = q.move_without_overwrite
 
-    def _refuse_journal(src: Path, dst: Path) -> None:
+    def _refuse_journal(src: Path, dst: Path, **kwargs) -> None:
         if src.name.endswith("-journal"):
             raise PermissionError("held open")
-        real_move(src, dst)
+        real_move(src, dst, **kwargs)
 
     monkeypatch.setattr(q, "move_without_overwrite", _refuse_journal)
     with pytest.raises(OSError, match="kept in place"):
@@ -315,3 +317,128 @@ def test_the_gateway_store_sends_no_notice_for_a_healthy_file(
     stores.append(state_mod.DashboardState.knowledge_store.fget(holder))
 
     assert notes == []
+
+
+def _windows_renames_refuse(monkeypatch, folder: Path, held) -> None:
+    real_rename, real_link = os.rename, os.link
+
+    def _ours(path) -> bool:
+        return Path(os.fspath(path)).parent == folder
+
+    def _link(src, dst, *args, **kwargs) -> None:
+        if _ours(src) and ".corrupt-" not in os.fspath(src):
+            raise AssertionError("a move on Windows made a hard link")
+        real_link(src, dst, *args, **kwargs)
+
+    def _rename(src, dst, *args, **kwargs) -> None:
+        if _ours(src) and held(Path(os.fspath(src))):
+            raise PermissionError(13, "used by another process", os.fspath(src))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(os, "link", _link)
+    monkeypatch.setattr(os, "rename", _rename)
+
+
+def _unlink_refused(monkeypatch, refuse) -> None:
+    real_unlink = Path.unlink
+
+    def _unlink(self: Path, missing_ok: bool = False) -> None:
+        if refuse(self):
+            raise PermissionError(13, "held open", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _unlink)
+
+
+@pytest.mark.parametrize("held", ["-wal", "-journal"])
+def test_a_held_data_sidecar_on_windows_leaves_the_folder_as_it_was(
+    tmp_path: Path, monkeypatch, held: str
+) -> None:
+    db = tmp_path / "knowledge.db"
+    db.write_bytes(_GARBAGE)
+    for suffix in ("-wal", "-journal", "-shm"):
+        (tmp_path / f"knowledge.db{suffix}").write_bytes(suffix.encode())
+    before = sorted(os.listdir(tmp_path))
+    _windows_renames_refuse(monkeypatch, tmp_path, lambda p: p.name.endswith(held))
+
+    with pytest.raises(OSError, match=f"knowledge.db{held} could not be moved.*kept in place"):
+        quarantine_sqlite_file(db, data_sidecars_must_move=True)
+
+    assert sorted(os.listdir(tmp_path)) == before
+    assert db.read_bytes() == _GARBAGE
+    for suffix in ("-wal", "-journal", "-shm"):
+        assert (tmp_path / f"knowledge.db{suffix}").read_bytes() == suffix.encode()
+
+
+def test_a_held_shm_on_windows_is_reported_and_leaves_no_copy_beside_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    db = tmp_path / "knowledge.db"
+    db.write_bytes(_GARBAGE)
+    (shm := tmp_path / "knowledge.db-shm").write_bytes(b"index")
+    _windows_renames_refuse(monkeypatch, tmp_path, lambda p: p.name.endswith("-shm"))
+
+    result = quarantine_sqlite_file(db)
+
+    assert [left.split()[0] for left in result.left] == ["knowledge.db-shm"]
+    assert sorted(os.listdir(tmp_path)) == sorted([result.target.name, shm.name])
+    assert shm.read_bytes() == b"index"
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_put_back_whose_copy_will_not_unlink_still_restores_the_live_name(
+    tmp_path: Path, monkeypatch, windows: bool
+) -> None:
+    db = tmp_path / "knowledge.db"
+    db.write_bytes(_GARBAGE)
+    (wal := tmp_path / "knowledge.db-wal").write_bytes(b"wal pages")
+    (journal := tmp_path / "knowledge.db-journal").write_bytes(b"journal pages")
+
+    def _held(p: Path) -> bool:
+        return p == journal or (".corrupt-" in p.name and p.name.endswith("-wal"))
+
+    if windows:
+        _windows_renames_refuse(monkeypatch, tmp_path, _held)
+    else:
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    _unlink_refused(monkeypatch, _held)
+
+    with pytest.raises(OSError, match="kept in place"):
+        quarantine_sqlite_file(db, data_sidecars_must_move=True)
+
+    assert db.read_bytes() == _GARBAGE
+    assert wal.read_bytes() == b"wal pages"
+    assert journal.read_bytes() == b"journal pages"
+    assert not [p for p in _quarantined(db) if p.name.endswith("-journal")]
+
+
+def test_a_source_another_process_removed_counts_as_moved(tmp_path: Path, monkeypatch) -> None:
+    import kiro_crew.sqlite_quarantine as q
+
+    src, dst = tmp_path / "x.db-wal", tmp_path / "x.db.corrupt-1-wal"
+    src.write_bytes(b"wal pages")
+    real_unlink = Path.unlink
+
+    def _unlink(self: Path, missing_ok: bool = False) -> None:
+        real_unlink(self, missing_ok=missing_ok)
+        if self == src:
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(Path, "unlink", _unlink)
+    q.move_without_overwrite(src, dst)
+
+    assert dst.read_bytes() == b"wal pages" and not src.exists()
+
+
+@_WINDOWS_HOLD
+def test_a_wal_another_handle_holds_leaves_no_link_beside_the_database(tmp_path: Path) -> None:
+    (db := tmp_path / "knowledge.db").write_bytes(_GARBAGE)
+    (wal := tmp_path / "knowledge.db-wal").write_bytes(b"wal pages")
+    before = sorted(os.listdir(tmp_path))
+
+    with wal.open("rb"):
+        with pytest.raises(OSError, match="kept in place"):
+            quarantine_sqlite_file(db, data_sidecars_must_move=True)
+        assert sorted(os.listdir(tmp_path)) == before

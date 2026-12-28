@@ -3,7 +3,8 @@
 Covers closing a peer and the caller itself, including a fenced session whose
 ``_created_by`` names another, the channel-link refusal that still holds when a
 caller closes itself, and a ``SlotCloseError`` surfacing as a
-``SessionControlError`` with the same code and status, audited as denied.
+``SessionControlError`` with the same code and status, audited as denied, and the
+one ``target_not_found`` text a closed session and an unknown key share.
 
 Also pins the SEL prewarm before authorization, no ``await`` between
 ``authorize_target`` and ``close_slot``, and the pre-pop re-check: a target that
@@ -99,6 +100,36 @@ def test_close_still_refuses_a_channel_linked_caller_closing_itself(tmp_path):
     # The caller IS the target, so the target-side link refusal answers first.
     assert exc.value.code == "linked_session_target"
     assert caller.key in state._slots
+
+
+def test_a_closed_session_and_an_unknown_key_get_the_same_next_step(tmp_path):
+    """A read, send or repeat close of a session closed a moment ago is a 404 that
+    names the way back (session_history_list, then session_revive), so the agent does
+    not retry the same call. A key that never existed gets the same words: the reply
+    must not tell the two apart."""
+    state = _make_state(tmp_path)
+    caller = _slot(state, "chat-1")
+    closed = _peer_target(state, "chat-2", caller)
+    asyncio.run(sc.close_target(state, caller_session_key=_key(caller), target=closed.key))
+
+    async def _refusal(target: str, operation: str) -> sc.SessionControlError:
+        with pytest.raises(sc.SessionControlError) as exc:
+            if operation == "close":
+                await sc.close_target(state, caller_session_key=_key(caller), target=target)
+            else:
+                sc.authorize_target(
+                    state, caller_session_key=_key(caller), target=target, operation=operation
+                )
+        return exc.value
+
+    reasons = set()
+    for target in (closed.key, "chat-404"):
+        for operation in ("read", "send", "close"):
+            refused = asyncio.run(_refusal(target, operation))
+            assert (refused.status, refused.code) == (404, "target_not_found")
+            reasons.add(refused.message.replace(repr(target), "<target>"))
+    (reason,) = reasons
+    assert "session_history_list" in reason and "session_revive" in reason
 
 
 def _mate_thread(state):

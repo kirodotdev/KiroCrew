@@ -157,6 +157,25 @@ QUARANTINE_TTL_SECONDS = 14 * 24 * 3600.0
 #: is what the expiry reads, and stripping it gives back the original name.
 _QUARANTINE_STAMP = "%Y%m%dT%H%M%SZ"
 _QUARANTINED_NAME = re.compile(r"(\d{8}T\d{6}Z)-(.+)")
+#: The longest a young quarantined tree whose top folder is unchanged goes
+#: without a full strip walk (:func:`_strip_unless_unchanged`).
+_STRIP_RECHECK_SECONDS = 24 * 3600.0
+#: A top folder changed this recently is not marked: a second change in the
+#: same timestamp tick would leave its times as they were.
+_STRIP_MARK_SETTLE_SECONDS = 2.0
+#: Each young quarantined tree whose last strip was complete: its top folder's
+#: (device, inode, mtime_ns, ctime_ns) read before that walk, and the walk's sweep time.
+_STRIPPED_TREES: dict[str, tuple[tuple[int, int, int, int], float]] = {}
+#: How long after a kept tree's live user was named in a WARNING the sweep names
+#: it again at that level: about once a day while the tree is held, not on every
+#: hourly sweep (the sweeps between log it at DEBUG).
+_KEPT_REWARN_SECONDS = 24 * 3600.0
+#: Each tree the sweep keeps for a live user it does not own: that user's pid,
+#: its start id (so a recycled pid reads as a new user) and the sweep time of its
+#: last WARNING (:func:`_log_kept`). Dropped when a sweep finds no live user of
+#: the tree, and at the end of each full sweep once the tree is gone or the pid
+#: has exited (:func:`_forget_kept`).
+_KEPT_WARNED: dict[str, tuple[int, str | None, float]] = {}
 #: A name :func:`allocate_scratch` gives (eight hex characters) or gave in older
 #: releases (``<label>-<8 hex>``). Only such an ownerless tree is the sweep's to move.
 #: In the older form the token must hold a letter, so a dated folder
@@ -566,7 +585,7 @@ def allocate_scratch(label: str) -> Path:
     path = root / secrets.token_hex(4)
     # No ``exist_ok``: ``mkdir`` never follows the final component, so this
     # already fails on anything sitting at the name, a link included.
-    path.mkdir(mode=0o700)
+    platform_compat.mkdir_with_user_entry(path)
     try:
         _write_owner_marker(path, os.getpid())
     except (OSError, ScratchBoundaryError):
@@ -1286,7 +1305,7 @@ def _is_regular_file(path: Path) -> bool:
         return False
 
 
-def _strip_regenerable(tree: Path) -> None:
+def _strip_regenerable(tree: Path) -> bool:
     """Delete the regenerable subtrees of the quarantined *tree*, in place.
 
     The quarantine keeps a tree for the repositories in it; package installs,
@@ -1301,8 +1320,11 @@ def _strip_regenerable(tree: Path) -> None:
     link or junction is neither removed nor followed, whatever its name: it
     holds no bytes of its own. Each entry fails open: one that cannot be read or removed is
     logged and skipped, and the next sweep tries again.
+
+    Returns True when every folder was listed, every entry was read, and nothing was removed.
     """
     stripped = 0
+    unread = False
     failed: list[str] = []
     stack = [tree]
     while stack:
@@ -1313,6 +1335,7 @@ def _strip_regenerable(tree: Path) -> None:
             names = [entry.name for entry in os.scandir(current)]
         except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
             logger.debug("agent-scratch: could not list %s", current, exc_info=True)
+            unread = True
             continue
         top_level = current == tree
         for name in names:
@@ -1322,6 +1345,7 @@ def _strip_regenerable(tree: Path) -> None:
             try:
                 info = os.lstat(path)
             except (OSError, ValueError):
+                unread = True
                 continue
             # A link (a junction too) holds no bytes of its own: kept, never followed.
             if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
@@ -1340,9 +1364,42 @@ def _strip_regenerable(tree: Path) -> None:
         logger.warning(
             "agent-scratch: could not remove %d entries under %s; will retry", len(failed), tree
         )
-    if not stripped:
+    if stripped:
+        logger.info("agent-scratch: removed %d rebuildable dir(s) from %s", stripped, tree)
+    return not (unread or failed or stripped)
+
+
+def _strip_unless_unchanged(tree: Path, now: float) -> None:
+    """Strip the quarantined *tree* unless its top folder is unchanged since a complete strip.
+
+    The invariant: a young quarantined tree is walked in full at least once per
+    :data:`_STRIP_RECHECK_SECONDS` of sweep time, and on the first sweep after
+    its top folder changes (an entry added, removed or renamed there, or its
+    times set), after a strip that removed something or could not read or remove
+    an entry, and after the gateway starts. A change below the top folder moves
+    none of the times the mark holds, so it is stripped on the next full walk, within that
+    period plus one sweep. Nothing works in the quarantine, so changes there
+    are rare and a full walk of an unchanged tree removes nothing.
+
+    The mark is read before the walk, so a change during it is seen next
+    sweep. A top folder changed within :data:`_STRIP_MARK_SETTLE_SECONDS` is
+    not marked, since a second change in the same timestamp tick would leave
+    its times as they were.
+    """
+    key = str(tree)
+    try:
+        info = os.lstat(tree)
+    except OSError:
+        _STRIPPED_TREES.pop(key, None)
         return
-    logger.info("agent-scratch: removed %d rebuildable dir(s) from %s", stripped, tree)
+    mark = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+    held = _STRIPPED_TREES.pop(key, None)
+    if held is not None and held[0] == mark and 0 <= now - held[1] < _STRIP_RECHECK_SECONDS:
+        _STRIPPED_TREES[key] = held
+        return
+    settled = time.time() - max(info.st_mtime, info.st_ctime) >= _STRIP_MARK_SETTLE_SECONDS
+    if _strip_regenerable(tree) and settled:
+        _STRIPPED_TREES[key] = (mark, now)
 
 
 def _quarantine(child: Path, now: float, why: str) -> bool:
@@ -1365,7 +1422,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
     holding = quarantine_dir()
     target = holding / f"{time.strftime(_QUARANTINE_STAMP, time.gmtime(now))}-{child.name}"
     try:
-        os.mkdir(holding, 0o700)
+        platform_compat.mkdir_with_user_entry(holding)
     except FileExistsError:
         pass
     except OSError:
@@ -1423,8 +1480,9 @@ def _expire_quarantine(now: float) -> int:
 
     A younger one is stripped of its regenerable subtrees instead
     (:func:`_strip_regenerable`): a tree the sweep has just moved here, and on
-    every later sweep one whose strip was cut short or that was quarantined
-    before the strip existed. This runs outside :data:`_SWEEP_LOCK`, since
+    a later sweep one whose strip was cut short, that was quarantined before
+    the strip existed, or that changed (:func:`_strip_unless_unchanged` says
+    when an unchanged tree is walked again). This runs outside :data:`_SWEEP_LOCK`, since
     deleting a large install takes a while and no spawn joins a tree here.
 
     Only a plain directory whose name this module wrote is judged, and one
@@ -1446,13 +1504,15 @@ def _expire_quarantine(now: float) -> int:
         logger.debug("agent-scratch: could not list %s", holding, exc_info=True)
         return 0
     expired = 0
+    young: set[str] = set()
     for entry in entries:
         path = holding / entry.name  # name-composed: cannot escape the quarantine
         moved_at = _quarantined_at(entry.name)
         if moved_at is None or not _is_plain_dir(path):
             continue
         if now - moved_at < QUARANTINE_TTL_SECONDS:
-            _strip_regenerable(path)
+            young.add(str(path))
+            _strip_unless_unchanged(path, now)
             continue
         if now - _tree_newest_mtime(path, fallback=now) < _UNOWNED_GRACE_SECONDS:
             continue
@@ -1466,7 +1526,43 @@ def _expire_quarantine(now: float) -> int:
             continue
         logger.warning("agent-scratch: deleted %s, whose quarantine expired", path)
         expired += 1
+    for key in _STRIPPED_TREES.keys() - young:
+        _STRIPPED_TREES.pop(key, None)
     return expired
+
+
+def _log_kept(name: str, user: int, owned: bool, now: float) -> None:
+    """Log that the sweep keeps tree *name* because live pid *user* still uses it.
+
+    A WARNING the first time the sweep keeps it for *user*, and again once
+    :data:`_KEPT_REWARN_SECONDS` have passed; DEBUG on the hourly sweeps
+    between, which would otherwise repeat the line for as long as the user
+    lives. A new user of the tree (another pid, or the same pid with another
+    start id), or a clock set back past the last WARNING, warns at once.
+    """
+    started = platform_compat.get_process_start_id(user)
+    last = _KEPT_WARNED.get(name)
+    quiet = (
+        last is not None
+        and last[:2] == (user, started)
+        and 0 <= now - last[2] < _KEPT_REWARN_SECONDS
+    )
+    if not quiet:
+        _KEPT_WARNED[name] = (user, started, now)
+    logger.log(
+        logging.DEBUG if quiet else logging.WARNING,
+        "agent-scratch: keeping %r: %s, but live pid %d still uses it",
+        name,
+        "its owners are dead" if owned else "it has no owner record",
+        user,
+    )
+
+
+def _forget_kept(listed: set[str]) -> None:
+    """Drop each :data:`_KEPT_WARNED` entry whose tree is not in *listed* or whose pid exited."""
+    for name, (user, _, _) in list(_KEPT_WARNED.items()):
+        if name not in listed or not platform_compat.pid_exists(user):
+            _KEPT_WARNED.pop(name, None)
 
 
 def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> int:
@@ -1489,8 +1585,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       tree (:func:`agent_scratch_users.scratch_users`, Linux only). A tool
       that daemonized out of a runtime and outlived it is such a user, and a
       runtime swap leaves one holding the dead runtime's own directory as its
-      ``TMPDIR``. Each such tree logs a WARNING naming it and the pid, on every
-      sweep that keeps it.
+      ``TMPDIR``. Each such tree logs a WARNING naming it and the pid on the
+      first sweep that keeps it for that pid, then about once a day while it
+      stays kept, and DEBUG on the sweeps between (:func:`_log_kept`).
     * A dir with NO owner record is never deleted in place. Allocation writes
       a provisional owner atomically-with-creation and fails otherwise, so an
       ownerless dir is one a failed owner update left (:func:`adopt_owner`),
@@ -1543,13 +1640,22 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         child = root / entry.name  # name-composed: cannot escape the root
         if not _is_plain_dir(child):
             continue  # symlinks and stray files are never swept
+        marker = child / OWNER_FILENAME
+        try:
+            # A live owner keeps the tree whatever its files say, and the walk below
+            # reads every one of them. The owner is asked again after the walk.
+            if not platform_compat.is_link_or_junction(marker) and any(
+                _pgroup_alive(pid) for pid in _read_owner_pids(marker)
+            ):
+                continue
+        except (OSError, ValueError, ScratchBoundaryError):
+            pass  # no owner to ask here: the tree is judged after the walk
         try:
             idle = reference - _tree_newest_mtime(child, fallback=reference)
         except OSError:
             continue
         if idle < grace:
             continue  # recently active anywhere in the tree, whoever owns it
-        marker = child / OWNER_FILENAME
         if platform_compat.is_link_or_junction(marker):
             # A LINK where the marker belongs: ``read_text`` follows it, so the
             # process being judged could name a dead pid and have its own live
@@ -1585,13 +1691,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             users = agent_scratch_users.scratch_users(root, SCRATCH_ENV_KEYS)
         user = users.get(entry.name)
         if user is not None:
-            logger.warning(
-                "agent-scratch: keeping %r: %s, but live pid %d still uses it",
-                entry.name,
-                "its owners are dead" if pids else "it has no owner record",
-                user,
-            )
+            _log_kept(entry.name, user, bool(pids), reference)
             continue
+        _KEPT_WARNED.pop(entry.name, None)  # no live user now: a later one is named afresh
         # Walked before the lock (a large checkout lists slowly); a spawn that
         # marks the tree active meanwhile still wins at the final look under it.
         holds_git = bool(pids) and holds_git_repository(child)
@@ -1617,6 +1719,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     if only is not None:
         logger.debug("agent-scratch: removed %d dead dir(s) named %r at kill", removed, only)
         return removed
+    _forget_kept({entry.name for entry in entries})
     if removed:
         logger.info("agent-scratch: sweep removed %d dead idle scratch dir(s)", removed)
     return removed + _expire_quarantine(reference)

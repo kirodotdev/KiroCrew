@@ -78,6 +78,21 @@ describe('FilesHomePanel Edited view after a failed poll', () => {
     expect(await screen.findAllByTestId('session-file-row')).toHaveLength(1)
   })
 
+  // A re-read of a list that never loaded clears `error` and returns to
+  // pending while it runs: the notice holds through it, not the loading line.
+  it('keeps the failure notice up while the failed list re-reads', async () => {
+    H.api.sessionFiles.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    mount()
+    expect(await screen.findByTestId('session-files-error')).toBeInTheDocument()
+
+    H.api.sessionFiles.mockImplementation(() => new Promise<never>(() => {}))
+    const calls = H.api.sessionFiles.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(FAILED_MS + POLL_MS / 10) })
+    expect(H.api.sessionFiles.mock.calls.length).toBe(calls + 1)
+    expect(qc?.getQueryState(['session-files', 's1'])?.fetchStatus).toBe('fetching')
+    expect(screen.getByTestId('session-files-error')).toBeInTheDocument()
+  })
+
   it('moves the Edited count in Browse again after a failed poll', async () => {
     H.api.sessionFiles.mockResolvedValueOnce(edited(1))
     mount()

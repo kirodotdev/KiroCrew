@@ -265,7 +265,7 @@ def _parse(raw: Any) -> _Index:
 
 def _forms(
     labels: dict[str, dict[str, str]], loc: dict[str, Any], shared: dict[object, Any]
-) -> dict[str, list[_Text]]:
+) -> dict[str, tuple[_Text, ...]]:
     """A location's searchable forms per locale: label, aliases, then search terms.
 
     *shared* makes equal tokens, token tuples and content sets one object
@@ -276,7 +276,7 @@ def _forms(
         isinstance(v, list) and all(isinstance(x, str) for x in v) for v in terms.values()
     ):
         raise IndexUnavailable("malformed search terms")
-    per_locale: dict[str, list[_Text]] = {}
+    per_locale: dict[str, tuple[_Text, ...]] = {}
     for locale in labels:
         forms = [
             _Text.of(t, locale, key=k, shared=shared)
@@ -289,7 +289,8 @@ def _forms(
             if t.strip()
         ]
         if forms:
-            per_locale[locale] = forms
+            # Equal forms (an untranslated label, a term two locales share) are one object.
+            per_locale[locale] = tuple(shared.setdefault(f, f) for f in forms)
     return per_locale
 
 

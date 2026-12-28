@@ -245,7 +245,7 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
-const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring'
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed'
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
@@ -524,7 +524,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
     // defect was always in the chrome, not in the content column.
     //
     // Measured budget and the full rationale: website/docs/narrow-viewport.md.
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 px-4 md:px-6 pt-2 pb-3" data-testid="page-header">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pt-2 pb-3" data-testid="page-header">
       <div className="min-w-0">
         <div className="text-2xl font-bold tracking-tight text-text-strong" data-testid="page-title">{title}</div>
         {subtitle && <div className="text-muted text-sm mt-1" data-testid="page-subtitle">{subtitle}</div>}
@@ -572,7 +572,10 @@ export const Toggle = React.forwardRef<HTMLButtonElement, { checked: boolean; on
       // shouts and duplicates a state the row's own grouping already carries.
       // The knob position still reads the state, so nothing is lost by dropping
       // the hue. Accent stays the default so a lone switch keeps its emphasis.
-      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer ${inert ? 'opacity-40 cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
+      // A switch the reader cannot use gets a dashed edge besides the fade: an off
+      // track is pale already, so fading alone reads as an ordinary off switch.
+      // The `disabled:` half is for a switch inside a disabled fieldset.
+      className={`w-9 h-5 rounded-full relative transition-colors shrink-0 cursor-pointer disabled:opacity-60 disabled:outline-1 disabled:outline-dashed disabled:outline-offset-1 disabled:outline-text disabled:cursor-not-allowed ${busy ? 'opacity-40 cursor-not-allowed' : disabled ? 'opacity-60 outline-1 outline-dashed outline-offset-1 outline-text cursor-not-allowed' : ''} ${checked ? (tone === 'muted' ? 'bg-border-strong' : 'bg-accent') : 'bg-border'}`}
     >
       {/* `left-0` is spelled out: a button centres its content, and an
           absolutely placed child with no `left` would start from that centre. */}
@@ -597,6 +600,9 @@ export interface SliderProps {
   showValue?: boolean
   /** Custom formatter for the displayed / announced value (e.g. v => `${v}%`). */
   formatValue?: (v: number) => string
+  /** Set while no value is in force, such as a level a model picks for itself:
+   *  shown and announced instead of the value, with the knob and fill faded out. */
+  unsetLabel?: string
   /** Force tick marks on/off. Defaults to auto (on when 2–40 even steps). */
   ticks?: boolean
   /** When true, the knob pulses an accent halo while parked at the max notch. */
@@ -618,7 +624,7 @@ export interface SliderProps {
  *  (arrows = step, Shift+arrow / PageUp-Down = ×10, Home/End = min/max). */
 export function Slider({
   value, onChange, min = 0, max = 100, step = 1, disabled,
-  label, showValue, formatValue, ticks, emphasizeMax, markerValue, markerLabel, className = '', 'aria-label': ariaLabel,
+  label, showValue, formatValue, unsetLabel, ticks, emphasizeMax, markerValue, markerLabel, className = '', 'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
 }: SliderProps) {
   const trackRef = React.useRef<HTMLDivElement>(null)
@@ -637,7 +643,8 @@ export function Slider({
   }
   const current = clamp(value)
   const pct = ((current - min) / range) * 100
-  const display = formatValue ? formatValue(current) : String(current)
+  const display = unsetLabel ?? (formatValue ? formatValue(current) : String(current))
+  const unset = unsetLabel !== undefined
   const atMax = emphasizeMax && current >= max
   const markerCurrent = markerValue === undefined ? null : clamp(markerValue)
   const markerFrac = markerCurrent === null ? null : (markerCurrent - min) / range
@@ -821,8 +828,9 @@ export function Slider({
       >
         {/* groove */}
         <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-border" />
-        {/* filled — springs with the knob, ending at its center */}
-        <motion.div className="absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-accent overflow-hidden" style={{ width: motionPos }}>
+        {/* filled — springs with the knob, ending at its center. Unset, both
+            fade rather than unmount, so the eye can follow them back. */}
+        <motion.div className={`absolute left-0 top-1/2 -translate-y-1/2 h-1 rounded-full bg-accent overflow-hidden transition-opacity motion-reduce:transition-none ${unset ? 'opacity-0' : ''}`} style={{ width: motionPos }}>
           {atMax && (
             <motion.div
               aria-hidden
@@ -856,7 +864,7 @@ export function Slider({
         )}
         {/* knob (decorative — the track is the control). Positioner springs to
             the value; the inner circle owns press/drag scale + focus ring. */}
-        <motion.div aria-hidden className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left: motionPos }}>
+        <motion.div aria-hidden className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-opacity motion-reduce:transition-none ${unset ? 'opacity-0' : ''}`} style={{ left: motionPos }}>
           <motion.div
             className="relative w-[18px] h-[18px] rounded-full bg-white border border-black/10 group-hover:border-black/30 shadow-[0_1px_3px_rgba(0,0,0,.3),0_0.5px_1px_rgba(0,0,0,.2)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--ring)] group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-[var(--bg)]"
             animate={{ scale: reduceMotion ? 1 : (dragging ? 1.15 : 1), boxShadow: dragging ? '0 2px 7px rgba(0,0,0,.4)' : atMax ? '0 0 10px var(--accent)' : '0 1px 3px rgba(0,0,0,.3)' }}

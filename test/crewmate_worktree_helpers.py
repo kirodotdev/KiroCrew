@@ -9,13 +9,22 @@ test parameter of the same name (flake8 F811).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from test_worktree_create import _passthrough_spawn, _sandbox_exec_reason
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+
+class _Slot(SimpleNamespace):
+    """A slot stand-in compared by identity and held weakly, as the scope holds a ``_ChatSlot``."""
+
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
 
 
 def _git(cwd, *args: str) -> str:
@@ -93,6 +102,33 @@ def _commit_in(path: str, name: str, message: str) -> None:
         fh.write(message + "\n")
     _git(path, "add", name)
     _git(path, "commit", "-q", "-m", message)
+
+
+def _half_removing_git(real, *, keep_dotgit: bool = False):
+    """``_run_git`` whose ``worktree remove`` fails as git's does on Windows.
+
+    git deletes the tree first and drops the registration even when that delete
+    fails: here the registration goes, the checked-out files stay, and the call
+    exits 255. The ``.git`` file goes too, or with *keep_dotgit* stays naming the
+    git folder git removed, as when git stopped at an entry before ``.git``.
+    """
+
+    def run_git(args, cwd, **kw):
+        if args[:2] != ["worktree", "remove"]:
+            return real(args, cwd, **kw)
+        dotgit = os.path.join(args[-1], ".git")
+        if keep_dotgit:
+            with open(dotgit, encoding="utf-8") as fh:
+                admin = fh.read().strip()[len("gitdir:") :].strip()
+            shutil.rmtree(os.path.join(args[-1], admin))
+        else:
+            os.unlink(dotgit)
+        real(["worktree", "prune"], cwd, **kw)
+        return subprocess.CompletedProcess(
+            args, 255, "", "error: failed to delete: Invalid argument"
+        )
+
+    return run_git
 
 
 @pytest.fixture(name="edition_runtime")

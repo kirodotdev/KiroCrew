@@ -22,6 +22,7 @@ from kiro_crew.github_runner import (
 )
 from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
+    SharedCooldown,
     classify_cli_error,
     provider_exception_kind,
     shared_cooldown,
@@ -50,6 +51,7 @@ from kiro_crew.monitoring.pull_request import (
     comment_body_fingerprint,
     opaque_provider_check_identity,
     provider_error_result,
+    provider_timestamp,
 )
 from kiro_crew.security import redact
 
@@ -95,7 +97,9 @@ _MAX_SUBJECTS_PER_QUERY = 25
 # interpolated into a query document. Every one of those travels as a typed
 # GraphQL variable instead.
 _ALIAS_RE = re.compile(r"^s(\d+)$")
-_PR_CORE_SELECTION = "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision"
+_PR_CORE_SELECTION = (
+    "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision mergedAt closedAt"
+)
 _ROLLUP_SELECTION = """
 headRefOid
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:PAGE_SIZE,after:$CURSOR){
@@ -241,6 +245,9 @@ class GitHubPullRequestResponse:
     pr_comment_body_digest: str = ""
     #: ``PullRequestFacts.person_comment_digest``, set from the same read.
     person_comment_digest: str = ""
+    #: ``mergedAt`` for a merged pull request, ``closedAt`` for a closed one
+    #: (``provider_timestamp``); "" while open or when GitHub sent none.
+    ended_at: str = ""
 
 
 GitHubPullRequestProbeResult = PullRequestProbeResult
@@ -373,9 +380,9 @@ class GitHubPullRequestProvider:
             return results
         cooldown = _shared_cooldown(time.time())
         if cooldown is not None:
-            # One cooldown per CALL, charged to every subject: the shared
-            # `github:api` scope is a property of the host's rate limit, not of a
-            # subject, and none of these queries ran.
+            # One cooldown per CALL, charged to every subject: a shared GitHub
+            # scope is a property of the host's rate limit, not of a subject, and
+            # none of these queries ran.
             results.update({member.raw: _shared_cooldown_result(cooldown) for member in members})
             return results
         try:
@@ -1110,6 +1117,9 @@ def _normalize_response(
         checks_complete=checks_complete,
         unresolved_review_threads=unresolved_review_threads,
         review_threads_complete=review_threads_complete,
+        ended_at=provider_timestamp(
+            raw.get("mergedAt") if raw["state"] == "MERGED" else raw.get("closedAt")
+        ),
     )
 
 
@@ -1438,6 +1448,8 @@ def _rest_primary_node(raw: Mapping[str, Any]) -> dict[str, Any]:
         "mergeable": _REST_MERGEABLE[mergeable] if isinstance(mergeable, bool) else "UNKNOWN",
         "mergeStateStatus": _rest_enum(raw.get("mergeable_state")),
         "reviewDecision": _REST_ABSENT_REVIEW_DECISION,
+        "mergedAt": raw.get("merged_at"),
+        "closedAt": raw.get("closed_at"),
     }
 
 
@@ -1616,6 +1628,7 @@ def _build_result(
         previous_observation=previous_observation,
         response=response,
         supplemental_provider_error=supplemental_provider_error,
+        ended_at=response.ended_at,
     )
 
 
@@ -1794,18 +1807,18 @@ def _pr_comment_body_digest(fingerprints: list[str]) -> str:
     return comment_body_digest(fingerprints)
 
 
-# ``gh`` stderr classification and the process-wide ``github:api`` cooldown are
+# ``gh`` stderr classification and the process-wide GitHub cooldowns are
 # shared with the sibling monitor (``monitoring.github_provider_errors``); the
 # module-level names stay so tests and callers address them per monitor.
 _classify_cli_error = classify_cli_error
 _shared_cooldown = shared_cooldown
 
 
-def _shared_cooldown_result(retry_at: float) -> GitHubPullRequestProbeResult:
+def _shared_cooldown_result(cooldown: SharedCooldown) -> GitHubPullRequestProbeResult:
     return _provider_error(
         ProviderErrorKind.RATE_LIMITED,
         REASON_SHARED_COOLDOWN,
-        summary=shared_cooldown_summary(retry_at),
+        summary=shared_cooldown_summary(cooldown),
     )
 
 

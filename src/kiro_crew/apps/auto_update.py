@@ -327,7 +327,9 @@ async def refresh_published() -> None:
     and nothing is updated. Discover's refresh button also drops a cache that is
     still within its TTL; doing that here would throw away a good catalog on
     every check the network is down. Registries refetch and swap
-    only on success (``refresh_registries``). Either way a check with no
+    only on success (``refresh_registries``), and a row whose store-art clone
+    failed stays backed off for the rest of its window, as the listing keeps it:
+    only a person's refresh retries it sooner. Either way a check with no
     network compares against what was last seen.
     """
     from kiro_crew.apps.registry import list_catalog_apps, refresh_registries
@@ -337,7 +339,7 @@ async def refresh_published() -> None:
     except Exception:
         logger.warning("app auto-update: catalog refresh failed", exc_info=True)
     try:
-        await refresh_registries(None)
+        await refresh_registries(None, retry_clone_failures=False)
     except Exception:
         logger.warning("app auto-update: registry refresh failed", exc_info=True)
 
@@ -618,16 +620,30 @@ def _detail_url(name: str) -> str:
     return f"/apps/detail/{name}"
 
 
-def updated_note(candidate: Candidate, installed: str) -> dict[str, Any]:
+def _shown_error(error: str) -> str:
+    """*error*, which can carry a registry's or a build step's text, fit for a note."""
+    from kiro_crew.security import redact
+
+    return " ".join(redact(error).split())[:300] or "unknown error"
+
+
+def updated_note(candidate: Candidate, installed: str, error: str = "") -> dict[str, Any]:
     """*installed* is the version the app reports after the update, not the index's.
+
+    *error* is why a step after the new version was in place failed, if one did.
 
     No ``latestVersion`` in ``meta``: that key is what ``update_notify._caught_up``
     retires a note by once its version is installed, and this note's version is
     installed the moment it is sent, so the next store listing would mark it read.
     """
+    title = f"{candidate.name} updated to {installed}"
+    body = f"Updated automatically from {candidate.installed}." if candidate.installed else ""
+    if error:
+        title += ", but its setup did not finish"
+        body = f"{body} Error: {_shown_error(error)}".strip()
     return {
-        "title": f"{candidate.name} updated to {installed}",
-        "body": f"Updated automatically from {candidate.installed}." if candidate.installed else "",
+        "title": title,
+        "body": body,
         "meta": {
             "app": candidate.name,
             "installedVersion": candidate.installed,
@@ -723,13 +739,10 @@ def consent_note(candidate: Candidate, detail: str) -> dict[str, Any]:
 def failed_note(candidate: Candidate, error: str) -> dict[str, Any]:
     """The note for a failed automatic update. The old version is still running.
 
-    *error* can carry text a registry or build step produced, so it is redacted
-    here the way the registry install route redacts its error, before the
-    delivery redaction every note gets, and cut to a length a note can show.
+    *error* is redacted here the way the registry install route redacts its error,
+    before the delivery redaction every note gets, and cut to a length a note can show.
     """
-    from kiro_crew.security import redact
-
-    shown = " ".join(redact(error).split())[:300] or "unknown error"
+    shown = _shown_error(error)
     # What happens next leads and the raw error comes last: the feed cuts a row
     # at its end, and the note is posted once per version, so the owner learns
     # here that later checks retry it.
@@ -763,6 +776,8 @@ def deliver(state: Any, note: dict[str, Any]) -> None:
             url=note["url"],
             actions=note.get("actions"),
             channel=NOTE_CHANNEL,
+            # Sent once per version, and the app stays on the old one until the owner reviews.
+            waits_on_person=note["meta"].get("needsConsent") is True,
         )
     except Exception:
         logger.warning("app auto-update: could not deliver a note", exc_info=True)
@@ -829,17 +844,16 @@ async def update_one(state: Any, candidate: Candidate) -> str:
         )
     finally:
         _APPLYING.discard(candidate.name)
-    if status < 400 and body.get("ok", True):
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        # After a failure or a cancel too: the new version can be in place by then.
+        await stop_ended_grant_turns_after(state, "app auto-update")
+    landed_error = ""
+    if body.get("version_landed"):
+        landed_error = str(body.get("error") or "unknown error")
+        logger.warning("app auto-update: %s landed, but: %s", candidate.name, landed_error)
+    if landed_error or (status < 400 and body.get("ok", True)):
         from kiro_crew.apps.registry_pipeline.catalog import _version_newer
-
-        try:
-            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
-
-            await stop_ended_grant_turns(state)
-        except Exception as exc:
-            logger.warning(
-                "app auto-update: could not stop ended grant turns (%s)", type(exc).__name__
-            )
 
         # The files were replaced. A mounted page of the app keeps running, since
         # nobody asked for this update; the next page that opens the app loads them.
@@ -862,7 +876,7 @@ async def update_one(state: Any, candidate: Candidate) -> str:
         reached = not _version_newer(candidate.published, now)
         outcome = OUTCOME_UPDATED if reached else OUTCOME_NO_CHANGE
         await asyncio.to_thread(record, candidate.name, candidate.published, outcome)
-        deliver(state, updated_note(candidate, now))
+        deliver(state, updated_note(candidate, now, landed_error))
         return OUTCOME_UPDATED
     if body.get("retryable"):
         logger.info(

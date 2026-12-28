@@ -92,7 +92,7 @@ the session controls RFC calls its approach "Additive, not slot-replacing".
 | Saved prompt expansion (`user_quick_prompt`, `user_quick_prompt_menu`) | `src/kiro_crew/quick_prompts.py`, reached from `src/kiro_crew/dashboard/chat_turn/turn_admission.py` |
 | + menu rows | `docs/app-kit/manifest-reference.md` |
 | + menu's `/` refusal (`composerWouldResolve`) | `website/src/composerActions/literalInsert.ts` |
-| Session controls get the key (`sessionControlContext`) | `website/src/pages/chat/page/sessionControls.ts`, `rfc-app-session-controls.md` |
+| Session controls get the key (`sessionControlContext`) | `website/src/hooks/composerSessionControls.ts`, `rfc-app-session-controls.md` |
 | Send button marker | `website/src/components/ChatInput.tsx`, `website/src/uiLocations/uiLocation.ts` |
 | Session controls cap (`MAX_INLINE_SESSION_CONTROLS`) | `website/src/hooks/useSessionControls.ts`, `rfc-app-session-controls.md` §4.2 |
 | Two-button rule (`max-two-buttons-per-row`) | `website/AUTOSDE.yaml` |

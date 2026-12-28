@@ -14,6 +14,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from image_destination_helpers import md_image_dest
 
+from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_projection_contract import TranscriptPage
@@ -46,6 +47,17 @@ class _PagedRows:
 
     def rotation_generation(self, key):
         return 0
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_logs_page_themselves(_floor_monkeypatch):
+    """A ``_PagedRows`` stands in for the paging corpus itself."""
+    real = archived_prefix.page_reader
+    _floor_monkeypatch.setattr(
+        archived_prefix,
+        "page_reader",
+        lambda log: log if isinstance(log, _PagedRows) else real(log),
+    )
 
 
 def _row(i: int, content: str, *, role: str = "user", day: int = 1, **meta) -> dict:
@@ -381,7 +393,7 @@ def test_a_moving_picture_is_a_video_and_stays_a_picture(tmp_path):
     names = [*files, "missing.webp"]
     log = _PagedRows(
         [
-            _row(i, f"![clip {i}]({(tmp_path / n).as_posix()})", role="assistant")
+            _row(i, f"![clip {i}]({md_image_dest(tmp_path / n)})", role="assistant")
             for i, n in enumerate(names)
         ]
     )
@@ -453,8 +465,8 @@ def test_a_picture_linked_to_a_credential_file_is_never_read(tmp_path, monkeypat
 def test_a_moving_picture_after_four_stills_is_still_a_video(tmp_path):
     clip = tmp_path / "clip.gif"
     clip.write_bytes(_gif(2))
-    stills = " ".join(f"![s{i}]({(tmp_path / f's{i}.png').as_posix()})" for i in range(4))
-    log = _PagedRows([_row(0, f"{stills} ![clip]({clip.as_posix()})", role="assistant")])
+    stills = " ".join(f"![s{i}]({md_image_dest(tmp_path / f's{i}.png')})" for i in range(4))
+    log = _PagedRows([_row(0, f"{stills} ![clip]({md_image_dest(clip)})", role="assistant")])
 
     videos = _search(log, kind="videos")["hits"]
 
@@ -501,7 +513,7 @@ async def test_the_counts_route_agrees_with_the_search_route_on_media(monkeypatc
     clip.write_bytes(_webp(True))
     log = _PagedRows(
         [
-            _row(0, f"![液态玻璃]({clip.as_posix()})", role="assistant"),
+            _row(0, f"![液态玻璃]({md_image_dest(clip)})", role="assistant"),
             _row(1, "[attached_file 1] /home/u/talk.mov"),
             _row(2, "read [notes](/home/u/notes.pdf)", role="assistant"),
             _row(3, "plain words"),
@@ -527,7 +539,7 @@ def test_the_search_cache_stores_names_and_the_moving_picture_kind(tmp_path):
 
     clip = tmp_path / "clip.webp"
     clip.write_bytes(_webp(True))
-    entry = chc.cache_entry(_row(0, f"![液态玻璃]({clip.as_posix()})", role="assistant"), 0)
+    entry = chc.cache_entry(_row(0, f"![液态玻璃]({md_image_dest(clip)})", role="assistant"), 0)
 
     _index, _ts, bits, body, *_rest = entry
     assert bits & chc._KIND_BITS["videos"] and bits & chc._KIND_BITS["images"]

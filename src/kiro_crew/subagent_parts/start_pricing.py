@@ -105,6 +105,10 @@ class _SharingPlan(NamedTuple):
     reason: str = ""
 
 
+#: A plan's ``reason`` when its effort is what keeps it off the shared arm.
+_EFFORT_PIN_REASON = "a reasoning-effort pin"
+
+
 def _dedicated_start_price_gb(
     cost_gb: float, settled_gb: Mapping[str, float] | None, bucket: str
 ) -> float:

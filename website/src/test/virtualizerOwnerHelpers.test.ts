@@ -121,8 +121,8 @@ describe('anchorGeometry', () => {
 
   it('captures the topmost visible row, skipping rows above the viewport and unkeyed rows', () => {
     const entries: [Element, number][] = [[node(-80, 50), 0], [node(-30, 60), 1], [node(30, 60), 2]]
-    expect(captureTopAnchorFrom(scroller(), entries, (i) => `k${i}`)).toEqual({ key: 'k1', top: -30, index: 1 })
-    expect(captureTopAnchorFrom(scroller(), entries, (i) => (i === 1 ? null : `k${i}`))).toEqual({ key: 'k2', top: 30, index: 2 })
+    expect(captureTopAnchorFrom(scroller(), entries, (i) => `k${i}`)).toEqual({ key: 'k1', top: -30, bottom: 30, index: 1 })
+    expect(captureTopAnchorFrom(scroller(), entries, (i) => (i === 1 ? null : `k${i}`))).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
   })
 
   it('locates a mounted row by key, or reports it unmounted', () => {

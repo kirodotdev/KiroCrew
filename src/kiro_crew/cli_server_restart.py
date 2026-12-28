@@ -357,12 +357,23 @@ def _spawn_detached_gateway(
     replacement refused by the ``KIROCREW_HOME`` ownership guard exits 1 within
     milliseconds, and that status is the whole diagnosis.
     """
+    # Function-local: a module-level name here would be served by the cli_server facade.
+    from kiro_crew.config.loader import env_without_workspace_fallback
+
     log_path = config_dir() / "gateway.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Open in append mode so successive restarts accumulate history in
     # one log file. The fd is owned by the child after Popen returns.
-    # Created 0600, like every file in the data home (owner_only_files).
-    log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
+    # Created 0600, like every file in the data home (owner_only_files). On
+    # Windows the child's stdout/stderr is an append-only handle, so its writes
+    # and the other processes' records on gateway.log never land on each other.
+    # It shares delete too: the child holds it as fds 1 and 2 for its whole run,
+    # and without that Windows refuses every rename of the gateway's own rollover.
+    from kiro_crew.owner_only_files import open_append_only
+
+    log_fh = open_append_only(log_path, "a", encoding="utf-8", share_delete=True)
+    if log_fh is None:
+        log_fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)  # noqa: SIM115
 
     # The PATH fallback goes through ``resolved_command_casing`` for the same
     # reason as in ``_own_console_script``: a ``kirocrew.EXE`` spelling makes a
@@ -403,6 +414,7 @@ def _spawn_detached_gateway(
         stderr=subprocess.STDOUT,
         close_fds=True,
         cwd=str(Path.home()),
+        env=env_without_workspace_fallback(os.environ),
         start_new_session=platform_compat.IS_POSIX,
         creationflags=(
             platform_compat._SUBPROCESS_NO_WINDOW | platform_compat.CREATE_NEW_PROCESS_GROUP
@@ -712,9 +724,10 @@ def _poll_until_serving(
     A boot-time update apply binds nothing, so a long one reads as a hang. While
     the process *apply_pid* names reports applying, the deadline moves to the end
     of the apply bound plus *extension* (the readiness window that follows it),
-    with one line saying so. The clock and the sleep are this module's ``time``,
-    read at call time, so a test that drives it through the facade drives both
-    waiters.
+    with one line saying so. An apply seen earlier in this wait that has ended keeps
+    that window, counted from when it was last seen. The clock and the sleep are this
+    module's ``time``, read at call time, so a test that drives it through the facade
+    drives both waiters.
     """
     start = time.monotonic()
     started_wall = update_next_start.wall_clock()
@@ -722,6 +735,7 @@ def _poll_until_serving(
     checkpoint = start + _RESTART_READY_SOFT_CHECKPOINT
     checkpoint_printed = False
     applying_printed = False
+    applied_at: float | None = None
     exec_hands_off = platform_compat.IS_WINDOWS
     exec_status: int | None = None
     while True:
@@ -743,6 +757,14 @@ def _poll_until_serving(
         if not checkpoint_printed and checkpoint <= now < deadline:
             _print_still_starting(now - start)
             checkpoint_printed = True
+        # By pid, or by a record written since this wait began: a replacement
+        # started through a launcher shim has a pid of its own.
+        pid = apply_pid()
+        applying = update_next_start.applying_started(pid) if pid is not None else None
+        if applying is None:
+            applying = update_next_start.applying_started(None, since=started_wall)
+        if applying is not None:
+            applied_at = now
         if now >= deadline:
             if exited is not None:
                 status = exited()
@@ -752,12 +774,6 @@ def _poll_until_serving(
                     if status != 0 or not exec_hands_off:
                         return _POLL_EXITED, status, 0
                     exited, exec_status = None, status
-            pid = apply_pid()
-            # By pid, or by a record written since this wait began: a replacement
-            # started through a launcher shim has a pid of its own.
-            applying = update_next_start.applying_started(pid) if pid is not None else None
-            if applying is None:
-                applying = update_next_start.applying_started(None, since=started_wall)
             if applying is not None:
                 left = max(0.0, update_next_start.APPLY_BOUND_SECS - (time.time() - applying))
                 extended = now + left + extension
@@ -768,6 +784,10 @@ def _poll_until_serving(
                     deadline = extended
                     time.sleep(_RESTART_READY_POLL_INTERVAL)
                     continue
+            elif applied_at is not None and now < applied_at + extension:
+                deadline = applied_at + extension
+                time.sleep(_RESTART_READY_POLL_INTERVAL)
+                continue
             # The seconds waited: a slow last pass ends the wait past the deadline.
             return _POLL_EXPIRED, exec_status, int(now - start)
         time.sleep(_RESTART_READY_POLL_INTERVAL)
@@ -823,7 +843,7 @@ def _died_replacement_message(pid: int, exit_status: int | None, port: int) -> s
 def _signing_key_refusal_lines() -> list[str]:
     """Repair steps to print when a gateway that just failed to start sits on a truncated key.
 
-    The gateway's own refusal (``slack.gateway.signing_key_preflight``) prints these
+    The gateway's own refusal (``kiro_crew.signing_key_preflight``) prints these
     steps to its stderr, which a detached or service-managed gateway sends to a log
     the person running ``kirocrew restart`` has not opened. Repeating them here puts
     the fix in the terminal that asked for the restart.
@@ -868,7 +888,7 @@ def _print_token_url(port: int) -> None:
     to ``gateway.log``, where a reader could redeem the link for a dashboard session.
     That run mints nothing and names ``kirocrew token`` instead.
     """
-    from kiro_crew.dashboard.urls import login_link_may_print
+    from kiro_crew.dashboard.urls import login_link_host, login_link_may_print
 
     if not login_link_may_print():
         print("\n🔑 Sign in: run kirocrew token for a sign-in link")
@@ -907,8 +927,10 @@ def _print_token_url(port: int) -> None:
                 # so the post-restart URL doesn't land the browser on a different
                 # origin and split the SPA's per-origin localStorage settings.
                 # (The /api/token/local call above stays localhost: it's a loopback
-                # API request, not a browser URL.)
-                host = resolve_dashboard_host(local_only=True)
+                # API request, not a browser URL.) While the gateway cannot hold
+                # the other loopback family, the link names the literal it holds
+                # (login_link_host).
+                host = login_link_host(resolve_dashboard_host(local_only=True), port)
                 print(f"\n🔑 http://{host}:{port}?token={token}")
                 origin = dashboard_origin(KiroCrewConfig.load().dashboard.url)
                 if origin and "localhost" not in origin:
@@ -934,9 +956,11 @@ def _print_running_cron_runs() -> None:
     nothing retries that run. Whether the JOB runs again is its stored schedule's
     answer (``job_schedules_from_disk``), so each job gets its own line:
 
-    * a ``delete_after_run`` job (what ``cron add --at`` makes) is consumed by the
-      result merge, or auto-paused when its run had already failed: it does not
-      run again, and the operator schedules it again if it is still needed;
+    * a ``delete_after_run`` job (what ``cron add --at`` makes) may be removed or
+      kept, depending on how far its run got: consumed by the result merge when the
+      run had started, auto-paused when it had already failed, kept when the stop
+      cut it before ``_execute``; the marker alone does not say which, so the line
+      sends the operator to Schedule and the run history before scheduling it again;
     * a one-shot that keeps its row is left enabled (the stop never reaches the
       one-shot park), so it runs at its set time, at once when the gateway is back
       if that time has passed;
@@ -950,7 +974,7 @@ def _print_running_cron_runs() -> None:
     signalled. The line says what a restart does, never that this one goes ahead:
     a refusal can still follow it (the service manager's, a service alias, the
     desktop app's), and then nothing was signalled. The source is the in-flight
-    marker a run writes once its payload starts (``cron_inflight``), kept to
+    marker a run writes before ``_execute`` (``cron_inflight``), kept to
     markers whose writer is alive here: one a crashed gateway left names no run
     that is still going. A run still in its jitter wait has started nothing, and
     ``read_markers`` leaves its marker out. Best-effort: nothing readable prints nothing.
@@ -977,7 +1001,10 @@ def _print_running_cron_runs() -> None:
             if stored is None or m.job_id in after:
                 continue
             if stored.delete_after_run:
-                outlook = "does not run again, so schedule it again if it is still needed."
+                outlook = (
+                    "may be removed or kept, depending on how far its run got; check Schedule "
+                    "and its run history before scheduling it again."
+                )
             elif not stored.enabled:
                 continue
             elif stored.kind == "at":
@@ -1093,9 +1120,15 @@ def _restart(cli_port: int | None = None) -> None:
     It resumes nothing itself: a stop may have been the way to end those
     turns, so resuming them is the operator's call.
     """
+    # The start this waits for may install an armed update, which can remove the folder
+    # this command runs from. So what it needs from that folder afterwards is read here.
+    from kiro_crew import port_resolution, sock_diag  # noqa: F401
     from kiro_crew.cli_restart_headless import live_gateway_headless
     from kiro_crew.cli_restart_in_place import restart_in_place
+    from kiro_crew.dashboard import restart_resume, urls  # noqa: F401
     from kiro_crew.dashboard.headless import print_client_access
+
+    port_resolution._gateway_module_roots()  # kept for the life of this process
 
     port = resolve_client_port(cli_port)
     started = _now()
@@ -1257,6 +1290,32 @@ def _restart(cli_port: int | None = None) -> None:
     # reuses its own argv, so the mode read above matters only to that path.
     if restart_in_place(port, headless=headless):
         return
+    # The stop and spawn below start the replacement in THIS process's sandbox. In an app
+    # backend that has the audit route the signing key is masked there, so a replacement
+    # could not sign a row and every audited action it takes would be refused. Refuse
+    # now, while the running gateway is still up. KIROCREW_SEL_ROUTE says the spawn asked
+    # for the mask; it applies only where the sandbox did (an unconfined host leaves the
+    # key readable), so the key itself is read. A missing file masks nothing.
+    key_masked = False
+    if os.environ.get("KIROCREW_SEL_ROUTE"):
+        from kiro_crew.sel import sel_hmac_key_path
+
+        try:
+            with open(sel_hmac_key_path(), "rb") as key_file:
+                key_masked = len(key_file.read(32)) < 32
+        except FileNotFoundError:
+            pass
+        except OSError:
+            key_masked = True
+    if key_masked:
+        print(
+            "❌ This restart would stop the running gateway and start a new one from inside an "
+            "app backend, where the audit signing key is hidden, so the new gateway could not "
+            "write audit rows. Nothing was stopped. Restart it from outside the backend, in a "
+            "terminal.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     if headless is None:
         headless = False
         print(

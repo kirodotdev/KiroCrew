@@ -11,6 +11,7 @@ while it still prunes a store that an earlier flag-on pass filled.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import history, history_index_worker, history_listing_memo, history_vectors
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew.history import ConversationLog
@@ -58,7 +60,9 @@ def _pass(base: Path) -> dict[str, int]:
     log = ConversationLog(base_dir=base)
     store = chunking.vector_store_for(base)
     try:
-        return chunking.backfill_chunks(log, store, _TOKENIZER)
+        return chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
     finally:
         store.close()
 
@@ -180,7 +184,9 @@ class TestChunkPass:
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
         try:
-            report = chunking.backfill_chunks(log, store, None)
+            report = chunking.backfill_chunks(
+                log, store, None, budget_secs=math.inf  # flake-ok: no budget, not a wait
+            )
         finally:
             store.close()
 
@@ -224,14 +230,22 @@ class TestChunkPass:
         _write(tmp_path, "s", "some words")
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
         _write(tmp_path, "s", "some words", mode="incognito")
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: False)
 
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 1
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 1
 
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: True)
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 0
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 0
         store.close()
 
     def test_a_session_still_being_written_is_deferred(self, tmp_path: Path) -> None:
@@ -278,7 +292,9 @@ class TestChunkPass:
         store = chunking.vector_store_for(tmp_path)
 
         other = chunking.Tokenizer(_TOKENIZER.count_tokens, "words-2")
-        report = chunking.backfill_chunks(log, store, other)
+        report = chunking.backfill_chunks(
+            log, store, other, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
 
         assert report["indexed"] == 1
         store.close()
@@ -307,6 +323,79 @@ class TestDelete:
 
         assert ConversationLog(base_dir=tmp_path).delete_session("s") is False
         assert (tmp_path / "s.jsonl").exists()
+
+    def test_a_refused_delete_names_the_damaged_file_and_removing_it_unblocks(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write(tmp_path, "s", "words")
+        store_file = tmp_path / ".index" / "session_vectors.db"
+        store_file.parent.mkdir()
+        store_file.write_bytes(b"not a database " * 300)
+        log = ConversationLog(base_dir=tmp_path)
+
+        with caplog.at_level("WARNING", logger="kiro_crew.history"):
+            assert log.delete_session("s") is False
+
+        assert (tmp_path / "s.jsonl").exists()
+        # The logger is process-wide: only a warning that names this store is this test's.
+        (warning,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.history"
+            and r.levelname == "WARNING"
+            and os.path.realpath(store_file) in r.getMessage()
+        ]
+        assert "key=s " in warning
+        assert "any -wal, -shm or -journal file beside it" in warning
+        assert warning.endswith("if the store is damaged, remove the file to proceed)")
+
+        # No garbage collection first: Windows refuses this while a handle is open.
+        store_file.unlink()
+        assert log.delete_session("s") is True
+        assert not (tmp_path / "s.jsonl").exists()
+
+    @requires_symlinks
+    def test_a_refused_delete_names_the_target_of_a_linked_store(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _write(tmp_path, "s", "words")
+        target = tmp_path / "elsewhere.db"
+        target.write_bytes(b"not a database " * 300)
+        link = tmp_path / ".index" / "session_vectors.db"
+        link.parent.mkdir()
+        link.symlink_to(target)
+        log = ConversationLog(base_dir=tmp_path)
+
+        with caplog.at_level("WARNING", logger="kiro_crew.history"):
+            assert log.delete_session("s") is False
+        assert f"chunk store {os.path.realpath(target)} could not" in caplog.text
+
+        target.unlink()
+        assert log.delete_session("s") is True
+
+    def test_a_failed_open_closes_its_connection(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store_file = tmp_path / "session_vectors.db"
+        store_file.write_bytes(b"not a database " * 300)
+        # The store's own driver: pysqlite3 where installed, with its own exceptions.
+        driver = history_vectors.sqlite3
+        opened: list = []
+        real_connect = driver.connect
+
+        def connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            # The patch is process-wide: another thread's store is not this test's.
+            if args and args[0] == str(store_file):
+                opened.append(conn)
+            return conn
+
+        monkeypatch.setattr(driver, "connect", connect)
+        assert history_vectors.SessionVectorStore(store_file).drop(["s"]) is False
+
+        (conn,) = opened
+        with pytest.raises(driver.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
 
 
 class TestWorkerPass:

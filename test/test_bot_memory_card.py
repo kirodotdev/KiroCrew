@@ -574,6 +574,30 @@ async def test_the_list_route_answers_a_page_of_the_bots_own_facts(env, list_cli
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("named", [{"read_budget": 29_000}, {}], ids=["on-kas", "another-engine"])
+async def test_the_list_route_names_a_reply_budget_only_for_a_caller_on_kas(
+    env, list_client, monkeypatch, named
+):
+    asked: list[tuple[object, str]] = []
+
+    def _budget(sessions, session_key):
+        asked.append((sessions, session_key))
+        return dict(named)
+
+    monkeypatch.setattr("kiro_crew.skills_body_reads.kas_read_budget", _budget)
+    _seed(env.tiers["member-alice"])
+    start, _ = list_client
+    client = await start()
+    try:
+        status, answer = await _list(client, {"kind": "fact"})
+    finally:
+        await client.close()
+    assert status == 200 and answer["ok"] is True
+    assert answer.get("read_budget") == named.get("read_budget")
+    assert asked == [(env.state.sessions, "dashboard:alice")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body, status, code",
     [

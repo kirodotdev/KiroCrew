@@ -3,9 +3,10 @@
 ``memory_lesson_dedup._resolve_pending`` folds the stored lessons among themselves
 (person-taught first, then newest) and compares a pending row with one row per
 group: the first, in that order, written before the pending row. A later copy that
-leads its group gives way to the older row it folded, so the pending near-copy is
-retired under ``enforce``. Counts rows, log counters and the leader each fold
-chose, never time.
+leads its group gives way to the older row it folded, and, since that copy comes
+before the pending near-copy in leader order, the near-copy is retired under
+``enforce``. A group led by an older inferred lesson keeps the near-copy. Counts
+rows, log counters and the leader each fold chose, never time.
 """
 
 from __future__ import annotations
@@ -179,10 +180,12 @@ def test_with_no_later_copy_the_newest_older_row_still_leads(store, monkeypatch)
     store.backfill_missing_embeddings(pace=False)
     # Every stored row predates the near-copy, so the group's leader is the newest one.
     assert leaders == [RULE_CASE]
-    assert _vector_folds(store, "enforce") == 1
+    # That leader is an older inferred lesson, so the near-copy is kept.
+    assert _vector_folds(store, "enforce") == 0
+    assert RULE_NEAR in _live_rules(store)
 
 
-def test_a_new_row_folds_into_an_older_new_row_of_the_same_sweep(store, monkeypatch):
+def test_a_new_row_is_checked_against_an_older_new_row_of_the_same_sweep(store, monkeypatch):
     monkeypatch.setattr(mld, "configured_mode", lambda: "enforce")
     _consolidate(store, RULE, mode="enforce", n=1)
     _consolidate(store, RULE_NEAR, mode="enforce", n=2)
@@ -190,6 +193,9 @@ def test_a_new_row_folds_into_an_older_new_row_of_the_same_sweep(store, monkeypa
     with store._db_lock:
         pending = mld._kind_log._loads_list(mld._kind_log._read(store.db, mld.PENDING_KEY))
     assert len(pending) == 2
+    leaders = _spy_leaders(monkeypatch)
     store.backfill_missing_embeddings(pace=False)
-    assert _live_rules(store) == [RULE]
-    assert _vector_folds(store, "enforce") == 1
+    # RULE_NEAR matches RULE, the older new row, and is kept as the newer one.
+    assert leaders == [RULE]
+    assert _live_rules(store) == sorted([RULE, RULE_NEAR])
+    assert _vector_folds(store, "enforce") == 0

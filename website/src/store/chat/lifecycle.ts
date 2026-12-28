@@ -29,6 +29,8 @@ import { hydrateQueuedBubbles } from './queue'
 import { enterActiveSlot, pushHistory, withoutKey } from './runState'
 import { parkActiveTranscript, setPagingCursor } from './slotCache'
 import { abortActiveOlderFetch } from './paging'
+import { rowsLandedDuringFetch } from './slotSwitch'
+import { rowIdentities, withoutFinalizedFold } from './transcript'
 
 export const fetchHistory = createAsyncThunk(
   'chat/fetchHistory',
@@ -111,7 +113,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -309,7 +311,7 @@ export const createSlot = createAsyncThunk<
     // consumed. `prefillStaged` is false when storage refused the write, so the
     // caller can fall back to another channel.
     const prefill = typeof opts === 'string' ? undefined : opts?.prefill
-    const prefillStaged = !!prefill && writePrefill(slot.key, prefill)
+    const prefillStaged = !!prefill && writePrefill(slot.key, prefill, typeof opts !== 'string' && opts?.prefillExternal === true)
     return fulfillWithValue(slot, { ...originMeta(origin), activate, prefillStaged, automatic, conductorFailed })
   },
 )
@@ -323,17 +325,22 @@ export const createSlot = createAsyncThunk<
 export const PENDING_OPEN_LEASE_MS = 10_000
 
 export const resumeFromHistory = createAsyncThunk<
-  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string },
-  { key: string; title: string; leaveSplit?: boolean },
+  { ok: boolean; key: string; surface: string; nextBefore: number; messages: ReturnType<typeof filterMessages>; queue: SlotQueueItem[]; hasMore: boolean; total: number; folderId: string;
+    /** The rows this tab held of the chat when the resume started (`rowIdentities`). */
+    heldIds?: string[] },
+  /** `opensTab`: as on `SwitchSlotArg`. `slot` and an empty `title`: as on `api.resumeChatSlot`. */
+  { key: string; title: string; slot?: string; leaveSplit?: boolean; opensTab?: boolean },
   { pendingMeta: { startedAt: number }; fulfilledMeta: Required<OriginMeta> }
 >(
   'chat/resumeFromHistory',
-  async ({ key, title }, { dispatch, getState, fulfillWithValue }) => {
+  async ({ key, title, slot }, { dispatch, getState, fulfillWithValue }) => {
     // Where the user stands when the resume starts, as `createSlot` captures
     // it. A resume rebuilds the slot from its transcript and can take seconds;
     // the fulfilled reducer asks `forkMayOpen` before it opens the session.
     const origin = captureForkOrigin(getState() as RootState)
-    const d = await api.resumeChatSlot(key, title)
+    const { activeSlot, messages: onScreen, slotMessages } = (getState() as RootState).chat
+    const d = await api.resumeChatSlot(key, title, ...(slot ? [slot] : []))
+    const held = (d.key === activeSlot ? onScreen : slotMessages[safeKey(d.key)]) ?? []
     if (d.ok) {
       // A resume re-bases the cursor of the chat it opens, which may own the page in flight.
       abortActiveOlderFetch()
@@ -349,7 +356,7 @@ export const resumeFromHistory = createAsyncThunk<
     // silently-unusable resume apart from a genuinely failed one (#3624) --
     // the request succeeds either way, so `ok` alone cannot distinguish them.
     return fulfillWithValue(
-      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), queue: normalizeQueueEntries(d.queue), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '' },
+      { ok: d.ok, key: d.key, surface: d.surface ?? d.mode, nextBefore: cursor ?? 0, messages: filterMessages(d.messages || []), queue: normalizeQueueEntries(d.queue), hasMore: cursor !== null && (d.has_more || false), total: d.total || 0, folderId: typeof d.folder_id === 'string' ? d.folder_id : '', heldIds: held.flatMap(rowIdentities) },
       originMeta(origin),
     )
   },
@@ -373,6 +380,15 @@ export const resumeFromHistory = createAsyncThunk<
  *  `now`. An entry past the lease is a hung request, not one on its way. */
 export function resumeStillOpening(chat: Pick<ChatState, 'pendingResumes'>, now: number): boolean {
   return Object.values(chat.pendingResumes ?? {}).some(p => now - p.startedAt < PENDING_OPEN_LEASE_MS)
+}
+
+/** The closed session the last click is bringing back, whose title the page shows over
+ *  the chat being left, for as long as its answer would still take the view: null once
+ *  the user picked another chat, the one being left included, or when none is on its way. */
+export function selectOpeningSession(state: Pick<RootState, 'chat'>): { key: string; title: string; startedAt: number } | null {
+  const { lastResumeRequestId, pendingResumes } = state.chat
+  const resume = lastResumeRequestId ? pendingResumes?.[lastResumeRequestId] : undefined
+  return resume && forkMayOpen(state, resume.origin) ? resume : null
 }
 
 /** The newest resume of `key` still on its way, if any. */
@@ -697,6 +713,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       if (opened && opened.requestId !== action.meta.requestId && opened.seq === (state.activatedRequestSeq ?? 0)
         && opened.burst !== undefined && opened.burst === origin.burst) return
       if (!forkMayOpen({ chat: state }, origin)) return
+      const fromSlot = state.activeSlot
       if (state.activeSlot) {
         state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
         state.slotHistory = pushHistory(state.slotHistory, state.activeSlot)
@@ -712,7 +729,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // failure notice is about a click they moved past.
         state.switchSlotGone = null
       }
-      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst }
+      state.lastCreatedActivation = { slot: action.payload.key, requestId: action.meta.requestId, seq: origin.seq, burst: origin.burst, fromSlot }
       // A default-folder create learns its folder only from this response, so
       // no caller can open a collapsed default folder (or a collapsed
       // ancestor) before the create, the way a folder "+" create does. The
@@ -773,14 +790,21 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       }
       state.requestSeq = (state.requestSeq ?? 0) + 1
       state.requestBurst = (state.requestBurst ?? 0) + 1
-      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, startedAt, origin: captureForkOrigin({ chat: state }) }
+      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, title: action.meta.arg.title, startedAt, ...(action.meta.arg.opensTab ? { opensTab: true } : {}), origin: captureForkOrigin({ chat: state }) }
       state.pendingResumes = pendingResumes
       state.unresumableResume = null
+      // Recorded as the resume starts, as a switch records it: a chat page that
+      // mounts while it is pending (an open from another page) takes this as
+      // handled, so the landing takes over the tab like any off-page open.
+      if (action.meta.arg.opensTab && state.activeSlot !== action.meta.arg.key) state.lastOwnTabOpen = { slot: action.meta.arg.key, requestId: action.meta.requestId }
     })
     .addCase(resumeFromHistory.fulfilled, (state, action) => {
       const latest = action.meta.requestId === state.lastResumeRequestId
       const entry = state.pendingResumes?.[action.meta.requestId]
       if (entry) delete state.pendingResumes![action.meta.requestId]
+      // Only the landing below may keep this resume's own-tab ask; an answer
+      // that does not take the view must not leave it for a later switch.
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       // A resume that resolved to a surface ChatPage cannot display must not
       // mutate this slice at all: consuming the history row while the notice
       // says "can't be opened" reads as data loss, and switching activeSlot
@@ -793,8 +817,8 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       // tell, hence the `reason` split. Both are recorded rather than left
       // for each caller to re-derive: this is the one place that already
       // knows the resume did not leave the user in a usable session, so
-      // every entry point -- sidebar row, ChatPage's "Continue a previous
-      // chat" list, the notification panel, and the two palette providers
+      // every entry point -- sidebar row, the notification panel, and the
+      // two palette providers
       // that have no component to render into -- reads the same answer
       // (#5925).
       if (!action.payload.ok || !isChatPageSurface(action.payload.surface)) {
@@ -838,9 +862,16 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         // The entry's origin moves with a repeated click; the thunk's own
         // capture covers an answer whose entry was pruned as hung.
         const origin = entry?.origin ?? originFromMeta(state, action.meta)
+        const opensTab = entry ? entry.opensTab : action.meta.arg.opensTab
         if (!latest || !forkMayOpen({ chat: state }, origin)) return
         noteRequestActivation(state, origin)
+        // The gateway built the page at one instant. A row it wrote since came over
+        // the socket only, and nothing reads this chat again before its next turn ends.
+        const { key: opened, messages: page, heldIds } = action.payload
+        const view = (state.activeSlot === opened ? state.messages : state.slotMessages[safeKey(opened)]) ?? []
+        const landed = rowsLandedDuringFetch(view, heldIds && [...heldIds, ...page.flatMap(rowIdentities)], page, true)
         state.lastResumeActivation = { requestId: action.meta.requestId, replaced: state.activeSlot, ...(action.meta.arg.leaveSplit ? { leaveSplit: true } : {}) }
+        if (opensTab && state.activeSlot !== action.payload.key) state.lastOwnTabOpen = { slot: action.payload.key, requestId: action.meta.requestId }
         state.slotHistory = withoutKey(state.slotHistory, action.payload.key)
         if (state.activeSlot) {
           state.slotActivity[state.activeSlot] = { toolLog: state.toolLog, subagents: state.subagents, activityTab: state.activityTab, activityOpen: state.activityOpen }
@@ -875,7 +906,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         }
         // The answer's queued cards ride with its rows, as a slot read's do: a revived
         // chat's restored cards, or the live ones of a chat resumed while on screen.
-        state.messages = hydrateQueuedBubbles(mergePreservedPastes(state.messages, action.payload.messages), action.payload.queue)
+        state.messages = hydrateQueuedBubbles([...mergePreservedPastes(state.messages, withoutFinalizedFold(page, landed)), ...landed], action.payload.queue)
         state.slotState = 'idle'
         state.pendingTurnSlot = null
         setPagingCursor(state, action.payload.hasMore, action.payload.nextBefore)
@@ -900,7 +931,11 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
           // The repeat is a click of its own, after every request started so far.
           state.requestSeq = (state.requestSeq ?? 0) + 1
           state.requestBurst = (state.requestBurst ?? 0) + 1
-          state.pendingResumes![repeated.requestId].origin = captureForkOrigin({ chat: state })
+          const pending = state.pendingResumes![repeated.requestId]
+          pending.origin = captureForkOrigin({ chat: state })
+          pending.opensTab = !!action.meta.arg.opensTab
+          if (pending.opensTab && state.activeSlot !== action.meta.arg.key) state.lastOwnTabOpen = { slot: action.meta.arg.key, requestId: repeated.requestId }
+          else if (!pending.opensTab && state.lastOwnTabOpen?.requestId === repeated.requestId) state.lastOwnTabOpen = null
           // A notice an in-between resume raised names a row the user has
           // moved past, as a fresh click would clear it.
           state.unresumableResume = null
@@ -908,6 +943,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
         return
       }
       if (state.pendingResumes) delete state.pendingResumes[action.meta.requestId]
+      if (state.lastOwnTabOpen?.requestId === action.meta.requestId) state.lastOwnTabOpen = null
       if (action.meta.requestId !== state.lastResumeRequestId) return
       state.unresumableResume = {
         key: action.meta.arg.key,

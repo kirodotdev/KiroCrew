@@ -14,11 +14,13 @@ New restore-time reads and screens belong here.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any
 
-from kiro_crew import mcp_apps_render
+from kiro_crew import history_patience, mcp_apps_render
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -26,12 +28,17 @@ from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.session_agent_selection import session_agent_selection_name
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
+
+#: How long the fold of the session tree may take. It reads the log of every session, so
+#: one that gives no answer would hold the start with it.
+FOLD_LIMIT_S = 60.0
 
 #: The open-tab registry's file name, and the previous generation kept beside it.
 #:
@@ -42,24 +49,20 @@ OPEN_SLOTS_FILE = "open_slots.json"
 OPEN_SLOTS_PREV_FILE = "open_slots.json.prev"
 
 
-def open_slot_keys_of(text: str) -> "list[object] | None":
-    """The raw ``keys`` list *text* states, or ``None`` when it states no answer.
+def open_slot_snapshot_of(text: str) -> "tuple[list[object], dict[str, str]] | None":
+    """The open-tab keys and transcript map *text* states, or no answer.
 
-    ``None`` and ``[]`` are different facts, and a caller that flattens them loses
-    the whole point of keeping a previous generation. ``[]`` is an ANSWER -- the file
-    parsed and says no tab was open, which is what closing the last tab writes.
-    ``None`` is DAMAGE or absence: the text is empty or truncated (what an unclean
-    reboot leaves behind on a filesystem that had not committed the data blocks), or
-    parses to a shape with no ``keys`` list in it at all.
+    ``None`` and ``([], {})`` are different facts, and a caller that flattens them
+    loses the whole point of keeping a previous generation. An empty pair is an
+    ANSWER -- the file parsed and says no tab was open. ``None`` is DAMAGE or
+    absence: empty or truncated text, or a shape with no ``keys`` list.
 
-    That split is what makes the fallback safe. Falling back on ``[]`` would
-    resurrect every tab the user deliberately closed, permanently, because the
-    previous generation still lists them.
+    The transcript map is parsed from these SAME bytes. A Task Runner result tab's
+    name does not identify its transcript, so learning the keys from one generation
+    and the mappings from a later read could pair the keys with no usable transcript.
 
-    Takes the TEXT rather than a path so a caller that must screen and then copy the
-    same bytes can do both from one read.
-
-    Entries are returned UNVALIDATED -- see :func:`_sanitize_open_slot_key`.
+    Entries are returned UNVALIDATED -- see :func:`_sanitize_open_slot_key`; transcript
+    entries are kept only when they name the session minted for that tab's own token.
     """
     if not text.strip():
         return None
@@ -71,7 +74,26 @@ def open_slot_keys_of(text: str) -> "list[object] | None":
     keys = data.get("keys") if isinstance(data, dict) else None
     if not isinstance(keys, list):
         return None
-    return list(keys)
+
+    from kiro_crew.dashboard.slot_ownership import task_review_own_key
+
+    recorded = data.get("transcripts")
+    transcripts = (
+        {
+            tab: key
+            for tab, key in recorded.items()
+            if isinstance(tab, str) and isinstance(key, str) and task_review_own_key(tab, key)
+        }
+        if isinstance(recorded, dict)
+        else {}
+    )
+    return list(keys), transcripts
+
+
+def open_slot_keys_of(text: str) -> "list[object] | None":
+    """The raw ``keys`` list *text* states, or ``None`` when it states no answer."""
+    snapshot = open_slot_snapshot_of(text)
+    return snapshot[0] if snapshot is not None else None
 
 
 def open_slot_keys_usable(text: str) -> bool:
@@ -94,20 +116,12 @@ class OpenSlotsUnreadable(OSError):
     """
 
 
-def open_slot_keys_in(path: "Path") -> "list[object] | None":
-    """:func:`open_slot_keys_of` for the file at *path*; ``None`` when it has no answer.
+def open_slot_snapshot_in(path: "Path") -> "tuple[list[object], dict[str, str]] | None":
+    """The snapshot at *path*; ``None`` when it has no answer.
 
-    ``None`` is absence or damage, which are answers about this path. A file that
-    exists and could not be read raises :class:`OpenSlotsUnreadable` instead, because
-    no return value of this shape can carry "unknown" without a caller mistaking it
-    for "empty".
-
-    Undecodable BYTES are damage, not a failed read. A torn write can leave a
-    fragment that is not valid UTF-8 at all, and ``read_text`` reports that as a
-    ``UnicodeDecodeError`` -- which is a ``ValueError``, so it is caught here
-    explicitly rather than by the ``OSError`` clause. Letting it escape would abort
-    dashboard startup, from a file whose whole purpose is to be recoverable, and
-    without ever consulting the generation beside it.
+    ``None`` is absence or damage. A file that exists and could not be read raises
+    :class:`OpenSlotsUnreadable`, because no return value can carry "unknown" without
+    a caller mistaking it for "empty". Undecodable bytes are damage, not a failed read.
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -119,53 +133,51 @@ def open_slot_keys_in(path: "Path") -> "list[object] | None":
     except OSError as exc:
         logger.debug("%s unreadable", path.name, exc_info=True)
         raise OpenSlotsUnreadable(f"{path.name} could not be read") from exc
-    return open_slot_keys_of(text)
+    return open_slot_snapshot_of(text)
 
 
-def read_open_slot_keys(config_dir: "Path") -> "tuple[list[object], bool]":
-    """The open-tab keys to restore from, and whether the set is actually KNOWN.
+def read_open_slot_snapshot(
+    config_dir: "Path",
+) -> "tuple[list[object], dict[str, str], bool]":
+    """The keys, transcript map, and whether the live open-tab set is known.
 
-    The durable read behind both restore drivers. When the current file holds no
-    answer (:func:`open_slot_keys_in` returns ``None``) the previous generation is
-    read instead, which is what turns a crash that truncated the live file from
-    "16 tabs are gone" into "the tabs come back one generation stale".
-
-    The second element is the one that prevents a second data loss. ``([], False)``
-    means NOBODY LOOKED SUCCESSFULLY -- every generation that might hold the set was
-    unreadable -- and a caller that treats it as "no tabs were open" prunes the file
-    down to whatever is live, destroying the set it just failed to read. ``([], True)``
-    is the documented no-op: the registry really is empty.
+    The keys and transcript mapping always come from the SAME generation read. When
+    the current file has no answer, the previous generation supplies both. A refused
+    current read may still restore the previous generation, but ``known`` stays false
+    so that stale fallback cannot license a pruning write.
     """
     try:
-        keys = open_slot_keys_in(config_dir / OPEN_SLOTS_FILE)
+        current = open_slot_snapshot_in(config_dir / OPEN_SLOTS_FILE)
     except OpenSlotsUnreadable:
-        keys = None
+        current = None
         current_known = False
     else:
         # It ANSWERED. ``None`` here is "absent or damaged", which is a fact about
         # the live file, not a failure to learn one -- only the raise above is that.
         current_known = True
-    if keys is not None:
-        return keys, True
+    if current is not None:
+        keys, transcripts = current
+        return keys, transcripts, True
     try:
-        previous = open_slot_keys_in(config_dir / OPEN_SLOTS_PREV_FILE)
+        previous = open_slot_snapshot_in(config_dir / OPEN_SLOTS_PREV_FILE)
     except OpenSlotsUnreadable:
         logger.warning(
             "neither %s nor %s could be read; the open-tab set is unknown this boot",
             OPEN_SLOTS_FILE,
             OPEN_SLOTS_PREV_FILE,
         )
-        return [], False
+        return [], {}, False
     if previous is None:
         # Both generations answered, and the answer is that there is no set to
         # restore -- UNLESS the current file was the one we could not read, in which
         # case an absent aside says nothing about what the live file holds.
-        return [], current_known
+        return [], {}, current_known
+    keys, transcripts = previous
     logger.warning(
         "%s holds no usable key list; restoring the open-tab set from %s (%d key(s))",
         OPEN_SLOTS_FILE,
         OPEN_SLOTS_PREV_FILE,
-        len(previous),
+        len(keys),
     )
     # ``current_known``, not ``True``. The aside answering does not make the LIVE
     # set known, and the aside is a generation behind by construction: a current
@@ -173,7 +185,7 @@ def read_open_slot_keys(config_dir: "Path") -> "tuple[list[object], bool]":
     # otherwise restore [A], call it authoritative, and let the next flush delete B
     # from a live file nobody ever managed to read. Restoring the stale set is still
     # right -- stale tabs beat absent ones -- but it must not license a prune.
-    return previous, current_known
+    return keys, transcripts, current_known
 
 
 def read_open_slot_focus(config_dir: "Path") -> "tuple[str, list[str]]":
@@ -244,6 +256,87 @@ def _load_restore_cfg() -> "KiroCrewConfig | None":
         return None
 
 
+class RestoreReads:
+    """The files every chat of one startup restore reads alike, read once for all of them.
+
+    One instance serves both passes, the open tabs and the recent sessions. Each method
+    is BLOCKING on its first use, so the async drivers call them in a worker thread. A chat
+    whose file is slow is read beside the next one, so two threads can be in here: then the
+    config or the map is read twice, and the session tree once.
+    """
+
+    def __init__(self) -> None:
+        self._cfg: "KiroCrewConfig | None" = None
+        self._cfg_read = False
+        self._model_map: dict[str, str] | None = None
+        self._fold = threading.Lock()
+        #: The first fold has ended, so the next ones cost nothing.
+        self._folded = False
+        self._fold_given_up = False
+
+    def config(self) -> "KiroCrewConfig | None":
+        """The config the slots are built with, or ``None`` when it does not load."""
+        from kiro_crew.dashboard import (
+            chat_persistence as cp,  # circular import: facade imports owners
+        )
+
+        if not self._cfg_read:
+            self._cfg = cp._load_restore_cfg()
+            self._cfg_read = True
+        return self._cfg
+
+    def model_map(self, meta: "Mapping[str, object]") -> dict[str, str]:
+        """The agent-to-model map metadata line *meta* needs; empty when it needs none.
+
+        Only a line with no ``model`` key is resolved by its agent's name, and building
+        the map reads every agent spec, so the first such line builds it.
+        """
+        if "model" in meta:
+            return {}
+        if self._model_map is None:
+            from kiro_crew.dashboard import (
+                chat_persistence as cp,  # circular import: facade imports owners
+            )
+
+            self._model_map = cp._build_kiro_model_map()
+        return self._model_map
+
+    def session_tree(self, meta: dict) -> None:
+        """Have the session tree folded for a line that names a creator.
+
+        For :data:`FOLD_LIMIT_S` at most. A fold that does not end leaves the claim
+        unconfirmed, as one that fails does, and no other chat waits for it again.
+        """
+        from kiro_crew.dashboard import (
+            chat_persistence as cp,  # circular import: facade imports owners
+        )
+
+        if self._fold_given_up or not meta.get("created_by"):
+            return
+        if self._folded:
+            cp._seed_session_tree(meta)
+            return
+        with history_patience.its_own_limit(), self._fold:
+            if self._folded or self._fold_given_up:
+                return
+            fold = threading.Thread(
+                target=contextvars.copy_context().run,
+                args=(cp._seed_session_tree, meta),
+                name="mc-restore-fold",
+                daemon=True,
+            )
+            fold.start()
+            fold.join(FOLD_LIMIT_S)
+            self._folded = not fold.is_alive()
+            if not self._folded:
+                self._fold_given_up = True
+                logger.warning(
+                    "The session logs gave no answer within %.0fs; the workers among the "
+                    "saved chats come back without their creator",
+                    FOLD_LIMIT_S,
+                )
+
+
 def _read_open_slots_keys() -> list[object]:
     """Read and parse ``open_slots.json``, returning its raw ``keys`` list.
 
@@ -256,9 +349,10 @@ def _read_open_slots_keys() -> list[object]:
     reaches path construction. Returns ``[]`` when neither the current file nor
     the previous generation holds a key list, which is the documented no-op.
 
-    A file that holds no answer falls back to the previous generation
-    (:func:`read_open_slot_keys`): the live file is rewritten in place every time the
-    open-tab set changes, so a crash before its data blocks commit leaves a
+    A file that holds no answer falls back to the previous generation through
+    :func:`read_open_slot_snapshot`, whose generation reads use
+    :func:`open_slot_snapshot_in`: the live file is rewritten in place every time
+    the open-tab set changes, so a crash before its data blocks commit leaves a
     zero-length file in place of the whole working set, and reading that as "no
     tabs were open" is what makes the loss permanent.
 
@@ -274,16 +368,11 @@ def _read_open_slots_keys() -> list[object]:
     return cp._read_open_slots_snapshot()[0]
 
 
-def _read_open_slots_snapshot() -> "tuple[list[object], bool]":
-    """:func:`_read_open_slots_keys` with the ``known`` flag kept.
-
-    What the restore drivers read, because they go on to decide whether the live slot
-    map may be treated as the authoritative open-tab set. Unknown must not license
-    that: a flush would then publish a set assembled from an unsuccessful read.
-    """
+def _read_open_slots_snapshot() -> "tuple[list[object], dict[str, str], bool]":
+    """Read the open-tab keys and transcript map from one generation."""
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-    return read_open_slot_keys(cp.config_dir())
+    return read_open_slot_snapshot(cp.config_dir())
 
 
 def _sanitize_open_slot_key(raw: object) -> str | None:
@@ -314,7 +403,9 @@ def _sanitize_open_slot_key(raw: object) -> str | None:
     return cp._normalize_slot_key(raw)
 
 
-def _restored_agent_name(session_key: str, meta: dict) -> str:
+def _restored_agent_name(
+    session_key: str, meta: dict, *, line_of: "tuple[ConversationLog, str] | None" = None
+) -> str:
     """Restore the captured choice without changing member identity.
 
     History can retain a provisional agent after an interrupted switch. The
@@ -322,9 +413,13 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
     namespace, revision and captured member/store assignment before use.
     An unreadable record leaves the transcript display intact, and the runner's
     strict read refuses execution rather than treating that display as authority.
+
+    *line_of* is the log and the history key *meta* was just read from. When that is the
+    session's own transcript, the record is taken from *meta* and the file is not opened again.
     """
+    own_line = line_of is not None and _holds_record(*line_of, session_key)
     try:
-        selected = session_agent_selection_name(session_key)
+        selected = session_agent_selection_name(session_key, line=meta if own_line else None)
     except UnknownMemoryStore:
         logger.warning("Could not read restored agent selection for %s", session_key, exc_info=True)
         selected = None
@@ -342,6 +437,14 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
             selected,
         )
     return selected or (agent if isinstance(agent, str) else "")
+
+
+def _holds_record(log: ConversationLog, history_key: str, session_key: str) -> bool:
+    """Whether transcript *history_key* of *log* is the file *session_key*'s record is in."""
+    from kiro_crew.history_files import _sessions_dir, transcript_stems
+
+    same_file = transcript_stems(history_key)[0] == transcript_stems(session_key)[0]
+    return same_file and log._dir == _sessions_dir()
 
 
 def _seed_session_tree(meta: dict) -> None:
@@ -587,6 +690,18 @@ def is_task_review_link(link: str) -> bool:
     channel's conversation.
     """
     return link.startswith("taskrunner:")
+
+
+def marks_channel(meta: dict[str, Any], slot_key: str, link: str) -> bool:
+    """Whether the saved line *meta* of chat *slot_key*, with its *link*, is a channel's.
+
+    The caller rules out a job's or a task's own link first. A link to the chat itself
+    is not a channel's: a workflow's result tab saves into the chat that started the
+    run, and leaves that link on the chat's line.
+    """
+    from kiro_crew.dashboard import chat_persistence as cp
+
+    return bool(meta.get("channel_origin") or (link and link != cp.session_key_for(slot_key)))
 
 
 def _recent_session_slot_name(key: str) -> str | None:

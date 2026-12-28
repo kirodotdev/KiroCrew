@@ -2,8 +2,8 @@
 
 The status is what the worker's slot row says it does now: an approval or a question
 card open, a turn running, or nothing. The group places the worker in the side panel
-from real signals only: that status, its ledger item's own progress, and whether its
-own loop will wake it.
+from real signals only: that status, its ledger item's own progress, whether its own
+loop will wake it, and whether its last turn ended with no reply.
 """
 
 from __future__ import annotations
@@ -40,16 +40,20 @@ def _status(row: Mapping[str, Any], activity: tuple[SessionActivity, ...] = ()) 
 #: questions and blockers go to its conductor (``with_conductor``), which answers or
 #: asks the person in its own chat. The one thing a conductor cannot answer is a
 #: tool approval (``approval``), which the person resolves on the conductor's
-#: approval card. Then what is moving, what has not started, what is finished. The
-#: dashboard applies the same rule to live slot rows (``lib/crewWorkers.ts``).
+#: approval card. Then what is moving, what stopped on a turn that got no reply,
+#: what has not started, what is finished. The dashboard applies the same rule to
+#: live slot rows (``lib/crewWorkers.ts``).
 GROUP_APPROVAL = "approval"
 GROUP_WORKING = "working"
 GROUP_WITH_CONDUCTOR = "with_conductor"
+GROUP_INTERRUPTED = "interrupted"
 GROUP_WAITING = "waiting"
 GROUP_DONE = "done"
 
 
-def _group(status: str, progress: str = "", looping: bool = False) -> str:
+def _group(
+    status: str, progress: str = "", looping: bool = False, interrupted: bool = False
+) -> str:
     """The side panel group from real signals only.
 
     A tool approval is ``approval``; a running turn or attached sub-agent is
@@ -60,8 +64,12 @@ def _group(status: str, progress: str = "", looping: bool = False) -> str:
     ``with_conductor``. An idle
     worker whose own loop will wake it (*looping*, ``ledger_wake.worker_looping``:
     a bounded ``monitor_start`` loop waiting on CI) is still ``working``: the flow
-    runs, only the result is outside. Anything else is idle, ``waiting``: having
-    replied is not having finished.
+    runs, only the result is outside. An idle worker whose last turn ended with no
+    reply (*interrupted*, the slot row's ``interrupted`` by
+    ``transcript_rows.is_turn_interrupted``: no reply after the turn's opener, or an
+    error row after its reply; a Stop, a quiet end or a refused-model card settles
+    the turn instead) is ``interrupted``: it is not waiting for work, its turn
+    died. Anything else is idle, ``waiting``: having replied is not having finished.
     """
     if status == STATUS_NEEDS_APPROVAL:
         return GROUP_APPROVAL
@@ -73,6 +81,8 @@ def _group(status: str, progress: str = "", looping: bool = False) -> str:
         return GROUP_WITH_CONDUCTOR
     if looping:
         return GROUP_WORKING
+    if interrupted:
+        return GROUP_INTERRUPTED
     return GROUP_WAITING
 
 

@@ -175,6 +175,7 @@ from kiro_crew.session_parts.claims import (  # noqa: F401
 from kiro_crew.session_parts.policy import (  # noqa: F401
     _AGENT_MODEL_CACHE_TTL,
     _BG_BLIND_RECYCLE_PROMPTS,
+    _BG_NEW_CONVERSATION_PROMPTS,
     _BG_RECYCLE_PCT,
     _CIRCUIT_BREAKER_THRESHOLD,
     _CLOSE_ALL_CONCURRENCY,
@@ -569,6 +570,7 @@ class SessionManager:
     _continuable_fallback = _views._continuable_fallback
     _compacting = _views._compacting
     _compact_cooldown_until = _views._compact_cooldown_until
+    _compact_timeout_backoff = _views._compact_timeout_backoff
     _compact_pending_verdict = _views._compact_pending_verdict
     _on_compacted = _views._on_compacted
     _pool_started = _views._pool_started
@@ -602,6 +604,8 @@ class SessionManager:
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
     _acquire_after_identity_check = _claims._acquire_after_identity_check
+    hold_starts_for = _claims.hold_starts_for
+    _starts_released = _claims._starts_released
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
@@ -658,6 +662,7 @@ class SessionManager:
     touch = _claims.touch
     enqueue = _claims.enqueue
     has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -675,7 +680,9 @@ class SessionManager:
     start_pool = _runtimes.start_pool
     _ensure_background = _runtimes._ensure_background
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
+    _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -701,6 +708,7 @@ class SessionManager:
     _remove_pooled_providers_by_pid = _runtimes._remove_pooled_providers_by_pid
     _in_flight_pids = _runtimes._in_flight_pids
     _companion_runtime_pids = _runtimes._companion_runtime_pids
+    _companion_runtimes = _runtimes._companion_runtimes
     _POOL_HEALTH_INTERVAL = _runtimes._POOL_HEALTH_INTERVAL
     _pool_health_loop = _runtimes._pool_health_loop
     _sweep_warm_pool_once = _runtimes._sweep_warm_pool_once
@@ -716,6 +724,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed
@@ -725,6 +734,7 @@ class SessionManager:
     set_compacting_callback = _turn_context.set_compacting_callback
     is_compacting = _turn_context.is_compacting
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
+    set_compaction_seed_probe = _turn_context.set_compaction_seed_probe
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
     note_reinjection_landed = _turn_context.note_reinjection_landed
@@ -739,8 +749,10 @@ class SessionManager:
     note_provider_switch_replay_delivered = _turn_context.note_provider_switch_replay_delivered
     consume_provider_switch_replay = _turn_context.consume_provider_switch_replay
     first_turn_history_owed_pending = _turn_context.first_turn_history_owed_pending
+    rotation_replay_owed = _turn_context.rotation_replay_owed
     unlanded_marker_pending = _turn_context.unlanded_marker_pending
     consume_first_turn_history_owed = _turn_context.consume_first_turn_history_owed
+    note_first_turn_history_held = _turn_context.note_first_turn_history_held
     note_session_head = _turn_context.note_session_head
     consume_replay_suppression = _turn_context.consume_replay_suppression
     _consume_persisted_replay_suppression = _turn_context._consume_persisted_replay_suppression
@@ -804,6 +816,7 @@ class SessionManager:
     refresh_defaults = _config_apply.refresh_defaults
     _sync_autocompact_pct = _config_apply._sync_autocompact_pct
     reload_provider_factory = _config_apply.reload_provider_factory
+    install_provider_factory = _config_apply.install_provider_factory
     widen_cold_start_queues = _config_apply.widen_cold_start_queues
     # -- Reset, retirement, stop, drain and close (session_parts.teardown).
     _lifecycle_boundary = _teardown._lifecycle_boundary
@@ -843,6 +856,7 @@ class SessionManager:
     _send_abort_for_session = _teardown._send_abort_for_session
     _eager_respawn = _teardown._eager_respawn
     drain_all_providers = _teardown.drain_all_providers
+    reset_after_turns = _teardown.reset_after_turns
     # -- The cleanup loop and its watchdog hooks (session_parts.sweeps).
     runtime_reconciler = _sweeps.runtime_reconciler
     _cleanup_deps = _sweeps._cleanup_deps
@@ -854,6 +868,8 @@ class SessionManager:
     _has_pending_injection = _sweeps._has_pending_injection
     set_idle_hold = _sweeps.set_idle_hold
     _idle_held_keys = _sweeps._idle_held_keys
+    set_rss_job_relief = _sweeps.set_rss_job_relief
+    _rss_job_relief_for = _sweeps._rss_job_relief_for
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -865,6 +881,7 @@ class SessionManager:
     _stuck_turn_check = _sweeps._stuck_turn_check
     _cleanup_loop = _sweeps._cleanup_loop
     set_active_dashboard_slots = _sweeps.set_active_dashboard_slots
+    add_active_dashboard_slot = _sweeps.add_active_dashboard_slot
     _expire_idle = _sweeps._expire_idle
 
     @staticmethod
@@ -899,6 +916,10 @@ class SessionManager:
         # whatever the last load in this process happened to publish.
         self._adopted_autocompact_pct = published_autocompact_pct()
         self._provider_factory = provider_factory
+        # The config the factory was built from. A change outside the factory's
+        # paths adopts ``_cfg`` alone, so a check of where a new session starts
+        # reads this one (``_live_session_off_slot_backend``).
+        self._factory_cfg = cfg
         # Installed by the dashboard once its state exists (set_subagent_probe);
         # None means "no dashboard, so no children can be attached".
         self._subagent_probe: "Callable[[str], bool | Awaitable[bool]] | None" = None
@@ -919,12 +940,18 @@ class SessionManager:
         # None means no identity store to check against -- CLI entry points and
         # tests -- and acquires run unchecked.
         self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
+        # Named by the gateway's start (hold_starts_for); None holds no session start.
+        self._start_hold: "asyncio.Future[Any] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
         # Installed by the dashboard (set_idle_hold); None means the idle clock
         # holds only the keys ``session.idle_exempt_keys`` lists.
         self._idle_hold: "Callable[[], Iterable[str]] | None" = None
+        # The named sources the idle hold unions (set_idle_hold).
+        self._idle_holds: "dict[str, Callable[[], Iterable[str]]]" = {}
+        # Installed by the dashboard (set_rss_job_relief); None recycles as before.
+        self._rss_job_relief: "Callable[[str, int, int, int], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
@@ -996,6 +1023,10 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # Awaited by a guard pass at critical memory on a host where it can read no tool
+        # tree, wired by the dashboard: stops one background job and answers whether one is
+        # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
+        self.memory_guard_job_relief: "Callable[[str], Awaitable[bool]] | None" = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
@@ -1052,6 +1083,7 @@ class SessionManager:
                 acp_backend_kiro=ACP_BACKEND_KIRO,
                 bg_recycle_pct=_BG_RECYCLE_PCT,
                 bg_blind_recycle_prompts=_BG_BLIND_RECYCLE_PROMPTS,
+                bg_new_conversation_prompts=_BG_NEW_CONVERSATION_PROMPTS,
                 rss_max_mb=lambda: self._rss_max_mb,
                 tree_rss_mb=lambda pid: get_session_rss_mb(pid),
                 runtime_backends=lambda: _bg_runtime_backends(),

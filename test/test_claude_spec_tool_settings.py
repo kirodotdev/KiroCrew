@@ -159,6 +159,22 @@ def test_an_auto_mode_job_still_writes_inside_the_allowed_paths(tmp_path, agents
     assert _auto_refusal(_write(_client(tmp_path), tmp_path / "docs" / "a.md")) is None
 
 
+def _notebook(client: AcpClient, path: Path, call_id: str = "tc-nb") -> AcpEvent:
+    """claude's ``NotebookEdit``: kind ``other``, no diff block, its target in
+    ``notebook_path``, named by the tool name its tool_call frame stamped."""
+    client._tool_call_harness_tool_name[call_id] = "NotebookEdit"
+    return _request(client, call_id, "other", {"notebook_path": str(path), "new_source": "x"})
+
+
+@pytest.mark.parametrize(("folder", "refused"), [("src", True), ("docs", False)])
+def test_an_auto_mode_job_judges_a_notebook_edit_by_the_allowed_paths(
+    tmp_path, agents_dir, folder, refused
+) -> None:
+    _write_spec(agents_dir, _WRITE)
+    reason = _auto_refusal(_notebook(_client(tmp_path), tmp_path / folder / "a.ipynb"))
+    assert (reason is not None and "fallbackAction" in reason) if refused else reason is None
+
+
 _ALIAS_SHELL = {"executeBash": {"denyByDefault": True, "allowedCommands": ["git status"]}}
 
 

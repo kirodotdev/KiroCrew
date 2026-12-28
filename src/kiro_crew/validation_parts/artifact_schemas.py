@@ -124,7 +124,7 @@ def _validate_artifact_save(cleaned: dict) -> None:
 
 
 # Shared slug pattern (matches _ARTIFACT_SLUG_RE + deploy slug validation).
-_WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
 # constants.AWS_PROFILE_NAME_RE — the single source of truth: '+'
 # admitted for IAM Identity Center derived profiles
 # ("<account>+<permission-set>"); first char excludes '-' so a stored
@@ -132,7 +132,7 @@ _WM_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 # argv. \Z is load-bearing here: this path matches the raw value WITHOUT a
 # strip, so a $ anchor would let a trailing-newline value through.
 _WM_PROFILE_RE = AWS_PROFILE_NAME_RE
-_WM_URL_RE = re.compile(r"^https?://.{1,2048}$")
+_WM_URL_RE = re.compile(r"^https?://.{1,2048}\Z")
 _WM_LIFECYCLE_STATUSES = {"draft", "deploying", "live", "error", "expired"}
 _WM_LIST_CAP = 50
 
@@ -170,7 +170,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
                     "must be a valid http(s) URL (max 2048 chars)",
                 )
             # Empty string is allowed (documented draft state — URL not yet assigned).
-            if pub_url != "" and not _WM_URL_RE.match(pub_url):
+            if pub_url != "" and not _WM_URL_RE.fullmatch(pub_url):
                 raise ValidationError(
                     "webapp_metadata.deploy_target.public_url",
                     "must be a valid http(s) URL (max 2048 chars)",
@@ -199,7 +199,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
             ("profile", _WM_PROFILE_RE, "profile"),
             # Mirrors deploy/profiles.py _REGION_RE so a region the deploy path
             # accepted (incl. GovCloud us-gov-west-1) is never rejected here.
-            ("region", re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$"), "region"),
+            ("region", re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+\Z"), "region"),
             ("slug", _WM_SLUG_RE, "slug"),
         ):
             val = dt.get(key)
@@ -208,7 +208,7 @@ def _validate_webapp_metadata_shape(am: dict) -> None:
                     raise ValidationError(
                         f"webapp_metadata.deploy_target.{key}", "must be a string (max 128 chars)"
                     )
-                if val and not pattern.match(val):
+                if val and not pattern.fullmatch(val):
                     raise ValidationError(
                         f"webapp_metadata.deploy_target.{key}", f"invalid {label} format"
                     )

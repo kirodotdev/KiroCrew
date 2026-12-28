@@ -13,7 +13,7 @@
  */
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,12 +27,14 @@ import { setActiveSlot } from '../store/chatSlice'
 import { TAB_ID } from '../api/tabId'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { applyGuideUpdate, GUIDE_PENDING_QUERY_KEY, type Guide } from '../api/guide'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { _resetViewedThreadForTests, clearViewedThreadSlot, setViewedThreadSlot } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { endedBySlot, GuideProvider, reconcilePending } from './GuideContext'
 import { useGuideOpenedSurface } from './useGuideOpenedSurface'
 import GuideLayer, { GUIDE_FINISHED_DISMISS_MS, guideReturnFor, memberSlugOfSlot } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
+import { loadGuideEngine } from './guideEngineLoader'
 import { GUIDE_ANCHORS, resolveGuideAction } from './guideActions'
 import McpCustomServerModal from '../components/McpCustomServerModal'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
@@ -95,6 +97,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -712,6 +719,28 @@ describe('the way back once a guide ends', () => {
     expect(back.textContent).toBe(i18nT('components.meetCrewmatesFlow.back_to_chat'))
     fireEvent.click(back)
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(to))
+  })
+
+  // A failed roster with nothing cached re-reads every 30 s, and the re-read
+  // clears `error` while it runs: the way back and its target hold through it.
+  it('keeps the way back, and where it leads, while the failed roster re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'boom' }, { status: 500 })
+    }))
+    await endOwnedGuide('member-radar', 'complete')
+    const back = await screen.findByTestId('guide-back')
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.queryByTestId('guide-back')).toBe(back)
+    fireEvent.click(back)
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/members?member=radar'))
   })
 
   it('announces the end in a status region that was there before it', async () => {

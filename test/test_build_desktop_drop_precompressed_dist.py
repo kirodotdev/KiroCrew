@@ -54,11 +54,16 @@ def _dist(tmp_path: Path) -> Path:
     return dist
 
 
-def test_build_backend_drops_the_twins_after_staging() -> None:
-    """Wiring guard: ``build_backend`` calls the helper, after the dist is staged."""
-    body = _function("build_backend")
+def test_staging_drops_the_twins_after_the_copy() -> None:
+    """Wiring guard: ``stage_dashboard_dist`` calls the helper, after the dist is staged.
+
+    ``build_backend`` stages through it for its one backend, and a universal build
+    stages through it once for ``backend-dist/dashboard-dist``.
+    """
+    body = _function("stage_dashboard_dist")
     staged = body.index('echo "ERROR: dashboard dist not staged"')
-    assert body.index('drop_precompressed_dist "$sp/kiro_crew/static/dist"') > staged
+    assert body.index('drop_precompressed_dist "$dest"') > staged
+    assert 'stage_dashboard_dist "$sp/kiro_crew/static/dist"' in _function("build_backend")
 
 
 def test_only_the_twins_are_removed(tmp_path: Path) -> None:

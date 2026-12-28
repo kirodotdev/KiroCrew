@@ -4,6 +4,7 @@ grace floor, max-N backstop) and archive dir pruning from discovery."""
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -354,3 +355,50 @@ def test_a_recreated_skill_is_not_aged_by_an_older_use(loader, tmp_path):
     counts = _run(loader)
     assert counts["archived"] == 0
     assert [s["key"] for s in loader.list_auto_skills()] == ["auto/recreated"]
+
+
+def test_a_pass_on_a_still_building_catalog_archives_nothing(loader, monkeypatch):
+    _mk(loader, "old-unused", created_days_ago=200)
+    status = {"value": "building"}
+    monkeypatch.setattr(loader, "catalog_status", lambda project_dir=None: status["value"])
+    counts = _run(loader)
+    assert counts["catalog_incomplete"] is True
+    assert counts["archived"] == 0 and counts["checked"] == 0
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/old-unused"]
+
+    status["value"] = "complete"
+    counts = _run(loader)
+    assert counts["catalog_incomplete"] is False
+    assert counts["archived"] == 1
+
+
+def test_a_build_that_publishes_after_an_empty_listing_is_listed_again(loader, monkeypatch):
+    _mk(loader, "old-unused", created_days_ago=200)
+    real = loader.list_auto_skills
+    answers = [[]]
+    monkeypatch.setattr(loader, "list_auto_skills", lambda: answers.pop() if answers else real())
+    counts = _run(loader)
+    assert counts["catalog_incomplete"] is False
+    assert counts["checked"] == 1 and counts["archived"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_the_hourly_pass_retries_soon_after_a_cold_catalog(tmp_path, monkeypatch, incomplete):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from history_consolidation_retry_helpers import KEY, _make_consolidator, _seed_log
+
+    from kiro_crew import history_consolidation
+
+    # Every name of the time module, with a fixed wall clock; patched through the facade.
+    clock = SimpleNamespace(**{**vars(time), "time": lambda: 1_000_000.0})
+    monkeypatch.setattr(history_consolidation, "_time", clock)
+    loader = MagicMock()
+    loader.run_skill_lifecycle.return_value = {"archived": 0, "catalog_incomplete": incomplete}
+    consolidator = _make_consolidator(_seed_log(tmp_path), skills_loader=loader)
+    with patch.object(consolidator, "_call_llm", AsyncMock(return_value={"history_entry": "x"})):
+        await consolidator._consolidate(KEY)
+    assert loader.run_skill_lifecycle.call_count == 1
+    assert consolidator._last_lifecycle == 1_000_000.0 - (3600 - 300 if incomplete else 0)

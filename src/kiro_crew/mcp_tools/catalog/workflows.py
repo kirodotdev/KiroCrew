@@ -91,7 +91,8 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "budget_total": {
                         "type": "integer",
-                        "description": "Optional token budget ceiling for the run",
+                        # Short on purpose: the real-adapter tool-spec byte ceiling has ~0 headroom.
+                        "description": "Token budget: one warning, run not stopped",
                     },
                     "title": {
                         "type": "string",
@@ -133,7 +134,8 @@ def schemas() -> list[dict[str, Any]]:
             "name": "workflow_status",
             "description": (
                 "Get the live status of a background workflow run by run_id "
-                "(running/finished/failed/cancelled + agent/event counts). Use to "
+                "(running/paused: not ended; finished/failed/cancelled + agent/event "
+                "counts). Use to "
                 "monitor a run you started; for the full result use workflow_result."
             ),
             "inputSchema": {

@@ -80,7 +80,7 @@ def test_a_gateway_that_outlives_the_wait_is_tree_killed_after_it(
 ) -> None:
     calls = _found_gateway(monkeypatch, accepted=True, alive_after=[4242])
     cli_server._stop(None)
-    assert _steps(calls) == ["graceful", "wait", "kill", "daemon"]
+    assert _steps(calls) == ["graceful", "wait", "kill", "wait", "daemon"]
     assert "Terminated gateway (pid 4242)" in capsys.readouterr().out
     assert sel_rows[-1] == "pids=[4242] port=5476 via=tree_kill"
 
@@ -103,7 +103,12 @@ def test_a_survivor_that_is_no_longer_a_gateway_is_not_tree_killed(
 def test_a_refused_shutdown_goes_straight_to_the_tree_kill(monkeypatch, sel_rows) -> None:
     calls = _found_gateway(monkeypatch, accepted=False, alive_after=[4242])
     cli_server._stop(None)
-    assert calls == [("graceful", 5476), ("kill", 4242), "daemon"]
+    assert calls == [
+        ("graceful", 5476),
+        ("kill", 4242),
+        ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS),
+        "daemon",
+    ]
     assert sel_rows == ["pids=[4242] port=5476 via=tree_kill"]
 
 
@@ -112,5 +117,48 @@ def test_posix_signals_without_asking_the_api_first(monkeypatch, sel_rows) -> No
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(os, "kill", lambda pid, sig: calls.append(("signal", pid)))
     cli_server._stop(None)
-    assert calls == [("signal", 4242), "daemon"]
+    assert calls == [("signal", 4242), ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS), "daemon"]
     assert sel_rows == ["pids=[4242] port=5476"]
+
+
+@pytest.mark.parametrize("alive_before", [True, False], ids=["alive_before", "gone_before"])
+def test_a_tree_kill_that_leaves_a_descendant_running_names_it(
+    monkeypatch, sel_rows, capsys, alive_before
+) -> None:
+    """A descendant outlived the gateway: the stop names it whether or not the gateway
+    was still running when the kill began, and counts it stopped only if it was."""
+    calls = _found_gateway(monkeypatch, accepted=False, alive_after=[4242])
+    message = (
+        "taskkill /T left the tree of pid 4242 unconfirmed: "
+        "1 not confirmed gone; 1 still running [5151]"
+    )
+
+    def kill(pid, sig, **_k):
+        calls.append(("kill", pid))
+        raise OSError(message)
+
+    monkeypatch.setattr(platform_compat, "kill_process_tree", kill)
+    monkeypatch.setattr(
+        platform_compat, "pid_exists", lambda pid: alive_before and ("kill", pid) not in calls
+    )
+    if alive_before:
+        cli_server._stop(None)
+    else:
+        with pytest.raises(SystemExit) as exited:
+            cli_server._stop(None)
+        assert exited.value.code == 1
+    out = capsys.readouterr().out
+    assert message in out
+    if alive_before:
+        assert calls == [
+            ("graceful", 5476),
+            ("kill", 4242),
+            ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS),
+            "daemon",
+        ]
+        assert "Terminated gateway (pid 4242)" in out
+        assert sel_rows == ["pids=[4242] port=5476 via=tree_kill"]
+    else:
+        assert calls == [("graceful", 5476), ("kill", 4242)]
+        assert "Terminated gateway" not in out
+        assert sel_rows == ["port=5476 reason=process_already_exited"]

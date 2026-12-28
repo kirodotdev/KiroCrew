@@ -17,19 +17,34 @@ import stat
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew import platform_compat
 
-#: Rollout logs looked at, most recently written first; the newest reading among them wins.
+#: Rollout logs looked at, most recently written first. The newest one holding a block wins
+#: unless one of them holds a block known to have been recorded later.
 _MAX_ROLLOUTS = 5
 #: Bytes read from the end of each log. A turn ends with its ``token_count`` line, so the
 #: newest block sits in the tail and a long session costs no more than a short one.
 _TAIL_BYTES = 1 << 20
 _RATE_LIMITS_KEY = b'"rate_limits"'
-#: The newest reading found and the ``sessions`` directory it came from. It answers when a
-#: disposable session has deleted the only log that held a block.
-_last_reading: tuple[Path, dict[str, Any]] | None = None
+
+
+class _LastRead(NamedTuple):
+    """What the last read of one ``sessions`` directory found, held in memory only.
+
+    It answers when a disposable session has deleted the only log that held a block.
+    """
+
+    sessions: Path
+    #: The reading picked by the logs' write order.
+    kept: dict[str, Any]
+    #: When the reading returned took the pick's place: its log, the time it is known to have
+    #: been recorded at or after, and the reading; ``None`` when the pick was returned.
+    replaced: tuple[Path, float, dict[str, Any]] | None
+
+
+_last_reading: _LastRead | None = None
 
 
 def _sessions_dir() -> Path:
@@ -176,13 +191,28 @@ def read_codex_rate_limits() -> dict[str, Any] | None:
     A disposable Codex session deletes its rollout at teardown, so the last reading found for
     the same store is held in memory only. It is returned when none of the newest logs holds
     a block that was recorded after it.
+    Otherwise the pick is the most recently written log's newest block that is not older than
+    the kept reading, and it becomes the kept reading. A log's modification time also moves
+    for lines that carry no block, so when the pick has a record timestamp, a block known to
+    have been recorded strictly later, by a time not past the current time, is returned in its
+    place: another log's newest block, by its own record timestamp, or the one returned last.
+    A block returned in the pick's place keeps that time, also once its log is deleted, and so
+    do the blocks its log writes after it, since a log's lines are in the order they were
+    recorded, unless their own record timestamp is later and not past the current time. A pick
+    with no record timestamp is returned as it is: when it was recorded is unknown, so no block
+    is known to be newer.
     Blocking file I/O: call it off the event loop.
     """
     global _last_reading
     now = time.time()
     sessions = _sessions_dir()
-    kept = _last_reading[1] if _last_reading is not None and _last_reading[0] == sessions else None
-    newest: dict[str, Any] | None = None
+    last = (
+        _last_reading if _last_reading is not None and _last_reading.sessions == sessions else None
+    )
+    kept = None if last is None else last.kept
+    pick: dict[str, Any] | None = None
+    # Each log's newest block, with the time it competes with.
+    newest: dict[Path, tuple[float | None, dict[str, Any]]] = {}
     for mtime, path in _newest_rollouts(sessions):
         try:
             lines = _tail_lines(path)
@@ -192,15 +222,35 @@ def read_codex_rate_limits() -> dict[str, Any] | None:
             reading = _reading(line, now)
             if reading is not None:
                 reading["source_mtime"] = mtime
-                # A log's modification time also moves for lines that carry no block, so
-                # the most recently written log need not hold the newest block: each log's
-                # newest reading competes.
-                if newest is None or _newer(reading, newest):
-                    newest = reading
+                # A log whose newest block is older than the kept reading is passed over; an
+                # older log can still hold a newer block.
+                if pick is None and (kept is None or not _newer(kept, reading)):
+                    pick = reading
+                newest[path] = _captured_ts(reading), reading
                 break
-    if newest is not None and (kept is None or not _newer(kept, newest)):
-        _last_reading = (sessions, dict(newest))
-        return newest
-    if kept is not None:
-        return _restale(kept, now)
-    return None
+    if pick is None:
+        if kept is None:
+            return None
+        pick = _restale(kept, now)
+    else:
+        kept = dict(pick)
+    shown = pick
+    replaced: tuple[Path, float, dict[str, Any]] | None = None
+    pick_ts = _captured_ts(pick)
+    if pick_ts is not None:
+        if last is not None and last.replaced is not None:
+            # A log's lines are in the order they were recorded, so the block returned last in
+            # the pick's place, or the newest one its log holds now, competes with the time it
+            # was returned for; a deleted log's block competes after those of the logs read.
+            log, held_since, held = last.replaced
+            found_since, block = newest.get(log, (None, _restale(held, now)))
+            if found_since is not None and found_since <= now:
+                held_since = max(held_since, found_since)
+            newest[log] = held_since, block
+        for log, (since, reading) in newest.items():
+            # A block dated past the clock is not known to be newer: a clock set forward, or
+            # set back after the block was recorded, dates it ahead of blocks recorded later.
+            if since is not None and pick_ts < since <= now:
+                shown, pick_ts, replaced = reading, since, (log, since, dict(reading))
+    _last_reading = _LastRead(sessions, kept, replaced)
+    return shown
