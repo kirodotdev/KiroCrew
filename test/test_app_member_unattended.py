@@ -21,7 +21,8 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.apps import app_member_unattended as mu
-from kiro_crew.dashboard import remote_credential_stops
+from kiro_crew.dashboard import chat_runner, remote_credential_stops
+from kiro_crew.hooks import HookManager, HooksConfig
 from kiro_crew.llm_helpers import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -55,6 +56,7 @@ def world_fixture(monkeypatch) -> dict[str, Any]:
         "sel_fails": False,
         "hook": None,
         "hook_calls": 0,
+        "on_row": lambda: None,
     }
 
     def _listed(grant_id: str, _event: Any, *, own_bots: bool = False) -> Any:
@@ -66,6 +68,7 @@ def world_fixture(monkeypatch) -> dict[str, Any]:
             if world["sel_fails"]:
                 raise OSError("disk full")
             world["rows"].append(row)
+            world["on_row"]()
 
     async def _needs_person(_event: Any, **_kw: Any) -> bool:
         return world["person"]
@@ -92,13 +95,17 @@ def world_fixture(monkeypatch) -> dict[str, Any]:
     return world
 
 
-def _rung() -> mu.MemberUnattended:
+#: The confirm check itself, which the ``world`` fixture answers for.
+_REAL_CONFIRMS = chat_runner._operator_confirms_call
+
+
+def _rung(hooks: HookManager | None = None) -> mu.MemberUnattended:
     return mu.MemberUnattended(
         APP,
         GRANT,
         session_key="k",
         agent="scout",
-        hooks=object(),
+        hooks=hooks or HookManager(),
         remote_mark=remote_credential_stops.count(),
     )
 
@@ -200,6 +207,68 @@ def test_a_revoke_or_app_change_after_the_last_read_withdraws_under_the_lock(wor
     rung = _rung()
     assert _run(rung.approver(_Owner())(_event())) is True
     world.update(change)
+    assert rung.withdrawal() is not None
+
+
+#: A listed call and the ``hooks.confirm_tools`` pattern that names it.
+CONFIRMED = [
+    pytest.param({"tool_name": "fs_write"}, "fs_write", id="built-in"),
+    pytest.param({"tool_name": "list", "mcp_server_name": "tracker"}, "@tracker/*", id="mcp"),
+    # Antigravity's id reaches the pattern only through the name it stands for.
+    pytest.param(
+        {"harness_tool_id": "antigravity#edit_file", "title": "Run edit_file?"},
+        "fs_write",
+        id="engine-own-id",
+    ),
+]
+
+
+def _listed_event(call: dict[str, str]) -> Any:
+    named = {"tool_name": "", "mcp_server_name": "", "harness_tool_id": "", "title": "", **call}
+    return SimpleNamespace(
+        request_id="r1",
+        tool_kind="edit",
+        child_low_fidelity=False,
+        mcp_identity_trusted=True,
+        **named,
+    )
+
+
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_a_confirm_pattern_that_lands_during_the_audit_asks_the_owner(
+    world, monkeypatch, call, pattern
+) -> None:
+    monkeypatch.setattr(chat_runner, "_operator_confirms_call", _REAL_CONFIRMS)
+    hooks, owner = HookManager(), _Owner()
+    world["on_row"] = lambda: hooks.reload(HooksConfig(confirm_tools=[pattern]))
+    rung = _rung(hooks)
+    assert _run(rung.approver(owner)(_listed_event(call))) is False
+    assert len(owner.asked) == 1
+    assert _outcomes(world) == ["auto_approved", "auto_approve_declined"]
+    assert rung.withdrawal() is None  # nothing this rung approved is in flight
+
+
+@pytest.mark.parametrize(("call", "pattern"), CONFIRMED)
+def test_a_confirm_pattern_that_lands_after_the_last_read_withdraws_under_the_lock(
+    world, monkeypatch, call, pattern
+) -> None:
+    monkeypatch.setattr(chat_runner, "_operator_confirms_call", _REAL_CONFIRMS)
+    hooks = HookManager()
+    rung = _rung(hooks)
+    assert _run(rung.approver(_Owner())(_listed_event(call))) is True
+    hooks.reload(HooksConfig(confirm_tools=["web_fetch", "@other/*"]))
+    assert rung.withdrawal() is None  # a pattern for another tool holds nothing
+    hooks.reload(HooksConfig(confirm_tools=[pattern]))
+    assert rung.withdrawal() is not None
+    _run(rung.floor(_listed_event(call)))
+    assert _outcomes(world) == ["auto_approved", "auto_approve_declined"]
+
+
+def test_a_confirm_list_that_cannot_be_matched_under_the_lock_withdraws(world) -> None:
+    hooks = HookManager()
+    rung = _rung(hooks)
+    assert _run(rung.approver(_Owner())(_event())) is True
+    hooks.reload(SimpleNamespace(confirm_tools_unknown=False, confirm_tools=[None]))  # type: ignore[arg-type]
     assert rung.withdrawal() is not None
 
 

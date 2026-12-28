@@ -421,13 +421,24 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
     """Whether an operator ``hooks.confirm_tools`` pattern names this call.
 
     The gate's own grants withhold on the same match (``gate_tiers._operator_confirms``);
-    this rung runs after the gate, so it asks again. Every call is matched on its
-    title, normalized title and tool name, a shell call also on each command segment,
-    an MCP call also on its MCP identity spellings. Fails CLOSED: no hooks config, or
-    a confirm list the load could not read, names every call.
+    this rung runs after the gate, so it asks again: the loaded list
+    (:func:`_operator_confirms_in_memory`), then whether a config file that cannot be
+    read now may hold it, which reads the files after a degraded load.
+    """
+    from kiro_crew.platform.governance import confirm_tools_unknown_now
+
+    return _operator_confirms_in_memory(state, event) or confirm_tools_unknown_now()
+
+
+def _operator_confirms_in_memory(state: Any, event: Any) -> bool:
+    """Whether the ``hooks.confirm_tools`` list loaded now names this call. No file.
+
+    Every call is matched on its title, normalized title and tool name, a shell call
+    also on each command segment, an MCP call also on its MCP identity spellings.
+    Fails CLOSED: no hooks config, or a confirm list the load could not read, names
+    every call.
     """
     from kiro_crew.hooks import _normalize_tool_name, _tool_matches, mcp_identity_ref
-    from kiro_crew.platform.governance import confirm_tools_unknown_now
     from kiro_crew.shell_grant_match import event_confirm_targets
 
     builder = getattr(state, "context_builder", None)
@@ -451,9 +462,7 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
         ref = mcp_identity_ref(server, tool)
         targets += [ref, f"Running: {ref}", mcp_identity_ref(server, ""), f"mcp__{server}__{tool}"]
     patterns = list(getattr(config, "confirm_tools", None) or ())
-    if any(_tool_matches(p, t) for p in patterns for t in targets if t):
-        return True
-    return confirm_tools_unknown_now()
+    return any(_tool_matches(p, t) for p in patterns for t in targets if t)
 
 
 def _approve_for_me_allows(state: Any, session_key: str, event: Any) -> bool:
