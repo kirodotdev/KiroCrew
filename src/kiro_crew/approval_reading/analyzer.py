@@ -260,6 +260,58 @@ def _stdin_heredoc(command: ShellCommand) -> HereDoc | None:
     return None
 
 
+#: Programs that leave what an interpreter beside them runs as it was.
+_BESIDE = frozenset({"cd", "echo", "tail", "head", "grep", "wc", "mkdir", "ls", "pwd", "sleep"})
+_PLAIN_FLAG = re.compile(r"-[eux]+|-B|-|pipefail")
+_PLAIN_REDIRECT = re.compile(r"0?<<(?!<).*|2>&1|[12]?>>?[\w./-]+", re.DOTALL)
+#: Wrapper options that change neither the program nor where or how it runs.
+_PLAIN_WRAPPER_OPTIONS = {
+    "sudo": re.compile(r"-[ugnEH]|--"),
+    "timeout": re.compile(r"-[sk]|--preserve-status|--foreground"),
+    "nice": re.compile(r"-n|-\d+"),
+    "xargs": re.compile(r"-[0rnIPd].*"),
+}
+
+
+def _plain(commands: list[ShellCommand]) -> bool:
+    """Whether the card can be certain which script body the *commands* run.
+
+    Only a few forms count. Anything else may change what runs, so no body is
+    taken for the program and no comment in one is left out.
+    """
+    before = ""
+    for command in commands:
+        if command.separator not in ("", ";", "\n", "&&", "|") or not all(
+            _PLAIN_REDIRECT.fullmatch(op.raw + (target.raw if target else ""))
+            for op, target in command.redirects
+        ):
+            return False
+        if not command.words:
+            continue
+        argv = [word.raw for word in command.argv]
+        if argv[:1] in (["sudo"], ["nohup"]):
+            argv = argv[1:]
+        elif argv[:1] == ["timeout"] and re.fullmatch(r"[0-9.]+[smhd]?", "".join(argv[1:2])):
+            argv = argv[2:]
+        if not argv:
+            return False
+        if argv[0] in ("bash", "sh", "python", "python3"):
+            rest = argv[1:]
+            while rest and (_PLAIN_FLAG.fullmatch(rest[0]) or rest[0] in ("-o", "-euo")):
+                rest = rest[1:]
+            if not rest and (not command.heredocs or before == "|"):
+                return False
+            if rest and rest[0].startswith("-") and rest[0] != "-c":
+                return False
+        elif argv[0] == "cat":
+            if any(word.startswith("-") and word != "-" for word in argv[1:]):
+                return False
+        elif argv[0] not in _BESIDE:
+            return False
+        before = command.separator
+    return True
+
+
 def _flag_tip(program: str, raw: str) -> str:
     tip = rules()["flags"].get(program, {}).get(raw.split("=", 1)[0])
     return f"f.{tip}" if tip else ""
@@ -276,6 +328,7 @@ class _Shell:
         self.parts: list[Part] = []
         self.bodies: list[tuple[int, int]] = []
         self.skip: list[tuple[int, int]] = []
+        self.plain = False
 
     # -- grouping ---------------------------------------------------------
 
@@ -312,6 +365,8 @@ class _Shell:
             # Part of the text belongs to no command read here: show it all, claim nothing.
             raise _Too
         self.skip = shell_comments(self.source, top)
+        # A body is certain only at the top, in a plain command with no substitution.
+        self.plain = self.depth == 0 and len(every) == len(top) and _plain(top)
         starts = [0] + [g[0].steps[0].start for g in groups[1:]]
         ends = starts[1:] + [len(self.source)]
         functions = {
@@ -372,6 +427,12 @@ class _Shell:
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
+        if len(argv) > 2 and argv[0].raw == "function":
+            # ``function f { rm x; }`` on one line: the body is read like any other.
+            reading.functions.add(argv[1].raw)
+            argv = argv[2:]
+            while argv and argv[0].raw in _KEYWORDS:
+                argv.pop(0)
         if argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
@@ -433,7 +494,7 @@ class _Shell:
                 )
             ):
                 body = None
-            if body is not None and path.endswith((".sh", ".py")):
+            if body is not None and self.plain and path.endswith((".sh", ".py")):
                 # Written text that is code: its comments go, as in any other code.
                 find = python_comments if path.endswith(".py") else shell_comments
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
@@ -534,6 +595,13 @@ class _Shell:
                 # ``env -S`` makes its value the program, so what follows is not it.
                 reading.unread(step, "u.dynamic", name=raw)
                 return
+            option = raw.startswith("-")
+            allowed = _PLAIN_WRAPPER_OPTIONS.get(wrapper)
+            if (option and not (allowed and allowed.fullmatch(raw))) or (
+                wrapper == "env" and _ASSIGNMENT.fullmatch(raw)
+            ):
+                # It may change the program, the folder or what it reads.
+                reading.unread(step, "u.unknown", name=f"{wrapper} {raw}")
             if raw in takes:
                 index += 2
             elif raw.startswith("-") or (wrapper == "env" and _ASSIGNMENT.fullmatch(raw)):
@@ -919,6 +987,9 @@ class _Shell:
             value = values[index]
             if value == "-" or not value.startswith(("-", "+")):
                 break
+            if "i" in value and value != "-o":
+                # Interactive: it goes on to read stdin, and may run start-up files.
+                reading.unread(step, "u.from_input", name=base)
             if language == "python" and _PYTHON_FLAGS.fullmatch(value):
                 if value.endswith("c"):
                     inline = index
@@ -973,22 +1044,18 @@ class _Shell:
             return
         body = _stdin_heredoc(command)
         if body is not None:
-            step.say("s.inline", _PROGRAM)
-            step.fold = (body.start, body.end)
+            if self.plain:
+                step.say("s.inline", _PROGRAM)
+                step.fold = (body.start, body.end)
             # A shell fed on stdin shares it with what it runs: a command can take part
             # of a later line, so no line after the first is sure, comments included.
             shared = language == "shell" and "\n" in body.body.strip()
             if not _as_written(command):
                 reading.unread(step, "u.expanded")
-            elif language == "python":
-                self.skip += [
-                    (body.start + x, body.start + y) for x, y in python_comments(body.body)
-                ]
-            elif not shared:
-                self.skip += [
-                    (body.start + x, body.start + y) for x, y in shell_comments(body.body)
-                ]
-            if shared:
+            elif self.plain and not shared:
+                find = python_comments if language == "python" else shell_comments
+                self.skip += [(body.start + x, body.start + y) for x, y in find(body.body)]
+            if shared or not self.plain:
                 reading.unread(step, "u.from_input", name=base)
             read(body.body, step)
             self.bodies.append((body.start, body.end))
@@ -1006,8 +1073,8 @@ class _Shell:
         reason = ""
         if self.depth:
             reason = "nested"
-        elif not joined:
-            reason = "unresolved"
+        elif not joined or not self.plain:
+            reason = "written_unknown" if joined in reading.written else "unresolved"
         elif reading.dirty:
             # Something since the start may have rewritten it: the text on disk, or
             # written above, may not be what runs.

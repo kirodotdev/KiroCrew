@@ -592,6 +592,63 @@ def test_a_write_that_may_not_happen_does_not_name_the_script_text(command: str)
     assert "u.script_written_unknown" in str(analyzer.analyze(command)["steps"])
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env --s='echo hi' true",
+        "env --spl='echo hi' true",
+        "sudo --sh <<'A'\necho safe\nA",
+        "sudo --log <<'A'\necho safe\nA",
+        "env BASH_ENV=/tmp/e bash x.sh",
+        "env -C /tmp bash x.sh",
+        "sudo -D /tmp bash x.sh",
+        "sudo -i bash x.sh",
+        "PYTHONINSPECT=1 python3 x.py <<'A'\nprint(1)\nA",
+        "python3 -i x.py <<'A'\nprint(1)\nA",
+    ],
+)
+def test_a_form_that_may_change_what_runs_shows_no_script_body(command: str) -> None:
+    files = {name: analyzer.Script("echo ondisk\n") for name in ("x.sh", "x.py")}
+    reading = analyzer.analyze(command, files)
+    assert reading["unchecked"]
+    assert "echo ondisk" not in str(reading["steps"]) and "s.inline" not in str(reading["steps"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > x.sh <<'A'\necho hi\n#kept\nA\nbash < x.sh",
+        "cat > x.sh <<'A'\necho hi\n#kept\nA\ncat x.sh | sh",
+        "python3 -i <<'A'\nimport sys\n#kept\nA",
+    ],
+)
+def test_a_comment_that_something_could_run_stays_on_the_card(command: str) -> None:
+    assert "#kept" in str(analyzer.analyze(command)["steps"])
+
+
+def test_a_function_defined_on_one_line_is_read() -> None:
+    assert analyzer.analyze("function f { rm -rf build; }; f")["losses"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /srv/app && bash x.sh 2>&1 | tail -5",
+        "cat > x.sh <<'A'\necho ondisk\nA\nbash x.sh",
+    ],
+)
+def test_a_plain_script_run_is_still_previewed(command: str) -> None:
+    reading = analyzer.analyze(command, {"/srv/app/x.sh": analyzer.Script("echo ondisk\n")})
+    scripts = [s for step in reading["steps"] for s in step.get("scripts", [])]
+    assert [bool(s.get("blocks")) for s in scripts] == [True]
+
+
+def test_a_one_line_function_that_takes_a_name_is_what_runs() -> None:
+    command = "function bash { echo hi; }\nbash x.sh"
+    reading = analyzer.analyze(command, {"x.sh": analyzer.Script("echo ondisk\n")})
+    assert reading["steps"][-1]["title"]["k"] == "s.call_function"
+
+
 def test_a_program_that_rewrites_its_heredoc_keeps_every_comment_shown() -> None:
     reading = analyzer.analyze("sed 's/#//' <<'A' > x.sh\n# rm -rf /srv/data\nA")
     assert "# rm -rf /srv/data" in str(reading["steps"])
