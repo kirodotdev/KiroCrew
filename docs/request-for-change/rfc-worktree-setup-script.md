@@ -22,7 +22,8 @@ differ, the code wins.
 
 ## Summary
 
-Kiro Crew makes git worktrees for a person's repository on four paths, and each one
+Kiro Crew makes git worktrees for a person's repository on four paths this RFC
+covers (a task run's worktree is left to open question 6), and each one
 starts as a bare checkout: no installed dependencies, no generated files, no local
 `.env`. The agent working there finds out on its first build. Similar products let a
 repository name one setup script that runs when a worktree is created and show its
@@ -54,9 +55,16 @@ The paths that make a worktree of a person's repository, each its own
 | Bot worktree (one per Bot or per worker) | the worker's turn start | `ensure` -> `_create` in `src/kiro_crew/crewmate_worktree.py`, called from `src/kiro_crew/dashboard/crewmate_worktree_scope.py` |
 | `spawn_run` `isolate: "worktree"` | a run's start, before its session exists | `make_run_worktree` in `src/kiro_crew/crewmate_worktree.py`, through `prepare_run_worktree` in `src/kiro_crew/subagent_worktree.py`, from `src/kiro_crew/subagent_manager/run_turn.py` |
 
-One more `git worktree add` exists, in the auto-improvement app
-(`apps/builtins/auto_improvement/spine/proposer.py`), on the app's own clone. It is
-not a person's worktree and is out of scope.
+Two other `git worktree add` calls exist, and this RFC leaves both out:
+
+- A task run's isolation (`task_run`), in `src/kiro_crew/git_coord.py` (the add,
+  and its re-add on retry). It does make a worktree in a person's repository, but
+  it runs git through its own `_git_effect` -> `_git`, not `_run_git`, and does
+  not pass `_git_no_repo_code()`. So unlike the four paths above, git hooks are not
+  switched off there: a `post-checkout` hook can run, inside `_git`'s sandbox tier.
+  Open question 6 asks whether it joins. (Checked on main at `88d56e7848`.)
+- A pod job's checkout in `src/kiro_crew/cloud/host_pod_job.py`, which falls under
+  the pods non-goal.
 
 What runs after the add today:
 
@@ -107,7 +115,8 @@ asked.
 Goals:
 
 - A repository names one setup script, in a file it ships.
-- It runs on every worktree Kiro Crew makes of that repository, on all four paths.
+- It runs on every worktree Kiro Crew makes of that repository on the four paths in
+  section 1.
 - It runs only after the owner approved those bytes for that repository, and the
   approval reaches later worktrees without asking again.
 - It never delays the create route or the first turn.
@@ -118,8 +127,9 @@ Non-goals:
 
 - Running git's `post-checkout` or any other git hook. Those stay off.
 - Teardown on worktree removal. A later RFC can add it if asked for.
-- Worktrees made by hand with `git worktree add` in a shell, and the auto-improvement
-  app's own clone. Kiro Crew does not make those for a person.
+- Worktrees made by hand with `git worktree add` in a shell. Kiro Crew does not
+  make those for a person.
+- A task run's worktree (section 1), for now; see open question 6.
 - Passing credentials to the script. It gets the scrubbed environment (section 4.5).
 - Pods. Issue [#23414](https://github.com/kirodotdev/KiroCrew/issues/23414) asks for
   an operator-owned pod bootstrap and rules out worktree-provided code there.
@@ -406,6 +416,9 @@ under the data home, which nothing reads after that.
    after the owner approved newer ones, which is more than one yes said. It also
    weakens section 6: a reused branch could go back to an older approved,
    agent-written script with no Review notice.
+6. Should a task run's worktree (`git_coord.py`) get the same no-hooks guard and the
+   consented setup? Default: not in this plan, and not one of the eight PRs in
+   section 12. The guard alone is a small, separate fix worth its own PR.
 
 ## 12. PR plan
 
