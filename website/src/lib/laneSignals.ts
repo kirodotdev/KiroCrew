@@ -1,10 +1,10 @@
 /** The live signals behind a session's lane. Apart from the sidebar, because an app's
  *  `useChatActivity` files a chat by them too. */
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
-import { crewRootOf } from '../../lib/crewMode'
-import { crewWorkCounts } from '../../lib/crewWork'
-import type { ChatSlot } from '../../types'
-import { hasRunningWork, type LaneExtras } from './sessionLane'
+import { normalizeRunSessionKey } from '../components/workflows/runModel'
+import { crewRootOf } from './crewMode'
+import { crewWorkCounts } from './crewWork'
+import type { ChatSlot } from '../types'
+import { hasRunningWork, type LaneExtras } from '../pages/chat/sessionLane'
 
 /** The row fields `crewLaneSets` reads. */
 type CrewLaneRow = Pick<ChatSlot, 'key' | 'running' | 'admission_queued' | 'subagents_running' | 'subagents_running_routed' | 'interrupted' | 'queue_depth' | 'queue_held_depth' | 'pending_approval' | 'created_by' | 'crew_root' | 'crew_work'>

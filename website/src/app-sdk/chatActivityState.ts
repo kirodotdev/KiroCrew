@@ -4,7 +4,7 @@
  */
 import { createSelector } from '@reduxjs/toolkit'
 import { knownChatLaunch } from '../components/appstore/chatLaunch'
-import { crewLaneSets, laneExtrasFor, type LaneSignals } from '../pages/chat/laneSignals'
+import { crewLaneSets, laneExtrasFor, type LaneSignals } from '../lib/laneSignals'
 import { hasRunningWork, inferLane } from '../pages/chat/sessionLane'
 import type { RootState } from '../store'
 import {

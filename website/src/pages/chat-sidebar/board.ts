@@ -14,7 +14,7 @@ import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { SESSION_LANES, inferLane } from '../chat/sessionLane'
-import { laneExtrasFor } from '../chat/laneSignals'
+import { laneExtrasFor } from '../../lib/laneSignals'
 import type { Slot } from './types'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
 
@@ -318,7 +318,7 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
 /** The column writes, typed once for the owners that call them. */
 export type BoardColumnMutations = ReturnType<typeof useBoardColumnMutations>
 
-export { crewLaneSets, laneExtrasFor, type LaneSignals } from '../chat/laneSignals'
+export { crewLaneSets, laneExtrasFor, type LaneSignals } from '../../lib/laneSignals'
 
 /** Whether a slot belongs in a column. */
 export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet, crewBusySet, crewOpenSet, crewStalledSet, crewPersonSet, crewApprovalSet }: {
