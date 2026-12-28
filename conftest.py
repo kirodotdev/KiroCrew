@@ -510,6 +510,7 @@ if _READ_BUDGET_RAISE:
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard
