@@ -1,4 +1,4 @@
-"""Opt-in cyclic-GC tuning for the gateway, behind ``KIROCREW_GC_WARM_FREEZE``.
+"""Cyclic-GC tuning for the gateway: a higher gen-2 threshold always, a warm freeze opt-in.
 
 The gateway's full (generation 2) collections stop every thread, the event loop
 included, for as long as it takes to walk every long-lived tracked object. Two
@@ -12,14 +12,19 @@ things make them frequent and long on a busy gateway:
   a quarter of the long-lived total, so objects that live for seconds or minutes
   keep triggering passes over the whole heap.
 
-With the switch on, the gateway does two things:
+The gateway does two things:
 
 * :func:`apply_threshold` raises the generation-2 threshold to
   :data:`GEN2_THRESHOLD` once, at boot, so a full pass needs 100 generation-1
-  collections instead of 10.
-* :func:`freeze_when_warm` calls ``gc.freeze()`` once, after warm-up finishes (the
-  dashboard's ``startup_tabs_rebuilt`` event), so later full passes skip the heap
-  that warm-up built.
+  collections instead of 10. Always on: it collects the same garbage, only less
+  often. On a busy gateway (about 750k long-lived objects, two generation-1
+  collections a second) CPython's default ran a 0.5-1 s full pass every ~24 s,
+  3-10% of wall time with every thread stopped; at 100 a full pass needs about
+  a minute of generation-1 collections first.
+* With ``KIROCREW_GC_WARM_FREEZE`` on, :func:`freeze_when_warm` calls
+  ``gc.freeze()`` once, after warm-up finishes (the dashboard's
+  ``startup_tabs_rebuilt`` event), so later full passes skip the heap that
+  warm-up built.
 
 Cost: a frozen object is never collected by the cyclic collector. An object that
 was alive at the freeze and later becomes part of an unreachable cycle stays in
@@ -27,7 +32,7 @@ memory for the life of the process, and finalizers on such a cycle never run.
 Freezing once bounds that to whatever was alive at that moment, which is why
 :func:`freeze_after_warm_up` freezes at most once per process.
 
-Off by default. With the switch off nothing here touches the collector.
+The freeze is off by default; with the switch off, the threshold is the only change.
 """
 
 from __future__ import annotations
@@ -40,10 +45,9 @@ from typing import Final
 
 logger = logging.getLogger(__name__)
 
-#: Turns the tuning on when set to ``1``, ``true``, ``yes`` or ``on``.
+#: Turns the warm freeze on when set to ``1``, ``true``, ``yes`` or ``on``.
 SWITCH_ENV: Final[str] = "KIROCREW_GC_WARM_FREEZE"
-#: Generation-1 collections between two full collections while the switch is on
-#: (CPython's default is 10).
+#: Generation-1 collections between two full collections (CPython's default is 10).
 GEN2_THRESHOLD: Final[int] = 100
 
 _TRUTHY_ON: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
@@ -51,14 +55,12 @@ _state: dict[str, bool] = {"frozen": False}
 
 
 def enabled() -> bool:
-    """Whether ``KIROCREW_GC_WARM_FREEZE`` turns the tuning on."""
+    """Whether ``KIROCREW_GC_WARM_FREEZE`` turns the warm freeze on."""
     return os.environ.get(SWITCH_ENV, "").strip().lower() in _TRUTHY_ON
 
 
 def apply_threshold() -> bool:
-    """Set the generation-2 threshold to :data:`GEN2_THRESHOLD` when the switch is on."""
-    if not enabled():
-        return False
+    """Set the generation-2 threshold to :data:`GEN2_THRESHOLD`, keeping the younger two."""
     gen0, gen1, _gen2 = gc.get_threshold()
     gc.set_threshold(gen0, gen1, GEN2_THRESHOLD)
     return True

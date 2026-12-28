@@ -551,7 +551,7 @@ class TestRunFreezesBootHeap:
 
 
 class TestRunGcWarmFreeze:
-    """``KIROCREW_GC_WARM_FREEZE``: off changes nothing; on, gen-2 threshold 100 and one warm freeze."""
+    """Gen-2 threshold 100 always; ``KIROCREW_GC_WARM_FREEZE`` on adds one warm freeze."""
 
     @pytest.fixture(autouse=True)
     def _restore_gc(self):
@@ -633,15 +633,17 @@ class TestRunGcWarmFreeze:
         return warm, freezes
 
     @pytest.mark.asyncio
-    async def test_switch_off_freezes_only_at_bind_and_keeps_thresholds(self, monkeypatch):
+    async def test_switch_off_freezes_only_at_bind_and_still_sets_threshold(self, monkeypatch):
         import gc
+
+        from kiro_crew import gc_tuning
 
         warm, freezes = await self._boot(monkeypatch, switch=None)
         warm.set()
         for _ in range(3):
             await asyncio.sleep(0)
         assert freezes == [False]
-        assert gc.get_threshold() == (700, 10, 10)
+        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
 
     @pytest.mark.asyncio
     async def test_switch_on_sets_threshold_and_freezes_once_after_warm_up(self, monkeypatch):

@@ -1,4 +1,4 @@
-"""``kiro_crew.gc_tuning``: off by default; on, one threshold change and one freeze after warm-up."""
+"""``kiro_crew.gc_tuning``: the gen-2 threshold always; the switch adds one freeze after warm-up."""
 
 from __future__ import annotations
 
@@ -36,10 +36,10 @@ class TestSwitchOff:
         monkeypatch.setenv(gc_tuning.SWITCH_ENV, value)
         assert gc_tuning.enabled() is False
 
-    def test_thresholds_untouched(self) -> None:
-        before = gc.get_threshold()
-        assert gc_tuning.apply_threshold() is False
-        assert gc.get_threshold() == before
+    def test_gen2_threshold_still_applied_and_younger_kept(self) -> None:
+        gc.set_threshold(700, 10, 10)
+        assert gc_tuning.apply_threshold() is True
+        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
 
     @pytest.mark.asyncio
     async def test_no_freeze_after_warm_up(self, _isolated_collector) -> None:
