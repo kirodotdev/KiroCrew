@@ -591,6 +591,7 @@ class _FakeHost:
         self._sandbox_cleanup: str | None = None
         self._sandbox_wrapped_by_crew = False
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._spawn_write_dirs: tuple[str, ...] = ()
         self._child_env_names: frozenset[str] = frozenset()
         self._spawn_work_dir = str(work_dir)
         self._bound_workspace_fd: int | None = None
@@ -798,6 +799,9 @@ def test_the_tail_hands_the_plan_mask_and_the_scratch_window_to_the_sandbox(
     assert host._sandbox_cleanup == "/run/launcher.sh"
     assert host._sandbox_wrapped_by_crew is True
     assert host._sandbox_hidden_dirs == ("/srv/creds/.aws",)
+    # The folders the Windows mask labels writable at spawn: the
+    # sub-agent placement reads them before it opens a session on this process.
+    assert host._spawn_write_dirs == (str(tmp_path), str(tmp_path / "scratch"))
     # The verdict the child's env was built with, for the servers it starts later.
     assert host._ssh_auth_sock_forwarded is True
     # The cgroup scope is OUTERMOST, around the sandboxed command.
