@@ -66,7 +66,7 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
       queryClient.invalidateQueries({ queryKey: ['cleanup-preview'] })
     },
     onError: (e) => {
-      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.archive_failed'))
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.archive_request_failed'))
       setCleanupError(message); setCleanupErrorReport(report)
     },
   })

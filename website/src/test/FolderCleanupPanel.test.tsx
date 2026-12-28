@@ -463,7 +463,7 @@ describe('FolderCleanupPanel on one folder', () => {
     mount(vi.fn(), { root: FOLDERS[0] }, { slots: SLOTS })
     fireEvent.click(await screen.findByTestId('folder-cleanup-confirm'))
     const notice = await screen.findByTestId('folder-cleanup-error')
-    expect(notice.textContent).toContain('Something went wrong')
+    expect(notice.textContent).toContain('Could not finish the cleanup. Check the connection to the gateway, then try again.')
     expect(notice.textContent).not.toContain('Unexpected token')
   })
 

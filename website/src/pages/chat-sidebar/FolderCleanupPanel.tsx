@@ -241,7 +241,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
       onClose()
     },
     onError: (e) => {
-      const { message, report } = thrownNotice(e, i18nT('components.errorBoundary.something_went_wrong'))
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.cleanup_request_failed'))
       setError(message); setErrorReport(report)
     },
   })

@@ -194,7 +194,7 @@ export function useBulkModelSwitch({ localSlots, slots }: {
       }
     },
     onError: (e) => {
-      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.switch_failed'))
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.switch_request_failed'))
       setBulkModelError(message, report)
     },
   })

@@ -618,7 +618,7 @@ describe('ChatSidebar — Switch All Sessions panel', () => {
     await openHeaderPanel('Switch all to model…')
     fireEvent.click(screen.getByRole('option', { name: /auto/i }))
     fireEvent.click(screen.getByText(/^Switch 1 session$/))
-    expect(await screen.findByText('Switch failed')).toBeTruthy()
+    expect(await screen.findByText('Could not switch the sessions. Check the connection to the gateway, then try again.')).toBeTruthy()
     expect(screen.queryByText('gateway down')).toBeNull()
   })
 
@@ -727,7 +727,7 @@ describe('ChatSidebar — header menu view + tag entries', () => {
     fireEvent.click(await screen.findByText('Switch to board view'))
     const banner = await screen.findByTestId('lane-seed-error')
     expect(banner.textContent).toContain('Could not add the automatic columns')
-    expect(banner.textContent).toContain('Something went wrong')
+    expect(banner.textContent).toContain('Check the connection to the gateway, then press Try again.')
     expect(banner.textContent).not.toContain('persist failed')
     // The notice is the shared ErrorNotice (hand-off inside); the retry is a
     // separate control beside it, not text inside the banner.

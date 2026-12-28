@@ -309,7 +309,7 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
       // Without this the toggle has already flipped to board view and nothing
       // renders: no board, no message, no way to tell it failed from an empty
       // one. Report it and hand back list view when nothing was created.
-      const { message, report } = thrownNotice(e, i18nT('components.errorBoundary.something_went_wrong'))
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.lane_seed_request_failed'))
       setSeedError(message)
       setSeedErrorReport({ message, report })
       queryClient.invalidateQueries({ queryKey: ['tag-columns'] })

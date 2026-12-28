@@ -29,7 +29,11 @@ const wrap = (qc: QueryClient) => ({ children }: { children: ReactNode }) => (
   <QueryClientProvider client={qc}>{children}</QueryClientProvider>
 )
 
-beforeEach(() => { Object.values(mocks).forEach(m => m.mockReset()) })
+beforeEach(() => {
+  mocks.createTagColumn.mockReset()
+  mocks.cleanupSessions.mockReset()
+  mocks.chatSlotsModel.mockReset()
+})
 
 describe('thrown request text (#60983)', () => {
   it('board lane seed reports the translated line', async () => {
@@ -41,7 +45,7 @@ describe('thrown request text (#60983)', () => {
       paintedWidthRef: { current: 260 }, widenForBoard: vi.fn(), setSeedError,
     }), { wrapper: wrap(qc) })
     await act(async () => { await result.current.seedStateLanesMutation.mutateAsync().catch(() => undefined) })
-    expect(setSeedError).toHaveBeenCalledWith('Something went wrong')
+    expect(setSeedError).toHaveBeenCalledWith('Check the connection to the gateway, then press Try again.')
   })
 
   it('session cleanup reports the translated line', async () => {
@@ -54,7 +58,7 @@ describe('thrown request text (#60983)', () => {
       cleanupOpen: false, setCleanupOpen: vi.fn(), activeSlot: null, dispatch: vi.fn(), queryClient: qc,
     }), { wrapper: wrap(qc) })
     await act(async () => { await result.current.cleanupMutation.mutateAsync().catch(() => undefined) })
-    await waitFor(() => expect(result.current.cleanupError).toBe('Archive failed'))
+    await waitFor(() => expect(result.current.cleanupError).toBe('Could not archive the sessions. Check the connection to the gateway, then try again.'))
   })
 
   it('bulk model switch reports the translated line', async () => {
@@ -64,7 +68,7 @@ describe('thrown request text (#60983)', () => {
     await act(async () => {
       await result.current.bulkModelMutation.mutateAsync({ model: 'auto', skipRunning: true }).catch(() => undefined)
     })
-    await waitFor(() => expect(result.current.bulkModelError).toBe('Switch failed'))
+    await waitFor(() => expect(result.current.bulkModelError).toBe('Could not switch the sessions. Check the connection to the gateway, then try again.'))
   })
 
   it("keeps an ApiError's own message, the gateway's reason or its translated line", async () => {
