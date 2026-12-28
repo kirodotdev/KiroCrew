@@ -216,7 +216,7 @@ async def test_a_job_paused_or_removed_before_a_cron_worker_takes_its_run(
             assert await other.remove_job_async(job.id, actor="test", source="test") is True
         return verdict
 
-    def run_command(*args: Any) -> dict[str, Any]:
+    def run_command(*args: Any, **_kwargs: Any) -> dict[str, Any]:  # run_cancelled=
         started.append(args)
         return {"status": "ok", "output": ""}
 
