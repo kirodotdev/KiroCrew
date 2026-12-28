@@ -163,6 +163,15 @@ class TestRecycleIfIdle:
         cast(Any, backend_mod.SecurityEventLog).return_value.log_api_access.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_recycled_wsl_launch_warns_linux_side_may_survive(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        backend = _make_backend()
+        backend.launch_argv = ("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py")
+        assert await backend.recycle_if_idle() is True
+        assert "Windows side only" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_audit_failure_never_breaks_recycle(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

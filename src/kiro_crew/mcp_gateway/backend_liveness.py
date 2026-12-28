@@ -742,6 +742,7 @@ async def recycle_if_idle(self: Backend) -> bool:
                     pid,
                     kill_failed,
                 )
+            _warn_wsl_survivor(self)
             # SEL audit: SIGKILLing a pooled backend is a security-relevant
             # action — record it in the HMAC-chained event log regardless
             # of which path (abort frame or plain disconnect) got us here.
@@ -762,7 +763,7 @@ async def recycle_if_idle(self: Backend) -> bool:
 
 
 def _warn_wsl_survivor(self: Backend) -> None:
-    """Say that a forced stop of a ``wsl.exe`` backend ended the Windows side only.
+    """Say that a forced stop or recycle of a ``wsl.exe`` backend ended the Windows side only.
 
     The Linux server runs under the distribution's init, so ``taskkill /T`` and
     ``TerminateProcess`` never reach it: a server that ignores stdin EOF and
