@@ -2572,6 +2572,20 @@ measures, never above.
   the singleton to a per-test, per-xdist-worker directory built `sync=True` — no
   background writer at all — so no concurrent writer exists to contend with.
 
+  A singleton also outlives a **patch on its instance**. pytest's
+  `monkeypatch.setattr(obj, "method", fake)` records `getattr(obj, "method")`, a bound
+  method, and `undo()` sets that bound method ON THE INSTANCE. For the rest of the
+  worker the instance attribute hides any class patch of the same name: a later
+  `monkeypatch.setattr(SecurityEventLog, "log_api_access", MagicMock())` sees no call
+  and its `call_args` is `None`. MEASURED on main (#61132 → Windows shard 6, 12-28):
+  `test_app_update_ask.py` patched `sel().log_api_access`, and two
+  `test_chat_rename_directive.py` tests failed only on the xdist worker that ran it
+  first. Patch the class (`type(sel())`) or a private `object.__new__` instance. The
+  rootdir floor `test/conftest_floor_monkeypatch.py` also makes `undo()` delete an
+  instance attribute that the patch created over a class attribute, so the leak cannot
+  outlive the test whatever the spelling; objects with their own
+  `__setattr__`/`__delattr__` (mocks) keep pytest's behaviour.
+
   The **lazy-resolving worker** is the second shape, and it writes into the operator's
   REAL home rather than a stray temp dir. `install_receipt.dispatch()` handed the
   receipt write to a daemon thread that called `beacon.config_dir()` *on that thread*.
