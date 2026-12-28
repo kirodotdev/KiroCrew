@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.channel_host import bot_messaging
 from kiro_crew.channel_host.routing import Delivery, Routes
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 
@@ -90,8 +91,14 @@ async def test_a_key_file_that_cannot_be_removed_still_retires_the_server(
 ) -> None:
     host = _routed_host(tmp_path, [])
     server = host.server(bot_messaging.SERVER)
-    stopped: list[bool] = []
-    server.proc = SimpleNamespace(returncode=None, terminate=lambda: stopped.append(True))
+    stopped: list[Any] = []
+    server.proc = SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)
+
+    async def reap(proc: Any) -> None:
+        stopped.append(proc)
+        proc.returncode = -15
+
+    monkeypatch.setattr(server, "_reap", reap)
 
     def refuse(self: Path, missing_ok: bool = False) -> None:
         raise PermissionError("read-only")
@@ -99,7 +106,7 @@ async def test_a_key_file_that_cannot_be_removed_still_retires_the_server(
     monkeypatch.setattr(Path, "unlink", refuse)
     before = server.keys_version
     await server.remove_bot("momo")
-    assert stopped == [True] and server.keys_version == before + 1
+    assert stopped == [server.proc] and server.keys_version == before + 1
     assert "momo" not in server.event_keys and "momo" not in server.action_keys
 
 

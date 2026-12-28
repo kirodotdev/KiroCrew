@@ -252,17 +252,22 @@ class ServerProcess:
         self._started_keys = 0
         #: Set by :meth:`replace`: a wait before the next start ends now.
         self._wake = asyncio.Event()
-        #: The restart's stop-and-reap task, awaited before the next start.
+        #: The restart's stop-and-reap task, kept until done, plus a stop failure.
+        #: A failed restart stop blocks respawn until the host restarts; replace()
+        #: keeps that error rather than clearing it.
         self._restart_reap: asyncio.Task[None] | None = None
         self._restart_reap_proc: asyncio.subprocess.Process | None = None
+        self._restart_failed: str | None = None
 
     def _schedule_restart_reap(self, proc: asyncio.subprocess.Process) -> asyncio.Task[None]:
         """Stop *proc*'s whole tree for a restart, once per running process."""
         task = self._restart_reap
-        if task is None or task.done() or self._restart_reap_proc is not proc:
-            task = asyncio.create_task(self._reap(proc))
-            self._restart_reap = task
-            self._restart_reap_proc = proc
+        if task is not None and not task.done() and self._restart_reap_proc is proc:
+            return task
+        task = asyncio.create_task(self._reap_for_restart(proc))
+        self._restart_reap = task
+        self._restart_reap_proc = proc
+        self._restart_failed = None
         return task
 
     def add_bot(self, bot: BotSpec) -> None:
@@ -311,9 +316,19 @@ class ServerProcess:
                 "channel host: %s/%s key file not removed (%s)", self.spec.name, name, exc
             )
         self.keys_version += 1
-        if self.proc is not None and self.proc.returncode is None:
+        reap = self._restart_reap
+        if reap is not None:
             self.ready.clear()
-            await self._schedule_restart_reap(self.proc)
+            try:
+                await asyncio.shield(reap)
+            except OSError as exc:
+                self._note_tree_stop_failure(exc)
+        elif self.proc is not None and self.proc.returncode is None:
+            self.ready.clear()
+            try:
+                await asyncio.shield(self._schedule_restart_reap(self.proc))
+            except OSError as exc:
+                self._note_tree_stop_failure(exc)
 
     async def replace(self, spec: ServerSpec) -> None:
         """Run *spec* from the next start, which is asked for now.
@@ -338,10 +353,18 @@ class ServerProcess:
             self.action_keys.setdefault(b.name, secrets.token_urlsafe(32))
             self.event_keys.setdefault(b.name, secrets.token_urlsafe(32))
         self.keys_version += 1
-        self.last_error = None
+        if self._restart_failed is None:
+            self.last_error = None
         # A start that failed, or one the policy holds, is tried again now.
         self._wake.set()
-        if self.proc is not None and self.proc.returncode is None:
+        reap = self._restart_reap
+        if reap is not None:
+            self.ready.clear()
+            try:
+                await asyncio.shield(reap)
+            except OSError as exc:
+                self._note_tree_stop_failure(exc)
+        elif self.proc is not None and self.proc.returncode is None:
             self.ready.clear()
             # Bounded: a child that will not stop is killed, so the next start runs.
             await self._reap(self.proc)
@@ -463,7 +486,12 @@ class ServerProcess:
             runtime_file(self.state_root, self.spec.name, b.name).unlink(missing_ok=True)
 
     async def _start(self) -> asyncio.subprocess.Process:
-        from kiro_crew.platform_compat import IS_POSIX
+        from kiro_crew.platform_compat import (
+            CREATE_SUSPENDED,
+            IS_POSIX,
+            IS_WINDOWS,
+            start_in_tree_job,
+        )
 
         # First: a failure from here on, a port that cannot be had included, is this
         # start's own, so ``run`` records it and backs off.
@@ -490,6 +518,9 @@ class ServerProcess:
         mine, theirs = socket.socketpair() if _HANDS_SECRET else (None, None)
         if theirs is not None:
             env[PROOF_FD_ENV] = str(theirs.fileno())
+        spawn_kwargs: dict[str, Any] = {}
+        if IS_WINDOWS:
+            spawn_kwargs["creationflags"] = CREATE_SUSPENDED
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.spec.command,
@@ -499,6 +530,7 @@ class ServerProcess:
                 stderr=log,
                 start_new_session=IS_POSIX,
                 pass_fds=() if theirs is None else (theirs.fileno(),),
+                **spawn_kwargs,
             )
         except BaseException:
             if mine is not None:
@@ -509,6 +541,8 @@ class ServerProcess:
             if theirs is not None:
                 theirs.close()  # the server holds its own copy
             env.clear()  # the resolved credential stays in the child only
+        if IS_WINDOWS and isinstance(proc, asyncio.subprocess.Process):
+            start_in_tree_job(proc)
         if mine is not None:
             self._secret_task = asyncio.create_task(self._take_secret(mine, proc, start))
         try:
@@ -599,12 +633,24 @@ class ServerProcess:
         if len(got) == SECRET_BYTES and self.start == start and proc.returncode is None:
             self.secret = got
 
-    async def _reap(self, proc: asyncio.subprocess.Process) -> None:
+    async def _reap(self, proc: asyncio.subprocess.Process) -> bool:
         from kiro_crew.platform_compat import terminate_and_reap
 
         self._retire()
         if proc.returncode is None:
-            await terminate_and_reap(proc, grace=STOP_GRACE_SECS)
+            confirmed = await terminate_and_reap(proc, grace=STOP_GRACE_SECS)
+            return confirmed is not False
+        return True
+
+    async def _reap_for_restart(self, proc: asyncio.subprocess.Process) -> None:
+        confirmed = await self._reap(proc)
+        if confirmed is False:
+            raise OSError(f"channel server tree stop was not confirmed for pid {proc.pid}")
+
+    def _note_tree_stop_failure(self, exc: Exception) -> None:
+        self._restart_failed = f"channel server tree stop failed: {exc}"
+        self.last_error = self._restart_failed
+        logger.warning("channel host: server %r %s", self.spec.name, self._restart_failed)
 
     async def _push_posting(self) -> None:
         """Tell the server which of its bots the policy lets post now.
@@ -669,10 +715,26 @@ class ServerProcess:
             while True:
                 pending = self._restart_reap
                 if pending is not None:
+                    failure: Exception | None = None
+                    try:
+                        await asyncio.shield(pending)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        failure = exc
+                        self._note_tree_stop_failure(exc)
+                    else:
+                        self._restart_failed = None
                     self._restart_reap = None
                     self._restart_reap_proc = None
-                    with contextlib.suppress(Exception):
-                        await pending
+                    if failure is not None:
+                        self.last_error = self._restart_failed
+                        await self._pause(RESPAWN_CAP_SECS)
+                        continue
+                if self._restart_failed is not None:
+                    self.last_error = self._restart_failed
+                    await self._pause(RESPAWN_CAP_SECS)
+                    continue
                 asked = self.keys_version
                 if self.permitted is not None and not await self.permitted(self.spec.policy_member):
                     logger.warning(
@@ -738,9 +800,13 @@ class ServerProcess:
             pending = self._restart_reap
             self._restart_reap = None
             self._restart_reap_proc = None
-            if pending is not None and not pending.done():
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(pending)
+            if pending is not None:
+                if pending.done():
+                    with contextlib.suppress(BaseException):
+                        pending.exception()
+                else:
+                    with contextlib.suppress(Exception):
+                        await asyncio.shield(pending)
             try:
                 if self.proc is not None:
                     await asyncio.shield(self._reap(self.proc))
