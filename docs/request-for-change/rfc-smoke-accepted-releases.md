@@ -180,13 +180,20 @@ to the pinned range alone.
 ### 4.4 The check
 
 `_outside_tested_range` returns `None` for a version listed for that backend, as it already
-does for a version inside the range. Everything that calls it (`untested_version_issue`,
-`untested_startup_hint`) follows with no change of its own. `_tested_range_label` names the
-listed releases next to the range, so a notice for an unlisted release reads, for example,
-"outside the tested range 0.115.x (also tested: 0.118.1)".
+does for a version inside the range, so `untested_version_issue` and `untested_startup_hint`
+draw nothing for it. `_tested_range_label` names the listed releases next to the range, so a
+notice for an unlisted release reads, for example, "outside the tested range 0.115.x (also
+tested: 0.118.1)".
 
-The install hint (`CLAUDE_ACP_TESTED_INSTALL` and the others) keeps naming the pin, so a new
-install matches the recordings (open question 6).
+`_outside_tested_range` also reports whether a release is newer than the range, and
+`untested_startup_hint` words its hint by that ("newer than the versions Crew works with ...
+To go back"). A release between the range and a listed one (0.118.0 with 0.118.1 listed) is
+newer than the range but older than a tested release, so Phase 1 words that case without a
+direction: Crew has not tested this release, and these are the tested ones.
+
+The install hints keep what they name today (open question 6): the exact pin for claude
+(`CLAUDE_ACP_TESTED_INSTALL`), so a new install matches the recordings, and the major for
+codex (`CODEX_ACP_TESTED_INSTALL` installs `@2`, not the recorded 2.15.0).
 
 The file is keyed by backend id and read through the existing table, so the change adds no
 harness-identity branch.
@@ -217,14 +224,16 @@ a newer main. A third matrix leg, `accepted`, in `harness-smoke-weekly.yml` runs
 release that is neither the pin nor latest, capped at 3 per harness. Judging by the
 2026-12-28 run, a leg takes about 4 minutes. A red there removes the entry in the next data PR.
 
-Because only the notice reads the file, the worst case of a bad entry is a missing warning for
-up to a week. No gate is disabled.
+Because only the notice reads the file, the worst case of a bad entry is a missing warning. No
+gate is disabled. Detection and delivery differ: the weekly run proposes the removal within a
+week, but an installed Crew keeps the entry until it upgrades to a Crew release that carries
+the removal, the same delivery delay option A has for additions (section 5).
 
 ## 5. Where the set lives: options
 
 | Option | For | Against |
 |---|---|---|
-| **A. Committed data file, one weekly data-only PR** (recommended) | reviewable; ships with the package; works offline; no new trust boundary | users get a new entry with the next Crew release; one PR a week, for all harnesses |
+| **A. Committed data file, one weekly data-only PR** (recommended) | reviewable; ships with the package; works offline; no new trust boundary | users get a new entry, and a removal, with the next Crew release; one PR a week, for all harnesses |
 | B. Runtime fetch of a file the smoke job publishes | installed Crews learn a release at once | a network input at a trust boundary; offline behaviour; signing; governance; the smoke workflow is `contents: read` today |
 | C. A bot edits the range constants | none over A | bot edits to product code; harder to review; mixes data with the constants refusal gates and tests read |
 
@@ -282,8 +291,11 @@ The weekly step itself runs on a maintainer's Kiro Crew, so a maintainer has to 
 - a red at a newer release removes nothing older;
 - the leg runs at most 3 releases per harness.
 
-**Phase 4: codex in the smoke.** Add codex to `SMOKE_BACKENDS`. Exit criteria: the weekly run
-reports codex at the pin and at latest. Independent of phases 1 to 3.
+**Phase 4: codex in the smoke.** Add codex to `SMOKE_BACKENDS`, drive its scenarios through
+`AcpRuntime` as the codex probe does (`test/real_adapters/harness_probe/harness_smoke.py`
+builds an `AcpClient` today), and add its package to `PACKAGES` in
+`harness_smoke_report.py`. Exit criteria: the weekly summary reports codex at the pin and at
+latest. Independent of phases 1 to 3.
 
 Rough size: 5 to 7 files and about 150 to 250 lines plus tests over all phases.
 
@@ -316,8 +328,9 @@ of any phase fully undoes it. No config key is added.
    (`GOOSE_VERIFIED_VERSION_PREFIX`, `PI_ACP_VERIFIED_VERSION`), which today name only the pin?
 5. Strands and copilot: is an exact gate a permanent requirement, or could a gate-specific
    probe (a bundle-list diff, or the load marker plus one interrupt) earn them a version list?
-6. Should the install hints (`CLAUDE_ACP_TESTED_INSTALL` and the others) keep naming the pin?
-   Recommended: yes, so that new installs match the recordings.
+6. Should the install hints keep what they name today? Claude's (`CLAUDE_ACP_TESTED_INSTALL`)
+   names the exact pin; codex's (`CODEX_ACP_TESTED_INSTALL`) names the major. Recommended:
+   yes, so that a new claude install matches the recordings.
 
 Registry versions for reference, read from the ACP registry on 2026-12-28 at 20:41 UTC:
 kiro 3.14.0, claude-acp 0.120.1, codex-acp 2.18.0, opencode 2.6.7, goose 1.64.0, pi-acp
