@@ -103,19 +103,37 @@ _REPORT_AGAIN = (
 )
 
 
-def is_worker(state: Any, slot: Any) -> bool:
-    """Whether a conductor or a Bot dispatched *slot*, as the session list stamps it."""
+@dataclasses.dataclass(frozen=True)
+class _Lineage:
+    """Every open chat's row and parent. One read walks all of them."""
+
+    rows: dict[str, dict[str, Any]]
+    parents: dict[str, Any]
+
+
+def _lineage(state: Any) -> _Lineage:
     from kiro_crew import crew_mode
     from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
 
+    parents = _frame_parents(state)
     try:
         rows = crew_mode.live_stamp_rows(
-            state._slots, _frame_parents(state), settled=crew_mode.lineage_is_settled()
+            state._slots, parents, settled=crew_mode.lineage_is_settled()
         )
     except Exception:
-        logger.warning("Could not tell whether %s is a worker", slot.key, exc_info=True)
-        return False
-    row = rows.get(slot.key, {})
+        logger.warning("Could not tell which chats are workers", exc_info=True)
+        rows = {}
+    return _Lineage(rows, parents or {})
+
+
+def is_worker(state: Any, slot: Any, lineage: _Lineage | None = None) -> bool:
+    """Whether a conductor or a Bot dispatched *slot*, as the session list stamps it.
+
+    A caller that asks for several chats reads *lineage* once and passes it.
+    """
+    from kiro_crew import crew_mode
+
+    row = (lineage or _lineage(state)).rows.get(slot.key, {})
     return bool(row.get(crew_mode.WORKER_FIELD) or row.get(crew_mode.MATE_ROOT_FIELD))
 
 
@@ -201,21 +219,20 @@ def tell_stopped(state: Any, slot: Any, entry: Any) -> None:
     slot._pending_subagent_failures.append(_note(entry, stopped_note(entry.named)))
 
 
-def conductor_of(state: Any, slot: Any) -> Any:
+def conductor_of(state: Any, slot: Any, lineage: _Lineage | None = None) -> Any:
     """The open chat that dispatched the worker *slot*; ``None`` when *slot* is no worker."""
-    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
-
-    if not is_worker(state, slot):
+    lineage = lineage or _lineage(state)
+    if not is_worker(state, slot, lineage):
         return None
-    parent = (_frame_parents(state) or {}).get(slot.key)
+    parent = lineage.parents.get(slot.key)
     # With the crew log off no parent is on record, only who made the chat.
     key = (parent or {}).get("key") or slot._created_by
     return state._slots.get(key) if key else None
 
 
-def tell_conductor(state: Any, slot: Any, how: str) -> None:
+def tell_conductor(state: Any, slot: Any, how: str, lineage: _Lineage | None = None) -> None:
     """Tell the conductor of the worker *slot*, in its next prompt, *how* a card ended."""
-    conductor = conductor_of(state, slot)
+    conductor = conductor_of(state, slot, lineage)
     if conductor is None or conductor.is_closing:
         return
     line = _conductor_text(slot.key, how)
@@ -286,11 +303,12 @@ async def record_stop(state: Any, *, restart: bool, woken: Collection[str] = ())
     """
     try:
         setattr(state, _OPEN_STOPS_ATTR, _stops(state) + 1)
+        ready = getattr(state, _OPEN_READY_ATTR, False) is True
         rows: list[tuple[Any, str]] = []
         items = _close_cards(state, frozenset(woken), rows)
         items += _untold(state)
         try:
-            await asyncio.wait_for(asyncio.to_thread(_save, items, restart), timeout=2.0)
+            await asyncio.wait_for(asyncio.to_thread(_save, items, restart, ready), timeout=2.0)
         finally:
             if rows:  # Also when the record failed: the rows are then all that tells.
                 await asyncio.wait_for(_write_conductor_rows(state, rows), timeout=2.0)
@@ -310,16 +328,18 @@ def _close_cards(
     from kiro_crew.dashboard.state import _cut_streamed_segment, append_and_surface
 
     items: list[dict[str, Any]] = []
+    lineage: _Lineage | None = None
     for slot in list(state._slots.values()):
         cards = [entry for entry in slot._deferred_approvals.values() if not entry.future.done()]
         if not cards:
             continue
         # A turn may be streaming: its text so far stays whole above the rows.
         _cut_streamed_segment(slot)
-        worker = is_worker(state, slot)
+        lineage = lineage or _lineage(state)
+        worker = is_worker(state, slot, lineage)
         turn = worker and slot.key not in woken and not turn_in_flight(slot)
-        if worker and (conductor := conductor_of(state, slot)) is not None:
-            tell_conductor(state, slot, BY_RESTART)
+        if worker and (conductor := conductor_of(state, slot, lineage)) is not None:
+            tell_conductor(state, slot, BY_RESTART, lineage)
             conductor_rows.append((conductor, _conductor_row(slot)))
         for entry in cards:
             # Its Slack post closes too: a click there after the start would find no card.
@@ -402,12 +422,16 @@ def _untold(state: Any) -> list[dict[str, Any]]:
     return items
 
 
-def _save(items: list[dict[str, Any]], restart: bool) -> None:
-    """Write the record, beside what an earlier stop left that no start took. BLOCKING."""
+def _save(items: list[dict[str, Any]], restart: bool, open_is_ours: bool) -> None:
+    """Write the record, beside what an earlier stop left that no start took. BLOCKING.
+
+    *open_is_ours*: the record of the open cards is this process's. Else it is what a crash
+    left and this start has not read yet: the next one does.
+    """
     with _disk:
         _write(items, restart)
-        # The stop closed the cards: they are in the record just written.
-        _drop_open()
+        if open_is_ours:  # The stop closed the cards: they are in the record just written.
+            _drop_open()
 
 
 def _write(items: list[dict[str, Any]], restart: bool) -> None:
@@ -515,11 +539,13 @@ def _open_items(state: Any) -> list[dict[str, Any]]:
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     items: list[dict[str, Any]] = []
+    lineage: _Lineage | None = None
     for slot in list(state._slots.values()):
         cards = [entry for entry in slot._deferred_approvals.values() if not entry.future.done()]
         if not cards or slot.memory_mode != "persistent":
             continue
-        worker = is_worker(state, slot)
+        lineage = lineage or _lineage(state)
+        worker = is_worker(state, slot, lineage)
         for entry in cards:
             items.append(
                 {
@@ -530,7 +556,7 @@ def _open_items(state: Any) -> list[dict[str, Any]]:
                     "saves_nothing": entry.saves_nothing,
                 }
             )
-        conductor = conductor_of(state, slot)
+        conductor = conductor_of(state, slot, lineage)
         if conductor is not None and conductor.memory_mode == "persistent":
             items.append(
                 {

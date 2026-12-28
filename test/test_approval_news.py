@@ -67,7 +67,7 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _workers(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
-    monkeypatch.setattr(approval_news, "is_worker", lambda _state, slot: slot.key in keys)
+    monkeypatch.setattr(approval_news, "is_worker", lambda _state, slot, *_: slot.key in keys)
 
 
 def _conducted(
@@ -585,6 +585,34 @@ async def test_a_late_write_does_not_outlive_the_stop(home: Path) -> None:
     await approval_news.record_stop(state, restart=True)
     approval_news._save_open(state, *read)
     assert not (kept_grants.kept_dir() / kept_grants.OPEN_CARDS_RECORD).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_the_start_read_a_crash_leaves_it_to_the_next(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    crashed = await _next_start(home, slot)
+    _open_card(slot)
+    await _kept(crashed)
+    await approval_news.record_stop(_state(home, _ChatSlot("chat-1")), restart=True)
+    fresh = _ChatSlot("chat-1")
+    await _start_after_crash(home, fresh)
+    assert len(fresh._pending_subagent_failures) == len(_notices(fresh)) == 1
+
+
+@pytest.mark.asyncio
+async def test_many_open_cards_read_the_open_chats_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read walks every open chat, on the event loop."""
+    from kiro_crew.dashboard.session_control_parts import crew_filing
+
+    slots = [_ChatSlot(f"chat-{n}") for n in range(5)]
+    for slot in slots:
+        _open_card(slot)
+    reads = MagicMock(return_value={})
+    monkeypatch.setattr(crew_filing, "_frame_parents", reads)
+    assert len(approval_news._open_items(_state(home, *slots))) == 5
+    assert reads.call_count == 1
 
 
 @pytest.mark.asyncio
