@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import sys
+import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -50,6 +53,33 @@ def test_symbols_are_spelled_in_ascii() -> None:
     assert console_ascii.to_ascii_symbols(text) == (
         "[!]  3 suspicious entries\n  X a -> b <- c - OK OK OK X X >> [!]"
     )
+
+
+def test_the_doctor_lines_a_capture_garbled_are_spelled_in_ascii() -> None:
+    text = (
+        "Kiro Crew Doctor 👻\n  kas auth:    ⏹ vault; not signed in\n  pi auth: ➖ not checked\n"
+        "  note: ℹ️  agents cannot read it\n🛡️ Doctor"
+    )
+    assert console_ascii.to_ascii_symbols(text) == (
+        "Kiro Crew Doctor \n  kas auth:    - vault; not signed in\n  pi auth: - not checked\n"
+        "  note: [i]  agents cannot read it\nDoctor"
+    )
+
+
+def test_every_symbol_the_doctor_prints_has_an_ascii_spelling() -> None:
+    package = Path(console_ascii.__file__).parent
+    sources = [*package.glob("cli_doctor*.py"), *package.glob("cli_doctor_parts/*.py")]
+    sources += package.glob("doctor_checks/*.py")
+    assert len(sources) > 5
+    left = {
+        (path.name, char)
+        for path in sources
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for char in console_ascii.to_ascii_symbols(node.value)
+        if ord(char) > 127 and unicodedata.category(char) in {"So", "Sm"}
+    }
+    assert not left
 
 
 def test_a_symbol_takes_its_own_variation_selector_with_it() -> None:

@@ -30,9 +30,23 @@ _ASCII_SPELLINGS = {
     "✘": "X",  # heavy ballot x
     "❌": "X",  # cross mark
     "⏭": ">>",  # skip
+    "⏹": "-",  # not running, not applicable
+    "➖": "-",  # not checked
+    "ℹ": "[i]",  # information
+    "⛔": "X",  # no entry
+    "⏸": "||",  # paused
+    "⏳": "...",  # hourglass
+    "⬇": "[v]",  # download
+    "↪": "->",
+    "•": "*",  # bullet
+    "≥": ">=",
 }
+# Emoji that only decorate a line: dropped, with the space after them.
+_DECORATIONS = "👻🛡🔄🔒🔓🔐🔑🔧🔨🔍🔗📋📦📄📂📁📡🌐💾💡🧹🗑"
 # A symbol's own emoji variation selector goes with it; another emoji keeps its own.
-_SYMBOL = re.compile("([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?")
+_SYMBOL = re.compile(
+    "([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?|[" + _DECORATIONS + "]\\ufe0f? ?"
+)
 # Commands whose stdout carries the CLI's own status report. Any other command can
 # print stored content there (``artifact show``, ``memory show``, a chat reply).
 _STATUS_COMMANDS = frozenset(
@@ -58,7 +72,7 @@ _STATUS_COMMANDS = frozenset(
 
 def to_ascii_symbols(text: str) -> str:
     """``text`` with each CLI symbol spelled in plain ASCII; other characters kept."""
-    return _SYMBOL.sub(lambda match: _ASCII_SPELLINGS[match.group(1)], text)
+    return _SYMBOL.sub(lambda match: _ASCII_SPELLINGS.get(match.group(1), ""), text)
 
 
 def _wants_machine_output(args: argparse.Namespace, argv: Sequence[str]) -> bool:
