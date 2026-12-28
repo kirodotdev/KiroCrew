@@ -27,6 +27,8 @@ import { api, ApiError } from '../../api/client'
 import { createTestStore } from '../../test/helpers'
 import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
+import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
+import { useSettingsSearchGovernance } from './useSettingsSearchGovernance'
 import { sseStatus } from '../../store/dashboardSlice'
 import type { ResourceProvider } from './types'
 import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
@@ -93,6 +95,7 @@ const GOVERNED_IDS = new Set([
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
   'chat.default-approval-mode',
+  'instances.phone-access',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -838,6 +841,44 @@ describe('the Instances rows follow whether remote crews are on', () => {
 
   it('offers both while the answer is unknown', async () => {
     expect(await renderWithInstances(() => {})).toEqual({ enable: true, autoConnect: true })
+  })
+})
+
+describe('Phone access follows whether the gateway called the viewer not the owner', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const OWNER_OK = [...sharedCrewKeys.viewer, 'owner-ok']
+  const render = (client: QueryClient, fetch: boolean) => {
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsSearchGovernance({ fetch }), { wrapper })
+    return () => settingEntryOffered(entryById('instances.phone-access'), result.current)
+  }
+  const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  it.each([
+    ['the owner', () => Promise.resolve(true), true],
+    ['not the owner', () => Promise.resolve(false), false],
+    ['unknown, the read failed', () => Promise.reject(new Error('offline')), true],
+  ])('for %s', async (_name, answer, offered) => {
+    vi.spyOn(api, 'viewerOwnerOk').mockImplementation(answer)
+    const client = newClient()
+    const isOffered = render(client, true)
+    // Until the gateway has answered, the hit stays.
+    expect(isOffered()).toBe(true)
+    await waitFor(() => expect(client.getQueryState(OWNER_OK)?.status).not.toBe('pending'))
+    await waitFor(() => expect(isOffered()).toBe(offered))
+  })
+
+  it.each([[false, false], [undefined, true]])('reads only the kept answer (%s) where the search may not fetch', (kept, offered) => {
+    const read = vi.spyOn(api, 'viewerOwnerOk')
+    const client = newClient()
+    if (kept !== undefined) client.setQueryData(OWNER_OK, kept)
+    expect(render(client, false)()).toBe(offered)
+    expect(read).not.toHaveBeenCalled()
   })
 })
 

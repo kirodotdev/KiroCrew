@@ -911,6 +911,7 @@ class TestLauncherFollowsTheStableLinkFromTheInstallerVenv:
         TestEnsureLiveProgram._exe(tmp_path / "crew-venv-1.2.3" / "bin" / self.SCRIPT)
         # `is_managed_tree` knows a versioned tree by this name on every platform.
         TestEnsureLiveProgram._exe(tmp_path / "crew-venv-1.2.3" / "bin" / "kirocrew")
+        TestEnsureLiveProgram._exe(tmp_path / "crew-venv-1.2.3" / "bin" / "python3")
         stable = tmp_path / "crew-venv-current"
         if link:
             make_dir_link(stable, tmp_path / "crew-venv-1.2.3")
@@ -992,6 +993,34 @@ class TestLauncherFollowsTheStableLinkFromTheInstallerVenv:
         assert svc.ensure_live_program() is True
 
         assert launcher.read_text() == svc.render_live_program(str(through))
+
+    @pytest.mark.parametrize("heal", ["ensure_live_program", "repair_dead_launcher"])
+    @pytest.mark.parametrize(
+        "case", ["older install", "no python3", "another folder", "own wrapper"]
+    )
+    def test_only_a_launcher_of_an_older_install_moves(self, monkeypatch, tmp_path, heal, case):
+        # A Mac's program has this name, also where the test itself runs on Windows.
+        named, through = (
+            TestEnsureLiveProgram._exe(p.with_name("kirocrew"))
+            for p in self._layout(monkeypatch, tmp_path)
+        )
+        if case == "no python3":
+            (through.parent / "python3").unlink()
+        if case == "another folder":
+            # It leads into the installer's venv, but only a look at the disk tells.
+            make_dir_link(tmp_path / "pin", tmp_path / "crew-venv")
+            named = tmp_path / "pin" / "bin" / "kirocrew"
+        if case == "own wrapper":
+            # Here the link's tree has it too. The next update's tree does not.
+            TestEnsureLiveProgram._exe(through.parent / "start-crew")
+            named = TestEnsureLiveProgram._exe(named.parent / "start-crew")
+        svc, launcher, _plist = TestEnsureLiveProgram()._agent(monkeypatch, tmp_path)
+        svc.write_live_program(svc.render_live_program(str(named)), launcher)
+        moves = case == "older install"
+
+        assert getattr(svc, heal)() is moves
+
+        assert launcher.read_text() == svc.render_live_program(str(through if moves else named))
 
 
 class TestLauncherReconcileIsProductionOnly:

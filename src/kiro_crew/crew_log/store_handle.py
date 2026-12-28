@@ -104,6 +104,7 @@ from kiro_crew.crew_log.store_units import (
     _listed_unit_lost,
     _note_local_unit_change,
     _unread_listed,
+    recorded_segment_paths,
 )
 from kiro_crew.jsonl_util import bounded_raw_records
 
@@ -125,9 +126,17 @@ def _check_gap(prev: Path, nxt: Path) -> None:
         )
 
 
+def _listed_segments(kind: str, unit_id: str) -> list[Path]:
+    """The unit's segments: as a held listing recorded them, else as the folder lists now."""
+    recorded = recorded_segment_paths(kind, unit_id)
+    return segment_paths(kind, unit_id) if recorded is None else recorded
+
+
 def _readable_segments(kind: str, unit_id: str) -> list[Path]:
     """The unit's nonempty segments, minus a rolled one whose failed publish awaits removal."""
-    return [p for p in segment_paths(kind, unit_id) if _has_content(p) and not _rollback_pending(p)]
+    return [
+        p for p in _listed_segments(kind, unit_id) if _has_content(p) and not _rollback_pending(p)
+    ]
 
 
 class CrewLog:
@@ -226,7 +235,7 @@ class CrewLog:
         Empty means absent, the same answer ``create`` and ``open`` give, so all
         three agree about a file that carries nothing.
         """
-        return any(_has_content(p) for p in segment_paths(kind, unit_id))
+        return any(_has_content(p) for p in _listed_segments(kind, unit_id))
 
     @classmethod
     def create(cls, kind: str, unit_id: str, **header_fields: Any) -> CrewLog:
@@ -929,7 +938,7 @@ class CrewLog:
         if records == 0:
             return (digest.hexdigest(), hashed)
         try:
-            paths = segment_paths(self._kind, self._id)
+            paths = _listed_segments(self._kind, self._id)
             for path in paths:
                 with open(path, "rb") as source:
                     for index, raw in enumerate(
@@ -988,7 +997,7 @@ class CrewLog:
 
         try:
             try:
-                for path in segment_paths(self._kind, self._id):
+                for path in _listed_segments(self._kind, self._id):
                     with open(path, "rb") as source:
                         for index, raw in enumerate(
                             bounded_raw_records(source, path, cap=MAX_ENTRY_BYTES, label="crew log")

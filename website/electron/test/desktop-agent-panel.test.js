@@ -740,6 +740,8 @@ test("the stopper never rejects and never logs the token", BOUNDED, async () => 
 test("only an idle or stopped run counts as not going", () => {
   assert.equal(runNotGoing({ run: { state: "idle" } }), true);
   assert.equal(runNotGoing({ run: { state: "stopped" } }), true);
+  // Its sub-agents are still being ended, and no request is taken meanwhile.
+  assert.equal(runNotGoing({ run: { state: "stopped", helpers: true } }), false);
   for (const body of [
     { run: { state: "running" } }, { run: { state: "paused" } }, { run: { state: "" } }, { run: { state: "IDLE" } },
     { run: "stopped" }, { run: null }, {}, null, undefined, "stopped", { state: "stopped" },

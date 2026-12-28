@@ -42,6 +42,58 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 
 # ── Update ──
 
+
+def _unchecked_update_info() -> dict[str, object]:
+    """The whole shape, with nothing known yet: what a check fills in."""
+    return {
+        "supported": True,
+        "managed_by": "",
+        "mode": MODE_NONE,
+        "can_download": False,
+        "can_apply": False,
+        "requires_restart": True,
+        "channel": "",
+        "latest_version": "",
+        "changes": "",
+        "check_status": CHECK_UNCHECKED,
+        "update_available": None,
+        #: Did the RELEASE VERSION move? Reported separately from
+        #: ``update_available`` because the two answer different questions and one
+        #: consumer needs the narrower one.
+        #:
+        #: ``update_available`` is what the dashboard shows, and for a git checkout it
+        #: is true on commit distance alone. The apply
+        #: (`kirocrew update`, run at the start after a click armed it) does
+        #: `git reset --hard`, so it requires BOTH: acting on commit distance alone
+        #: would reset a developer's checkout on any upstream commit, where before it
+        #: only did so at a release.
+        "version_newer": False,
+        #: Commit distance from the tracked upstream, BOTH directions. A DIVERGED
+        #: checkout (ahead and behind at once) reports ``update_available: False``
+        #: exactly like a current one — offering it an update would feed the
+        #: destructive ``git reset --hard`` apply path commits to discard — so
+        #: without the counts the two states are indistinguishable on the wire and
+        #: the panel can only say "up to date" to a user who actually needs to
+        #: rebase or merge. 0/0 everywhere except a successful git-checkout check.
+        "commits_ahead": 0,
+        "commits_behind": 0,
+        "error_code": None,
+        "unavailable_reason": None,
+        "remediation": None,
+        #: Can THIS install take the in-app arm+approve path? True only for the
+        #: cli.sh managed venv — the one shape whose shadow updater the gateway
+        #: can run on itself. Carried on the wire so the SPA never renders an Arm
+        #: button that the arm endpoint would 409.
+        "can_arm": False,
+        #: Is the RUNNING build ahead of what the FOLLOWED channel publishes? See
+        #: :func:`_channel_move_pending`. Set only by a successful feed check, so a
+        #: feedless layout (git checkout, desktop bundle, container) and every
+        #: unchecked or failed check leave it False.
+        "channel_move_pending": False,
+        "upcoming": None,
+    }
+
+
 # Cached update check result, in the capability contract's own vocabulary.
 #
 # ``check_status`` is LOAD-BEARING, not decoration, and ``update_available`` is
@@ -49,52 +101,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.updates")
 # update_available is False``, and a consumer that reads a missing verdict as
 # "current" reproduces the defect this contract exists to prevent — a check that
 # never ran, rendered as a check that passed.
-_update_info: dict[str, object] = {
-    "supported": True,
-    "managed_by": "",
-    "mode": MODE_NONE,
-    "can_download": False,
-    "can_apply": False,
-    "requires_restart": True,
-    "channel": "",
-    "latest_version": "",
-    "changes": "",
-    "check_status": CHECK_UNCHECKED,
-    "update_available": None,
-    #: Did the RELEASE VERSION move? Reported separately from
-    #: ``update_available`` because the two answer different questions and one
-    #: consumer needs the narrower one.
-    #:
-    #: ``update_available`` is what the dashboard shows, and for a git checkout it
-    #: is true on commit distance alone. The apply
-    #: (`kirocrew update`, run at the start after a click armed it) does
-    #: `git reset --hard`, so it requires BOTH: acting on commit distance alone
-    #: would reset a developer's checkout on any upstream commit, where before it
-    #: only did so at a release.
-    "version_newer": False,
-    #: Commit distance from the tracked upstream, BOTH directions. A DIVERGED
-    #: checkout (ahead and behind at once) reports ``update_available: False``
-    #: exactly like a current one — offering it an update would feed the
-    #: destructive ``git reset --hard`` apply path commits to discard — so
-    #: without the counts the two states are indistinguishable on the wire and
-    #: the panel can only say "up to date" to a user who actually needs to
-    #: rebase or merge. 0/0 everywhere except a successful git-checkout check.
-    "commits_ahead": 0,
-    "commits_behind": 0,
-    "error_code": None,
-    "unavailable_reason": None,
-    "remediation": None,
-    #: Can THIS install take the in-app arm+approve path? True only for the
-    #: cli.sh managed venv — the one shape whose shadow updater the gateway
-    #: can run on itself. Carried on the wire so the SPA never renders an Arm
-    #: button that the arm endpoint would 409.
-    "can_arm": False,
-    #: Is the RUNNING build ahead of what the FOLLOWED channel publishes? See
-    #: :func:`_channel_move_pending`. Set only by a successful feed check, so a
-    #: feedless layout (git checkout, desktop bundle, container) and every
-    #: unchecked or failed check leave it False.
-    "channel_move_pending": False,
-}
+_update_info: dict[str, object] = _unchecked_update_info()
 
 
 #: How long a derived ``auto_update_effect`` is served before the status surface
@@ -380,30 +387,7 @@ def _set_update_info(**fields: object) -> None:
     the class of half-truth this contract exists to prevent.
     """
     _update_info.clear()
-    _update_info.update(
-        {
-            "supported": True,
-            "managed_by": "",
-            "mode": MODE_NONE,
-            "can_download": False,
-            "can_apply": False,
-            "requires_restart": True,
-            "channel": "",
-            "latest_version": "",
-            "changes": "",
-            "check_status": CHECK_UNCHECKED,
-            "update_available": None,
-            "version_newer": False,
-            "commits_ahead": 0,
-            "commits_behind": 0,
-            "error_code": None,
-            "unavailable_reason": None,
-            "remediation": None,
-            "can_arm": False,
-            "channel_move_pending": False,
-            "upcoming": None,
-        }
-    )
+    _update_info.update(_unchecked_update_info())
     _update_info.update(fields)
 
 

@@ -73,6 +73,8 @@ GATEWAY_NOTICE_SESSION_RECONNECT_GIVE_UP = "session_reconnect_give_up"
 GATEWAY_NOTICE_CREDENTIALS_RELOADING = "credentials_reloading"
 GATEWAY_NOTICE_REASONING_MISMATCH_REBUILDING = "reasoning_mismatch_rebuilding"
 GATEWAY_NOTICE_IMAGE_HISTORY_RESTARTING = "image_history_restarting"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_REMOVING_IMAGES = "context_overflow_removing_images"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING = "context_overflow_compacting"
 GATEWAY_NOTICE_CONVERSATION_REJECTED_RESTARTING = "conversation_rejected_restarting"
 GATEWAY_NOTICE_COMPACTION_RETRYING = "compaction_retrying"
 GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED = "compaction_failed_turn_ended"
@@ -111,6 +113,7 @@ GATEWAY_NOTICE_DEFERRED_FOLLOWUP = "deferred_followup"
 # Queue, agent-switch and admission rows.
 GATEWAY_NOTICE_MEMORY_PREPARING = "memory_preparing"
 GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING = "webhook_message_waiting"
+GATEWAY_NOTICE_QUEUE_REMOVAL_UNSAVED = "queue_removal_unsaved"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_PINNED = "agent_switch_blocked_pinned"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CREW_MODE = "agent_switch_blocked_crew_mode"
 GATEWAY_NOTICE_AGENT_SWITCH_BLOCKED_CHANNEL = "agent_switch_blocked_channel"
@@ -264,6 +267,11 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 # continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
 GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
+# The background job the memory guard stopped at critical memory on a host where it
+# reads no tool tree (``dashboard/background_job_relief``). Args: ``description``, the
+# job's own text, and ``mb``, what it held (int).
+GATEWAY_NOTICE_BACKGROUND_JOB_MEMORY_STOPPED = "background_job_memory_stopped"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -294,6 +302,9 @@ GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
     "The agent gets this command's output with your next message."
 )
 GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+GATEWAY_QUEUE_REMOVAL_UNSAVED_TEXT = (
+    "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it."
+)
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
 

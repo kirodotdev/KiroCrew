@@ -604,6 +604,8 @@ class SessionManager:
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
     _acquire_after_identity_check = _claims._acquire_after_identity_check
+    hold_starts_for = _claims.hold_starts_for
+    _starts_released = _claims._starts_released
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
@@ -706,6 +708,7 @@ class SessionManager:
     _remove_pooled_providers_by_pid = _runtimes._remove_pooled_providers_by_pid
     _in_flight_pids = _runtimes._in_flight_pids
     _companion_runtime_pids = _runtimes._companion_runtime_pids
+    _companion_runtimes = _runtimes._companion_runtimes
     _POOL_HEALTH_INTERVAL = _runtimes._POOL_HEALTH_INTERVAL
     _pool_health_loop = _runtimes._pool_health_loop
     _sweep_warm_pool_once = _runtimes._sweep_warm_pool_once
@@ -813,6 +816,7 @@ class SessionManager:
     refresh_defaults = _config_apply.refresh_defaults
     _sync_autocompact_pct = _config_apply._sync_autocompact_pct
     reload_provider_factory = _config_apply.reload_provider_factory
+    install_provider_factory = _config_apply.install_provider_factory
     widen_cold_start_queues = _config_apply.widen_cold_start_queues
     # -- Reset, retirement, stop, drain and close (session_parts.teardown).
     _lifecycle_boundary = _teardown._lifecycle_boundary
@@ -877,6 +881,7 @@ class SessionManager:
     _stuck_turn_check = _sweeps._stuck_turn_check
     _cleanup_loop = _sweeps._cleanup_loop
     set_active_dashboard_slots = _sweeps.set_active_dashboard_slots
+    add_active_dashboard_slot = _sweeps.add_active_dashboard_slot
     _expire_idle = _sweeps._expire_idle
 
     @staticmethod
@@ -935,6 +940,8 @@ class SessionManager:
         # None means no identity store to check against -- CLI entry points and
         # tests -- and acquires run unchecked.
         self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
+        # Named by the gateway's start (hold_starts_for); None holds no session start.
+        self._start_hold: "asyncio.Future[Any] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
@@ -1016,6 +1023,10 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # Awaited by a guard pass at critical memory on a host where it can read no tool
+        # tree, wired by the dashboard: stops one background job and answers whether one is
+        # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).
+        self.memory_guard_job_relief: "Callable[[str], Awaitable[bool]] | None" = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()

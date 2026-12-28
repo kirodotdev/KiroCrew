@@ -160,12 +160,18 @@ def _verdict_is_settled(entries: tuple[MonitorObservation, ...]) -> bool:
     ``PENDING`` is the not-concluded class (``classify_pull_request_facts``
     returns it for ``checks_incomplete``, ``checks_pending``,
     ``review_threads_incomplete`` and other in-flight reasons), so counting it
-    would retire a watch for being early. A subject parked in PENDING forever,
-    such as a permanent draft, is retired by the runtime budget instead.
+    would retire a watch for being early. An entry that is ``in_flight`` has not
+    concluded either, whatever its status: an ACTIONABLE pull request with a
+    check still pending, such as one failed check beside running ones, may still
+    change and wake.
+    A subject parked in PENDING or in flight forever, such as a permanent draft,
+    is retired by the runtime budget instead.
     ``PROVIDER_ERROR`` is no evidence about the subject and has its own budget.
     A verdict with NO entries never ran a probe, so it concludes nothing.
     """
-    return bool(entries) and all(entry.status in _SETTLED_STATUSES for entry in entries)
+    return bool(entries) and all(
+        entry.status in _SETTLED_STATUSES and not entry.in_flight for entry in entries
+    )
 
 
 def _stall_tripped(state: MonitorState, *, now: float) -> bool:

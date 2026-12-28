@@ -46,7 +46,6 @@ from kiro_crew.executors import (
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
-    TOOLLESS_TURN_AGENT,
     consume_reinjection,
     rearm_reinjection,
     reinjection_landed,
@@ -105,7 +104,6 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
@@ -1037,6 +1035,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # about timed-out results and can read them from disk. Settled or put
         # back in _turn_settle_debts; a notice the message already carries (a
         # verbatim replay) is not prepended twice.
+        # Imported here: this function runs under ``chat_runner``'s globals.
+        from kiro_crew.owner_actions import notes as owner_notes
+
+        owner_notes.adopt(state, slot, session_key)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
@@ -1412,16 +1414,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
-        # Read by the helpers the tool gate decides by. A card's turn takes neither
-        # grant, and a reply typed in a linked channel thread is not told: the note
-        # is for a person in the dashboard chat. A guest's own agent has no tool to approve.
-        _auto_approves = (
-            not (turn._guest_session and kiro_agent == TOOLLESS_TURN_AGENT)
-            and not turn._turn_actor
-            and not turn._card_origin
-            and not turn._directive_channel_origin
-            and _session_auto_approves(state, slot)
-        )
         # Under Auto, the chat's reply language is judged once, from the first
         # request the person typed that has enough words, and named every turn
         # after, wakes and worker reports included (kiro_crew.reply_language).
@@ -1431,7 +1423,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         )
         # A Slack message the linked-thread route handed over names its sender on
         # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
-        from kiro_crew.slack.sender_label import label_of
+        # A channel server's row carries the host's own decision about its sender.
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         _slack_user = label_of(_current_replay_message)
         _slack_user_kwargs: dict[str, Any] = (
@@ -1445,7 +1438,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             from kiro_crew.slack.turn_requester import row_sender_id
 
             _slack_user_kwargs["slack_sender"] = row_sender_id(_current_replay_message)
-            await roles_notice.send_if_due(state.slack_client)
+            _door = channel_server_door(_current_replay_message)
+            if _door is not None:
+                _slack_user_kwargs["slack_door"] = _door
+            else:
+                # The notice is about the built-in Slack's shared list.
+                await roles_notice.send_if_due(state.slack_client)
         # A Slack thread reply that names the bot nowhere and may go unanswered
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
@@ -1535,7 +1533,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
-                **({"auto_approves": True} if _auto_approves else {}),
                 **_reply_language_kwargs,
                 **_slack_user_kwargs,
             )

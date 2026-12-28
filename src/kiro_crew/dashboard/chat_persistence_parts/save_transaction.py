@@ -128,6 +128,11 @@ def save_all_slots_to_history(state: DashboardState) -> None:
         state._persist_open_slots()
     except Exception:
         logger.debug("Shutdown: open_slots snapshot failed", exc_info=True)
+    # The rows those tabs show, read by a page that opens before the next start has
+    # rebuilt them. After the saves above, so each names its transcript as it is now.
+    from kiro_crew.dashboard import short_list
+
+    short_list.save(state, force=True)
     # Same reasoning for the context-meter readings: a graceful restart is the
     # case the reopen seed exists to serve, so the last reading must reach disk
     # rather than waiting for a periodic flush that will not come.
@@ -135,6 +140,14 @@ def save_all_slots_to_history(state: DashboardState) -> None:
         state._persist_context_snapshots()
     except Exception:
         logger.debug("Shutdown: context snapshot flush failed", exc_info=True)
+    # Last, because the next start only reads more transcripts without it.
+    log = getattr(state, "conversation_log", None)
+    save_listing = getattr(log, "save_listing_index", None)
+    if save_listing is not None:
+        try:
+            save_listing()
+        except Exception:
+            logger.debug("Shutdown: listing index save failed", exc_info=True)
 
 
 async def wait_for_unwinding_turns(state: DashboardState | None) -> None:

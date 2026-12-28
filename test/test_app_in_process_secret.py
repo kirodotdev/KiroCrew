@@ -108,8 +108,8 @@ async def test_boot_moves_the_secret_of_an_app_installed_before_it_left_the_fold
     assert read_app_secret(APP) == ""
 
     contexts: list[Any] = []
-    with _gateway_wiring(contexts), mock.patch.object(hooks_mod, "list_apps", lambda: [_info()]):
-        await hooks_mod.on_gateway_startup()
+    with _gateway_wiring(contexts), mock.patch.object(hooks_mod, "get_app", lambda _n: _info()):
+        await hooks_mod.on_gateway_startup(APP)
 
     assert len(contexts) == 1
     _assert_moved(legacy)

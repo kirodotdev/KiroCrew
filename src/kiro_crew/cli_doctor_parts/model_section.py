@@ -282,7 +282,7 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
     if managed is None:
         tracking = "not recorded"
     elif managed:
-        tracking = "shipped default"
+        tracking = "no explicit pick in its spec"
     else:
         tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
@@ -331,7 +331,8 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         )
         global_shown = render._safe_display(cfg.agent.model) if cfg.agent.model else "unset"
         print(f"  ⚠️  the spec pin decides because the global is {global_shown}")
-        print(f"      Fix: kirocrew agent reset-model{flag}   (clears the pin, tracks the default)")
+        print(f"      Fix: kirocrew agent reset-model{flag}   (clears its own pin;")
+        print("           agent.json, the global model or the default agent may still set one)")
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:

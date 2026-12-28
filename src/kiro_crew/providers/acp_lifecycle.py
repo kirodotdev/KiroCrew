@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.claude_transcripts import delete_claude_session_files
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files, spawn_env_overrides
 from kiro_crew.agent_sdk.opencode_transcripts import delete_opencode_session_rows
+from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.providers.acp_model_effort import launch_effort_level
@@ -84,6 +85,9 @@ async def start(self: AcpProvider) -> None:
     if self.memory_mode != "persistent":
         self._client._resume_session_id = ""
     self.essential_delivery.invalidate()
+    # Before the first step that reads the MCP config or an agent file: a starting app's
+    # server is written to both.
+    await wait_for_starting_app_servers()
     if self._disposable_work_dir:
         # The ONE place the directory's provenance is written: before any
         # writer puts a file in it, on every (re)start, idempotent. The

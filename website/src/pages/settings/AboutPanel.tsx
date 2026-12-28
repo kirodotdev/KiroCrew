@@ -73,6 +73,7 @@ const UPDATE_ERROR_KEYS = {
   stageInvalidated: 'pages.settings.aboutPanel.update_error_stage_invalidated',
   integrity: 'pages.settings.aboutPanel.update_error_integrity',
   misconfigured: 'pages.settings.aboutPanel.update_error_misconfigured',
+  diskSpace: 'pages.settings.aboutPanel.update_error_disk_space',
   unknown: 'pages.settings.aboutPanel.update_error_unknown',
   installUnknown: 'pages.settings.aboutPanel.update_error_install_unknown',
   gatewayStillRunning: 'pages.settings.aboutPanel.update_error_gateway_still_running',
@@ -108,6 +109,7 @@ function updateErrorText(st: UpdateState | null | undefined): string {
     case 'stage-invalidated': return i18nT(UPDATE_ERROR_KEYS.stageInvalidated)
     case 'integrity': return i18nT(UPDATE_ERROR_KEYS.integrity)
     case 'misconfigured': return i18nT(UPDATE_ERROR_KEYS.misconfigured)
+    case 'disk-space': return i18nT(UPDATE_ERROR_KEYS.diskSpace)
     // The command itself renders beside this text (gatewayStopCommand), so the
     // sentence points at it; without a command the install generic applies.
     case 'gateway-still-running':
@@ -127,6 +129,15 @@ function updateErrorText(st: UpdateState | null | undefined): string {
     // copy names what failed and leaves the next step to the card's controls.
     default: return i18nT(st?.phase === 'install' ? UPDATE_ERROR_KEYS.installUnknown : UPDATE_ERROR_KEYS.unknown) || st?.message || ''
   }
+}
+
+/** The card's line for a failed download or install: which of the two failed, and why. A
+ *  full disk fails neither the download nor anything a person must know by name, and its
+ *  line already says what to do, so it stands alone. */
+function updateFailureLine(st: UpdateState | null | undefined): string {
+  const reason = updateErrorText(st)
+  if (st?.code === 'disk-space') return reason
+  return i18nT(st?.phase === 'install' ? 'pages.settings.aboutPanel.install_failed_reason' : 'pages.settings.aboutPanel.download_failed_reason', { reason })
 }
 
 function getUpdateApi(): UpdateAPI | undefined {
@@ -334,7 +345,7 @@ export function AboutPanel() {
   const agentRequestPanelError = agentRequestPollFailing
     ? { message: i18nT('pages.settings.aboutPanel.arm_status_poll_failing'), report: reportForError(agentRequest.error) }
     : agentDownloadFailed
-      ? { message: i18nT('pages.settings.aboutPanel.download_failed_reason', { reason: updateState?.state === 'error' ? updateErrorText(updateState) : i18nT(UPDATE_ERROR_KEYS.unknown) }) }
+      ? { message: updateState?.state === 'error' ? updateFailureLine(updateState) : i18nT('pages.settings.aboutPanel.download_failed_reason', { reason: i18nT(UPDATE_ERROR_KEYS.unknown) }) }
       : undefined
   // While a request is live, its card owns the one Install control. Rendering
   // the ordinary card's "Download & Install" beneath it shows two buttons for
@@ -532,6 +543,8 @@ export function AboutPanel() {
   // The quit-time install keeps the card: the person sees each real stage until
   // the app quits, which takes the card with it.
   const cardInstalling = cardState === 'installing'
+  // The bytes are here and Windows unpacks them: nothing downloads any more.
+  const cardPreparing = cardState === 'downloading' && updateState?.stage === 'preparing'
   const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardInstalling || cardFailed)
   const cardBusy = cardState === 'available' || cardState === 'downloading'
   const cardReady = cardState === 'downloaded'
@@ -569,7 +582,7 @@ export function AboutPanel() {
           </span>
         </div>
         <div className="shrink-0">
-          {ctaOwnedByRequest || cardInstalling ? null : cardReady ? (
+          {ctaOwnedByRequest || cardInstalling || cardPreparing ? null : cardReady ? (
             // Armed: the click is done and nothing restarts by itself, so the
             // control is the plain Restart now (a quit whose install runs).
             updateArmed ? (
@@ -596,7 +609,7 @@ export function AboutPanel() {
           )}
         </div>
       </div>
-      {cardState === 'downloading' && (
+      {cardState === 'downloading' && !cardPreparing && (
         <>
           {/* value={null} = indeterminate (before the first download-progress
               event): Radix drops aria-valuenow and the indicator sweeps instead
@@ -610,7 +623,7 @@ export function AboutPanel() {
           </span>
         </>
       )}
-      {cardInstalling && (
+      {(cardInstalling || cardPreparing) && (
         <span className="text-[12px] text-muted flex items-start gap-1.5" data-testid="update-install-stage">
           <RefreshCw size={13} className="lucide-inline animate-spin shrink-0 mt-0.5" />
           <span>{installStageLine(updateState?.stage, updateState?.version || '')}</span>
@@ -624,7 +637,7 @@ export function AboutPanel() {
       {cardFailed && (
         <ErrorNotice
           variant="inline"
-          message={i18nT(cardInstallFailed ? 'pages.settings.aboutPanel.install_failed_reason' : 'pages.settings.aboutPanel.download_failed_reason', { reason: updateErrorText(updateState) })}
+          message={updateFailureLine(updateState)}
           askAgent
           testId="update-download-error"
         />

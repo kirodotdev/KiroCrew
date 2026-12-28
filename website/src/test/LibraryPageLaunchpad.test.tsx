@@ -167,6 +167,14 @@ describe('LibraryPage — launchpad grid', () => {
     expect(screen.getAllByTestId(/^launchpad-tile-/)).toHaveLength(2)
   })
 
+  it('reads the app list again when it opens, so a server that ended shows on its tile', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['apps'], [SECRETARY])
+    listApps.mockResolvedValue([{ ...SECRETARY, backend_status: { running: false } }])
+    renderLibrary(qc)
+    expect(await screen.findByText('Server not running')).toBeInTheDocument()
+  })
+
   it('search filters tiles down to the matches', async () => {
     renderLibrary()
     await tile('secretary')

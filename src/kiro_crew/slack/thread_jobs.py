@@ -43,24 +43,28 @@ NONE_TEXT = "This thread has no background jobs."
 NO_RUNNING_TEXT = "No background job is running in this thread."
 
 
-def _slack_display(text: str) -> str:
-    """*text* redacted against what Slack renders (``messaging.renderer.display_safe``,
+def slack_display(text: str) -> str:
+    """*text* redacted against what Slack renders (``messaging.renderer.display_safe_for``,
     so a key split by emphasis or a link is caught), less its ``@`` defang.
+    The active platform policy's credential patterns apply (``redact_via_context``).
 
     Every piece this command interpolates escapes ``<``, ``>`` and ``&``, so no
     ``<!channel>`` or ``<@user>`` survives to ping anyone, and a bare ``@`` does not
     ping from a bot message. The defang's zero-width space would instead split a
     command's ``user@host`` once ``one_line`` makes it a space.
     """
-    from kiro_crew.messaging.renderer import display_safe
+    from kiro_crew.messaging.renderer import display_safe_for
+    from kiro_crew.platform.context import redact_via_context
+    from kiro_crew.slack.transport import SLACK_CAPABILITIES
 
-    return display_safe(text).replace("@\u200b", "@")
+    shown = display_safe_for(text, SLACK_CAPABILITIES, redactor=redact_via_context)
+    return shown.replace("@\u200b", "@")
 
 
 def _slack_safe(text: str) -> str:
-    """*text* as one plain line (:func:`_slack_display`), shown as inline code so its
+    """*text* as one plain line (:func:`slack_display`), shown as inline code so its
     markup characters stay literal."""
-    clean = bt.one_line(_slack_display(text), _DESCRIPTION_MAX)
+    clean = bt.one_line(slack_display(text), _DESCRIPTION_MAX)
     # Inside inline code Slack shows `_ * ~` as typed, so a command reads as it ran;
     # only a backtick, which would end the code span, is changed.
     clean = clean.replace("`", "'").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -135,7 +139,7 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
 async def handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:
     """:func:`_handle`, its reply passed through the display-form redaction once more."""
     reply, outcome = await _handle(args, sessions=sessions, session_key=session_key, linked=linked)
-    return _slack_display(reply), outcome
+    return slack_display(reply), outcome
 
 
 async def _handle(args: str, *, sessions: Any, session_key: str, linked: bool) -> tuple[str, str]:

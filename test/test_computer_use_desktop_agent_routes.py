@@ -13,6 +13,7 @@ predicate decides, and the hold runs on fakes whose poll never starts.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,8 +24,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
+from kiro_crew import crew_pause
 from kiro_crew.computer_use import desktop_agent, policy
-from kiro_crew.computer_use.desktop_agent import ask
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -39,7 +40,7 @@ from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_s
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 OWNER = "owner-subject"
 BASE = mod.PATH
@@ -80,6 +81,7 @@ class _State:
         self.slot_pushes = 0
         self.created_origins: list[Any] = []
         self.subagents: Any = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def get_or_create_slot(self, name: Any, *, origin: Any = None, **_: Any) -> _ChatSlot:
         self.created_origins.append(origin)
@@ -314,7 +316,7 @@ async def test_the_state_reads_the_facts_and_the_run(panel: _Panel) -> None:
     assert set(body) == STATE_KEYS
     assert body["available"] is True and body["reason"] == ""
     assert (body["speak_replies"], body["screenshots"]) == (True, False)
-    assert body["run"] == {"state": "idle", "reason": "", "target_app": ""}
+    assert body["run"] == {"state": "idle", "reason": "", "target_app": "", "stops": 0}
     assert (body["slot"], body["session_key"]) == ("", "")
 
 
@@ -367,27 +369,60 @@ async def test_an_ask_opens_the_desktop_chat_and_seats_the_request(panel: _Panel
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("body", "send_id"),
-    [
-        ({"send_id": "7f3c-1"}, "7f3c-1"),
-        ({}, None),
-        ({"send_id": ""}, None),
-        ({"send_id": 7}, None),
-        ({"send_id": "a b\n"}, None),
-        ({"send_id": "x" * 500}, None),
-    ],
-)
-async def test_an_ask_is_left_only_for_the_message_it_names(
-    panel: _Panel, body: "dict[str, Any]", send_id: "str | None"
+@pytest.mark.parametrize("send_id", [None, "", 7, "a b\n", "x" * 500, "s-1"])
+async def test_an_ask_of_an_older_panel_starts_the_run_itself(panel: _Panel, send_id: Any) -> None:
+    """As it did, and the run ends with its turn: that panel shows no Stop for longer."""
+    status, body = await panel.call("POST", f"{BASE}/ask", {"send_id": send_id})
+    run = panel.agent.hold.snapshot()
+    assert status == 200 and (run.session_key, run.ends_with_turn) == (body["session_key"], True)
+    assert panel.state._slots[body["slot"]]._desktop_ask is None
+
+
+@pytest.mark.asyncio
+async def test_an_ask_that_names_its_message_holds_and_starts_nothing(panel: _Panel) -> None:
+    """So words that never come leave nothing to take back."""
+    before = panel.agent.hold.snapshot()
+    _s, body = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
+    slot = panel.state._slots[body["slot"]]
+    assert body == {"slot": slot.key, "session_key": effective_session_key(slot), "stops": 0}
+    assert panel.agent.hold.snapshot() == before and slot._pending_context == []
+    assert not crew_pause.holds_slot(slot)
+    # One for each chat, the newest: asks without words do not pile up.
+    await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-2", "clicked": True})
+    assert (slot._desktop_ask.send_id, slot._desktop_ask.fast) == ("desktop-2", False)
+    _s, other = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-3", "new": True})
+    assert panel.state._slots[other["slot"]]._desktop_ask.send_id == "desktop-3"
+    assert slot._desktop_ask.send_id == "desktop-2"
+
+
+@pytest.mark.asyncio
+async def test_the_words_of_an_ask_start_its_run_with_what_is_so_then(
+    panel: _Panel, facts: _Facts, monkeypatch
 ) -> None:
-    """Without the id of the message to come no fast run can start, not even for an ask
-    left before; the ask itself is answered as ever."""
-    ask.leave(ask.Ask(hold_mod.RunState(), 0.0, "earlier"))
-    status, _body = await panel.call("POST", f"{BASE}/ask", body)
-    assert status == 200
-    left = ask._newest
-    assert (left.send_id if left is not None else None) == send_id
+    """The ask says what the person had in front. Whether, and how, is read at the start."""
+    hold = panel.agent.hold
+    panel.agent.front = NOTES_FRONT
+    _s, body = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
+    slot = panel.state._slots[body["slot"]]
+    asked = slot._desktop_ask
+    panel.agent.front = MAIL_FRONT
+    before = hold.snapshot()
+    facts.facts = OFF
+    assert await panel.agent.begin(slot, asked) is None
+    facts.facts = replace(ON, screenshots=True)
+    monkeypatch.setattr(mod, "preview_on", lambda: False)
+    assert await panel.agent.begin(slot, asked) is None
+    assert hold.snapshot() == before and slot._pending_context == []
+    monkeypatch.setattr(mod, "preview_on", lambda: True)
+    run = await panel.agent.begin(slot, asked)
+    assert run == hold.snapshot() and run.state == hold_mod.RUN_RUNNING
+    [entry] = slot._pending_context
+    assert "Front app: Notes" in entry["content"]
+    assert f"Screen: {mod.SCREEN_SCREENSHOTS_ON}" in entry["content"]
+    # An ask that a Stop overtook takes nothing over, also while a newer run goes on.
+    hold.stop()
+    newer = hold.start_run(body["session_key"])
+    assert await panel.agent.begin(slot, asked) is None and hold.snapshot() == newer
 
 
 @pytest.mark.asyncio
@@ -488,6 +523,7 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
     seen = panel.agent.read_facts
 
     def stopped_meanwhile() -> mod.Facts:
+        panel.agent.read_facts = seen  # one Stop: the frame that tells of it reads them too
         panel.agent.hold.stop(hold_mod.REASON_PERSON)
         return seen()
 
@@ -496,10 +532,7 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
     assert (status, body) == (409, {"error": mod.ERR_STOPPED, "code": "desktop_agent_stopped"})
     run = panel.agent.hold.snapshot()
     assert (run.state, run.session_key) == (hold_mod.RUN_STOPPED, "")
-    # The chat the ask made was never given the run, so its calls act on nothing.
-    [slot] = panel.state._slots.values()
-    made = effective_session_key(slot)
-    assert _hold_refusal(TOOL_CLICK, made) == hold_mod.REFUSAL_NOT_RUNNING
+    assert panel.state._slots == {}
     # A stop before the ask arrived does not hold the next one back.
     panel.agent.read_facts = seen
     status, _body = await panel.call("POST", f"{BASE}/ask")
@@ -507,8 +540,8 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
     assert panel.agent.hold.snapshot().state == hold_mod.RUN_RUNNING
 
 
-def test_only_the_ask_route_starts_a_run() -> None:
-    """No other path sets a run going: a turn the chat page, a channel or an injected
+def test_only_an_ask_starts_a_run() -> None:
+    """Its words' own turn does (``desktop_run``), or an older panel's ask. A turn the chat page, a channel or an injected
     event (a sub-agent's completion, a cron notification, an auto-nudge) runs on the
     desktop chat finds the hold idle, which refuses every mutating verb."""
     root = Path(mod.__file__).resolve().parents[2]
@@ -840,7 +873,11 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert lines[5:] == [mod.DESKTOP_AGENT_SESSIONS_ROUTING, mod.DESKTOP_AGENT_DRAWING]
+    assert lines[5:] == [
+        mod.DESKTOP_AGENT_SESSIONS_ROUTING,
+        mod.DESKTOP_AGENT_DRAWING,
+        mod.DESKTOP_AGENT_HELPERS,
+    ]
     assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
 
 
@@ -892,8 +929,10 @@ async def test_stop_latches_and_stops_the_chats_turn(panel: _Panel, monkeypatch)
     slot._task = pending  # type: ignore[assignment]
     stopped: list[tuple[Any, str]] = []
 
-    async def stop_slot_turn(state: Any, target: Any, **kwargs: Any) -> None:
+    async def stop_slot_turn(state: Any, target: Any, **kwargs: Any) -> dict[str, Any]:
         stopped.append((target, kwargs["source"]))
+        target._task = None
+        return {"ok": True}
 
     monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
     try:
@@ -902,7 +941,8 @@ async def test_stop_latches_and_stops_the_chats_turn(panel: _Panel, monkeypatch)
         slot._task = None
         pending.cancel()
     assert status == 200
-    assert body["run"] == {"state": "stopped", "reason": hold_mod.REASON_PERSON, "target_app": ""}
+    over = {"state": "stopped", "reason": hold_mod.REASON_PERSON, "target_app": "", "stops": 1}
+    assert body["run"] == over
     assert stopped == [(slot, "desktop_agent")]
     assert _hold_refusal(TOOL_CLICK, asked["session_key"]) == hold_mod.REFUSAL_STOPPED
     assert panel.state.frames[-1]["data"]["run"]["state"] == "stopped"
@@ -915,15 +955,156 @@ async def test_stop_with_no_turn_running_closes_the_run(panel: _Panel, monkeypat
     _s, asked = await panel.call("POST", f"{BASE}/ask")
     calls: list[Any] = []
 
-    async def stop_slot_turn(*args: Any, **kwargs: Any) -> None:
+    async def stop_slot_turn(*args: Any, **kwargs: Any) -> dict[str, Any]:
         calls.append(args)
+        return {"ok": True}
 
     monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
     status, body = await panel.call("POST", f"{BASE}/stop")
     assert status == 200 and body["run"]["state"] == "stopped"
-    assert calls == []
+    # The slot stop path all the same: an earlier turn can have left a card open.
+    assert [args[1].key for args in calls] == [asked["slot"]]
     run = panel.agent.hold.snapshot()
     assert (run.turn_open, run.session_key) == (False, asked["session_key"])
+
+
+@pytest.mark.asyncio
+async def test_no_ask_is_taken_until_a_stop_has_ended_all_of_its_run(
+    panel: _Panel, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers, desktop_run_end
+    from kiro_crew.subagent_manager import spawn_tree
+
+    left = asyncio.Event()
+    roots: list[str] = []
+
+    async def stop_slot_turn(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+    class _TreeStop:
+        ids: set[str] = set()
+
+        def __init__(self, _manager: Any, root: str) -> None:
+            roots.append(root)
+
+        def close(self) -> None:
+            pass
+
+        async def look(self) -> bool:
+            await await_until(left, what="the test's word that all has ended")
+            return True
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    monkeypatch.setattr(spawn_tree, "TreeStop", _TreeStop)
+    monkeypatch.setattr(desktop_run_end, "STOP_WAIT_SECS", 0.0)
+    panel.state.subagents = object()
+    await panel.call("POST", f"{BASE}/ask")
+    _s, body = await panel.call("POST", f"{BASE}/stop")
+    assert (body["run"]["state"], body["run"]["helpers"]) == ("stopped", True)
+    # A second press joins the first one's work.
+    await panel.call("POST", f"{BASE}/stop")
+    assert len(roots) == 1
+    for new in (False, True):
+        status, answer = await panel.call("POST", f"{BASE}/ask", {"new": new})
+        assert (status, answer["code"]) == (409, mod.ERR_BUSY)
+    left.set()
+    await async_wait_until(lambda: panel.agent.stop is None, describe=lambda: "the stop's end")
+    assert not panel.agent.hold.snapshot().helpers
+    status, _body = await panel.call("POST", f"{BASE}/ask")
+    assert status == 200 and panel.agent.hold.snapshot().state == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["another chat", "the same chat"])
+async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
+    panel: _Panel, monkeypatch, asked: str
+) -> None:
+    """The run ended, and its chat went on from the chat page. A Stop before the words of the
+    next ask is for that ask."""
+    from kiro_crew.dashboard import desktop_run_end
+
+    monkeypatch.setattr(desktop_run_end, "RunStop", None)
+    _s, first = await panel.call("POST", f"{BASE}/ask")
+    panel.agent.hold.turn_ended(first["session_key"])
+    body = {"send_id": "desktop-1", "new": asked == "another chat"}
+    _s, second = await panel.call("POST", f"{BASE}/ask", body)
+    _s, state = await panel.call("POST", f"{BASE}/stop")
+    assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
+    slot = panel.state._slots[second["slot"]]
+    assert await panel.agent.begin(slot, slot._desktop_ask) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", ["idle", "after a run"])
+async def test_computer_use_turned_off_and_on_ends_an_ask_that_waits(
+    panel: _Panel, switch: str
+) -> None:
+    if switch == "after a run":
+        _s, first = await panel.call("POST", f"{BASE}/ask")
+        panel.agent.hold.turn_ended(first["session_key"])
+    _s, asked = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
+    mod.computer_use_turned_off()
+    slot = panel.state._slots[asked["slot"]]
+    assert await panel.agent.begin(slot, slot._desktop_ask) is None
+
+
+@pytest.mark.asyncio
+async def test_an_ask_takes_no_run_from_a_chat_whose_turn_works(panel: _Panel) -> None:
+    _s, one = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
+    _s, two = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-2", "new": True})
+    first, second = (panel.state._slots[asked["slot"]] for asked in (one, two))
+    assert await panel.agent.begin(first, first._desktop_ask) is not None
+    turn = asyncio.get_running_loop().create_future()
+    first._task = turn  # type: ignore[assignment]
+    before = panel.agent.hold.snapshot()
+    assert await panel.agent.begin(second, second._desktop_ask) is None
+    assert panel.agent.hold.snapshot() == before
+    first._task = None
+    turn.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_run_makes_its_chat_the_panels_and_only_a_newer_panel_joins_it(
+    panel: _Panel,
+) -> None:
+    _s, one = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
+    _s, two = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-2", "new": True})
+    first = panel.state._slots[one["slot"]]
+    await panel.agent.begin(first, first._desktop_ask)
+    assert (await panel.call("GET", BASE))[1]["slot"] == one["slot"] != two["slot"]
+    panel.agent.hold.turn_left_helpers(panel.agent.hold.snapshot().run_id)
+    # An older panel stops the run when its words are not sent: the sub-agents would go too.
+    status, answer = await panel.call("POST", f"{BASE}/ask", {"send_id": "s-3"})
+    assert (status, answer["code"]) == (409, mod.ERR_BUSY)
+    status, _body = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-3"})
+    assert status == 200
+
+
+@pytest.mark.asyncio
+async def test_a_stop_is_for_the_runs_own_chat_also_when_it_is_closed(
+    panel: _Panel, monkeypatch
+) -> None:
+    from kiro_crew.dashboard import chat_handlers
+
+    stops: list[str] = []
+
+    async def stop_slot_turn(_state: Any, slot: Any, **_kwargs: Any) -> dict[str, Any]:
+        stops.append(slot.key)
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop_slot_turn)
+    _s, other = await panel.call("POST", f"{BASE}/ask")
+    panel.agent.hold.turn_ended(other["session_key"])
+    _s, mine = await panel.call("POST", f"{BASE}/ask", {"new": True})
+    hold = panel.agent.hold
+    hold.turn_left_helpers(hold.snapshot().run_id)
+    del panel.state._slots[mine["slot"]]
+    assert panel.agent.current_slot().key == other["slot"]
+    # An ask that would fall back to the other chat would leave these helpers with no run.
+    status, answer = await panel.call("POST", f"{BASE}/ask")
+    assert (status, answer["code"]) == (409, mod.ERR_BUSY)
+    _s, body = await panel.call("POST", f"{BASE}/stop")
+    assert body["run"]["state"] == "stopped" and stops == []
 
 
 @pytest.mark.asyncio
@@ -1014,9 +1195,9 @@ async def test_the_chat_turn_end_closes_the_run(panel: _Panel) -> None:
 
     _s, asked = await panel.call("POST", f"{BASE}/ask")
     other = _ChatSlot("chat-other")
-    queue_cycle._end_desktop_agent_turn(other)
+    await queue_cycle._end_desktop_agent_turn(panel.state, other)
     assert panel.agent.hold.snapshot().state == "running"
-    queue_cycle._end_desktop_agent_turn(panel.state._slots[asked["slot"]])
+    await queue_cycle._end_desktop_agent_turn(panel.state, panel.state._slots[asked["slot"]])
     run = panel.agent.hold.snapshot()
     assert (run.state, run.reason, run.turn_open) == ("idle", hold_mod.REASON_DONE, False)
     # The desktop chat's next turn, or a sub-agent its turn left running, acts no more.
@@ -1024,16 +1205,25 @@ async def test_the_chat_turn_end_closes_the_run(panel: _Panel) -> None:
     assert _hold_refusal(TOOL_CLICK, asked["session_key"]) == (hold_mod.REFUSAL_NOT_RUNNING)
 
 
+def _child(
+    run_id: str, parent: str, root: str = "", *, on: str = "", done: bool = False
+) -> SimpleNamespace:
+    """A sub-agent's record; *on*: the earlier one whose conversation it goes on with."""
+    return SimpleNamespace(
+        id=run_id,
+        parent_session_key=parent,
+        root_session_key=root,
+        conversation_key=on,
+        done=done,
+        started=1.0,
+    )
+
+
 class _Subagents:
-    """The sub-agent manager the parent lookup reads: run id -> its parent's session."""
+    """The sub-agent manager the parent lookup reads."""
 
-    def __init__(self) -> None:
-        self.parents: dict[str, str] = {}
-        self.all_agents: tuple[Any, ...] = ()
-
-    def get(self, run_id: str) -> Any:
-        parent = self.parents.get(run_id)
-        return None if parent is None else SimpleNamespace(parent_session_key=parent)
+    def __init__(self, *runs: SimpleNamespace) -> None:
+        self._agents = {run.id: run for run in runs}
 
 
 @pytest.mark.asyncio
@@ -1046,11 +1236,11 @@ async def test_a_new_request_gives_the_last_ones_work_no_permission_back(panel: 
     manager = _Subagents()
     panel.state.subagents = manager
     _s, first = await panel.call("POST", f"{BASE}/ask")
-    manager.parents["child-a"] = first["session_key"]
-    queue_cycle._end_desktop_agent_turn(panel.state._slots[first["slot"]])
+    manager._agents["child-a"] = _child("child-a", first["session_key"])
+    await queue_cycle._end_desktop_agent_turn(panel.state, panel.state._slots[first["slot"]])
     status, second = await panel.call("POST", f"{BASE}/ask", {"new": True})
     assert status == 200 and second["slot"] != first["slot"]
-    manager.parents["child-b"] = second["session_key"]
+    manager._agents["child-b"] = _child("child-b", second["session_key"])
     for key in ("subagent:child-a", first["session_key"], "subagent:child-gone"):
         assert _hold_refusal(TOOL_CLICK, key) == hold_mod.REFUSAL_NOT_RUNNING, key
     for key in ("subagent:child-b", second["session_key"]):
@@ -1108,27 +1298,17 @@ def test_the_slot_origin_lookup_answers_unknown_when_it_fails() -> None:
 
 
 def test_the_parent_lookup() -> None:
-    direct = SimpleNamespace(parent_session_key="dashboard:chat-1", conversation_key="")
-    continued = SimpleNamespace(parent_session_key="subagent:a1", conversation_key="subagent:c9")
-
-    class _Manager:
-        all_agents = [direct, continued]
-
-        def get(self, agent_id: str) -> Any:
-            return direct if agent_id == "a1" else None
-
-    lookup = mod.parent_lookup(SimpleNamespace(subagents=_Manager()))
-    assert lookup("subagent:a1") == "dashboard:chat-1"
-    assert lookup("subagent:c9") == "subagent:a1"
-    assert lookup("subagent:zz") is None
-    assert lookup("dashboard:chat-1") == ""
-    assert mod.parent_lookup(SimpleNamespace(subagents=None))("subagent:a1") is None
-
-    class _Broken:
-        def get(self, _agent_id: str) -> Any:
-            raise RuntimeError("boom")
-
-    assert mod.parent_lookup(SimpleNamespace(subagents=_Broken()))("subagent:a1") is None
+    """The root a run was filed with, also once the runs between are gone; else its parent. Of
+    the runs on one conversation it is the live one that asks."""
+    gone, desk, other = "subagent:gone", "dashboard:desk", "dashboard:other"
+    manager = _Subagents(_child("a1", gone, desk, done=True), _child("a2", gone))
+    lookup = mod.parent_lookup(SimpleNamespace(subagents=manager))
+    assert (lookup("subagent:a1"), lookup("subagent:a2")) == (desk, gone)
+    manager._agents["a3"] = _child("a3", other, other, on="subagent:a1")
+    assert lookup("subagent:a1") == other
+    assert lookup("subagent:zz") is None and lookup("dashboard:chat-1") == ""
+    for broken in (None, object()):
+        assert mod.parent_lookup(SimpleNamespace(subagents=broken))("subagent:a1") is None
 
 
 def test_no_request_made_slot_takes_the_desktop_agent_origin() -> None:
@@ -1214,6 +1394,13 @@ def test_the_front_app_is_the_frontmost_one(desk) -> None:
     desk.svc = _Svc([CREW, NOTES, MAIL], {11: False, 12: False, 13: True})
     front = mod.read_front_app()
     assert front is not None and front.name == "Mail"
+
+
+def test_an_app_on_another_desktop_is_not_what_the_person_has_in_front(desk) -> None:
+    parked = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", other_space=True)
+    for frontmost in (False, True):  # its app can be the active one with no window here
+        desk.svc = _Svc([CREW, parked], {11: not frontmost, 13: frontmost})
+        assert mod.read_front_app() is None
 
 
 @pytest.mark.parametrize("case", ["off", "nothing", "only_crew", "refused"])

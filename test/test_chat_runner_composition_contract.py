@@ -1189,6 +1189,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"sel", "save_slot_off_loop"} & captured == set()
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_chat_runner_composition_contract")
 def test_no_owner_captures_a_name_tests_rebind_on_the_runner() -> None:
     """The contract the composition stands for, derived from the tests: an owner
     that imported, defaulted or evaluated a rebound name when it loaded would keep
@@ -1370,6 +1371,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/slash_commands.py",
     ),
     r"capabilities_of\(": (
+        "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/mcp_oauth_notice.py",
         "dashboard/chat_turn/mcp_session.py",
