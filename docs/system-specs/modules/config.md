@@ -331,7 +331,10 @@ seals these files, both serve the endorsed copy whenever the on-disk bytes diffe
 before the merge, so an unrelated save cannot re-endorse a tampered file. They compare their
 normalized read (one leading byte-order mark dropped, universal newlines), and a copy equal to the
 file once normalized the same way is the same file, so a restored file saved with a byte-order mark
-or CRLF is not an outside edit. Under enforcement the
+or CRLF is not an outside edit. A read beside a save can pair the old file with the new copy; the
+warning "is not the gateway's own write" is then not logged, because the note of the save names those
+bytes or a second read agrees (`_own_save_underway`), and the bytes served are the endorsed ones either
+way. Under enforcement the
 store fails closed: a failed copy write keeps the previous copy and aborts the save before
 publishing, a failed publish restores the prior copy (when that restore fails too, the process
 keeps answering the prior copy while the file still holds the unpublished bytes, so the next
