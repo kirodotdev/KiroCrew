@@ -16,12 +16,13 @@ superseded-by: []
 
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer and has not been
-given. A maintainer decided two questions on 2026-12-23: the upload is off by default
-([§12](#12-open-questions) Q1), and a delete chosen on removal also deletes the removed
-Crew's local memory on its next pass, under the hold on mass deletions
-([§12](#12-open-questions) Q5). The main baseline is `8e56740fae`. The design below
-describes #56249 as implemented at `f5aac8df64`, which holds the default off (§5.2), the
-creation load under it (§5.5) and the hold on removals taken down (§5.3).
+given. A maintainer decided the five questions of [§12](#12-open-questions): the upload
+is off by default (Q1, 2026-12-23), and on 2026-12-27 that in this first stage a delete
+in the cloud does not touch local memory (Q5, replacing the ruling of 2026-12-23), that an
+LTS build does not upload until the organization's policy allows it (Q2), that
+registrations are not cleaned up in the first version (Q3) and that Kiro Files shows the
+records read-only (Q4). The main baseline is `8e56740fae`. The design below is the design
+as ruled; #56249 is changed to match it, and its description names the head that does.
 
 ## 1. Summary
 
@@ -43,19 +44,22 @@ This RFC proposes five things:
    Crew sends no memory and runs no sync. With only the owner's setting off, two
    requests can still run: the one load the owner chose when creating a new Crew (§5.5)
    and the delete on removal (§5.4). The administrator policy blocks both (§5.2).
-3. **Deletion from Kiro Files.** One change comes down: a memory the person deletes in
-   Kiro Files is deleted in the Crew it came from, on that Crew's next pass.
+3. **Deletion from Kiro Files.** A memory the person deletes in Kiro Files is deleted in
+   the account only. The Crew it came from keeps its local copy and does not upload that
+   record again.
 4. **Deletion on removal.** Removing a Crew from another Crew's list asks whether to delete
-   that Crew's memory from the account. Keeping it is the default.
+   that Crew's memory from the account. Keeping it is the default. The delete removes the
+   account records only; the removed Crew keeps its local memory.
 5. **One-time load.** When provisioning a new personal EC2 Crew, the owner can import one
    same-account snapshot into its fresh stores. The owner's terminal can instead restore
    a separate sibling home. Neither path changes the source or links the copies. An
    existing home cannot load (§5.7).
 
-A maintainer decided that upload is off by default (Q1) and that Delete on removal also
-removes local memory, subject to the hold on mass deletions (Q5). The open questions in
-[§12](#12-open-questions) are the LTS baseline (Q2), empty registrations (Q3), and edits
-in Kiro Files (Q4).
+In this first stage nothing in the account changes local memory: a cloud fault or a
+migration cannot remove it. A maintainer decided that (Q5), that the upload is off by
+default (Q1), the LTS baseline (Q2), that empty registrations stay (Q3) and that Kiro Files
+shows the records read-only (Q4). One question is open in [§12](#12-open-questions): what
+an edit to a local item means after its record was deleted in Kiro Files (Q6).
 
 ## 2. Motivation
 
@@ -96,7 +100,8 @@ item without opening the Crew that holds it.
    lists it.
 2. No memory is sent until the owner turns this on. The owner can turn it off again and an
    administrator can forbid it, on the machine, and off means no memory is sent.
-3. A memory the person deletes in Kiro Files stops being used by the Crew it came from.
+3. The person can delete the account's copy of a memory in Kiro Files, and the Crew it
+   came from does not send it again.
 4. A new Crew can start with the memory of an earlier Crew of the same account.
 5. Crew's behaviour in a chat does not depend on the network: recall, injection and writes
    stay local.
@@ -107,7 +112,7 @@ item without opening the Crew that holds it.
 |---|---|
 | Two-way sync, or one memory shared live by several Crews | Each Crew stays the only writer of its own stores. Merging edits from several machines needs conflict rules this RFC does not design. |
 | Reading the cloud during a chat | Recall must not depend on the network or the service. |
-| Edits made in Kiro Files coming down | Only a delete comes down. An edit there has no defined meaning for a local row with its own provenance and validity. |
+| A change made in Kiro Files changing local memory | In this first stage local memory is changed only on its own machine, so a cloud fault or a migration cannot remove it. A delete in Kiro Files removes the account copy only (§5.3). An edit there has no defined meaning for a local row with its own provenance and validity. Deleting local memory from the cloud can be considered again when the feature leaves this stage. |
 | Loading into a Crew that already holds memory | A load into an empty home needs no merge. A merge needs its own decision. |
 | Merging instances, or a delete that reaches every instance | Each instance is a separate copy (§5.7). A delete across instances is future work. |
 | A Shared Crew | Its stores hold several people's memory and the sign-in is one person's. |
@@ -124,8 +129,7 @@ One cloud namespace per Crew instance (`CREW-<instance id>`), holding every stor
 instance, plus one registry record per instance (id, name, host name, Crew version, last
 sync). An imported copy gets its own ID, distinct from the source.
 
-A kind of item is uploaded only when both ways back exist for it: a delete made in Kiro
-Files can be applied to it locally, and a load can rebuild it in a new home.
+A kind of item is uploaded only when a load can rebuild it in a new home.
 
 | Kind | Uploaded |
 |---|---|
@@ -157,8 +161,8 @@ A configuration file that cannot be read is treated as off. A policy that cannot
 evaluated is treated as forbidding.
 A refusal by the policy is written to the security event log.
 
-When any of the three is off, no memory is sent and no sync pass fetches anything, a
-deletion made in Kiro Files included. Two requests can still leave a machine whose
+When any of the three is off, no memory is sent and no sync pass asks the account for
+anything, the list of records deleted in Kiro Files included. Two requests can still leave a machine whose
 setting is off: the §5.4 delete, and the one load its owner chose when creating it
 (§5.5). The policy blocks both.
 Turning a control off deletes nothing in this first release. The records
@@ -179,48 +183,43 @@ machine is lost, and an upgraded home uploads nothing until its owner acts.
 
 ### 5.3 Deletion from Kiro Files
 
-Each pass asks the service which records were removed since its last cursor, and deletes
-the local item paired with each one:
+A memory the person deletes in Kiro Files is deleted in the account only. Local memory is
+not changed: the Crew it came from keeps its local copy and goes on using it. The owner
+can always remove their cloud data this way. A maintainer decided this
+([§12](#12-open-questions) Q5).
 
-- an index row (lesson, fact, episode) through the memory provider's own delete, as the
-  owner's delete on the Memory page does;
-- a Markdown document by writing the blank form a store with nothing saved holds;
-- a history day by emptying that day.
+Each pass asks the service which records were removed since its last cursor. For each one
+it notes in its sync state that the account removed the record. It deletes, clears and
+rewrites nothing in the local stores.
 
-A record that is merely missing from a listing deletes nothing. A memory the person
-deleted and Crew later learns again is a new item and is uploaded under a new record id.
+The Crew does not upload that record again. The note stays with the local item the record
+was paired with, and a pass sends no item that carries one. In this first stage that also
+holds for an item the owner or Crew edits afterwards and for one saved again under the
+same id: no pass sends it, and no Crew action lifts the note. Whether such an edit should
+be sent as a new record is open ([§12](#12-open-questions) Q6).
 
-A delete in Kiro Files reaches only the instance whose namespace holds that record. A
-memory that was loaded into another Crew is a separate record in that Crew's namespace,
-and it stays there and in that Crew's stores. Removing a memory from every Crew means
-deleting it in each instance. A delete across instances is future work, not part of this
-RFC (§5.7).
+A record that is merely missing from a listing is not taken as deleted: the pass asks for
+it by id, and only a record the service answers as deleted is noted. A record sent before
+whose put the service now refuses as deleted is noted the same way.
 
-Deleting an item locally deletes its cloud record only when the store holds the row's
-tombstone. A missing file or an emptied document is not treated as proof of a deletion.
+A delete in Kiro Files removes one record of one instance's namespace. A memory that was
+loaded into another Crew is a separate record in that Crew's namespace, and it stays
+there. Removing a memory from the account for every Crew means deleting it in each
+instance. A delete across instances is future work, not part of this RFC (§5.7).
 
-**The hold on mass deletions.** A pass that would delete 20 or more records and more than
-half of what it has sent holds those deletions and logs a warning. The same bounds apply
-in both directions.
+In the other direction, deleting an item locally deletes its cloud record only when the
+store holds the row's tombstone. A missing file or an emptied document is not treated as
+proof of a deletion. A pass that would delete 20 or more records in the account, and more
+than half of what it has sent, holds those deletions and logs a warning: a store that was
+replaced or restored looks like that. The account keeps the records, and a later pass
+sends the deletions once they are under those bounds. There is no owner action for these
+yet; that is a limit of #56249.
 
-- **Removals taken down.** When the account names that many sent records as removed,
-  nothing is deleted locally and the pairings are kept, so a wrong or compromised listing
-  cannot empty the local stores. **Settings → Memory** shows the held count with one
-  action that applies them on this machine. The action is served only to the machine
-  owner's own browser session, is audited, asks the account nothing, and is refused on a
-  Shared Crew. A later pass also applies held removals once they are at most half of what
-  was sent. Fewer than 20 apply at once, so a single delete in Kiro Files still applies on
-  the next pass.
-- **A put the account answers as deleted.** A record sent before whose put the account
-  now refuses as deleted is the person's delete, not yet listed. It is not applied on the
-  spot: the next pull applies it with the other removals, under the same hold.
-- **Removals from a delete on removal.** The hold applies to them too. A delete chosen
-  when a Crew is removed (§5.4) reaches that Crew's next pass as removals taken down, and
-  the pass treats them as any other: 20 or more that are more than half of what it sent
-  are held for the owner's action in **Settings → Memory**, and fewer apply at once.
-- **Deletions sent up.** They are held under the same bounds, and the account keeps the
-  records. A later pass sends them once they are under the bounds. There is no owner
-  action for these yet; that is a limit of #56249.
+**No hold on removals taken down.** An earlier revision of this RFC deleted the local item
+paired with a removed record and held 20 or more such removals for the owner's action in
+**Settings → Memory**. A removal now changes no local memory, so there is nothing to
+hold: that rule, the held batch and its action are not part of this stage. Deleting local
+memory from the cloud can be considered again when the feature leaves this stage.
 
 ### 5.4 Deleting a Crew's memory when the Crew is removed
 
@@ -243,19 +242,15 @@ A Crew that cannot be reached, is not signed in, or whose administrator policy f
 account memory deletes nothing. The row stays listed and says which it was, whether nothing
 or only part was deleted, and that the rest can be deleted in Kiro Files. The choice goes
 back to Keep. The owner's setting does not block the delete: an owner who turned the upload
-off may still delete the copy the account holds. With that setting off the removed Crew
-runs no pass, so its local memory stays until the setting is turned on again; the first
-pass then treats the deletions as described next.
+off may still delete the copy the account holds.
 
-**What it does to the removed Crew.** The delete also deletes that Crew's local memory,
-on its next pass. Remove does not stop that Crew, and the delete itself changes nothing on
-its machine: its next pass reads these records as deleted in the account and deletes the
-local item paired with each one. The hold on mass deletions (§5.3) applies to this path as
-it does to every removal taken down. The records are every record that Crew sent, so 20 or
-more of them are also more than half: they are held, and a Crew that keeps running keeps
-that memory until its owner applies the held removals in its own **Settings → Memory**.
-Fewer than 20 apply at once, at that Crew's next sync. The choice says so before the owner
-confirms. A maintainer decided this behaviour ([§12](#12-open-questions) Q5).
+**What it does to the removed Crew.** Nothing on its machine. The delete removes the
+account records only: the removed Crew keeps its local memory and goes on using it, and
+Remove does not stop it. A maintainer decided this ([§12](#12-open-questions) Q5). If that
+Crew's upload is on, its next pass reads those records as removed in the account and, as
+for any delete in Kiro Files (§5.3), does not upload them again. Memory it saves afterwards
+as new items is uploaded as before, until its owner turns the upload off there. The choice
+says before the owner confirms that the Crew keeps its memory on its own machine.
 
 ### 5.5 The one-time load into a new home
 
@@ -342,8 +337,9 @@ not give a person with more than one Crew:
   a connected Crew (§5.4). An emptied instance stays listed. No Crew action removes a
   registration; that is a limit of this RFC and follow-up work
   ([§12](#12-open-questions) Q3).
-- **A delete reaches one instance.** A loaded memory is a separate record in each
-  instance's namespace, so deleting it everywhere means deleting it in each (§5.3).
+- **A delete reaches one instance's account copy.** A loaded memory is a separate record
+  in each instance's namespace, so removing it from the account means deleting it in each
+  (§5.3). No delete in the account changes any Crew's local memory.
 - **Copies drift.** After a load, source and destination learn on their own. A later load
   uses the one source the owner picks at that time, as its snapshot was last published.
   The wizard lists each source by name and time of last sync. The terminal lists names and
@@ -365,8 +361,9 @@ not give a person with more than one Crew:
 - **Who can delete on removal.** The owner's authenticated browser on the gateway that
   lists the Crew. The request names a Crew of that list and nothing else; the Crew can
   delete only the namespace of its own registration (§5.4).
-- **The sync state** (which local item pairs with which cloud record) decides what a
-  listed removal deletes. #56249 adds it as the crew-home leaf `memory_cloud_sync` with the
+- **The sync state** (which local item pairs with which cloud record) decides which cloud
+  record a missing local item deletes and which local items are not sent again. It never
+  causes a local item to be deleted. #56249 adds it as the crew-home leaf `memory_cloud_sync` with the
   `READONLY` disposition (`_CREW_READONLY_LEAVES` in `src/kiro_crew/sandbox_leaves.py`):
   read-only in every sandbox mode. It is also withheld from a foreign harness
   (`_CREW_CHILD_WITHHELD_LEAVES`).
@@ -382,7 +379,7 @@ not give a person with more than one Crew:
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted. The default is decided: off ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, local controls, deletion, deletion on removal and one-time load | Verify that a home whose owner never turned the setting on and chose no source at creation sends no memory request, that either local control stops the upload and every sync pass, that a pass holds mass deletions in both directions, and that under the policy a removal deletes nothing and says so. Verify that before the owner confirms, the Delete choice explains which local items the removed Crew will delete on its next pass and when the hold applies. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
+| 2 | #56249: upload, local controls, deletion of the account copy (from Kiro Files and on removal) and one-time load | Verify that a home whose owner never turned the setting on and chose no source at creation sends no memory request, that either local control stops the upload and every sync pass, that a pass holds mass deletions it would send up, and that under the policy a removal deletes nothing and says so. Verify that a record deleted in Kiro Files leaves every local store as it was and is not uploaded again, and that Delete on removal deletes account records only and leaves the removed Crew's stores as they were. Verify that before the owner confirms, the Delete choice says the removed Crew keeps its memory on its own machine. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
@@ -441,22 +438,35 @@ account is deleted: it is not built, and the service team tracks it.
    `memory.cloud_sync_enabled` defaults to `false`
    ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-7978287457)).
    The reason is in §5.2. The ruling decides this question and leaves the document `draft`.
-2. **Is LTS-off the right baseline?** The proposal keeps an LTS build from uploading until
-   the organization's remote policy turns the row on.
-3. **Should Crew clean up empty registrations?** If sign-in changes during the first
-   registration (§5.6), an empty registry record may remain in the first account. Delete
-   on Remove empties one (§5.4). No Crew action removes a
-   registration (§5.7). Should Crew remove these records, or is deletion in Kiro Files
-   enough?
-4. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
-   version?
-5. **Does a delete on removal also delete the removed Crew's local memory?** Decided:
-   yes. Maintainer bolichen97 ruled on 2026-12-23, at `1f1165a0a1`, for option B
-   ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-7987769917)):
-   when an owner removes a Crew in Remote Crew and picks delete, the account copy is
-   deleted and that Crew's local memory is deleted on its next pass (§5.4). The hold on
-   mass deletions (§5.3), which the ruling calls the bulk-delete brake, applies to this
-   path: 20 or more removals that are more than half of what the Crew sent are held for
-   the owner's action in **Settings → Memory**, and fewer apply at once. This is what
-   #56249 does at `f5aac8df64`. The ruling decides this question and leaves the document
-   `draft`.
+2. **Is LTS-off the right baseline?** Decided: yes. Maintainer bolichen97 ruled on
+   2026-12-27 that an LTS build does not upload until the organization's remote policy
+   turns the row on ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8142577545)).
+3. **Should Crew clean up empty registrations?** Decided: not in the first version.
+   If sign-in changes during the first registration (§5.6), an empty registry record may
+   remain in the first account, and Delete on Remove empties an instance without removing
+   its registration (§5.4, §5.7). Maintainer bolichen97 ruled on 2026-12-27 that there is
+   no registration cleanup in the first version ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8142577545)). It is follow-up work.
+4. **Edits in Kiro Files.** Decided: read-only display in Kiro Files is enough for the
+   first version. Maintainer bolichen97 ruled so on 2026-12-27 ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8142577545)). Delete
+   in Kiro Files stays: it deletes the account copy only, so the owner can always remove
+   their cloud data (§5.3).
+5. **Does a delete in the cloud delete local memory?** Decided: no, not in the first
+   stage, which the ruling calls phase 1. Maintainer bolichen97 ruled on 2026-12-27
+   ([ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-8142220824))
+   that a delete in the cloud does not touch local memory. A memory deleted in Kiro Files is deleted in the
+   account only, and the Crew keeps its local copy and does not upload that record again
+   (§5.3). Delete on removal deletes the account records only, and the removed Crew keeps
+   its local memory (§5.4). The rules for holding incoming mass deletions are therefore
+   not needed in this stage. The reason given: the team agreed that local memory stays
+   unchanged in the first stage, so a cloud fault or a migration cannot remove it;
+   deleting local memory from the cloud can be considered again when the feature leaves
+   that stage. This replaces the ruling of 2026-12-23 for option B
+   ([earlier ruling](https://github.com/kirodotdev/KiroCrew/pull/56454#issuecomment-7987769917)),
+   under which the removed Crew deleted its local memory on its next pass. The ruling
+   decides this question and leaves the document `draft`.
+6. **Is an item edited after its record was deleted in Kiro Files sent again?** Open. The
+   ruling says the Crew "does not upload that record again". This RFC reads it the
+   conservative way: the local item that record was paired with is not sent again, edited
+   or not, and no Crew action lifts that (§5.3). The other reading sends an item edited
+   after the delete as a new record. A maintainer's answer is requested; until then the
+   conservative reading stands.
