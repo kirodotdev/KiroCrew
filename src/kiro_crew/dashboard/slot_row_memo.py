@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
 
+from kiro_crew.clear_command import CONVERSATION_RESET_KIND, CONVERSATION_RESET_ROLE
 from kiro_crew.constants import (
     _TRAILING_CONTROL_LINES_RE,
     OPTIONS_RE_LINE,
@@ -368,9 +369,13 @@ _NOT_SAVED_NOTICES = (GATEWAY_NOTICE_CHAT_NOT_SAVED, GATEWAY_NOTICE_BOT_CHAT_NOT
 
 
 def _nobody_wrote(role: object, meta: object) -> bool:
-    """A row an open or a boot added by itself: neither activity nor unread."""
+    """A bookkeeping row that counts as neither activity nor unread."""
     return is_restart_notice(role, meta) or (
-        isinstance(meta, dict) and meta.get("notice") in _NOT_SAVED_NOTICES
+        isinstance(meta, dict)
+        and (
+            meta.get("notice") in _NOT_SAVED_NOTICES
+            or (role == CONVERSATION_RESET_ROLE and meta.get("kind") == CONVERSATION_RESET_KIND)
+        )
     )
 
 

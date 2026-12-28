@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         effective_session_key,
         logger,
         read_bounded_json,
+        relay_archive_refusal,
         reload_slot_session,
         sel,
         slot_not_found,
@@ -362,6 +363,10 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
         if refusal is not None:
             return refusal
 
+    refusal = relay_archive_refusal(slot)
+    if refusal is not None:
+        return refusal
+
     # Read the body HERE — after authorization, before the busy guards. Reading it
     # is an await the CLIENT controls the duration of, and every guard below
     # protects work that can START during a suspension: a turn admitted after
@@ -384,6 +389,12 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
         # the truthiness it has always been read with.
         raw_replay = body.get("replay")
         replay = _coerce_bool(raw_replay, bool(raw_replay))
+    from kiro_crew.dashboard.chat_turn.session_reset import ConversationResetMark
+
+    if not replay:
+        # Before the busy guards, like the body read: the reset row is appended
+        # in the discard's lock hold, which must not read a restored tab's disk.
+        await ConversationResetMark.prepare(state, slot, key)
 
     # A turn in flight on the SESSION, which ``slot.running`` cannot see: that
     # flag tracks this slot's own task, while an inbound channel message runs a
@@ -443,11 +454,15 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # discard would only clear the pointer, and the start would then register
     # the old conversation and map it again. Read in the discard's lock hold,
     # where starts reserve the key. A press once the load lands takes.
+    mark = ConversationResetMark(slot, key)
+    # A reset with no replay leaves the boundary row that keeps later replays out.
+    marks: dict[str, Any] = {} if replay else {"on_discarded": mark.stage}
     discarded = await state.sessions.discard_conversation(
         key,
         replay=replay,
         skip_if_busy=True,
         refuse_if=lambda: state.sessions.restoring_start_in_flight(key),
+        **marks,
     )
     if not discarded:
         sel().log_api_access(
@@ -465,6 +480,7 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # discard: a refusal above leaves the old conversation (and its verdict) in
     # place.
     slot.forget_session_model_state()
+    boundary_saved = True
     if not replay:
         from kiro_crew.dashboard import stop_report_hold, terminal_run_output
 
@@ -473,10 +489,20 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
         terminal_run_output.drop(state, slot)
         # And what a fast desktop run did for the old conversation.
         slot._desktop_run = ()
+        boundary_saved = await mark.persist(state)
     sel().log_api_access(
         caller=request.get("app", "") or "dashboard",
         operation="slot_reset_conversation",
-        outcome="completed",
+        outcome="completed" if boundary_saved else "failed",
         resources=f"slot={name} replay={replay}",
     )
+    if not boundary_saved:
+        return web.json_response(
+            {
+                "error": "The conversation was discarded, but its boundary was not saved.",
+                "code": "reset_boundary_unsaved",
+                "slot": name,
+            },
+            status=500,
+        )
     return web.json_response({"slot": name, "reset": True, "replay": replay})

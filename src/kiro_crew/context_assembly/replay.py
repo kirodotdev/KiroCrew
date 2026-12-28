@@ -439,6 +439,7 @@ def _merge_candidates(
     conv_max: int,
     inject_max: int,
     newest_first: bool = False,
+    session_key: str = "",
 ) -> list[dict]:
     """The disk rows, oldest first, that decide a replay merged with the live window.
 
@@ -457,7 +458,7 @@ def _merge_candidates(
     import heapq
     import itertools
 
-    from kiro_crew.clear_command import is_clear_command_row
+    from kiro_crew.clear_command import is_conversation_reset_row, is_replay_boundary_row
     from kiro_crew.history import transcript_sort_key
     from kiro_crew.session_compaction_methods import is_rotation_notice
     from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
@@ -474,7 +475,11 @@ def _merge_candidates(
     untimed = False
     for count, row in enumerate(rows):
         pos = -count if newest_first else count
-        if row.get("role") not in REPLAY_ROLES and row.get("ts"):
+        if (
+            row.get("role") not in REPLAY_ROLES
+            and row.get("ts")
+            and not is_conversation_reset_row(row, session_key)
+        ):
             continue  # no replay carries it, and it settles no order
         if _replay_identity(row) in live_ids:
             keep[pos] = row
@@ -486,7 +491,7 @@ def _merge_candidates(
         if is_warm_task_brief_message(row) or is_context_cap_notice(row):
             continue
         order = (transcript_sort_key(ts), pos, row) if ts else None
-        if is_clear_command_row(row):
+        if is_replay_boundary_row(row, session_key):
             if clear_by_pos is None or not newest_first:
                 clear_by_pos = (None, pos, row)
             if order is not None and (clear_by_ts is None or order[:2] > clear_by_ts[:2]):
@@ -545,6 +550,10 @@ def _quota_tail(
 #: person's rows, one of which may be the ``/clear`` it ends at.
 _NOTE_ROLES = frozenset({"inject", "user"})
 
+#: The roles a replay read parses: its own, and the ``notice`` row a landed
+#: ``reset_conversation`` leaves, which it ends at but never carries.
+BOUNDARY_READ_ROLES: frozenset[str] = REPLAY_ROLES | {"notice"}
+
 
 class _ReplayRoles:
     """The roles a quota read can still use, as it walks a chat newest first.
@@ -553,13 +562,17 @@ class _ReplayRoles:
     quota a chat never fills does not cost a parse of its whole archive.
     """
 
-    def __init__(self, conv_max: int) -> None:
+    def __init__(self, conv_max: int, *, reset_boundary: bool = False) -> None:
         # Imported here: that module imports this one.
         from kiro_crew.history_archive_tail import other_role
 
         self._other_role = other_role
         self._conv_max = conv_max
         self._wanted: AbstractSet[str] = frozenset()
+        # A replay ends at a landed reset's ``notice`` row, so it reads that role too.
+        extra = frozenset({"notice"}) if reset_boundary else frozenset()
+        self._open_roles = REPLAY_ROLES | extra
+        self._note_roles = _NOTE_ROLES | extra
 
     def over(self, rows: Iterator[dict]) -> Iterator[dict]:
         self._wanted = frozenset()  # a reader may start over
@@ -569,7 +582,7 @@ class _ReplayRoles:
             # The role is tested here first: most rows are tool steps.
             if row.get("role") in roles and is_conversation_row(row):
                 left -= 1
-            self._wanted = roles if left > 0 else _NOTE_ROLES
+            self._wanted = self._open_roles if left > 0 else self._note_roles
             yield row
             if left <= 0:
                 break

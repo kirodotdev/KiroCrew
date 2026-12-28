@@ -561,6 +561,13 @@ export function createTranscriptRenderers(
       render: () => null,
     },
     {
+      // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+      id: 'conversation_reset',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'conversation_reset',
+      render: () => null,
+    },
+    {
       // The gateway's one-per-turn Crew Mode dispatch notice: a dispatched crew
       // member is in the Crew (Workers) tab, not the session list, so this row
       // names that tab and opens it. The gateway decides when it appears; the

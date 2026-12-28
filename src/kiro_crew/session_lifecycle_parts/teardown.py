@@ -1005,6 +1005,7 @@ async def discard_conversation(
     teardown_reason: str = "",
     confirm_teardown: bool = False,
     unconfirmed_handle_out: list | None = None,
+    on_discarded: Callable[[], None] | None = None,
 ) -> bool:
     """Drop only the native conversation while preserving channel linkage.
 
@@ -1081,6 +1082,13 @@ async def discard_conversation(
             self._suppress_replay.discard(key)
         else:
             self._suppress_replay.add(key)
+        if on_discarded is not None:
+            # Synchronous and in the pop's lock hold: what it records lands before
+            # a successor can register under this key.
+            try:
+                on_discarded()
+            except Exception:
+                self._deps.logger.warning("on_discarded failed for %s", key, exc_info=True)
         if session is not None:
             # Before the await below, in the same lock hold as the pop: see reset.
             self.retire_turn_permit(key, session)

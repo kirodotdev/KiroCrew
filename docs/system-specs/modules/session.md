@@ -4935,9 +4935,21 @@ The flag cannot live on the session object the way `needs_context_reinjection`
 does, because `discard_conversation` POPS that session — the decision is made by
 the turn that tears the conversation down and acted on by the next turn, which
 builds a new one. It is therefore a manager-level set, process-scoped on purpose:
-a gateway restart also cold-starts the session, but there the replay is
-legitimate, since nobody asked for a fresh conversation and re-anchoring is what
-that surface has always done. Every teardown path that already clears the
+a gateway restart also cold-starts the session, and with no reset before it the
+replay is legitimate, since nobody asked for a fresh conversation and
+re-anchoring is what that surface has always done. What a reset dropped stays
+dropped past the first cold start through the transcript instead: a queued
+discard that lands (`reset_conversation`, `_consume_pending_reset`) appends a
+hidden `notice` row with `meta.kind: conversation_reset`, and every replay read
+(`_replay_rows`, the context-cap seed's tool pointers, the background compaction
+corpus) stops at it as at a typed `/clear` row (`clear_command.is_replay_boundary_row`).
+A later cold start, such as a context-cap trim or a restart, therefore replays
+only what came after the reset. When a boundary leaves no rows, replay returns
+`""` rather than `None` so neither the raw-history fallback nor Slack’s parent
+lookup fills it. The marker counts as neither sidebar activity nor unread. The
+reset-conversation route refuses read-only archives. If a staged boundary cannot
+be saved after discard, it returns `500 reset_boundary_unsaved` and leaves the
+slot dirty for the next flush. Every teardown path that already clears the
 compaction cooldown clears it too (`reset`, `remove`,
 `retire_kiro_identity_sessions`, `remove_if_unclaimed`, `destroy`, and
 `close_all`), because slot keys ARE reused and a leaked flag would starve the

@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_runner_coverage_helpers import _state
 from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     _mock_provider_factory,
     cfg_fixture,
@@ -105,7 +106,7 @@ def _harness(cfg, tmp_path, monkeypatch, backend: str = ""):
     )
     slot = _ChatSlot("chat-1-foo")
     mgr._session_map.set(KEY, SID)
-    state = MagicMock(spec=DashboardState)
+    state = _state(tmp_path / "transcripts")
     state._slots = {slot.key: slot}
     state.sessions = mgr
     state.subagents = None
@@ -165,6 +166,12 @@ async def test_a_reset_during_the_resume_prefetch_is_refused_and_a_later_press_t
         # Pressed again once the load has landed, the reset takes ...
         status, body = await _reset(state, replay)
         assert status == 200 and body["reset"] is True, (status, body)
+        if not replay:
+            rows = await asyncio.to_thread(state.conversation_log.read_messages, KEY)
+            # The row a landed reset leaves (``clear_command``), spelled out.
+            assert rows[-1]["role"] == "notice"
+            assert rows[-1]["meta"]["kind"] == "conversation_reset"
+            assert rows[-1]["meta"]["session"] == KEY
         assert _old_conversation(mgr) == (0, 0)
         # ... and the next message's claim starts a fresh conversation. (The
         # double reports one session id for every start, so the map is read
