@@ -66,7 +66,7 @@ const lifePlays = (life: GhostLife): readonly MotionPlay[] => LIFE[life]
  *  anew when the state changes. */
 function GhostBody({ life, children }: { life: GhostLife; children: ReactNode }) {
   const scope = useMotionPlays<HTMLSpanElement, GhostLife>(lifePlays, life)
-  return <span ref={scope} className="relative inline-flex origin-[50%_85%]" data-desktop-agent-life={life} data-stirs="body" data-testid="desktop-agent-ghost-body">{children}</span>
+  return <span ref={scope} className="relative inline-flex origin-[50%_85%]" data-desktop-agent-life={life} data-stirs={life === 'rest' ? 'body' : undefined} data-testid="desktop-agent-ghost-body">{children}</span>
 }
 
 /** One stir of the icon at rest: the ghost leans to each side, lifts and
@@ -94,19 +94,20 @@ const FIRST_STIR_MS = 600
 const LOOKS_EACH = 3
 
 /** Stirs what is inside *root* (`data-stirs`) now and then while *on*, and says
- *  whether the ghost looks the other way. */
-function useStir(root: { readonly current: HTMLElement | null }, on: boolean): boolean {
-  const [stir, setStir] = useState({ n: 0, away: false })
-  if (!on && stir.n > 0) setStir({ n: 0, away: false })
+ *  whether the ghost looks the other way. Another *life* ends the stir under way
+ *  and begins again, so a ghost that stops does not finish its lean. */
+function useStir(root: { readonly current: HTMLElement | null }, life: GhostLife, on: boolean): boolean {
+  const [stir, setStir] = useState({ n: 0, away: false, life })
+  if ((!on && stir.n > 0) || stir.life !== life) setStir({ n: 0, away: false, life })
   const { n } = stir
   useEffect(() => {
     if (!on) return
-    const next = setTimeout(() => setStir({ n: n + 1, away: (n + 1) % LOOKS_EACH === 0 }), n === 0 ? FIRST_STIR_MS : STIR_MS + REST_FOR_MS[n % REST_FOR_MS.length])
+    const next = setTimeout(() => setStir({ n: n + 1, away: (n + 1) % LOOKS_EACH === 0, life }), n === 0 ? FIRST_STIR_MS : STIR_MS + REST_FOR_MS[n % REST_FOR_MS.length])
     if (n === 0) return () => clearTimeout(next)
     const moves = [...root.current?.querySelectorAll<HTMLElement>('[data-stirs]') ?? []].map(el => el.animate?.(STIR[el.dataset.stirs ?? ''], { duration: STIR_MS, easing: STIR_STEPS }))
-    const back = n % LOOKS_EACH === 0 ? setTimeout(() => setStir({ n, away: false }), STIR_MS) : undefined
+    const back = n % LOOKS_EACH === 0 ? setTimeout(() => setStir({ n, away: false, life }), STIR_MS) : undefined
     return () => { clearTimeout(next); clearTimeout(back); for (const move of moves) move?.cancel() }
-  }, [root, on, n])
+  }, [root, life, on, n])
   return stir.away
 }
 
@@ -338,7 +339,7 @@ export interface SurfaceGhostProps {
 export function SurfaceGhost({ mood, still, life = 'none', mark = 'none', light = false, pulse = 0, ring = 'none', level = 0, summons = 0 }: SurfaceGhostProps) {
   const entrance = useSummonEntrance<HTMLSpanElement>(summons, still)
   const lit = light && ring === 'none'
-  const away = useStir(entrance, !still && (life === 'rest' || (life === 'none' && lit)))
+  const away = useStir(entrance, life, !still && (life === 'rest' || (life === 'none' && lit)))
   return (
     <span ref={entrance} aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 inline-flex size-9 items-center justify-center" data-testid="desktop-agent-ghost-spot" data-desktop-agent-ghost-spot="">
       {light && <EdgeLight still={still} glint={lit} />}

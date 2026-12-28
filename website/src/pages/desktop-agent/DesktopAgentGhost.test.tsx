@@ -125,7 +125,7 @@ describe('SurfaceGhost', () => {
     }
   })
 
-  it('under a mark of its own the light still stirs, and a run or a card keeps its own move', () => {
+  it('under a mark of its own only the light stirs, and a run or a card keeps its own move', () => {
     vi.useFakeTimers()
     const on: string[] = []
     const real = Element.prototype.animate
@@ -133,11 +133,36 @@ describe('SurfaceGhost', () => {
     try {
       const view = render(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
       act(() => { vi.advanceTimersByTime(700) })
-      expect(on).toContain('glow')
+      expect(on.sort()).toEqual(['glint', 'glow'])
       on.length = 0
       view.rerender(<SurfaceGhost mood="working" still={false} life="work" ring="working" light />)
       act(() => { vi.advanceTimersByTime(60_000) })
       expect(on).toEqual([])
+    } finally {
+      Element.prototype.animate = real
+      vi.useRealTimers()
+    }
+  })
+
+  it('a ghost that stops in the middle of a stir stands still at once', () => {
+    vi.useFakeTimers()
+    const moves: { on: string; cancel: () => void }[] = []
+    const real = Element.prototype.animate
+    Element.prototype.animate = function (this: HTMLElement) {
+      const move = { on: this.dataset.stirs ?? '', cancel: vi.fn() }
+      moves.push(move)
+      return move as unknown as Animation
+    }
+    try {
+      const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      act(() => { vi.advanceTimersByTime(700) })
+      const lean = moves.find(move => move.on === 'body')
+      expect(lean?.cancel).not.toHaveBeenCalled()
+      view.rerender(<SurfaceGhost mood="stopped" still={false} mark="warning" light />)
+      expect(lean?.cancel).toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(moves.filter(move => move.on === 'body')).toEqual([lean])
+      expect(moves.filter(move => move.on === 'glow').length).toBeGreaterThan(1)
     } finally {
       Element.prototype.animate = real
       vi.useRealTimers()

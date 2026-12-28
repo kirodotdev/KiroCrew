@@ -9698,7 +9698,8 @@ The icon is alive (`DesktopAgentGhost.tsx`): at rest it stirs for 1.5 s, then no
 frame is drawn for 6 to 8 s (`useStir`). In a stir the ghost leans to each side, lifts and blinks, every third time
 it looks the other way, and the light around the edge swells while a glint goes round once, all drawn in 20
 steps a second. Nothing loops at rest: one endless animation, even one that holds still, has the screen drawn at its full rate, which
-cost 8 % of a processor core. At work it leans into a quicker
+cost 8 % of a processor core. Under a mark of its own (a refused send, a run that stopped) the ghost stands still
+and only the light stirs. At work it leans into a quicker
 move behind which a light follows the arc; done, it jumps once. Every move is one
 `transform` or `opacity` of an HTML element, which the compositor plays, so the page's own thread
 rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
