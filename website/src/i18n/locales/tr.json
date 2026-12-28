@@ -13336,6 +13336,10 @@
       "run_on_kiro_agent_how": "Ayarlar → {{tab}} bölümünde Kiro Agent seçeneğini belirleyin.",
       "google_client_how": "“{{type}}” türünü seçin, her adresi “{{field}}” altına ekleyin ve “{{option}}” kutusunu işaretleyin."
     },
+    "connectPage": {
+      "no_handler": "{{productName}} uygulamasının bu sürümü bu bağlantıyı açamıyor. {{productName}} uygulamasını güncelleyin, ardından bağlantıyı yeniden açın.",
+      "link_used": "Bu bağlantı kurma bağlantısı zaten kullanılmış veya eksik. Bağlantıyı, onu gönderen uygulamadan yeniden açın."
+    },
     "contextBreakdown": {
       "axis_turn_n": "Tur {{n}}",
       "block_agent_instructions": "Ajan talimatları",

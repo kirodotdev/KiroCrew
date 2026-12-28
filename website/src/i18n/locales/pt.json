@@ -12850,6 +12850,10 @@
       "run_on_kiro_agent_how": "Em Configurações → {{tab}}, escolha o Kiro Agent.",
       "google_client_how": "Escolha \"{{type}}\", adicione cada endereço em \"{{field}}\" e marque \"{{option}}\"."
     },
+    "connectPage": {
+      "no_handler": "Esta versão do {{productName}} não consegue abrir este link. Atualize o {{productName}} e abra o link novamente.",
+      "link_used": "Este link de conexão já foi usado ou está incompleto. Abra o link novamente no app que o enviou."
+    },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",
       "caption_chars": "Linhas em caracteres; este turno não informou um total de tokens.",

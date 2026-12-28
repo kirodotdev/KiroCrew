@@ -57,7 +57,6 @@ READERS = {
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
     ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
-    ("config/config_put_back.py", "local_overlay"): "default",
     # The runtime fabric switch, read once by a command or an MCP server no gateway started;
     # unreadable is off.
     ("edition_locks.py", "read_stored_runtime_fabric"): "default",
