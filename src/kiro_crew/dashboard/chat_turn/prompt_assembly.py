@@ -70,7 +70,6 @@ if TYPE_CHECKING:
         _find_prompt,
         _get_skills,
         _maybe_inject_persona,
-        _MemoryUnavailable,
         _share_as_drive,
         capabilities_of,
         context_omissions,
@@ -135,10 +134,16 @@ if TYPE_CHECKING:
 # its slots and the turn sits on "thinking" with no deadline. (Background
 # consolidation does not contend here -- it runs on its own memory-background
 # pool, not on the embed pool these slots gate.)
-# Sized well above a healthy build joining a busy pool yet strictly below the
-# backend's post-dispatch stall detector (``_STALE_TURN_TIMEOUT``, 90s), so a
-# saturated pool reads as a clear turn error here rather than later as a stall.
-_BUILD_ADMISSION_TIMEOUT_SECS = 60.0
+# A turn that is not admitted by then says so in the chat (``_WAITING_FOR_MEMORY``)
+# and keeps waiting in its place, so a saturated pool never drops the message: the
+# person's own and an automatic one (a worker's report, a patrol wake) alike. The
+# wait stays cancellable, so Stop still ends it.
+_BUILD_ADMISSION_TIMEOUT_SECS = 10.0
+#: The line a turn shows while it waits for a memory slot.
+_WAITING_FOR_MEMORY = (
+    "Waiting for memory: every memory slot is busy. This message keeps its place "
+    "and runs as soon as a slot frees."
+)
 
 #: ``build_message``'s keywords for a channel guest's session, beside the minimal build that every
 #: session others read gets: none of the owner's message hooks, memory, lessons or project. The
@@ -911,16 +916,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # _turn_settle_debts read the one storage cell (turn-plumbing contract).
         try:
             turn._admission_slot = await acquire_embed_admission(_BUILD_ADMISSION_TIMEOUT_SECS)
-        except EmbedAdmissionTimeout as exc:
+        except EmbedAdmissionTimeout:
             # The pool stayed saturated past the deadline. Nothing above ran, so
-            # no input was consumed; surface the retryable memory-unavailable
-            # card the gateway already renders rather than hang. The next turn
-            # re-reads every one-shot untouched.
-            raise _MemoryUnavailable(
-                "memory_unavailable: the memory pool was busy and this turn's "
-                "context could not be prepared in time; nothing was sent -- "
-                "try again in a moment"
-            ) from exc
+            # no input was consumed: say why the chat is waiting, then keep this
+            # turn's place until a slot frees. It runs once, from here; Stop
+            # cancels this wait like any other.
+            slot.append("system", _WAITING_FOR_MEMORY, "msg msg-info")
+            state.push_slots_update()
+            turn._admission_slot = await acquire_embed_admission(None)
         # The marks below split this build for the turn's timing record
         # (``turn_timing._SPANS``); a mark with no open record does nothing.
         turn_timing.mark("build_admitted")

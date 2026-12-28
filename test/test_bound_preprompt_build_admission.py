@@ -16,8 +16,9 @@ inputs is consumed:
 * ``acquire_embed_admission`` acquires the same per-loop semaphore with a deadline and
   raises ``EmbedAdmissionTimeout`` instead of waiting forever (Part A);
 * ``_turn_build_prompt`` takes that slot first, so a timeout has consumed nothing to
-  restore and leaves no abandoned build thread, and surfaces the gateway's existing
-  retryable ``memory_unavailable`` error card instead of hanging (Part B).
+  restore and leaves no abandoned build thread. Past the bound the turn says in the
+  chat that it is waiting for memory and keeps its place until a slot frees, then
+  runs once; it never drops the message (Part B).
 """
 
 from __future__ import annotations
@@ -327,17 +328,18 @@ def _error_cards(slot) -> list[dict]:
     return [m for m in slot.messages if m.get("role") == "error"]
 
 
+def _waiting_notes(slot) -> list[dict]:
+    return [m for m in slot.messages if "Waiting for memory" in str(m.get("content") or "")]
+
+
 @pytest.mark.asyncio
-async def test_turn_surfaces_memory_unavailable_and_consumes_nothing_on_admission_timeout(
-    tmp_path, monkeypatch
-):
-    """A saturated pool makes the turn show the retryable card and keep every one-shot.
+async def test_turn_waits_for_a_slot_and_runs_once_when_the_pool_was_full(tmp_path, monkeypatch):
+    """A saturated pool makes the turn wait in its place, never drop, and run once.
 
     With the admission deadline tiny and every slot held, the build cannot be
-    admitted, so ``_turn_build_prompt`` raises ``_MemoryUnavailable`` before any
-    one-shot input is consumed. The turn ends on the existing ``memory_unavailable``
-    error card -- not a hang -- and the pending context, the subagent-failure
-    notices and the replay-suppression flag are all left untouched for the retry.
+    admitted in time. The turn says in the chat that it is waiting for memory,
+    shows no error card and consumes no one-shot input while it waits. When a slot
+    frees, the same turn builds exactly once and drains each one-shot once.
     """
     monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
     state = _turn_state(tmp_path, monkeypatch)
@@ -349,22 +351,54 @@ async def test_turn_surfaces_memory_unavailable_and_consumes_nothing_on_admissio
     loop = asyncio.get_running_loop()
     admission = executors._memory_admission(loop)
     held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+    turn = asyncio.create_task(_run_turn(state, slot))
     try:
-        await _run_turn(state, slot)
+        # Past the deadline the turn is still alive, waiting, with a note and no card.
+        await async_wait_until(lambda: bool(_waiting_notes(slot)), timeout=10.0)
+        await asyncio.sleep(0.2)
+        assert not turn.done(), "a saturated pool must not end the turn"
+        assert _error_cards(slot) == []
+        state.context_builder.build_message.assert_not_called()
+        assert slot._pending_context == [{"content": "background note", "source": "panel"}]
+        assert slot._pending_subagent_failures == ["[subagent X timed out]"]
+        state.sessions.consume_replay_suppression.assert_not_called()
+
+        # One slot frees: the waiting turn runs, once.
+        held.pop().release()
+        await asyncio.wait_for(turn, 30)
     finally:
         for h in held:
             h.release()
+        if not turn.done():
+            turn.cancel()
 
-    # A visible, retryable error card -- never a hang, never the build.
-    cards = _error_cards(slot)
-    assert cards, "a saturated pool must surface an error card, not hang"
-    assert any((c.get("meta") or {}).get("code") == "memory_unavailable" for c in cards), cards
+    assert _error_cards(slot) == []
+    assert len(_waiting_notes(slot)) == 1
+    state.context_builder.build_message.assert_called_once()
+    assert slot._pending_context == []
+    assert slot._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_turn_that_waits_for_memory_and_frees_no_slot(tmp_path, monkeypatch):
+    """Cancelling a turn that waits for memory ends it and takes no slot from the pool."""
+    monkeypatch.setattr(chat_runner, "_BUILD_ADMISSION_TIMEOUT_SECS", 0.05)
+    state = _turn_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot(SLOT_NAME)
+    loop = asyncio.get_running_loop()
+    admission = executors._memory_admission(loop)
+    held = [await _acquire(admission) for _ in range(_MAX_EMBED_WORKERS)]
+    turn = asyncio.create_task(_run_turn(state, slot))
+    try:
+        await async_wait_until(lambda: bool(_waiting_notes(slot)), timeout=10.0)
+        turn.cancel()
+        # The runner settles a stopped turn itself or lets the cancel through.
+        await asyncio.wait_for(asyncio.gather(turn, return_exceptions=True), 30)
+    finally:
+        for h in held:
+            h.release()
+    assert admission._value == _MAX_EMBED_WORKERS  # noqa: SLF001
     state.context_builder.build_message.assert_not_called()
-
-    # Nothing was consumed: the retry sees each one-shot exactly once.
-    assert slot._pending_context == [{"content": "background note", "source": "panel"}]
-    assert slot._pending_subagent_failures == ["[subagent X timed out]"]
-    state.sessions.consume_replay_suppression.assert_not_called()
 
 
 @pytest.mark.asyncio
