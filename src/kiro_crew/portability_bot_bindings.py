@@ -31,7 +31,7 @@ from types import ModuleType
 from typing import Any
 
 from kiro_crew import members as members_mod
-from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.atomic_write import read_bytes_with_retry, retry_read_sharing_window
 from kiro_crew.history import SESSIONS_DIR_NAME
 from kiro_crew.history_files import transcript_stem
 from kiro_crew.member_records import MEMBER_RECORDS_LEAF
@@ -201,7 +201,7 @@ def _remove_if_unchanged(path: Path, written: dict) -> None:
     expected = json.dumps(written, ensure_ascii=False).encode("utf-8")
     try:
         if read_bytes_with_retry(path, max_bytes=len(expected) + 1) == expected:
-            path.unlink()
+            retry_read_sharing_window(path.unlink, path)
     except OSError:
         logger.debug("could not remove unverified binding %s", path, exc_info=True)
 
@@ -540,7 +540,7 @@ def orphan_transcripts(
     mc: Path | None = None,
     listing: dict[str, os.DirEntry] | None = None,
     passthrough_slugs: Collection[str] = (),
-) -> list[dict]:
+) -> tuple[list[dict], int]:
     """The archive's member-thread transcripts that match the slot of no Bot in *bots*.
 
     The import passes the Bots whose member thread it installs, so a withheld Bot's
@@ -553,9 +553,9 @@ def orphan_transcripts(
     holds under the same stem lost nothing and is not listed. A transcript whose slug
     is in *passthrough_slugs* (a reserved Bot's, judged by the chat merge like any
     chat) is never listed. *listing* is :func:`sessions_listing` of *snap*, taken
-    here when ``None``. Every row is returned, but only the first ``MAX_ORPHAN_ROWS``,
-    the ones the summary shows, carry candidates, at most ``MAX_ORPHAN_CANDIDATES``
-    of them, from one roster scan per slug.
+    here when ``None``. Returns the first ``MAX_ORPHAN_ROWS`` rows, each with at most
+    ``MAX_ORPHAN_CANDIDATES`` candidates from one roster scan per slug, and how many
+    more there are: past the limit a transcript is counted and nothing is kept of it.
     """
     from kiro_crew.portability_bots import MAX_ORPHAN_CANDIDATES, MAX_ORPHAN_ROWS
 
@@ -563,6 +563,7 @@ def orphan_transcripts(
     fs = _pf()
     entries = sessions_listing(snap) if listing is None else listing
     rows: list[dict] = []
+    more = 0
     named: dict[str, list[str]] = {}
     for name, entry in sorted(entries.items()):
         stem = _pf()._chat_stem(name)
@@ -574,10 +575,12 @@ def orphan_transcripts(
             continue
         if mc is not None and _destination_transcript_exists(mc, stem):
             continue
+        if len(rows) >= MAX_ORPHAN_ROWS:
+            more += 1
+            continue
         slug, generation = _split_slot(stem[len(_pf()._DASHBOARD_STEM_PREFIX) :])
         candidates: list[str] = []
-        # A row past the cap is counted, never shown: it costs no roster scan.
-        if config is not None and len(rows) < MAX_ORPHAN_ROWS:
+        if config is not None:
             if slug not in named:
                 try:
                     found = _names_for_slug(config, members_mod.validate_slug(slug))
@@ -592,4 +595,4 @@ def orphan_transcripts(
                 "candidates": [_pf()._clip(c) for c in candidates],
             }
         )
-    return rows
+    return rows, more

@@ -10,19 +10,23 @@ is :func:`portability_bot_stores.install_bot_stores` against that second home.
 from __future__ import annotations
 
 import contextlib
+import errno
 import gc
 import json
 import os
 import shutil
 import stat
 import weakref
+from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
+from portability_bot_helpers import NO_PUBLISH, without_a_publish
 
 from conftest import make_dir_link, requires_symlinks
-from kiro_crew import pinned_fs, platform_compat
+from kiro_crew import atomic_write, pinned_fs, platform_compat
 from kiro_crew import portability_bot_stores as stores
 from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
@@ -807,10 +811,11 @@ def test_an_artifact_here_is_judged_by_its_pinned_version(
     assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
 
 
-def test_the_bound_dashboards_are_listed_once_per_import(
+def test_the_bound_dashboards_are_listed_once_and_again_behind_a_publish(
     tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A44: one scan of the destination's dashboard artifacts serves every Bot.
+    # A44: one scan of the destination's dashboard artifacts serves every Bot, and one
+    # more follows each package published. Bea's is refused, so nothing follows it.
     src = _Source(tmp_path / "src-home", _floor_monkeypatch)
     dst = _Import(tmp_path / "dst-home", _floor_monkeypatch)
     snap = dst.snap_from(src)
@@ -835,7 +840,7 @@ def test_the_bound_dashboards_are_listed_once_per_import(
     )
     rows = stores.install_bot_stores(snap, dst.mc, [BOT, bea], allow_unpinned=UNPINNED_OK)
     assert [r.part for r in rows].count("dashboard") == 2
-    assert listed == [dp.DASHBOARD_KIND]
+    assert listed == [dp.DASHBOARD_KIND] * 2
 
 
 def test_an_unreadable_bound_dashboard_leaves_the_binding_unproven(
@@ -920,18 +925,18 @@ def test_without_atomic_rename_a_destination_that_appears_is_kept(
     live = dst.mc / "members" / SLUG / "dashboard"
     real = stores._publish_file
 
-    def racing(data: bytes, staged: Path, root: Path, parts: Any) -> Any:
+    def racing(data: bytes, root: Path, parts: Any) -> Any:
         # Another record lands right before this one is published.
         if parts[-1] == "instance.json":
             (live / "instance.json").write_bytes(b'{"live": true}')
-        return real(data, staged, root, parts)
+        return real(data, root, parts)
 
     _floor_monkeypatch.setattr(stores.platform_compat, "rename_noreplace", _no_atomic_rename)
     _floor_monkeypatch.setattr(stores, "_publish_file", racing)
     rows = _run(snap, dst.mc)
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "kept")
-    # The lock file is the one thing the import leaves beside the other record.
-    assert sorted(p.name for p in live.iterdir()) == [".lock", "instance.json"]
+    # The lock files are the one thing the import leaves beside the other record.
+    assert _names(live) == {*_LOCKS, "instance.json"}
     assert (live / "instance.json").read_bytes() == b'{"live": true}'
 
 
@@ -1225,10 +1230,10 @@ def test_a_failed_second_briefing_file_removes_the_first(
     snap = dst.snap_from(src)
     real_publish = stores._publish_file
 
-    def failing_publish(data: bytes, staged: Path, root: Path, parts: Any) -> tuple[int, int]:
+    def failing_publish(data: bytes, root: Path, parts: Any) -> tuple[int, int]:
         if parts[-1] == "welcome_claimed.json":
             raise OSError(28, "No space left on device")
-        return real_publish(data, staged, root, parts)
+        return real_publish(data, root, parts)
 
     _floor_monkeypatch.setattr(stores, "_publish_file", failing_publish)
     rows = _run(snap, dst.mc)
@@ -1270,7 +1275,7 @@ def test_a_removal_never_takes_a_file_that_replaced_the_created_one(
     real_publish = stores._publish_file
     member = dst.mc / "members" / SLUG
 
-    def swap_then_fail(data: bytes, staged: Path, root: Path, parts: Any) -> tuple[int, int]:
+    def swap_then_fail(data: bytes, root: Path, parts: Any) -> tuple[int, int]:
         if parts[-1] == "welcome_claimed.json":
             # Someone replaced the briefing this import created before the rollback.
             # Written aside first, so the new file never reuses the freed inode (an
@@ -1279,7 +1284,7 @@ def test_a_removal_never_takes_a_file_that_replaced_the_created_one(
             theirs.write_bytes(b"theirs")
             replace_with_retry(theirs, member / "briefing.md")
             raise OSError(28, "No space left on device")
-        return real_publish(data, staged, root, parts)
+        return real_publish(data, root, parts)
 
     _floor_monkeypatch.setattr(stores, "_publish_file", swap_then_fail)
     rows = _run(snap, dst.mc)
@@ -1690,24 +1695,31 @@ def test_rewriting_a_staged_meta_goes_through_the_shared_pinned_writer(
     assert calls == (["meta.json"] if pinned_fs.supports_pinned_walk() else [])
 
 
-def test_a_briefing_publish_goes_through_the_shared_exclusive_create(
+def test_every_single_file_goes_in_through_the_shared_publish(
     world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = world
     snap = dst.snap_from(src)
-    created: list[str] = []
-    real = pinned_fs.write_new_file_pinned
+    published: list[str] = []
+    # A platform that cannot pin a directory publishes by the rename the folders take too.
+    publish = "publish_staged_once" if pinned_fs.supports_pinned_walk() else "rename_with_retry"
+    real = getattr(stores, publish)
 
-    def recording(dir_fd: int, name: str, data: bytes, **kwargs: Any) -> None:
-        created.append(name)
-        assert kwargs == {"mode": 0o600, "fsync": True}
-        real(dir_fd, name, data, **kwargs)
+    def recording(staged: Path, target: Path) -> Any:
+        if staged.is_file():
+            published.append(target.name)
+            # Whole, and under another name in the same folder, before the publish.
+            assert staged.parent == target.parent and not os.path.lexists(target)
+            assert staged.read_bytes()
+        return real(staged, target)
 
-    _floor_monkeypatch.setattr(pinned_fs, "write_new_file_pinned", recording)
+    _floor_monkeypatch.setattr(stores, publish, recording)
     assert _run(snap, dst.mc)["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
-    if pinned_fs.supports_pinned_walk():
-        # The dashboard's record files go in through the same create.
-        assert sorted(created) == sorted((*stores.BRIEFING_FILES, "history.json", "instance.json"))
+    # The dashboard's record files go in through the same publish.
+    assert sorted(published) == sorted((*stores.BRIEFING_FILES, "history.json", "instance.json"))
+    member = dst.mc / "members" / SLUG
+    assert _names(member) == {*stores.BRIEFING_FILES, "dashboard"}
+    assert not [name for name in _names(member / "dashboard") if ".publish-" in name]
 
 
 @contextlib.contextmanager
@@ -1715,16 +1727,15 @@ def _unpinned(*_args: Any, **_kwargs: Any) -> Any:
     yield None
 
 
-def test_an_unpinnable_publish_creates_by_the_shared_copy_and_never_overwrites(
-    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pinned", [True, False])
+def test_a_publish_returns_its_own_file_and_never_overwrites(
+    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch, pinned: bool
 ) -> None:
-    _floor_monkeypatch.setattr(stores, "_pinned_dir", _unpinned)
-    staged = tmp_path / "stage" / "briefing.md"
-    staged.parent.mkdir()
-    staged.write_bytes(b"# briefing\n")
+    if not pinned:
+        hold_files(_floor_monkeypatch, times=0)
     root = tmp_path / "home"
     (root / "members").mkdir(parents=True)
-    ident = stores._publish_file(b"# briefing\n", staged, root, ("members", "briefing.md"))
+    ident = stores._publish_file(b"# briefing\n", root, ("members", "briefing.md"))
     out = root / "members" / "briefing.md"
     st = os.stat(out, follow_symlinks=False)
     assert (st.st_dev, st.st_ino) == ident and out.read_bytes() == b"# briefing\n"
@@ -1732,23 +1743,108 @@ def test_an_unpinnable_publish_creates_by_the_shared_copy_and_never_overwrites(
         assert stat.S_IMODE(st.st_mode) == 0o600
     out.write_bytes(b"theirs")
     with pytest.raises(FileExistsError):
-        stores._publish_file(b"# briefing\n", staged, root, ("members", "briefing.md"))
+        stores._publish_file(b"# briefing\n", root, ("members", "briefing.md"))
     assert out.read_bytes() == b"theirs"
+    assert _names(root / "members") == {"briefing.md"}
 
 
-def test_an_unpinnable_publish_that_fails_leaves_nothing(
-    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "case",
+    [
+        case if case.startswith("windows") else pytest.param(case, marks=requires_pinned_walk)
+        for case in NO_PUBLISH
+    ],
+)
+def test_a_publish_the_filesystem_has_no_way_for_leaves_nothing(
+    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    _floor_monkeypatch.setattr(stores, "_pinned_dir", _unpinned)
-    staged = tmp_path / "stage" / "briefing.md"
-    staged.parent.mkdir()
-    staged.write_bytes(b"x" * 16)
-    _floor_monkeypatch.setattr(stores, "MAX_FILE_BYTES", 4)
+    if case.startswith("windows"):
+        _floor_monkeypatch.setattr(stores, "_pinned_dir", _unpinned)
     root = tmp_path / "home"
     (root / "members").mkdir(parents=True)
-    with pytest.raises(ValueError):
-        stores._publish_file(b"x" * 16, staged, root, ("members", "briefing.md"))
-    assert not os.path.lexists(root / "members" / "briefing.md")
+    without_a_publish(_floor_monkeypatch, case)
+    with pytest.raises(OSError):
+        stores._publish_file(b"x" * 16, root, ("members", "briefing.md"))
+    assert _names(root / "members") == set()
+
+
+class _OnWindows:
+    """``platform_compat`` as ``atomic_write`` sees it on Windows."""
+
+    IS_WINDOWS = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(platform_compat, name)
+
+
+def hold_files(
+    mp: pytest.MonkeyPatch, times: int, only: Callable[[Path], bool] = lambda _path: True
+) -> Counter[tuple[str, str]]:
+    """The import by name, as on Windows, while another program holds each new file.
+
+    The first *times* opens, unlinks and renames of each path *only* accepts are refused as
+    Windows refuses them, and ``os.rename`` refuses a taken name. Returns how often each
+    step was tried on each path; the waits between two tries take no time.
+    """
+    tried: Counter[tuple[str, str]] = Counter()
+    real_open, real_unlink, real_rename = platform_compat.open_file_no_reparse, os.unlink, os.rename
+
+    def ask(step: str, path: Any) -> None:
+        if only(Path(path)):
+            tried[step, str(path)] += 1
+            if tried[step, str(path)] <= times:
+                raise PermissionError(errno.EACCES, "Access is denied", str(path))
+
+    def opened(path: Any, **kwargs: Any) -> int:
+        ask("open", path)
+        return real_open(path, **kwargs)
+
+    def unlink(path: Any, **kwargs: Any) -> None:
+        ask("unlink", path)
+        real_unlink(path, **kwargs)
+
+    def rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        ask("rename", dst)
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "Cannot create a file when it already exists")
+        real_rename(src, dst, **kwargs)
+
+    mp.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    mp.setattr(stores, "_pinned_dir", _unpinned)
+    mp.setattr(atomic_write, "platform_compat", _OnWindows())
+    mp.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    mp.setattr(platform_compat, "open_file_no_reparse", opened)
+    mp.setattr(os, "unlink", unlink)
+    mp.setattr(os, "rename", rename)
+    return tried
+
+
+@pytest.mark.parametrize("times", [2, 10**6])
+@pytest.mark.parametrize("step", ["unparsed", "foreign", "created"])
+def test_a_file_the_import_removes_is_waited_for_while_another_program_holds_it(
+    tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch, step: str, times: int
+) -> None:
+    folder = tmp_path / "home" / "versions"
+    folder.mkdir(parents=True)
+    file = folder / "v1.html"
+    file.write_bytes(b"[]")
+    st = file.stat()
+    created = [(("versions", file.name), (st.st_dev, st.st_ino))]
+    remove: Callable[[], None] = {
+        "unparsed": lambda: stores._drop_unparsed_version(file),
+        "foreign": lambda: stores._unpublish_foreign(folder.parent, [1], 2, b""),
+        "created": lambda: stores._remove_created(folder.parent, created),
+    }[step]
+    tried = hold_files(_floor_monkeypatch, times, only=lambda path: path.name == file.name)
+    if times == 2:
+        remove()
+        assert not file.exists()
+        return
+    # A file it added and cannot take back is named in the log; the others end the step.
+    with contextlib.nullcontext() if step == "created" else pytest.raises(PermissionError):
+        remove()
+    assert file.read_bytes() == b"[]"
+    assert max(tried.values()) == atomic_write._REPLACE_MAX_ATTEMPTS
 
 
 def _windows_dir_rename(mp: pytest.MonkeyPatch, sharing_violations: int) -> list[str]:
@@ -1819,10 +1915,10 @@ def _names(folder: Path) -> set[str]:
 def _fail_the_record_publish(mp: pytest.MonkeyPatch) -> None:
     real = stores._publish_file
 
-    def no_record(data: bytes, staged: Path, root: Path, parts: Any) -> Any:
+    def no_record(data: bytes, root: Path, parts: Any) -> Any:
         if parts[-1] == "instance.json":
             raise OSError(28, "No space left on device")
-        return real(data, staged, root, parts)
+        return real(data, root, parts)
 
     mp.setattr(stores, "_publish_file", no_record)
 
@@ -1851,6 +1947,7 @@ def test_a_publish_of_this_import_counts_toward_the_binding_scan(
     _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", 1)
     index = stores.BoundIndex(dst.mc)
     assert index.refusal("first-board", SLUG) == ""
-    index.published("first-board", SLUG)
-    assert index.refusal("first-board", SLUG) == ""
+    published = _save_other_package(dst.mc, f"crewmate:{SLUG}")
+    index.forget()
+    assert index.refusal(published, SLUG) == ""
     assert index.refusal("second-board", "bea") == "unreadable_record"

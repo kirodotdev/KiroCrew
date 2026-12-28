@@ -23,8 +23,10 @@ pair with ``apply_import_zip``. Nothing here is a fixture: the test module owns 
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
+import os
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -36,6 +38,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from real_data_home import refuse_real_home
 
+from kiro_crew import owner_only_files, platform_compat
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
@@ -65,6 +68,56 @@ def install_fixture_catalog(root: Path, mp: pytest.MonkeyPatch) -> None:
     (builtin / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (builtin / "template.html").write_text(TEMPLATE_PAGE, encoding="utf-8")
     mp.setattr(catalog, "builtin_dir", lambda: builtin.parent)
+
+
+#: Where a new Bot file cannot be published: a Windows volume without hard links, while
+#: another program holds each new file (the crewmate file and the thread are published by
+#: a link there, the store files by a rename); a POSIX filesystem with neither hard links
+#: nor an atomic no-replace rename; a mount without hard links that keeps a file readable
+#: by others.
+NO_PUBLISH = ("windows_no_links", "no_links_no_rename", "mount_keeps_readable")
+
+
+def without_a_publish(
+    mp: pytest.MonkeyPatch, case: str, only: Callable[[str], bool] = lambda _dest: True
+) -> None:
+    """Make :data:`NO_PUBLISH` *case* hold for every destination path *only* accepts."""
+    link, rename, move = os.link, platform_compat.rename_noreplace, os.rename
+
+    def no_link(src: Any, dst: Any, **kwargs: Any) -> None:
+        if only(os.fspath(dst)):
+            raise OSError(errno.EPERM, "Operation not permitted")
+        link(src, dst, **kwargs)
+
+    def no_rename(src: Any, dst: Any, **kwargs: Any) -> None:
+        if ".publish-" in os.fspath(src) or os.fspath(src).endswith(".tmp"):
+            raise NotImplementedError("atomic no-replace rename is unavailable")
+        rename(src, dst, **kwargs)
+
+    def held(src: Any, dst: Any, **kwargs: Any) -> None:
+        if only(os.fspath(dst)):
+            raise PermissionError(errno.EACCES, "Access is denied")
+        move(src, dst, **kwargs)
+
+    def readable(_path: Path) -> None:
+        raise PermissionError(errno.EPERM, "the mount keeps the file readable by others")
+
+    class OnWindows:
+        """``platform_compat`` as ``owner_only_files`` sees it on Windows."""
+
+        IS_POSIX = False
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(platform_compat, name)
+
+    mp.setattr(os, "link", no_link)
+    if case == "windows_no_links":
+        mp.setattr(owner_only_files, "platform_compat", OnWindows())
+        mp.setattr(os, "rename", held)
+    elif case == "no_links_no_rename":
+        mp.setattr(platform_compat, "rename_noreplace", no_rename)
+    else:
+        mp.setattr(owner_only_files, "_require_owner_only", readable)
 
 
 class Homes:

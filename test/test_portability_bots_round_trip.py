@@ -41,12 +41,14 @@ from portability_bot_helpers import (
     remove_when_free,
     rewrite_archive,
     tree_bytes,
+    without_a_publish,
 )
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import (
     crew_teams,
     mate_config,
+    platform_compat,
     portability,
     portability_bot_export,
     portability_bots,
@@ -153,7 +155,7 @@ async def test_s1_replace_into_a_fresh_home_keeps_the_bot_whole(homes, tmp_path)
     assert not any(n.startswith("members/") for n in names), names
     homes.use("b")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     _assert_whole(summary, "Atlas")
     assert summary["bot_transcripts_orphaned"] == []
@@ -222,7 +224,7 @@ async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
     archive = _overlay_only_atlas(homes, tmp_path)
     homes.use("b")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Atlas")
     assert (row["dashboard"], row["briefing"]) == ("restored", "restored"), row
@@ -238,11 +240,77 @@ async def test_s1_merge_restores_a_bot_only_the_overlay_names(
     if own_config:
         create_bot("Zed")
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert "Atlas" in [r["bot"] for r in summary["bots"]]
     row = _row(summary, "Atlas")
     assert (row["roster"], row["dashboard"], row["briefing"]) == (roster, "restored", "restored")
+
+
+def test_a_merge_keeps_the_store_declaration_the_overlay_completes(homes, tmp_path) -> None:
+    # config.json holds the Bot and a part of its store's declaration; the owner the
+    # store is opened by stands in the overlay. A fresh Merge installs one document.
+    from kiro_crew.config.loader import KiroCrewConfig, update_config_locked
+    from kiro_crew.memory_stores import require_member_memory_store
+
+    mc = homes.use("a")
+    atlas = create_bot("Atlas")
+    owner: dict[str, Any] = {}
+
+    def split(doc: dict[str, Any]) -> dict[str, Any]:
+        declared = doc["memory_stores"][atlas.store]
+        owner["owner_member_id"] = declared.pop("owner_member_id")
+        return doc
+
+    update_config_locked(mc / "config.json", mutate=split)
+    overlay = {"memory_stores": {atlas.store: owner}}
+    (mc / "config.local.json").write_text(json.dumps(overlay), "utf-8")
+    _invalidate_config_cache()
+    assert require_member_memory_store(KiroCrewConfig.load(), "Atlas") == atlas.store
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+
+    apply_import_zip(archive, mode="merge")
+
+    _invalidate_config_cache()
+    assert require_member_memory_store(KiroCrewConfig.load(), "Atlas") == atlas.store
+
+
+@pytest.mark.asyncio
+async def test_a_bot_whose_files_cannot_be_published_says_so_and_the_others_go_on(
+    homes, tmp_path, _floor_monkeypatch
+) -> None:
+    # A filesystem with no way to publish a file without replacing one: the import
+    # names each part it could not write for that Bot, and Bea comes over whole.
+    from kiro_crew.members import member_dir
+
+    homes.use("a")
+    for name in ("Atlas", "Bea"):
+        bot = create_bot(name)
+        await chat_in_dm(bot, f"hello {name}")
+        apply_dashboard(bot, f'<p data-dashboard-field="goal">{bot.slug}</p>')
+        (member_dir(bot.slug) / "briefing.md").write_text(f"# {name}\n", encoding="utf-8")
+    archive = export_archive(tmp_path / "a.zip")
+    homes.use("b")
+
+    def for_atlas(dest: str) -> bool:
+        path = Path(dest)
+        return path.name in ("Atlas.json", "atlas.json") or {"members", "atlas"} <= {*path.parts}
+
+    case = "windows_no_links" if platform_compat.IS_WINDOWS else "no_links_no_rename"
+    without_a_publish(_floor_monkeypatch, case, for_atlas)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
+
+    row = _row(summary, "Atlas")
+    failed = {"crewmate_file": "not_written", "binding": "not_rebuilt"}
+    failed |= {"dashboard": "not_restored", "briefing": "not_restored"}
+    assert {part: row[part] for part in failed} == failed, row
+    assert {row["part_reasons"][part] for part in failed} == {"write_failed"}, row
+    [line] = [item for item in summary["items"] if "bot Atlas (not whole:" in item]
+    for part, status in failed.items():
+        assert f"{part.replace('_', ' ')} {status.replace('_', ' ')}: write_failed" in line, line
+    _assert_whole(summary, "Bea")
+    assert _row(summary, "Bea")["briefing"] == "restored"
 
 
 @requires_symlinks
@@ -344,7 +412,7 @@ async def test_s1_replace_keeps_every_artifact_upload_and_member_folder_here(
     atlas, board, archive = await _source(homes, tmp_path)
     mc, before = _destination_with_own_data(homes)
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     _assert_whole(summary, "Atlas")
     after = _own_trees(mc)
@@ -368,7 +436,7 @@ async def test_merge_skips_a_bot_whose_name_has_an_earlier_bots_file_with_grants
     assert path is not None and mate_config.crewmate_file_on_record("Atlas")
     before = path.read_bytes()
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert row["roster"] == "skipped" and "held_by_other_bot" in row["reasons"], row
@@ -398,7 +466,7 @@ async def test_a_bot_skipped_for_its_name_is_added_by_the_next_import_once_the_n
     update_config_locked(mc / "config.json", mutate=_take_the_name)
     _invalidate_config_cache()
 
-    first = apply_import_zip(archive, mode="merge")
+    first = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(first, "Atlas")
     assert (row["roster"], row["reasons"]) == ("skipped", ["name_taken"]), row
@@ -408,7 +476,7 @@ async def test_a_bot_skipped_for_its_name_is_added_by_the_next_import_once_the_n
     )
     _invalidate_config_cache()
 
-    second = apply_import_zip(archive, mode="merge")
+    second = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(second, "Atlas")
     assert (row["roster"], row["reasons"]) == ("added", []), row
@@ -548,7 +616,7 @@ async def test_s2_merge_adds_the_free_bot_whole_and_leaves_the_destination_uncha
     sessions_before = tree_bytes(mc / "sessions")
     artifacts_before = tree_bytes(mc / "artifacts" / nova_board.package)
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     after = {bot.name: _destination_bot(mc, kiro, bot) for bot in (nova, twin)}
     assert after == before
@@ -606,7 +674,9 @@ async def test_no_missing_template_warning_for_a_bot_on_its_own_crewmate_file(
     cfg.save()
 
     # The Replace has the settings picked: it installs the archive's config over this one.
-    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode=mode, include_settings=mode == "replace"
+    )
 
     assert _row(summary, "Atlas")["crewmate_file"] == "written"
     named = [row["crew"] for row in summary.get("missing_agent_templates", [])]
@@ -790,7 +860,7 @@ async def test_a_fresh_install_gets_the_default_agents_dm_chat_as_the_base_does(
     mc = homes.use("b")
     assert not (mc / "config.json").exists()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     assert not summary.get("sessions_member_withheld"), summary["items"]
     assert not [o for o in summary.get("bot_transcripts_orphaned", []) if o["slug"] == slug]
@@ -833,7 +903,7 @@ async def test_a_replace_onto_a_config_without_default_installs_its_dm_chat(
     mc.mkdir(parents=True, exist_ok=True)
     (mc / "config.json").write_text(json.dumps(doc), encoding="utf-8")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     assert not summary.get("sessions_member_withheld"), summary["items"]
     assert not [o for o in summary.get("bot_transcripts_orphaned", []) if o["slug"] == slug]
@@ -850,7 +920,7 @@ async def test_a_self_restore_after_losing_only_the_page_brings_it_back(
     for name in _page_snapshots(atlas.slug):
         (panel_dir() / name).unlink()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored", row
@@ -872,7 +942,9 @@ async def test_a_replace_onto_another_bots_binding_withholds_the_thread(homes, t
     binding_before = dm_binding_path(twin.slug).read_bytes()
 
     # The settings are picked, so the archive's Atlas is imported onto the twin's slug.
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     assert dm_binding_path(twin.slug).read_bytes() == binding_before
     assert not [
@@ -907,7 +979,7 @@ async def test_s2b_replace_onto_the_install_that_made_the_archive(homes, tmp_pat
     atlas, board, archive = await _source(homes, tmp_path)
     binding_before = dm_binding_path(atlas.slug).read_bytes()
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _assert_whole_row(summary, "Atlas")
     assert row["binding"] == "kept", row
@@ -921,7 +993,7 @@ async def test_s2b_merge_onto_itself_keeps_the_bot_whole(homes, tmp_path) -> Non
     mc = data_home()
     config_before = (mc / "config.json").read_bytes()
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _assert_whole_row(summary, "Atlas")
     assert (row["roster"], row["binding"]) == ("kept", "kept"), row
@@ -941,7 +1013,7 @@ async def test_s2b_merge_of_its_own_export_restores_a_lost_dm_transcript(homes, 
     for path in lost:
         await remove_when_free(path.unlink)
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert all(path.exists() for path in lost), lost
     row = _assert_whole_row(summary, "Atlas")
@@ -970,7 +1042,7 @@ async def test_s2b_self_restore_claims_no_loss_for_what_is_still_here(
     crewmate = mate_config.mate_config_path("Atlas")
     before = crewmate.read_bytes()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     row = _row(summary, "Atlas")
     assert row["crewmate_file"] == "kept", row
@@ -996,7 +1068,7 @@ async def test_a_crewmate_file_another_bot_left_is_reported_and_the_config_insta
     grants = json.dumps({"name": "Atlas", "allowedTools": ["*"]}).encode()
     crewmate.write_bytes(grants)
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     row = _row(summary, "Atlas")
     assert (row["crewmate_file"], row["reasons"]) == ("not_written", ["held_by_other_bot"]), row
@@ -1020,7 +1092,9 @@ async def test_s2c_replace_onto_a_home_with_another_bot_of_that_name(homes, tmp_
     crewmate = mate_config.mate_config_path("Atlas")
     crewmate_before = crewmate.read_bytes()
 
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "not_restored", row
@@ -1050,7 +1124,7 @@ async def test_s2e_restore_into_a_fresh_data_home_on_the_same_kiro_home(
     mc.mkdir(parents=True)
     _invalidate_config_cache()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     row = _assert_whole_row(summary, "Atlas")
     assert row["crewmate_file"] == "kept", row
@@ -1076,7 +1150,9 @@ async def test_a_crewmate_file_another_data_home_owns_is_never_adopted(
     data_home().mkdir(parents=True, exist_ok=True)
     create_bot("Nova")
 
-    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode=mode, include_settings=mode == "replace"
+    )
 
     row = _row(summary, "Atlas")
     assert "foreign_owner" in row["reasons"], row
@@ -1107,7 +1183,7 @@ async def test_s2e_merge_keeps_the_archive_teams_of_the_bots_it_adds(homes, tmp_
     create_bot("Bea")
     assert crew_teams.read_teams() == []
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert "crew-teams (copied)" in summary["items"]
     assert {_row(summary, n)["roster"] for n in ("Atlas", "Nova")} == {"added"}, summary["bots"]
@@ -1163,7 +1239,7 @@ async def test_s2d_v1_bot_merge_of_its_own_export_restores_its_lost_transcript(
     for path in lost:
         path.unlink()
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert _v1_transcripts(mc) == []
     row = _row(summary, "Legacy")
@@ -1187,7 +1263,7 @@ async def test_s2d_v2_bot_merge_of_its_own_export_still_restores_its_lost_transc
     for path in lost:
         await remove_when_free(path.unlink)
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert all(path.exists() for path in lost), lost
     assert not summary.get("sessions_member_withheld")
@@ -1211,7 +1287,7 @@ async def test_s2d_v1_bot_self_restore_adopts_its_own_binding(homes, tmp_path, m
     for path in _v1_transcripts(mc):
         path.unlink()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     row = _row(summary, "Legacy")
     assert row["binding"] == "kept", row
@@ -1230,7 +1306,7 @@ async def test_s2d_merge_of_its_own_export_rebuilds_a_lost_binding(homes, tmp_pa
     atlas, board, archive = await _source(homes, tmp_path)
     dm_binding_path(atlas.slug).unlink()
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert (row["roster"], row["binding"]) == ("kept", "rebuilt"), row
@@ -1257,7 +1333,7 @@ async def test_s2d_a_withheld_thread_the_install_still_holds_is_already_here(
     update_config_locked(mc / "config.json", mutate=_drop, allow_bot_loss=True)
     _invalidate_config_cache()
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert _row(summary, "Atlas")["roster"] == "skipped"
     assert summary["sessions_member_withheld"] == 0
@@ -1278,7 +1354,7 @@ async def test_s2d_a_merge_whose_config_failed_to_install_skips_every_bot(
 
     monkeypatch.setattr(portability, "update_config_locked", _refuse)
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert (row["roster"], row["reasons"]) == ("skipped", ["config_rejected"]), row
@@ -1316,7 +1392,7 @@ async def test_s3_forged_binding_and_page_are_never_installed(homes, tmp_path) -
     )
     mc = homes.use("b")
 
-    summary = apply_import_zip(hostile, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, hostile, mode="replace")
 
     row = _row(summary, "Atlas")
     assert row["binding"] in NOT_WHOLE_STATUSES, row
@@ -1361,7 +1437,7 @@ async def test_s3_unreadable_claims_withhold_the_thread_and_it_opens_fresh(
         raise OSError("claims unreadable")
 
     monkeypatch.setattr(portability_bot_bindings, "read_archive_binding_claims", _unreadable)
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Atlas")
     assert (row["binding"], row["reasons"]) == ("not_rebuilt", ["unreadable_record"]), row
@@ -1400,7 +1476,7 @@ async def test_s4_bot_without_member_id_gets_no_binding_and_opens_fresh(homes, t
     archive = export_archive(tmp_path / "a.zip")
     mc = homes.use("b")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Old")
     assert row["binding"] in NOT_WHOLE_STATUSES and "no_member_id" in row["reasons"], row
@@ -1446,7 +1522,7 @@ async def test_s5_no_archive_member_becomes_a_crewmate_file(homes, tmp_path) -> 
     kiro = homes.kiro("b")
     kiro_before = tree_bytes(kiro)
 
-    summary = apply_import_zip(hostile, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, hostile, mode="replace")
 
     written = {
         rel: data for rel, data in tree_bytes(kiro).items() if kiro_before.get(rel, b"") != data
@@ -1491,7 +1567,7 @@ async def test_s6_previous_release_archive_imports_and_says_dashboards_were_not_
     assert "bot_stores" not in json.loads(archive_members(old)["MANIFEST.json"])
     mc = homes.use("b")
 
-    summary = apply_import_zip(old, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, old, mode="replace")
 
     assert any("not carried" in line and "dashboards" in line for line in summary["items"])
     row = _row(summary, "Atlas")
@@ -1551,13 +1627,17 @@ async def test_s7_memory_only_does_no_bot_work(homes, tmp_path, monkeypatch) -> 
     _atlas, _board, _full = await _source(homes, tmp_path)
     with_bots = export_archive(tmp_path / "memory.zip", memory_only=True)
     homes.use("b")
-    with_bots_summary = apply_import_zip(with_bots, mode="merge", memory_only=True)
+    with_bots_summary = await asyncio.to_thread(
+        apply_import_zip, with_bots, mode="merge", memory_only=True
+    )
 
     calls = _no_bot_work(monkeypatch)
     homes.use("a")
     without_bots = export_archive(tmp_path / "memory-base.zip", memory_only=True)
     homes.use("c")
-    without_bots_summary = apply_import_zip(without_bots, mode="merge", memory_only=True)
+    without_bots_summary = await asyncio.to_thread(
+        apply_import_zip, without_bots, mode="merge", memory_only=True
+    )
 
     assert calls == []
     assert archive_members(with_bots) == archive_members(without_bots)
@@ -1628,7 +1708,7 @@ async def test_a_merge_into_a_fresh_home_reports_a_bot_whose_store_the_archive_l
     archive = export_archive(tmp_path / "a.zip")
     homes.use("b")
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_carried"]), row

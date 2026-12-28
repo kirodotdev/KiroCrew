@@ -1688,7 +1688,7 @@ thread only when the verdict is `kept` or `rebuilt` (`REBUILD`). A withheld one 
 Bots whose slug it carries. A withheld
 transcript this install already holds under the same stem lost nothing and is not
 listed (`orphan_transcripts(..., mc=...)`). The summary lists the first
-`MAX_ORPHAN_ROWS` (200) in transcript name order and counts the rest in
+`MAX_ORPHAN_ROWS` (200) in transcript name order and only counts the rest, in
 `bot_transcripts_orphaned_more`. Other chats are
 judged exactly as above. A reserved name (`portability_bot_types.is_reserved_bot_name`:
 `default` and the mate service agent names; the assistant crewmate `mate` is an ordinary Bot) is never a Bot: its

@@ -11,6 +11,7 @@ thread-file helpers these cases use are here as well.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -143,7 +144,9 @@ async def test_a_replace_onto_a_fresh_install_brings_the_archives_first_crewmate
     assert json.loads(boot_file) != mate_config.minimal_mate_spec("mate")
     assert is_minimal_crewmate_file(json.loads(boot_file), "mate")
 
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     row = _assert_whole_row(summary, "mate")
     assert row["roster"] == "imported", row
@@ -203,7 +206,9 @@ async def test_a_replace_onto_a_fresh_install_holds_a_boot_file_carrying_host_se
     assert mate_config.crewmate_file_recorded_here("mate")
 
     # The settings are picked: the second install has a config.json of its own.
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     row = _row(summary, "mate")
     assert row["crewmate_file"] == "not_written", row
@@ -245,7 +250,7 @@ async def test_a_merge_never_takes_the_destinations_first_crewmate(homes, tmp_pa
     before = _mate_here(mc, mate_b)
     assert before["teams"] == [("Home", ["mate"])]
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "mate")
     assert (row["roster"], row["reasons"]) == ("skipped", ["name_taken"]), row
@@ -276,7 +281,9 @@ async def test_an_installs_own_used_first_crewmate_is_kept_and_reported(
     entry = _config(mc)["agents"]["mate"]
 
     # The Replace has the settings picked, so it installs the archive's config.
-    summary = apply_import_zip(archive, mode=mode, include_settings=mode == "replace")
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode=mode, include_settings=mode == "replace"
+    )
 
     row = _row(summary, "mate")
     if mode == "merge":
@@ -314,7 +321,9 @@ async def test_the_first_crewmates_added_abilities_are_named_on_the_way_over(
     boot_first_crewmate()
     # A Replace with the settings picked, so the archive's mate is imported here: the
     # boot-time file it keeps grants nothing, as the minimal file.
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     assert _row(summary, "mate")["crewmate_file"] == "kept"
     assert _row(summary, "mate")["notices"] == ["starting_abilities_only"]
@@ -337,7 +346,7 @@ async def test_a_self_restore_brings_back_the_first_crewmates_lost_dm_chat(
     for name in thread:
         await remove_when_free((mc / "sessions" / name).unlink)
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     assert _thread_files(mc, mate) == thread
     assert dm_binding_path(mate.slug).read_bytes() == binding_before
@@ -363,7 +372,7 @@ async def test_the_first_crewmates_chat_onto_another_installs_mate_is_listed_not
     await chat_in_dm(mate_b, "the second install's own words")
     kept = (_thread_files(mc, mate_b), dm_binding_path(mate_b.slug).read_bytes())
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "mate")
     assert (row["roster"], row["reasons"]) == ("skipped", ["name_taken"]), row
@@ -401,7 +410,7 @@ async def test_an_archive_entry_naming_another_bots_slug_opens_no_thread_on_it(
     await chat_in_dm(twin, "the twin's own words")
     binding = dm_binding_path(twin.slug).read_bytes()
 
-    summary = apply_import_zip(archive, mode=mode)
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
 
     assert dm_binding_path(twin.slug).read_bytes() == binding
     assert _thread_files(mc, atlas) == {}

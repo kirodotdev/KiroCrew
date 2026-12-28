@@ -70,6 +70,7 @@ class Units:
         self.skipped: list[PartOutcome] = []
         self.kept: list[str] = []
         self.orphans: list[dict] = []
+        self.orphans_more = 0
         self.claims: object = {}
         self.destination: object = None
         self.crewmate_status = "written"
@@ -256,7 +257,7 @@ class Units:
             listing=listing,
             passthrough_slugs=passthrough_slugs,
         )
-        return list(self.orphans)
+        return list(self.orphans), self.orphans_more
 
 
 @pytest.fixture
@@ -758,6 +759,40 @@ class TestSkippedBotStores:
         [note] = notes
         assert "memory_stores/atlas-store" in note
         assert aside.relative_to(store.parent.parent).as_posix() in note
+
+    def test_a_folder_made_as_the_store_goes_back_is_never_replaced(self, store, dest, monkeypatch):
+        # The name is free when it is checked, and an operator makes the folder right
+        # before the rename. A plain POSIX rename would replace it while it is empty.
+        from kiro_crew import platform_compat
+
+        self._overlay_names_it_after_the_move(dest, monkeypatch)
+        made: list[int] = []
+
+        def after_the_operator(real):
+            def rename(src, dst, **kwargs):
+                if os.fspath(dst) in (os.fspath(store), store.name) and not made:
+                    store.mkdir()
+                    made.append(store.stat().st_ino)
+                return real(src, dst, **kwargs)
+
+            return rename
+
+        for module, name in (
+            (portability_bots, "rename_with_retry"),
+            (platform_compat, "rename_noreplace"),
+        ):
+            monkeypatch.setattr(module, name, after_the_operator(getattr(module, name)))
+        notes: list[str] = []
+        out = portability_bots._withdraw_skipped_stores(
+            self.ARCHIVE, self._step(), self.ADDED, notes=notes
+        )
+        assert out == [] and made == [store.stat().st_ino]
+        assert list(store.iterdir()) == []
+        [aside] = (store.parent / ".member-backups").glob("skipped-*/atlas-store")
+        assert (aside / "memory" / "preferences.md").is_file()
+        assert [aside.relative_to(store.parent.parent).as_posix() in note for note in notes] == [
+            True
+        ]
 
     def test_a_merge_takes_back_the_store_of_a_bot_it_skipped_and_says_so(
         self, tmp_path, dest, monkeypatch
@@ -1442,10 +1477,12 @@ class TestSummary:
             {},
             {"bot_stores": 1},
             archive_bots=True,
+            orphans_more=7,
         )
         row = summary["bots"][0]
         assert len(row["bot"]) <= 64 and len(row["slug"]) <= 64
         orphan = summary["bot_transcripts_orphaned"][0]
+        assert summary["bot_transcripts_orphaned_more"] == 7
         assert len(orphan["slug"]) <= 64
         assert len(orphan["candidates"]) == portability_bots.MAX_ORPHAN_CANDIDATES
         assert all(len(line) < 200 for line in summary["items"])

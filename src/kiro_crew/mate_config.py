@@ -13,7 +13,6 @@ Crewmate data (``member_id``, workspace, store, avatar, model) stays on the
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import logging
 import os
@@ -26,12 +25,12 @@ from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.atomic_write import (
     atomic_write,
     discard_replacement,
-    rename_with_retry,
     stage_replacement,
     text_bytes,
 )
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
+from kiro_crew.owner_only_files import publish_staged_once
 from kiro_crew.user_json import copy_json_document
 
 logger = logging.getLogger(__name__)
@@ -677,88 +676,17 @@ def _stage_spec(path: Path, text: str) -> str:
 def _publish_if_absent(path: Path, text: str) -> bool:
     """Create *path* holding *text* only where no entry exists; True when created.
 
-    The content is staged and synced first, then moved onto the name with a
-    no-replace publish, so a file that appeared at *path* after any earlier check
-    is never touched (the publish raises ``FileExistsError``), and no reader ever
-    sees a partly written file, except on a filesystem with neither a no-replace
-    rename nor hard links, where the publish is an exclusive create under the owner
-    lock. The publish is :func:`_publish_noreplace`.
+    The content is staged and synced beside *path*, then published by
+    :func:`owner_only_files.publish_staged_once`, which never replaces an entry. So a
+    file that appeared at *path* after any earlier check is kept, and no reader sees a
+    partly written one. Where that function has no publish for the filesystem it raises
+    ``OSError`` and nothing is at *path*.
     """
     staged = _stage_spec(path, text)
     try:
-        _publish_noreplace(Path(staged), path, text)
-    except FileExistsError:
-        return False
+        return publish_staged_once(staged, path)
     finally:
         discard_replacement(staged)
-    return True
-
-
-#: ``os.link`` errors that mean the filesystem has no hard links (rather than a name
-#: already there, which is ``FileExistsError``).
-_NO_HARD_LINK_ERRNOS: frozenset[int] = frozenset(
-    getattr(errno, name)
-    for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "EMLINK")
-    if hasattr(errno, name)
-)
-
-
-def _create_exclusive(path: Path, text: str) -> None:
-    """Create *path* holding *text*, failing with ``FileExistsError`` when any entry is there.
-
-    The last no-replace publish, for a filesystem with neither a no-replace rename nor
-    hard links, through ``pinned_fs.write_new_file_pinned`` under a descriptor of the
-    parent: ``O_CREAT|O_EXCL|O_NOFOLLOW`` at ``0o600``, the bytes written, the file and
-    then the directory synced, and on any failure the name it created removed only
-    while it still holds that file. Unlike a rename or a link it is not atomic for a
-    reader, so the caller holds the owner lock every crewmate file writer takes. Not
-    reached on Windows, whose publish is ``os.rename`` (through ``rename_with_retry``).
-    """
-    dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        pinned_fs.write_new_file_pinned(
-            dir_fd, path.name, text.encode("utf-8"), mode=0o600, fsync=True
-        )
-    finally:
-        os.close(dir_fd)
-
-
-def _publish_noreplace(staged: Path, path: Path, text: str) -> None:
-    """Move *staged* (holding *text*) onto the absent *path*, never replacing an entry there.
-
-    On Windows ``os.rename`` (through ``rename_with_retry``, which retries a sharing
-    violation and never a ``FileExistsError``) refuses an existing destination,
-    so it is the no-replace publish there. Elsewhere it is an atomic no-replace
-    rename where the platform has one, else a hard link of the staged file, and on a
-    filesystem without hard links an exclusive create of *path*
-    (:func:`_create_exclusive`). Every way, an entry already at *path* raises
-    ``FileExistsError``.
-    """
-    if platform_compat.IS_WINDOWS:
-        rename_with_retry(staged, path)
-        return
-    try:
-        dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    except OSError:
-        dir_fd = -1
-    if dir_fd >= 0:
-        try:
-            platform_compat.rename_noreplace(
-                staged.name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd
-            )
-            return
-        except NotImplementedError:
-            pass
-        finally:
-            os.close(dir_fd)
-    try:
-        os.link(staged, path)
-    except FileExistsError:
-        raise
-    except OSError as exc:
-        if exc.errno not in _NO_HARD_LINK_ERRNOS:
-            raise
-        _create_exclusive(path, text)
 
 
 @overload

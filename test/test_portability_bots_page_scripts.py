@@ -11,6 +11,7 @@ on its row, one ``items`` line with the count and the summary's
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import shutil
 import textwrap
@@ -131,7 +132,7 @@ async def test_a_page_with_scripts_arrives_whole_and_is_named(homes, tmp_path) -
     assert ok, message
     homes.use("b")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored", row
@@ -201,7 +202,7 @@ async def test_the_sync_keeps_a_job_on_the_same_script_and_asks_again_for_a_chan
         )
 
     # A Merge keeps this install's cron store; it puts the archive's page in force.
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     assert _row(summary, "Atlas")["page_scripts"] == 2, summary
     crons = _crons()
@@ -240,7 +241,7 @@ async def test_a_job_that_was_on_at_the_source_is_off_after_a_replace_and_after_
     homes.use("b")
 
     # A Replace installs the archive's cron store, every job that runs a script paused.
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     assert _row(summary, "Atlas")["page_scripts"] == 1, summary
     crons = _crons()
@@ -331,7 +332,7 @@ async def test_a_kept_record_whose_page_stayed_in_force_names_nothing(homes, tmp
     shutil.rmtree(data_home() / "artifacts" / board.package)
     assert len(page_refresh.applied_refresh(atlas.slug)[1]) == 2
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored", row
@@ -365,7 +366,7 @@ async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
     _another_package_bound_to(atlas)
 
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "page_not_rebuilt", row
@@ -465,7 +466,7 @@ async def test_a_replace_over_the_same_bot_names_its_job_as_paused_and_no_page(
     assert await crons.enable_job_async(job.id, True)  # the owner's yes
     archive = export_archive(tmp_path / "a.zip")
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Atlas")
     assert "page_scripts_off" not in row["notices"], row

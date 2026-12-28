@@ -218,11 +218,9 @@ def _publish_template_package(
                 art_dir, package, bot.slug, version, digest
             )
         if not reason:
-            reason = _stores._publish_artifact(stage, mc, package)
+            reason = _stores._publish_bound(stage, mc, package, bot.slug, index)
             if reason == "exists":
                 return here(), False
-            if not reason:
-                index.published(package, bot.slug)
     except _stores._DECODE_FAILURES:
         logger.warning("import: %r's carried package was not published", bot.slug, exc_info=True)
         return "write_failed", False

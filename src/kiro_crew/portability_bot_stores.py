@@ -96,13 +96,23 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import pinned_fs, platform_compat, portability_bot_types
-from kiro_crew.atomic_write import atomic_write, atomic_write_at, rename_with_retry
+from kiro_crew.atomic_write import (
+    atomic_write,
+    atomic_write_at,
+    discard_replacement,
+    fsync_dir,
+    rename_with_retry,
+    retry_read_sharing_window,
+    stage_replacement,
+)
 from kiro_crew.members import BRIEFING_FILE_NAME, MEMBERS_DIR_NAME
-from kiro_crew.owner_only_files import mkdirs_owner_only
+from kiro_crew.owner_only_files import mkdirs_owner_only, publish_staged_once
 from kiro_crew.portability_bot_stores_record import (  # noqa: F401 - _move_back is read from here
     _add_record,
     _holds_a_dashboard,
     _move_back,
+    _publish_bound,
+    _remove_leftovers,
 )
 from kiro_crew.portability_bot_stores_retained import (
     Retained,
@@ -228,6 +238,24 @@ def _entry_kind(directory: Path, name: str) -> str:
     return ""
 
 
+def _open_by_name(path: Path) -> int:
+    """Open *path* for reading without following a link, by name.
+
+    On Windows a program that holds a new file for a moment (a scanner, an indexer) can
+    have this open, or an unlink of the file, refused. Each of those steps of a store
+    import goes through :func:`atomic_write.retry_read_sharing_window`, as its renames go
+    through ``rename_with_retry``; a file still held after that fails the step.
+    """
+    return retry_read_sharing_window(
+        lambda: platform_compat.open_file_no_reparse(path, nonblocking=True), path
+    )
+
+
+def _unlink_by_name(path: Path) -> None:
+    """Remove the file at *path*, waiting out a hold as :func:`_open_by_name` does."""
+    retry_read_sharing_window(lambda: os.unlink(path), path)
+
+
 def _copy_file(src_root: Path, src_rel: PurePath, dst_root: Path, dst_rel: PurePath) -> None:
     """Copy one extracted file into the stage through :func:`pinned_fs.copy_file_pinned`.
 
@@ -237,9 +265,8 @@ def _copy_file(src_root: Path, src_rel: PurePath, dst_root: Path, dst_rel: PureP
     not a regular file, has a second hard link or is over :data:`MAX_FILE_BYTES`
     copies nothing and raises ``ValueError``; a destination already there raises
     ``FileExistsError``. Where the platform cannot pin a directory (Windows) the
-    source is opened by ``platform_compat.open_file_no_reparse`` and handed over as a
-    descriptor, and the stage file is created by name: the stage is this import's
-    own private directory.
+    source is opened by :func:`_open_by_name` and handed over as a descriptor, and the
+    stage file is created by name: the stage is this import's own private directory.
     """
     skipped: list[str] = []
     with contextlib.ExitStack() as held:
@@ -253,11 +280,7 @@ def _copy_file(src_root: Path, src_rel: PurePath, dst_root: Path, dst_rel: PureP
                 dst_root, dst_rel.parts[:-1], what="Bot store stage", create=True
             )
         )
-        src_fd = (
-            platform_compat.open_file_no_reparse(src_root / src_rel, nonblocking=True)
-            if src_parent is None
-            else None
-        )
+        src_fd = _open_by_name(src_root / src_rel) if src_parent is None else None
         copied = pinned_fs.copy_file_pinned(
             str(src_root / src_rel),
             str(dst_root / dst_rel),
@@ -326,6 +349,13 @@ def _remove_sibling(parent_fd: int, name: str) -> None:
         logger.warning("import: a staged Bot store stayed at %r", name, exc_info=True)
 
 
+def _refuse_a_moved_parent(parent: Path, pinned_fd: int) -> None:
+    """Raise unless *parent*, which a publish names by path, is still the pinned folder."""
+    here, pinned = os.stat(parent, follow_symlinks=False), os.fstat(pinned_fd)
+    if (here.st_dev, here.st_ino) != (pinned.st_dev, pinned.st_ino):
+        raise OSError(f"the Bot store parent {parent} changed during the publish")
+
+
 def _rename_noreplace(
     src_root: Path,
     src_parts: Sequence[str],
@@ -359,10 +389,7 @@ def _rename_noreplace(
             raise OSError(f"parking a staged Bot store failed: {exc.strerror}") from exc
         parent = dst_root.joinpath(*dst_parts[:-1])
         try:
-            # The publish names the parent by path: it must still be the pinned one.
-            here, pinned = os.stat(parent, follow_symlinks=False), os.fstat(dst_fd)
-            if (here.st_dev, here.st_ino) != (pinned.st_dev, pinned.st_ino):
-                raise OSError(f"the Bot store parent {parent} changed during the publish")
+            _refuse_a_moved_parent(parent, dst_fd)
             platform_compat.publish_dir_noreplace(parent / sibling, parent / dst_parts[-1])
         except BaseException:
             _remove_sibling(dst_fd, sibling)
@@ -375,56 +402,65 @@ def _read_staged(path: Path, cap: int) -> bytes:
     Raises ``OSError`` when it cannot be opened and ``portability_bot_types.BoundedReadError``
     (a ``ValueError``) when it is too large or a read fails, both in :data:`_FAILURES`.
     """
-    fd = platform_compat.open_file_no_reparse(path)
+    fd = _open_by_name(path)
     try:
         return read_fd_at_most(fd, cap)
     finally:
         os.close(fd)
 
 
-def _publish_file(
-    data: bytes, staged: Path, dst_root: Path, dst_parts: Sequence[str]
-) -> tuple[int, int]:
-    """Create ``dst_root/dst_parts`` exclusively with *data*; leave nothing on failure.
+def _publish_file(data: bytes, dst_root: Path, dst_parts: Sequence[str]) -> tuple[int, int]:
+    """Create ``dst_root/dst_parts`` whole with *data*, never replacing an entry there.
 
-    *staged* is this import's own staged copy of *data*. Returns the created file's
-    ``(st_dev, st_ino)``, so a later rollback removes this file and nothing that took
-    its name. Under a pinned parent the create is
-    :func:`pinned_fs.write_new_file_pinned` (``O_EXCL|O_NOFOLLOW``, both fsyncs, an
-    identity-verified rollback). That primitive is descriptor-relative by contract, so
-    where the platform cannot pin a directory (Windows) the file is published by
-    :func:`pinned_fs.copy_file_pinned` from *staged* to the destination name, which
-    opens the destination ``O_EXCL`` (``O_NOFOLLOW`` where the platform has it) and
-    reports the created inode before the first write; a copy that fails is removed
-    again only while its name still holds that inode.
+    The bytes are written and synced under a hidden name in the same folder, then
+    published. So a stop at any point leaves the name absent or the file complete, and a
+    retry finds no torn one. A name that is taken raises ``FileExistsError``. Returns the
+    file's ``(st_dev, st_ino)``, so a later rollback removes this file and nothing that
+    took its name.
+
+    Where the platform can pin a directory, the hidden file is created under the pinned
+    parent (:func:`pinned_fs.write_new_file_pinned`), which must still be what the path
+    names at the publish, by :func:`owner_only_files.publish_staged_once`. Elsewhere
+    (Windows) the publish is ``os.rename`` (through ``rename_with_retry``), which refuses
+    a taken name as in :func:`_rename_noreplace`. A link there would leave the file its
+    hidden name for as long as another program holds it, and an export leaves out a file
+    with two names.
     """
-    with _pinned_dir(dst_root, dst_parts[:-1]) as fd:
-        if fd is not None:
-            pinned_fs.write_new_file_pinned(fd, dst_parts[-1], data, mode=_FILE_MODE, fsync=True)
-            st = os.stat(dst_parts[-1], dir_fd=fd, follow_symlinks=False)
-            return st.st_dev, st.st_ino
     target = dst_root.joinpath(*dst_parts)
-    opened: list[os.stat_result] = []
-    skipped: list[str] = []
-    try:
-        copied = pinned_fs.copy_file_pinned(
-            str(staged),
-            str(target),
-            force_mode=_FILE_MODE,
-            max_bytes=MAX_FILE_BYTES,
-            on_skip=lambda reason, _path: skipped.append(reason),
-            on_opened=opened.append,
-        )
-        if not copied:
-            raise ValueError(f"{target.name!r} was not published: {(skipped or ['skipped'])[0]}")
-    except BaseException:
-        # A destination already there raises before ``on_opened``: nothing to remove.
-        if opened:
-            pinned_fs.unlink_verified_by_name(
-                target.parent, target.name, (opened[0].st_dev, opened[0].st_ino)
-            )
-        raise
-    return opened[0].st_dev, opened[0].st_ino
+    with _pinned_dir(dst_root, dst_parts[:-1]) as fd:
+        if fd is None:
+            staged = Path(stage_replacement(target, data, mode=_FILE_MODE))
+        else:
+            staged = target.with_name(f".{target.name}.publish-{secrets.token_hex(8)}")
+            pinned_fs.write_new_file_pinned(fd, staged.name, data, mode=_FILE_MODE, fsync=True)
+        try:
+            if fd is not None:
+                _refuse_a_moved_parent(target.parent, fd)
+            st = os.stat(staged, follow_symlinks=False)
+            if fd is None:
+                rename_with_retry(staged, target)
+            elif not publish_staged_once(staged, target):
+                raise FileExistsError(f"something is at {target.name!r}")
+            fsync_dir(target.parent, best_effort=True)
+        finally:
+            if fd is None:
+                discard_replacement(str(staged))
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(staged.name, dir_fd=fd)
+    return st.st_dev, st.st_ino
+
+
+def _unlink_created(folder: Path, name: str, ident: tuple[int, int]) -> bool:
+    """Remove ``folder/name`` while it is still *ident*, waiting as :func:`_open_by_name`."""
+
+    def refused(exc: OSError) -> None:
+        raise exc
+
+    return retry_read_sharing_window(
+        lambda: pinned_fs.unlink_verified_by_name(folder, name, ident, on_error=refused),
+        folder / name,
+    )
 
 
 def _remove_created(
@@ -437,9 +473,7 @@ def _remove_created(
                 if fd is not None:
                     removed = pinned_fs.unlink_verified(fd, parts[-1], ident)
                 else:
-                    removed = pinned_fs.unlink_verified_by_name(
-                        dst_root.joinpath(*parts[:-1]), parts[-1], ident
-                    )
+                    removed = _unlink_created(dst_root.joinpath(*parts[:-1]), parts[-1], ident)
         except _FAILURES:
             removed = False
         if not removed:
@@ -730,9 +764,9 @@ def _unpublish_foreign(art_dir: Path, foreign: Sequence[int], highest: int, live
     """
     for number in foreign:
         name = f"v{number}.html"
-        os.unlink(art_dir / "versions" / name)
+        _unlink_by_name(art_dir / "versions" / name)
         if number == highest:
-            _publish_file(live, art_dir / "current.html", art_dir, ("versions", name))
+            _publish_file(live, art_dir, ("versions", name))
 
 
 def _staged_versions(art_dir: Path, highest: int) -> list[int] | None:
@@ -1142,17 +1176,16 @@ def _owned_package(
 
 
 class BoundIndex:
-    """The destination's dashboard artifacts by the binding they name, read once per import.
+    """The destination's dashboard artifacts by the binding they name, one read per publish.
 
     One ``dashboard_package.scan_bound_dashboards`` of the destination store, the scan
     ``dashboard_package.resolve_bound_slug`` answers one binding from, kept for every
     Bot of the import. A record that cannot be read, a library over the cap, or a
     scan that raises leaves an answer unproven (:meth:`refusal` gives
     ``unreadable_record``) unless the scan already read two packages bound to that
-    Bot (``another_package_of_this_bot``). The packages this
-    import publishes are each bound to its own Bot, whose answer was already given, so
-    the index is not read again; each is noted under its Bot and counted
-    (:meth:`published`).
+    Bot (``another_package_of_this_bot``). It is read again after each package this
+    import publishes (:func:`_publish_bound`), so what another writer created meanwhile
+    is seen.
     """
 
     def __init__(self, mc: Path) -> None:
@@ -1160,6 +1193,9 @@ class BoundIndex:
         self._bound: dict[str, list[str]] | None = None
         self._incomplete = False
         self._listed = 0
+        #: A line for each package that should have left again and did not
+        #: (:func:`_publish_bound`); the caller lists them under the Bot.
+        self.stays: list[str] = []
 
     def _load(self) -> dict[str, list[str]]:
         if self._bound is not None:
@@ -1202,15 +1238,9 @@ class BoundIndex:
         full = self._listed >= dashboard_package.MAX_BINDING_SCAN
         return "unreadable_record" if full else ""
 
-    def published(self, package: str, slug: str) -> None:
-        """Note *package*, which this import published for *slug*, and count it.
-
-        :meth:`refusal` let it through first, so no other package is noted for *slug*.
-        A later question about *package* is then about one that is here, which adds
-        no record.
-        """
-        self._load()[f"crewmate:{slug}"] = [package]
-        self._listed += 1
+    def forget(self) -> None:
+        """Drop what was read, so the next question reads the store again."""
+        self._bound, self._incomplete = None, False
 
     def live_binding(self, package: str) -> str | None:
         """The binding *package*'s live version names, as the scan read it.
@@ -1386,12 +1416,10 @@ def _kept_pinned_record(
     if not reason:
         reason, content = _check_staged_artifact(art_dir, package, bot.slug, version, digest)
     if not reason:
-        reason = _publish_artifact(stage, mc, package)
+        reason = _publish_bound(stage, mc, package, bot.slug, index)
         if reason == "exists":
             # An artifacts/<P> appeared since there was none: judged as one here.
             return from_here()
-        if not reason:
-            index.published(package, bot.slug)
     reason = reason or _write_page(bot.slug, content)
     if not was_in_force:
         # No page was in force before. One that is now came with the archive's package.
@@ -1472,7 +1500,7 @@ def _drop_unparsed_version(staged: Path) -> None:
         doc = None
     if not isinstance(doc, dict):
         logger.warning("import: a dashboard version file %r does not parse", staged.name)
-        os.unlink(staged)
+        _unlink_by_name(staged)
 
 
 def _stage_dashboard(
@@ -1555,10 +1583,12 @@ def _install_dashboard(
     never is, but the record still installs and the part is ``page_not_rebuilt`` with
     that reason; so is a record whose page cannot be rebuilt from this Bot's own
     ``artifacts/<P>`` here (``artifact_missing`` when it lacks the pinned version).
-    A package published here is never taken back: a record saved meanwhile may pin
-    it. The record goes into the dashboard folder, new or here already, under the
-    instance's lock (:func:`_add_record`). One that fails to install or does not read
-    back is not left there: the part is ``not_restored`` with that reason, and
+    A package published here is taken back only at once and only as it was published,
+    when the second read of the library refuses it (:func:`_publish_bound`); after that
+    it stays, because a record saved meanwhile may pin it. The record goes into the
+    dashboard folder, new or here already, under the instance's lock
+    (:func:`_add_record`). One that fails to install or does not read back is not left
+    there: the part is ``not_restored`` with that reason, and
     ``page_not_rebuilt`` / ``unreadable_record`` only when the record cannot be moved
     out again. A dashboard found at the name, a record that appeared meanwhile
     included, is reported as a store already here (:func:`_present`). *notes*, when
@@ -1600,7 +1630,7 @@ def _install_dashboard(
     # A package published here stays, whatever the record does: by then a record
     # another writer saves may pin it.
     if staged.checked:
-        result = _publish_artifact(stage, mc, package)
+        result = _publish_bound(stage, mc, package, slug, index)
         if result == "exists":
             # An artifacts/<P> appeared since the stage judged there was none.
             staged = _judge_here(mc, bot, staged.pin, index, owned=owned)
@@ -1608,8 +1638,6 @@ def _install_dashboard(
                 return row("not_restored", staged.refusal)
         elif result:
             staged.checked, staged.page = "", result
-        else:
-            index.published(package, slug)
     try:
         _ensure_real_dir(mc, dest_member)
     except _FAILURES:
@@ -1658,7 +1686,7 @@ def _install_briefing(
     slug = bot.slug
     if not owned and any(os.path.lexists(mc / MEMBERS_DIR_NAME / slug / n) for n in names):
         return _present(bot, "briefing", owned)
-    pending: list[tuple[tuple[str, ...], Path, bytes]] = []
+    pending: list[tuple[tuple[str, ...], bytes]] = []
     for name in names:
         dest = (MEMBERS_DIR_NAME, slug, name)
         if os.path.lexists(mc.joinpath(*dest)):
@@ -1666,16 +1694,16 @@ def _install_briefing(
         try:
             staged = PurePath("briefing", name)
             _copy_file(snap.parent, PurePath(snap.name, BOT_MEMBERS_DIR, slug, name), stage, staged)
-            pending.append((dest, stage / staged, _read_staged(stage / staged, MAX_FILE_BYTES)))
+            pending.append((dest, _read_staged(stage / staged, MAX_FILE_BYTES)))
             _ensure_real_dir(mc, dest[:-1])
         except _FAILURES:
             # A FileExistsError here is a leftover stage entry, not a live file.
             logger.warning("import: %r's %s was not staged", slug, name, exc_info=True)
             return PartOutcome(bot.name, "briefing", "not_restored", "write_failed")
     created: list[tuple[Sequence[str], tuple[int, int]]] = []
-    for target, staged_file, data in pending:
+    for target, data in pending:
         try:
-            created.append((target, _publish_file(data, staged_file, mc, target)))
+            created.append((target, _publish_file(data, mc, target)))
         except FileExistsError:
             if owned:
                 continue
@@ -1775,6 +1803,7 @@ def _install_one(
     except _FAILURES:
         logger.warning("import: no stage for %r's stores", bot.slug, exc_info=True)
         return _failed_rows(bot, has_dash, briefs, absent)
+    _remove_leftovers(mc, bot.slug)
     dashboard = (
         _install_dashboard(
             snap,
@@ -1858,7 +1887,8 @@ def install_bot_stores(
     notice.
 
     *notes*, when given, is filled by Bot name with lines naming what a dashboard step
-    set aside or had to leave in place (:func:`_add_record`); the caller lists them.
+    set aside or had to leave in place (:func:`_add_record`, :func:`_publish_bound`);
+    the caller lists them.
     """
     from kiro_crew.snapshot import _staging_is_pinned
 
@@ -1895,4 +1925,7 @@ def install_bot_stores(
                 PartOutcome(bot.name, part, "not_restored", "write_failed")
                 for part in ("dashboard", "briefing")
             )
+        if index.stays and notes is not None:
+            notes.setdefault(bot.name, []).extend(index.stays)
+        index.stays = []
     return out

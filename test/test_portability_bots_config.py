@@ -473,7 +473,7 @@ def test_the_import_keeps_no_file_with_additions_for_a_new_bot_of_an_owned_slug(
                 "memory_stores": {"atlas": {"description": "overlay"}},
                 "workspaces": {"a": {"dir": "da"}, "b": {"dir": "db"}},
             },
-            {"atlas": {}},
+            {"atlas": {"description": "overlay"}},
             {"a": {"dir": "da"}},
         ),
     ],

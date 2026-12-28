@@ -49,8 +49,8 @@ def _keep_record_and_package(snap: Path, mc: Path, package: str) -> None:
 def test_a_non_directory_at_the_member_path_is_a_failed_write(
     world: tuple[_Source, _Import],
 ) -> None:
-    # A file at members/<slug> is no record: the dashboard was not written, and
-    # the package published before it stays.
+    # A file at members/<slug> is no record: the dashboard was not written. It refuses the
+    # save lock a package is published under too, so no package is left without a Bot.
     src, dst = world
     snap = dst.snap_from(src)
     (dst.mc / "members").mkdir(parents=True, exist_ok=True)
@@ -58,7 +58,7 @@ def test_a_non_directory_at_the_member_path_is_a_failed_write(
     rows = _run(snap, dst.mc, owned_slugs=OWNED)
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
     assert (dst.mc / "members" / SLUG).is_file()
-    assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
+    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
 
 
 @pytest.mark.parametrize(

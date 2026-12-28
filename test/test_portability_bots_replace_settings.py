@@ -16,6 +16,7 @@ a file there that the import did not write leaves the way out unnamed.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -73,7 +74,7 @@ async def test_a_replace_that_keeps_the_config_adds_the_free_bot_whole(homes, tm
     await chat_in_dm(nova, "nova lives here")
     entry = _config(mc)["agents"]["Nova"]
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     assert "config.json" in summary["settings_kept"], summary
     _assert_whole(summary, "Atlas")
@@ -95,7 +96,7 @@ async def test_a_replace_that_keeps_the_config_reports_a_kept_bot_whose_store_it
     nova = create_bot("Nova")
     assert (memory_stores_root() / nova.store).is_dir()
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "Nova")
     assert (row["roster"], row["reasons"]) == ("skipped", ["store_not_carried"]), row
@@ -157,7 +158,7 @@ async def test_a_replace_that_keeps_the_config_never_takes_the_destinations_firs
     entry = _config(mc)["agents"]["mate"]
     crewmate = mate_config.mate_config_path("mate").read_bytes()
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "mate")
     assert row["roster"] == "skipped", row
@@ -189,7 +190,9 @@ async def test_a_replace_with_the_settings_picked_installs_the_archives_roster(
     mc = homes.use("b")
     create_bot("Nova")
 
-    summary = apply_import_zip(archive, mode="replace", include_settings=True)
+    summary = await asyncio.to_thread(
+        apply_import_zip, archive, mode="replace", include_settings=True
+    )
 
     assert "config.json" in summary["settings_installed"], summary
     assert "settings_kept" not in summary
@@ -207,7 +210,7 @@ async def test_a_replace_that_keeps_the_config_keeps_the_first_crewmate_it_expor
     mc = homes.use("a")
     before = _mate_here(mc, mate)
 
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     row = _row(summary, "mate")
     assert (row["roster"], row["reasons"]) == ("kept", []), row

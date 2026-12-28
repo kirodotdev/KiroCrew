@@ -2078,9 +2078,8 @@ Bot is imported and each is `config_rejected`. What the code does
   grant tools and start servers with no person action. The import never reads an
   archive member as a crewmate file and writes only the minimal file
   (`mate_config.write_mate_config(name, only_if_absent=True)`) for a safe imported
-  name, published on Windows with `os.rename` through `atomic_write.rename_with_retry`
-  (which refuses an existing destination) and elsewhere with `platform_compat.rename_noreplace` (a hard link
-  where the platform has no atomic no-replace rename), leaving an existing file byte for byte. A Bot whose exporting host had added
+  name, published with `owner_only_files.publish_staged_once`, which leaves an
+  existing file byte for byte. A Bot whose exporting host had added
   abilities is reported `starting_abilities_only` ([crew-mode](crew-mode.md)).
 - **An older release never applies the Bot stores.** The export writes a Bot's
   pinned package under the top-level archive tree `bot-artifacts/<P>/`
@@ -2241,9 +2240,16 @@ is `write_failed`, so a store that already exists here is kept whole. A store fo
 before staging is kept without staging; during staging a `FileExistsError` is
 `write_failed`, and only the publish step's means the store exists. `briefing.md`
 and `welcome_claimed.json` install all or nothing: the first is removed when the
-second fails. The fallbacks write through descriptors too: the stores rewrite with
-`atomic_write_at` and publish with `pinned_fs.copy_file_pinned`, and the crewmate
-file's exclusive-create fallback uses `pinned_fs.write_new_file_pinned`. A crewmate
+second fails. Each single file (the record, its history and the briefing files) is
+written and synced under a hidden name in its own folder, through the pinned parent
+where the platform can pin one (`pinned_fs.write_new_file_pinned`), then published
+whole by `owner_only_files.publish_staged_once`, as the crewmate file and the thread
+binding are. A staged file is rewritten with `atomic_write_at`. Where that function has no publish for the filesystem the part is
+`write_failed` and nothing is left. Where the platform cannot pin (Windows) a store
+file is published by `os.rename`, which refuses a taken name there and leaves no
+second one. There each by-name open, rename and unlink of a store file waits about
+half a second for a program that holds the file (a scanner, an indexer); one held
+longer makes the part `write_failed`. A crewmate
 name must pass `safe_path_component`, which also refuses `:`, `<`, `>`, `"`, `|`,
 `?`, `*`, control characters and the Windows reserved device names. Every bounded
 read of an archive or Bot file (the stores, the export's

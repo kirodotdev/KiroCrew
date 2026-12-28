@@ -2290,7 +2290,8 @@ other merge in the product, and it is honest about it
   reported `<label> (restored)`: `config.json` through `update_config_locked`
   (absence re-checked under the lock; owner-only; this install's `meta`
   stamped; the live watcher woken; a Bot the archive's `config.local.json` adds or
-  gives another identity is entered, `portability_bots.archive_config_to_install`),
+  gives another identity is entered, and the store and workspace each Bot names are
+  declared as the source ran them, `portability_bots.archive_config_to_install`),
   `ui-prefs.json` through
   `ui_prefs.install_imported_ui_prefs` (see
   [Browser UI preferences](#browser-ui-preferences-ui-prefsjson)),
@@ -2523,8 +2524,10 @@ summary are byte-identical to one built without the Bot work.
   the store namespace lock, with `config.json` read again under its own lock, and a
   config that cannot be read keeps the store. Here it deletes nothing: the store is
   renamed into `memory_stores/.member-backups/skipped-<id>/`. The view is then read
-  once more, and a store it names by then, or one it cannot judge, is renamed back;
-  when something is at its name by then, it stays aside. Each store taken back adds
+  once more, and a store it names by then, or one it cannot judge, is renamed back
+  under the store namespace lock with `platform_compat.rename_noreplace`; when
+  something is at its name by then, an empty folder included, or the host has no such
+  rename, it stays aside and an `items` line names both places. Each store taken back adds
   the `items` line `memory_stores/<store> (not installed: its Bot was not added)` and
   one naming the folder that keeps it. Left in place,
   the store would make the next import of the same archive skip the Bot with

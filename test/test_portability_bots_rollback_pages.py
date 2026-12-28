@@ -13,6 +13,7 @@ person reads).
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -94,7 +95,7 @@ async def test_every_retained_dashboard_version_serves_its_page_after_a_replace(
     atlas = _two_package_versions(homes)
     archive = export_archive(tmp_path / "a.zip")
     homes.use("b")
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored"
     assert store_notices == {}
@@ -115,7 +116,7 @@ async def test_a_bot_rolled_back_to_its_template_gets_its_package_pages_back_aft
     assert not back.package_slug
     archive = export_archive(tmp_path / "a.zip")
     homes.use("b")
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored"
     assert not row["part_reasons"].get("dashboard")
@@ -132,7 +133,7 @@ async def test_a_self_restore_after_losing_every_page_brings_back_the_older_ones
     atlas = _two_package_versions(homes)
     archive = export_archive(tmp_path / "a.zip")
     _drop_pages(atlas.slug)
-    summary = apply_import_zip(archive, mode="merge")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored"
     assert store_notices == {}
@@ -180,7 +181,7 @@ async def test_another_packages_identical_page_does_not_mask_the_carried_package
     assert pins[2][2] == pins[3][2] == first.digest
     archive = export_archive(tmp_path / "a.zip")
     homes.use("b")
-    summary = apply_import_zip(archive, mode="replace")
+    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
     row = _row(summary, "Atlas")
     assert row["dashboard"] == "restored"
     assert store_notices == {}

@@ -252,12 +252,12 @@ def write_dm_binding(
 
     With *only_if_absent* the record is created only where no entry is at the path,
     through the no-replace publish of the crewmate files
-    (``mate_config._publish_if_absent``: a synced ``0o600`` file moved onto the name
-    without replacing), and the directory is synced after it. An entry already there
-    (a file, a link, anything) is left byte for byte and ``FileExistsError`` is
-    raised: this write works on the entry itself, not on what a link there resolves
-    to. A link that leaves the records folder is refused earlier, by
-    :func:`dm_binding_path`, with :class:`MemberSlugError`. The instance import
+    (``mate_config._publish_if_absent``: a synced ``0o600`` file published by
+    ``owner_only_files.publish_staged_once``), and the directory is synced after it. An
+    entry already there (a file, a link, anything) is left byte for byte and
+    ``FileExistsError`` is raised: this write works on the entry itself, not on what a
+    link there resolves to. A link that leaves the records folder is refused earlier,
+    by :func:`dm_binding_path`, with :class:`MemberSlugError`. The instance import
     writes this way, so it never replaces a binding that a thread open published
     first.
     """
@@ -293,8 +293,7 @@ def write_dm_binding(
             logger.debug("could not tighten mode on %s", _dir, exc_info=True)
     text = json.dumps(binding, ensure_ascii=False)
     if only_if_absent:
-        # The tree's one no-replace file publish, imported here so the ladder of
-        # platform cases has one home.
+        # The crewmate files' own staging, over the shared no-replace publish.
         from kiro_crew.atomic_write import fsync_dir
         from kiro_crew.mate_config import _publish_if_absent
 

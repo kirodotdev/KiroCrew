@@ -7128,16 +7128,15 @@ never a file from the archive: the archive carries no crewmate file, because one
 can hold grants and launchable MCP servers. It calls
 `write_mate_config(name, only_if_absent=True)`, which makes `write_mate_spec`
 check under the owners lock it already holds that no file is at the path and
-write nothing when one is. The file is staged and then moved onto the path: on
-Windows with `os.rename` (through `atomic_write.rename_with_retry`), which refuses an
-existing destination, and elsewhere with
-`platform_compat.rename_noreplace`, or a hard link of the staged file where the
-platform has no atomic no-replace rename; where `os.link` is refused too (`EPERM`,
-`ENOTSUP`, `EOPNOTSUPP`, `EXDEV`, `ENOSYS`, `EMLINK`) it falls back to an exclusive
-create of the final path, a write and an fsync (`pinned_fs.write_new_file_pinned`),
-all under the owners lock, so a file that appears after the check
-is not replaced either: an existing file (this instance's or another's) stays byte
-for byte. Whether a file already at an imported Bot's name counts as the Bot's own
+write nothing when one is. The file is staged and then published by
+`owner_only_files.publish_staged_once`, the tree's one stage-then-link publish, all
+under the owners lock, so a file that appears after the check
+is not replaced either. Where that function has no publish for the filesystem (a
+Windows volume without hard links; one with neither hard links nor an atomic
+no-replace rename; a mount without hard links that keeps files readable by others)
+nothing is written and the part is `not_written` with `write_failed`, while the
+import goes on with the other Bots. An existing file (this instance's or another's)
+stays byte for byte. Whether a file already at an imported Bot's name counts as the Bot's own
 (`kept`) is the own-file rule of `portability_bot_crewmates.restore_crewmate_files`. A
 file whose owner record names another data home (`mate_config.crewmate_file_foreign`)
 is never own or free, minimal or not. A user-level agent file of the Bot's name is

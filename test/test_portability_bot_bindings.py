@@ -497,7 +497,7 @@ def test_orphans_are_member_transcripts_matching_no_imported_slot(tmp_path):
     ):
         (sessions / f"{stem}.jsonl").write_text("{}\n", encoding="utf-8")
     _symlink_or_skip(sessions / f"{STEM}.jsonl", sessions / "dashboard_member-linked.jsonl")
-    rows = bindings.orphan_transcripts(snap, [ATLAS], KiroCrewConfig.load())
+    rows, _more = bindings.orphan_transcripts(snap, [ATLAS], KiroCrewConfig.load())
     assert rows == [
         {"slug": "atlas", "generation": "older-gen", "candidates": ["Atlas"]},
         {"slug": "ghost", "generation": "", "candidates": []},
@@ -512,7 +512,7 @@ def test_a_transcript_the_destination_holds_is_no_orphan(tmp_path):
     mc = tmp_path / "dest"
     (mc / "sessions").mkdir(parents=True)
     (mc / "sessions" / "dashboard_member-here.jsonl").write_text("{}\n", encoding="utf-8")
-    rows = bindings.orphan_transcripts(snap, [], None, mc=mc)
+    rows, _more = bindings.orphan_transcripts(snap, [], None, mc=mc)
     assert [row["slug"] for row in rows] == ["ghost"]
 
 
@@ -520,13 +520,14 @@ def test_without_imported_bots_every_member_transcript_is_an_orphan(tmp_path):
     snap = _snap(tmp_path)
     (snap / "sessions").mkdir()
     (snap / "sessions" / f"{STEM}.jsonl").write_text("{}\n", encoding="utf-8")
-    assert bindings.orphan_transcripts(snap, [], None) == [
-        {"slug": "atlas", "generation": STORE, "candidates": []}
-    ]
+    assert bindings.orphan_transcripts(snap, [], None) == (
+        [{"slug": "atlas", "generation": STORE, "candidates": []}],
+        0,
+    )
 
 
 def test_an_archive_without_sessions_has_no_orphans(tmp_path):
-    assert bindings.orphan_transcripts(_snap(tmp_path), [ATLAS], None) == []
+    assert bindings.orphan_transcripts(_snap(tmp_path), [ATLAS], None) == ([], 0)
 
 
 # -- the one verdict, judged before any transcript is installed (A36) -------------
@@ -621,7 +622,7 @@ def test_shared_sessions_listing_feeds_stems_and_orphans(tmp_path):
     assert bindings.archive_member_stems(snap, listing=listing) == frozenset(
         {"dashboard_member-ghost"}
     )
-    rows = bindings.orphan_transcripts(snap, [], None, listing=listing)
+    rows, _more = bindings.orphan_transcripts(snap, [], None, listing=listing)
     assert [row["slug"] for row in rows] == ["ghost"]
     assert bindings.sessions_listing(_snap(tmp_path / "empty")) == {}
 
@@ -687,7 +688,7 @@ def test_a_reserved_bots_thread_is_never_listed_as_orphaned(tmp_path):
     (snap / "sessions" / f"{STEM}.jsonl").write_text("{}\n", encoding="utf-8")
     assert bindings.stem_slug("dashboard_member-mate.memory-m1") == "mate"
     assert bindings.stem_slug("dashboard_chat-1") == ""
-    rows = bindings.orphan_transcripts(snap, [], None, passthrough_slugs={"mate"})
+    rows, _more = bindings.orphan_transcripts(snap, [], None, passthrough_slugs={"mate"})
     assert [r["slug"] for r in rows] == ["atlas"]
 
 
@@ -945,7 +946,7 @@ def test_write_dm_binding_refuses_a_link_that_leaves_the_records_folder(tmp_path
     assert not [name for name in os.listdir(path.parent) if name.endswith(".tmp")]
 
 
-def test_orphans_past_the_row_cap_cost_no_roster_scan(tmp_path, monkeypatch):
+def test_an_orphan_past_the_row_cap_is_only_counted(tmp_path, monkeypatch):
     snap = _snap(tmp_path)
     (snap / "sessions").mkdir()
     for n in range(250):
@@ -957,9 +958,23 @@ def test_orphans_past_the_row_cap_cost_no_roster_scan(tmp_path, monkeypatch):
         scans.append(slug)
         return [f"Bot{i}" for i in range(30)]
 
-    monkeypatch.setattr(bindings, "_names_for_slug", names)
+    clipped: list[str] = []
+    clip = bindings._pf()._clip
 
-    rows = bindings.orphan_transcripts(snap, [], SimpleNamespace())
+    def clipping(text):
+        clipped.append(text)
+        return clip(text)
+
+    monkeypatch.setattr(bindings, "_names_for_slug", names)
+    monkeypatch.setattr(bindings._pf(), "_clip", clipping)
+
+    found = bindings.orphan_transcripts(snap, [], SimpleNamespace())
+
+    # The 50 past the cap are a number: no text of theirs was copied into a row. Each
+    # of the 200 shown has its slug, its generation and 20 names.
+    assert len(clipped) == 200 * 22
+    rows, more = found
+    assert more == 50
 
     # 200 rows of two generations each are shown: 100 slugs, scanned once each.
-    assert (len(rows), len(scans), len(rows[0]["candidates"])) == (250, 100, 20)
+    assert (len(rows), len(scans), len(rows[0]["candidates"])) == (200, 100, 20)

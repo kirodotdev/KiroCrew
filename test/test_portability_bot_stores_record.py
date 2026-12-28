@@ -41,14 +41,17 @@ from test_portability_bot_stores import (  # noqa: F401 - _catalog is an autouse
     _Source,
     _tree,
     _unpinned,
+    hold_files,
+    requires_pinned_walk,
 )
 
 from conftest import make_dir_link
-from kiro_crew import portability_bot_export
+from kiro_crew import atomic_write, portability_bot_export
 from kiro_crew import portability_bot_stores as stores
 from kiro_crew.agent_panel import panel_dir
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard_templates import instance
 from kiro_crew.portability_bot_types import BOT_ARTIFACTS_DIR, PartOutcome
 
@@ -457,7 +460,7 @@ def test_another_bots_folder_counts_as_here_when_nothing_is_carried(
     assert rows[0] == PartOutcome(BOT.name, "dashboard", "not_restored", HELD)
 
 
-def test_the_record_step_takes_the_instance_lock_alone_and_never_nested(
+def test_the_publish_and_the_record_step_each_hold_one_lock_and_never_both(
     world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src, dst = world
@@ -465,6 +468,13 @@ def test_the_record_step_takes_the_instance_lock_alone_and_never_nested(
     _save_lock_on_the_destination()
     real = instance._locked
     held: list[str] = []
+    published_under: list[list[str]] = []
+    publish = stores._publish_artifact
+
+    def publishing(*args: Any) -> str:
+        published_under.append(list(held))
+        return publish(*args)
+
     taken: list[tuple[str, int]] = []
 
     @contextlib.contextmanager
@@ -479,10 +489,14 @@ def test_the_record_step_takes_the_instance_lock_alone_and_never_nested(
             held.pop()
 
     _floor_monkeypatch.setattr(instance, "_locked", tracked)
+    _floor_monkeypatch.setattr(stores, "_publish_artifact", publishing)
     assert _run(snap, dst.mc)["dashboard"].status == "restored"
-    # The record step and the page step, each alone; the import takes no save lock.
-    assert len(taken) >= 2
-    assert set(taken) == {(instance._LOCK_FILE, 0)}
+    # The package goes in under the lock a dashboard save holds; the record step and
+    # the page step come after it, under the instance's. No step holds both.
+    save = instance._PACKAGE_SAVE_LOCK_FILE
+    assert published_under == [[save]]
+    assert taken[0] == (save, 0) and len(taken) >= 3
+    assert set(taken[1:]) == {(instance._LOCK_FILE, 0)}
 
 
 def test_a_save_lock_alone_is_not_a_dashboard_here(world: tuple[_Source, _Import]) -> None:
@@ -515,3 +529,336 @@ def test_a_linked_dashboard_folder_of_this_bot_is_here_and_takes_nothing(
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "kept")
     assert list(outside.iterdir()) == []
     assert not os.path.lexists(dst.mc / "artifacts" / src.package)
+
+
+@pytest.mark.parametrize("by_path", [False, True])
+@pytest.mark.parametrize(
+    ("linked", "row"),
+    [
+        # A folder that is a link reads as one with no record, so nothing is restored.
+        ("before the import", ("kept", "")),
+        # The publish takes the lock a dashboard save holds, which refuses a link.
+        ("before the publish", ("page_not_rebuilt", "write_failed")),
+    ],
+)
+def test_a_kept_record_behind_a_link_brings_no_package_and_nothing_lands_there(
+    world: tuple[_Source, _Import],
+    tmp_path: Path,
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    linked: str,
+    row: tuple[str, str],
+    by_path: bool,
+) -> None:
+    src, dst = world
+    _run(dst.snap_from(src), dst.mc)
+    package = dst.mc / "artifacts" / src.package
+    shutil.rmtree(package)
+    dash = dst.mc / "members" / SLUG / "dashboard"
+    outside = tmp_path / "linked-dashboard"
+    left: dict[str, bytes] = {}
+
+    def link() -> None:
+        # Without the lock files of the first import, so that a new one would show.
+        for name in _LOCKS:
+            (dash / name).unlink(missing_ok=True)
+        shutil.move(str(dash), str(outside))
+        make_dir_link(dash, outside)
+        left.update(_tree(outside))
+
+    snap = dst.snap_from(src)
+    if linked == "before the import":
+        link()
+    else:
+        _saved_before_the_publish(_floor_monkeypatch, link)
+    if by_path:
+        # The way a platform that cannot pin directories takes.
+        _floor_monkeypatch.setattr(stores, "_pinned_dir", _unpinned)
+        _floor_monkeypatch.setattr(instance, "_can_pin", lambda: False)
+    rows = _run(snap, dst.mc, owned_slugs=OWNED, allow_unpinned=by_path or UNPINNED_OK)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", *row)
+    assert "instance.json" in left and _tree(outside) == left
+    assert not os.path.lexists(package)
+
+
+# -- the package is counted again behind its own publish ---------------------------
+
+
+def _saved_before_the_publish(mp: pytest.MonkeyPatch, save: Callable[[], object]) -> None:
+    """Run *save* once: after the library was read for the package, before its publish."""
+    real = stores._check_staged_artifact
+    pending = [save]
+
+    def checking(*args: Any, **kwargs: Any) -> Any:
+        checked = real(*args, **kwargs)
+        if pending:
+            pending.pop()()
+        return checked
+
+    mp.setattr(stores, "_check_staged_artifact", checking)
+
+
+@pytest.mark.parametrize(
+    ("bound_to", "cap", "reason"),
+    [
+        # The library is one short of its limit, and the save takes the last place.
+        ("crewmate:third", 2, "unreadable_record"),
+        # This Bot's own first save, under another package name.
+        (f"crewmate:{SLUG}", dp.MAX_BINDING_SCAN, "another_package_of_this_bot"),
+    ],
+)
+def test_a_dashboard_saved_while_a_package_goes_in_keeps_its_place(
+    world: tuple[_Source, _Import],
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    bound_to: str,
+    cap: int,
+    reason: str,
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    other = _save_other_package(dst.mc, "crewmate:other")
+    _floor_monkeypatch.setattr(dp, "MAX_BINDING_SCAN", cap)
+    saved: list[str] = []
+    _saved_before_the_publish(
+        _floor_monkeypatch, lambda: saved.append(_save_other_package(dst.mc, bound_to))
+    )
+    rows = _run(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "page_not_rebuilt", reason)
+    assert _record_installed(dst.mc)
+    # Ours left again; both of theirs stay, and each of those Bots can still save.
+    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
+    here = ArtifactStore(dst.mc / "artifacts")
+    assert dp.resolve_bound_slug("crewmate:other", store=here) == other
+    assert dp.resolve_bound_slug(bound_to, store=here) == saved[0]
+
+
+def _second_read_fails(
+    mp: pytest.MonkeyPatch, meanwhile: Callable[[], object] = lambda: None
+) -> None:
+    """The read of the library behind the publish raises, right after *meanwhile*."""
+    real = dp.scan_bound_dashboards
+    reads: list[None] = []
+
+    def scan(store: Any = None) -> dp.BoundScan:
+        reads.append(None)
+        if len(reads) == 2:
+            meanwhile()
+            raise OSError(5, "Input/output error")
+        return real(store)
+
+    mp.setattr(dp, "scan_bound_dashboards", scan)
+
+
+def test_a_package_whose_second_count_fails_is_taken_back(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    _second_read_fails(_floor_monkeypatch)
+    moved_under: list[tuple[bool, bool]] = []
+    move = stores._move_back
+    save_lock = dst.mc / "members" / SLUG / "dashboard" / instance._PACKAGE_SAVE_LOCK_FILE
+
+    def moving(mc: Path, *args: Any) -> bool:
+        moved_under.append((ArtifactStore(mc / "artifacts")._lock.locked(), save_lock.is_file()))
+        return move(mc, *args)
+
+    _floor_monkeypatch.setattr(stores, "_move_back", moving)
+    rows = _run(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(
+        BOT.name, "dashboard", "page_not_rebuilt", "unreadable_record"
+    )
+    assert _record_installed(dst.mc)
+    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
+    # Checked and moved under the store's lock, inside the save lock.
+    assert moved_under == [(True, True)]
+
+
+def _names_the_package_that_stays(notes: dict[str, list[str]], package: str) -> None:
+    [line] = notes[BOT.name]
+    assert f"artifacts/{package} stays in place" in line and "delete it" in line
+
+
+def test_a_package_that_cannot_be_moved_back_is_named_under_its_bot(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A file of the package held open on Windows refuses the move. The library then
+    # holds two packages of this Bot, and the user has to delete one.
+    src, dst = world
+    snap = dst.snap_from(src)
+    _saved_before_the_publish(
+        _floor_monkeypatch, lambda: _save_other_package(dst.mc, f"crewmate:{SLUG}")
+    )
+    _floor_monkeypatch.setattr(stores, "_move_back", lambda *_args: False)
+    notes: dict[str, list[str]] = {}
+    rows = stores.install_bot_stores(snap, dst.mc, [BOT], allow_unpinned=UNPINNED_OK, notes=notes)
+    assert rows[0] == PartOutcome(
+        BOT.name, "dashboard", "page_not_rebuilt", "another_package_of_this_bot"
+    )
+    assert os.path.lexists(dst.mc / "artifacts" / src.package)
+    _names_the_package_that_stays(notes, src.package)
+
+
+@pytest.mark.parametrize("change", ["edited", "replaced"])
+def test_a_package_that_is_no_longer_what_was_published_stays(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # Taken back only as it went in: the same folder with the same bytes.
+    src, dst = world
+    snap = dst.snap_from(src)
+    here = dst.mc / "artifacts" / src.package
+    left: dict[str, bytes] = {}
+
+    def meanwhile() -> None:
+        if change == "edited":
+            with (here / "current.html").open("ab") as page:
+                page.write(b"\n")
+        else:
+            aside = here.with_name("theirs")
+            shutil.copytree(here, aside)
+            shutil.rmtree(here)
+            rename_with_retry(aside, here)
+        left.update(_tree(here))
+
+    _second_read_fails(_floor_monkeypatch, meanwhile)
+    notes: dict[str, list[str]] = {}
+    rows = stores.install_bot_stores(snap, dst.mc, [BOT], allow_unpinned=UNPINNED_OK, notes=notes)
+    assert rows[0] == PartOutcome(BOT.name, "dashboard", "page_not_rebuilt", "unreadable_record")
+    assert left and _tree(here) == left
+    _names_the_package_that_stays(notes, src.package)
+
+
+# -- another program holds the import's files (Windows) -----------------------------
+
+
+def test_a_bot_comes_over_whole_while_each_of_its_files_is_held_for_a_moment(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    member = dst.mc / "members" / SLUG
+
+    def only(path: Path) -> bool:
+        return member in path.parents or stores.STAGE_DIRNAME in str(path)
+
+    tried = hold_files(_floor_monkeypatch, times=2, only=only)
+    rows = _run(snap, dst.mc, allow_unpinned=True)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert rows["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
+    files = [*member.glob("*.*"), *(member / "dashboard").glob("*.json")]
+    assert {f.name for f in files} == {*stores.BRIEFING_FILES, "history.json", "instance.json"}
+    # Each was refused twice, went in at the third try and has the one name.
+    assert {tried["rename", str(f)] for f in files} == {3}
+    assert {f.stat().st_nlink for f in files} == {1}
+
+
+@pytest.mark.parametrize("held", ["staged", "published", "versions"])
+def test_a_file_held_for_good_ends_the_part_at_the_bound_with_nothing_half_in(
+    world: tuple[_Source, _Import],
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    held: str,
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    dash = dst.mc / "members" / SLUG / "dashboard"
+
+    def only(path: Path) -> bool:
+        if held == "staged":
+            return path.name == "instance.json" and stores.STAGE_DIRNAME in str(path)
+        return path == dash / ("instance.json" if held == "published" else "versions")
+
+    tried = hold_files(_floor_monkeypatch, times=10**6, only=only)
+    rows = _run(snap, dst.mc, allow_unpinned=True)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
+    assert rows["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
+    assert set(tried.values()) == {atomic_write._REPLACE_MAX_ATTEMPTS}
+    assert not dash.exists() or _names(dash) <= _LOCKS
+    assert f"{SLUG!r}'s dashboard was not" in caplog.text and "Access is denied" in caplog.text
+
+
+# -- a stopped import leaves no torn record ----------------------------------------
+
+
+class _Stopped(BaseException):
+    """The process ended: nothing after it runs, no rollback either."""
+
+
+def _stop_with_half_the_record_on_disk(mp: pytest.MonkeyPatch, dash: Path) -> None:
+    """End the import at the first sync of the record's file, half of its bytes there."""
+    real = os.fsync
+
+    def stop(*_args: object, **_kwargs: object) -> None:
+        raise _Stopped
+
+    def fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        with os.scandir(dash) if dash.is_dir() else contextlib.nullcontext([]) as entries:
+            names = {e.name: e.inode() for e in entries if e.is_file(follow_symlinks=False)}
+        # The history goes in before the record, so the next file is the record.
+        history = names.pop("history.json", None)
+        if history is not None and st.st_ino in names.values() and st.st_size:
+            os.ftruncate(fd, st.st_size // 2)
+            for name in ("unlink", "rename", "replace", "rmdir", "link"):
+                mp.setattr(os, name, stop)
+            stop()
+        real(fd)
+
+    mp.setattr(os, "fsync", fsync)
+
+
+def test_an_import_that_stops_while_it_writes_the_record_is_repaired_by_the_next(
+    world: tuple[_Source, _Import],
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    dash = dst.mc / "members" / SLUG / "dashboard"
+    with pytest.MonkeyPatch.context() as until_the_stop:
+        _stop_with_half_the_record_on_disk(until_the_stop, dash)
+        with pytest.raises(_Stopped):
+            _run(snap, dst.mc)
+    # The Bot is this install's now, so the retry judges the folder as its own.
+    rows = _run(dst.snap_from(src), dst.mc, owned_slugs=OWNED)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert instance.read(SLUG).package_slug == src.package
+    assert _page_snapshots() == [f"{SLUG}.dashboard-page.{src.digest}.json"]
+    assert not [name for name in _names(dash) if ".publish-" in name]
+
+
+#: A name ``_publish_file`` and ``_rename_noreplace`` stage under, without its first part.
+_HIDDEN = ".publish-" + "0" * 16
+
+
+@requires_pinned_walk
+def test_what_a_stopped_import_left_hidden_goes_and_holds_no_new_bots_folder(
+    world: tuple[_Source, _Import],
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    _save_lock_on_the_destination()
+    member = dst.mc / "members" / SLUG
+    dash = member / "dashboard"
+    (dash / f".history.json{_HIDDEN}").write_bytes(b'{"half')
+    (dash / f".versions{_HIDDEN}").mkdir()
+    (dash / f".versions{_HIDDEN}" / "1.json").write_bytes(b"{}")
+    (member / f".briefing.md{_HIDDEN}").write_bytes(b"# ha")
+    (member / ".briefing.md.publish-notes").write_bytes(b"theirs")
+    rows = _run(snap, dst.mc, owned_slugs=NOT_OWNED)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert rows["briefing"] == PartOutcome(BOT.name, "briefing", "restored")
+    hidden = {name for name in _names(member) | _names(dash) if ".publish-" in name}
+    assert hidden == {".briefing.md.publish-notes"}
+
+
+@requires_pinned_walk
+def test_the_second_name_a_stop_left_goes_so_an_export_carries_the_file(
+    world: tuple[_Source, _Import],
+) -> None:
+    # A stop between the link and the removal of the staged name leaves the record whole
+    # with two names, and an export leaves out a file that has a second one.
+    src, dst = world
+    _run(dst.snap_from(src), dst.mc)
+    record = dst.mc / "members" / SLUG / "dashboard" / "instance.json"
+    os.link(record, record.with_name(f".instance.json{_HIDDEN}"))
+    rows = _run(dst.snap_from(src), dst.mc, owned_slugs=OWNED)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "kept")
+    assert record.stat().st_nlink == 1

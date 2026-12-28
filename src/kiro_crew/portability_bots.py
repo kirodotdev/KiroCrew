@@ -553,10 +553,10 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
     document's where it holds them, so a Bot the archive's overlay adds or
     re-identifies is installed as the export named its files. For a same Bot the
     ``agents`` entry stays, and each ``memory_stores`` or ``workspaces`` entry it
-    names that ``config.json`` lacks is added from the effective document. Nothing
-    else of the overlay is taken. A section that is not an object counts as empty
-    when an entry is set in it. ``None`` with no vetted ``config.json``. Neither input
-    is written.
+    names is the effective document's: ``config.json`` may lack it, or hold a part
+    the overlay completes. Nothing else of the overlay is taken. A section that is not
+    an object counts as empty when an entry is set in it. ``None`` with no vetted
+    ``config.json``. Neither input is written.
     """
     from kiro_crew.portability_bot_roster import same_bot
 
@@ -577,9 +577,9 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
             ("memory_stores", named.get("memory_store")),
             ("workspaces", named.get("workspace")),
         ):
-            section, own = effective.get(key), base.get(key)
+            section = effective.get(key)
             if isinstance(ref, str) and isinstance(section, dict) and ref in section:
-                if same and (key == "agents" or (isinstance(own, dict) and ref in own)):
+                if same and key == "agents":
                     continue
                 if out.get(key) is base.get(key):
                     out[key] = dict(base[key]) if isinstance(base.get(key), dict) else {}
@@ -738,6 +738,32 @@ def _set_store_aside(aside: Path, store_dir: Path) -> None:
         logger.warning("memory store %s was not moved aside", store_dir.name, exc_info=True)
 
 
+def _put_store_back(aside: Path, root: Path, store: str) -> None:
+    """Rename *aside* to the free name ``root/store``; raise when anything is there.
+
+    Under the namespace lock every store is created and published under. The rename
+    itself refuses a taken name too: a plain POSIX one would replace an empty folder.
+    ``NotImplementedError`` where the host has no such rename.
+    """
+    from kiro_crew.memory_stores import memory_store_namespace_lock
+
+    with memory_store_namespace_lock(root):
+        if platform_compat.IS_WINDOWS:
+            rename_with_retry(aside, root / store)
+            return
+        src_fd = os.open(aside.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            dst_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                platform_compat.rename_noreplace(
+                    aside.name, store, src_dir_fd=src_fd, dst_dir_fd=dst_fd
+                )
+            finally:
+                os.close(dst_fd)
+        finally:
+            os.close(src_fd)
+
+
 def _withdraw_skipped_stores(
     archive: Mapping[str, Any],
     step: RosterStep,
@@ -826,10 +852,8 @@ def _withdraw_skipped_stores(
             notes.append(f"{kept} (the store this import installed, kept aside)")
             continue
         try:
-            if os.path.lexists(root / store):
-                raise FileExistsError(f"something is at {line}")
-            rename_with_retry(aside, root / store)
-        except OSError:
+            _put_store_back(aside, root, store)
+        except Exception:  # noqa: BLE001 - the import goes on; the store stays aside
             logger.warning("import: the store %r stayed aside", store, exc_info=True)
             notes.append(f"{line} (named again: the one this import installed is at {kept})")
     return withdrawn
@@ -1517,19 +1541,18 @@ def _restore_bots(
         ),
     )
     try:
-        orphans = _orphan_rows(
-            portability_bot_bindings.orphan_transcripts(
-                snap,
-                threads,
-                bots.config,
-                mc=mc,
-                listing=bots.sessions,
-                passthrough_slugs=bots.reserved_slugs,
-            )
+        found, orphans_more = portability_bot_bindings.orphan_transcripts(
+            snap,
+            threads,
+            bots.config,
+            mc=mc,
+            listing=bots.sessions,
+            passthrough_slugs=bots.reserved_slugs,
         )
+        orphans = _orphan_rows(found)
     except Exception:  # noqa: BLE001 - the orphan list is a report; lose it, not the import
         logger.warning("Could not list the orphaned member threads", exc_info=True)
-        orphans = []
+        orphans, orphans_more = [], 0
     outcomes += _left_out_rows(left_out, bots, outcomes)
     written = _minimal_file_bots(crewmates, minimal_kept)
     _write_summary(
@@ -1543,6 +1566,7 @@ def _restore_bots(
         records,
         manifest,
         archive_bots=bots.archive_bots,
+        orphans_more=orphans_more,
         page_scripts=page_scripts,
         notes=store_notes,
     )
@@ -1685,6 +1709,7 @@ def _write_summary(
     manifest: Mapping[str, Any],
     *,
     archive_bots: bool,
+    orphans_more: int = 0,
     page_scripts: Mapping[str, int] | None = None,
     notes: Mapping[str, list[str]] | None = None,
 ) -> None:
@@ -1761,9 +1786,9 @@ def _write_summary(
     if more > 0:
         summary["bots_more"] = more
         lines.append(f"bots ({more} more not listed)")
-    summary["bot_transcripts_orphaned"] = orphans[:MAX_ORPHAN_ROWS]
-    if len(orphans) > MAX_ORPHAN_ROWS:
-        summary["bot_transcripts_orphaned_more"] = len(orphans) - MAX_ORPHAN_ROWS
+    summary["bot_transcripts_orphaned"] = orphans
+    if orphans_more:
+        summary["bot_transcripts_orphaned_more"] = orphans_more
     # An archive with no Bot carried no dashboard to lose, whatever its age.
     if archive_bots and "bot_stores" not in manifest:
         summary["bot_dashboards_not_carried"] = True
