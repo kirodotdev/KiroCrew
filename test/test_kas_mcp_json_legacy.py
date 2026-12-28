@@ -52,12 +52,13 @@ def test_a_bad_file_is_skipped_and_the_rest_recorded(agents):
     assert not legacy.legacy_mcp_json("broken", agents, {})
 
 
-def test_a_malformed_list_keeps_nobody_and_is_not_rebuilt(agents):
+@pytest.mark.parametrize("damaged", [b"[]", b"\xff\x00\x81", b"", b"{"])
+def test_a_malformed_list_keeps_nobody_and_is_not_rebuilt(agents, damaged):
     _write(agents / "old.json", {"name": "old"})
     legacy.list_path().parent.mkdir(parents=True, exist_ok=True)
-    _write(legacy.list_path(), "[]")
+    legacy.list_path().write_bytes(damaged)
     assert not legacy.legacy_mcp_json("old", agents, {})
-    assert legacy.list_path().read_text(encoding="utf-8") == "[]"
+    assert legacy.list_path().read_bytes() == damaged
 
 
 def test_no_agents_directory_records_an_empty_list(tmp_path):
