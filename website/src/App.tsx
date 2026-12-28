@@ -536,8 +536,6 @@ export default function App() {
         of them it is the only surface: the picker closes on failure, and the
         auto-compact flush fires from an unmount. */}
     {(isPopout || isEmbed) && agentSwitchNotice && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
-    {/* These frames skip the shell's <main>, which holds the same notice. */}
-    {(isPopout || isEmbed) && <DataHomeNotSavingNotice />}
     {appPopoutRoute ? (
       /* An app pop-out window. Its router is mounted at `/popout/app`
          (main.tsx, via appPopoutRouterBasename), so the paths here are the
@@ -586,6 +584,8 @@ export default function App() {
         <KiroCrewNavBridge />
         <Suspense fallback={null}><SelectionActionLayer /></Suspense>
         <EmbedTabStrip />
+        {/* In the column, so the chat below shrinks rather than pushing its composer off screen. */}
+        <DataHomeNotSavingNotice />
         <div className="flex-1 min-h-0">
           <Routes>
             <Route path="/embed/chat/:slug?" element={<ErrorBoundary><ChatPage embedded embedMode="chat" /></ErrorBoundary>} />
