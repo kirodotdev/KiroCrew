@@ -31,7 +31,9 @@ from kiro_crew.dashboard.instance_pane_route_class import (
     _ALLOW,
     _DENY_CREDENTIAL,
     _DENY_LISTED,
+    APP_REFUSED_READS,
     OWNER_ONLY_READS,
+    app_refused_read,
     is_credential_route,
     is_owner_only_read,
 )
@@ -1147,3 +1149,87 @@ def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
     it, is read as it was before the entry."""
     for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
         assert not is_owner_only_read(method, path), (method, path)
+
+
+# ── the reads an app's pod call is refused beside the owner-only ones ──
+
+
+def test_the_app_refused_reads_are_known_get_routes_on_no_other_list() -> None:
+    """Each is a GET route the classification knows (a pane read or a baseline row), and
+    none repeats an owner-only read or a listed credential route."""
+    assert {canonical for _method, canonical in APP_REFUSED_READS} == {
+        "/api/browse-files",
+        "/api/file-search",
+        "/api/sel/events",
+        "/api/memory/history",
+        "/api/chat/slots/{slot}/export",
+        "/api/knowledge/export",
+        "/api/telemetry/prompt-as-sent",
+    }
+    known = _ALLOW | _read_baseline()
+    for route, kind in APP_REFUSED_READS.items():
+        assert route[0] == "GET" and kind, route
+        assert route in known, route
+        assert route not in OWNER_ONLY_READS and route not in _DENY_LISTED, route
+
+
+def test_an_app_refused_read_matches_in_every_spelling_and_says_what_it_reads() -> None:
+    for (method, canonical), kind in APP_REFUSED_READS.items():
+        path = _instantiated(canonical)
+        last = f"%{ord(path[-1]):02X}"
+        for spelled in (
+            path,
+            path.upper(),
+            path + "/",
+            path + "/.",
+            path + "?a=b",
+            path + "#frag",
+            "/api/x/.." + path[4:],
+            "/api//" + path[5:],
+            path.replace("/", "\\"),
+            path[:-1] + last,
+            path[:-1] + last.lower(),
+            path[:-1] + last.replace("%", "%25"),
+            "%2f".join(path.rsplit("/", 1)),
+            "%2F".join(path.rsplit("/", 1)),
+            "/api/status/%2e%2e" + path[4:],
+        ):
+            for read in ("GET", "HEAD", "get"):
+                assert is_owner_only_read(read, spelled), (read, spelled)
+                assert app_refused_read(read, spelled) == kind, (read, spelled)
+        for write in ("POST", "PUT", "PATCH", "DELETE"):
+            assert not is_owner_only_read(write, path), (write, canonical)
+            assert app_refused_read(write, path) == "", (write, canonical)
+        assert not is_credential_route(method, path), canonical
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/health",
+        "/api/kas-login",
+        "/api/kas-bundle",
+        "/api/status",
+        "/api/version",
+        "/api/sessions",
+        "/api/sessions/search/messages?q=x",
+        "/api/brand-new-feature",
+        "/api/browse-filesx",
+        "/api/x/browse-files",
+        "/api/file-searches",
+        "/api/sel",
+        "/api/sel/eventsx",
+        "/api/memory/historyx",
+        "/api/chat/slots/export",
+        "/api/chat/slots/s1/exports",
+        "/api/knowledge/exportx",
+        "/api/telemetry/prompt-as-sentx",
+    ],
+)
+def test_a_read_beside_an_app_refused_one_is_read_as_before(path: str) -> None:
+    """The entries are those seven routes: a read the app's docs name, a route the lists
+    do not know and a route spelled near one of the seven are not refused."""
+    for read in ("GET", "HEAD"):
+        assert not is_owner_only_read(read, path), (read, path)
+        assert not is_credential_route(read, path), (read, path)
+        assert app_refused_read(read, path) == "", (read, path)

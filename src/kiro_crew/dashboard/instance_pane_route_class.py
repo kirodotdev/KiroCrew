@@ -606,8 +606,26 @@ def _loose_patterns(
     return tuple((method, _loose_pattern(canonical)) for method, canonical in sorted(routes))
 
 
+#: Reads an app's pod call (``ctx.pods.api``, ``ctx.hosts.pod_api``) is refused beside the
+#: owner-only ones, each with the words its refusal says. A pod runs as its owner, so the
+#: first two answer for the folders of the computer it runs on, not for the pod's own
+#: data; the rest hand back the audit rows and whole exports of the pod's memory, chats,
+#: knowledge and prompts. Unlike :data:`OWNER_ONLY_READS` they need not be pane reads.
+APP_REFUSED_READS: dict[tuple[str, str], str] = {
+    ("GET", "/api/browse-files"): "a listing of files on the pod's computer",
+    ("GET", "/api/file-search"): "a search of file names on the pod's computer",
+    ("GET", "/api/sel/events"): "the security audit rows",
+    ("GET", "/api/memory/history"): "the memory history",
+    ("GET", "/api/chat/slots/{slot}/export"): "a chat's export",
+    ("GET", "/api/knowledge/export"): "the knowledge export",
+    ("GET", "/api/telemetry/prompt-as-sent"): "a prompt as it was sent",
+}
+
 _LISTED_PATTERNS = _loose_patterns(_DENY_LISTED)
 _OWNER_ONLY_READ_PATTERNS = _loose_patterns(OWNER_ONLY_READS)
+_APP_REFUSED_READ_PATTERNS = tuple(
+    (kind, _loose_patterns(frozenset({route}))) for route, kind in APP_REFUSED_READS.items()
+)
 
 
 def _path_forms(path: str) -> set[str]:
@@ -702,7 +720,19 @@ def pod_write_route(method: str, path: str) -> tuple[str, str] | None:
     return None
 
 
+def app_refused_read(method: str, path: str) -> str:
+    """The words of :data:`APP_REFUSED_READS` for the read ``method path`` may reach,
+    matched as :func:`is_credential_route` matches, erring toward yes; ``""`` for none."""
+    for kind, patterns in _APP_REFUSED_READ_PATTERNS:
+        if _may_reach(patterns, method, path):
+            return kind
+    return ""
+
+
 def is_owner_only_read(method: str, path: str) -> bool:
-    """Whether ``method path`` may reach a read in :data:`OWNER_ONLY_READS`, matched as
-    :func:`is_credential_route` matches, erring toward yes."""
-    return _may_reach(_OWNER_ONLY_READ_PATTERNS, method, path)
+    """Whether ``method path`` may reach a read in :data:`OWNER_ONLY_READS` or in
+    :data:`APP_REFUSED_READS`, matched as :func:`is_credential_route` matches, erring
+    toward yes."""
+    return _may_reach(_OWNER_ONLY_READ_PATTERNS, method, path) or bool(
+        app_refused_read(method, path)
+    )
