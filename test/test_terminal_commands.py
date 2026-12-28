@@ -1131,6 +1131,16 @@ class TestRunProbe:
     """The real subprocess path, driven with stock POSIX utilities rather than a
     CLI that may not be installed on the runner."""
 
+    @pytest.fixture(autouse=True)
+    def _room_for_a_loaded_runner(self, _floor_monkeypatch):
+        # A sandboxed spawn on a busy macOS runner can take longer than the 2 s a
+        # keystroke gets, and a probe past it is ``None``, which these tests would
+        # read as a failure. A test about the timeout sets its own below.
+        # FALLBACK_TIMEOUT_SECS (60 s) is over 10x the slowest passing call measured
+        # on hosted macOS: 4.21 s for test_concurrent_probes_are_capped (one probe
+        # alone: 1.51 s), job 161696819040 of run 52285619327 with --durations=0.
+        _floor_monkeypatch.setattr(tc, "PROBE_TIMEOUT_S", FALLBACK_TIMEOUT_SECS)
+
     @pytest.mark.asyncio
     async def test_captures_stdout(self):
         out = await tc._run_probe(["/bin/echo", "hello"], None)

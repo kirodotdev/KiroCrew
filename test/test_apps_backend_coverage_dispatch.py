@@ -139,14 +139,14 @@ class TestNvmResolution:
     def test_node_and_npm_prefer_nvm_over_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(bmod, "_resolve_nvm_path", lambda name: f"/nvm/{name}")
         monkeypatch.setattr(
-            bmod.shutil, "which", lambda _n: pytest.fail("PATH consulted despite nvm hit")
+            bmod.shutil, "which", lambda _n, **_kw: pytest.fail("PATH consulted despite nvm hit")
         )
         assert bmod._find_node_binary() == "/nvm/node"
         assert bmod._find_npm_binary() == "/nvm/npm"
 
     def test_node_and_npm_fall_back_to_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(bmod, "_resolve_nvm_path", lambda _name: None)
-        monkeypatch.setattr(bmod.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(bmod.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
         assert bmod._find_node_binary() == "/usr/bin/node"
         assert bmod._find_npm_binary() == "/usr/bin/npm"
 
