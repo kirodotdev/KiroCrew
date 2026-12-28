@@ -155,7 +155,7 @@ class TestBodyIndex:
         assert outcome.pending == frozenset()
         assert index.body_hits(["k"], ["alpha"]) == {"k": 1}
 
-    def test_search_survives_a_surrogate_path_row(self, tmp_path, monkeypatch, opened):
+    def test_search_survives_a_surrogate_path_row(self, tmp_path, monkeypatch, opened, caplog):
         _skill(tmp_path / "skills", "alpha", description="nothing", body="zirconium procedure")
         loader = _loader(tmp_path, opened=opened)
         listed = loader.list_skills()
@@ -169,10 +169,13 @@ class TestBodyIndex:
         }
         monkeypatch.setattr(loader, "list_skills", lambda *args, **kwargs: [*listed, bad])
 
-        found = _outcome(lambda: loader.search_skills("zirconium"))
+        with caplog.at_level("DEBUG"):
+            found = _outcome(lambda: loader.search_skills("zirconium"))
 
         assert isinstance(found, list)
         assert [row["key"] for row in found] == ["alpha"]
+        # A raw surrogate in a log record cannot cross an xdist worker's report.
+        assert all(_encodable(message) for message in caplog.messages)
 
     def test_context_pins_a_required_skill_whose_folder_name_is_a_surrogate(
         self, tmp_path, monkeypatch, opened

@@ -9849,7 +9849,7 @@ resolved root, which can be such a path) so the caller reads the body directly; 
 raises, and every other skill is listed and searched.
 Text that enters the prompt or a log shows such a name escaped (`caf\udce9`), never raw: the
 startup context (pinned heading, discovery pointer, summary and legacy lines), the
-trigger-time pointer, body heading and log line, and the unreadable-skill warnings, since a raw surrogate cannot be encoded for the model or shipped
+trigger-time pointer, body heading and log line, and the unreadable-skill and body-read refusal warnings, since a raw surrogate cannot be encoded for the model or shipped
 by a UTF-8 handler. The raw key stays the lookup key, and a required (`always: true`) skill
 in such a folder is still injected. An external mapping hashes such a path with
 `surrogatepass` for its `mapped/<digest>/` key, so one bad folder does not abort the

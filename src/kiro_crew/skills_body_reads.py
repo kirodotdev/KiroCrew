@@ -34,6 +34,7 @@ from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.sel import sel
+from kiro_crew.skill_runtime.listing import escape_surrogates
 from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
 from kiro_crew.user_json import strip_utf8_bom
 
@@ -48,7 +49,9 @@ logger = logging.getLogger("kiro_crew.skills")
 # land in the prompt. The bounded cache warns about each path about once.
 @functools.lru_cache(maxsize=256)
 def _warn_html_skill(path: str) -> bool:
-    logger.warning("Skipping skill whose SKILL.md body is HTML, not markdown: %s", path)
+    logger.warning(
+        "Skipping skill whose SKILL.md body is HTML, not markdown: %s", escape_surrogates(path)
+    )
     return True
 
 
@@ -433,7 +436,7 @@ def _read_enumerated_skill_bytes(
         if len(bounded) > max_bytes:
             if refusal_reasons is not None:
                 refusal_reasons.append("size_cap")
-            logger.warning("Skipping oversized skill file: %s", path)
+            logger.warning("Skipping oversized skill file: %s", escape_surrogates(path))
             return None
         return bounded
     try:
@@ -453,7 +456,7 @@ def _read_enumerated_skill_bytes(
         # chat turn, and the global path applies no cap at all today.
         if refusal_reasons is not None:
             refusal_reasons.append("size_cap")
-        logger.warning("Skipping oversized confined skill file: %s", path)
+        logger.warning("Skipping oversized confined skill file: %s", escape_surrogates(path))
         return None
     if raw is not None:
         return raw
@@ -519,7 +522,9 @@ def _cached_frontmatter(
     if raw is None:
         if for_write:
             raise PermissionError(f"refusing to read skill metadata for a rewrite: {path}")
-        logger.warning("Refusing metadata for a skill outside its vetted root: %s", path)
+        logger.warning(
+            "Refusing metadata for a skill outside its vetted root: %s", escape_surrogates(path)
+        )
         return {}
     # A confined path is read-only project/provider metadata: malformed bytes
     # must not abort a chat turn. The unconfined path also serves writers such
@@ -546,7 +551,9 @@ def _confined_frontmatter_and_size(self, path: Path, within: str) -> tuple[dict[
             # Keep the path-derived catalog row without retaining attacker
             # metadata. The over-cap sentinel makes every body consumer skip.
             return {}, PROJECT_SKILL_BODY_CAP + 1
-        logger.warning("Refusing metadata for a skill outside its vetted root: %s", path)
+        logger.warning(
+            "Refusing metadata for a skill outside its vetted root: %s", escape_surrogates(path)
+        )
         return {}, 0
 
     key = str(path)
@@ -601,7 +608,9 @@ def load_skill(
         if skill_file.exists():
             resolved = validate_file_path(str(skill_file))
             if resolved is None:
-                logger.warning("Refusing to load skill from sensitive path: %s", skill_file)
+                logger.warning(
+                    "Refusing to load skill from sensitive path: %s", escape_surrogates(skill_file)
+                )
                 if refusal_reasons is not None:
                     refusal_reasons.append("sensitive_path")
                 continue
@@ -673,7 +682,9 @@ def _read_project_skill_text(
     )
     if raw is None:
         if "outside_vetted_root" in refusal_reasons:
-            logger.warning("Refusing project skill outside its granted root: %s", skill_file)
+            logger.warning(
+                "Refusing project skill outside its granted root: %s", escape_surrogates(skill_file)
+            )
         return None
     # Decoded explicitly: an implicit read would use the platform's
     # locale encoding and mangle non-ASCII bodies on Windows.
@@ -739,7 +750,9 @@ def load_selected_skill(
                 strip_extended_length_prefix(max(admitted, key=len)) if admitted else None
             )
         if canonical_root is None:
-            logger.warning("Refusing a selected skill outside every admitted root: %s", path)
+            logger.warning(
+                "Refusing a selected skill outside every admitted root: %s", escape_surrogates(path)
+            )
             content = None
         else:
             content = self._read_global_skill_text(
