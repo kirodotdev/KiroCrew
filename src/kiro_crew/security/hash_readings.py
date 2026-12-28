@@ -30,6 +30,11 @@ def _doubtful(text: str, at: int) -> bool:
         j -= 2
     if j != at:
         return True
+    if j and text[j - 1] == "`" and text.count("`", 0, j) % 2:
+        # This backtick opens a body, so the ``#`` is a plain comment. The count is
+        # exact only when nothing before it could make a backtick plain text.
+        if not any(ch in text[:j] for ch in "'\\#"):
+            return False
     if j and text[j - 1] in ")`":
         return True
     return j > 1 and text[j - 1] in _BREAKS and text[j - 2] == "\\"

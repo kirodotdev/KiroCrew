@@ -41,7 +41,10 @@ def test_some_reading_reaches_the_next_command(command):
     assert any(_sees_next(text) for text in texts)
 
 
-@pytest.mark.parametrize("command", ["echo a #b", "echo a#b", "# note", "echo a \\\n b"])
+@pytest.mark.parametrize(
+    "command",
+    ["echo a #b", "echo a#b", "# note", "echo a \\\n b", 'echo "`# it\'s here\necho next`"'],
+)
 def test_a_plain_hash_is_read_once(command):
     assert hash_readings.extra_readings(command) == ()
 
