@@ -104,6 +104,18 @@ def test_an_added_card_hit_keeps_the_first_hits_and_grants_nothing(monkeypatch):
     assert [(hit.row.id, hit.exact, hit.grants) for hit in rows] == [(added.id, (), False)]
 
 
+def test_a_second_command_of_the_same_row_is_still_added(monkeypatch):
+    row = soft_confirm.catalog().rows[0]
+
+    def match(text, depth):
+        words = ("echo", "two") if "_" in text else ("echo", "one")
+        return [soft_confirm.Hit(row, ("echo",), words)]
+
+    monkeypatch.setattr(soft_confirm, "_match", match)
+    rows = soft_confirm._extra_rows(r"echo a\ #b", tuple(match("echo", 0)))
+    assert [hit.grants for hit in rows] == [False]
+
+
 def test_a_failed_extra_reading_adds_no_card_hit(monkeypatch):
     def match(text, depth):
         raise ValueError("unreadable")

@@ -600,7 +600,7 @@ def _read_rows(command: str) -> tuple[Hit, ...]:
 
 def _extra_rows(command: str, rows: tuple[Hit, ...]) -> tuple[Hit, ...]:
     """The hits ``hash_readings`` texts add to *rows*. A failed text adds nothing."""
-    seen = {(hit.row.id, hit.root) for hit in rows}
+    seen = {(hit.row.id, hit.root, hit.exact) for hit in rows}
     added: dict[tuple[str, tuple[str, ...]], Hit] = {}
     for text in extra_readings(command):
         try:
@@ -608,7 +608,7 @@ def _extra_rows(command: str, rows: tuple[Hit, ...]) -> tuple[Hit, ...]:
         except Exception:  # noqa: BLE001 -- the hits read so far still hold
             continue
         for hit in found:
-            if (hit.row.id, hit.root) not in seen:
+            if (hit.row.id, hit.root, hit.exact) not in seen:
                 added.setdefault((hit.row.id, hit.root), Hit(hit.row, hit.root, (), grants=False))
     return tuple(added.values())
 
