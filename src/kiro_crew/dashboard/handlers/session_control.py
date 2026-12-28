@@ -25,7 +25,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard import session_control_run_queued as scrq
-from kiro_crew.dashboard import session_send_receipts
+from kiro_crew.dashboard import session_send_receipts, yolo_lineage
 from kiro_crew.dashboard.background_tasks import wake_mark_is_clean
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import work_ledger as work_ledger_routes
@@ -482,6 +482,8 @@ async def api_session_control_create(request: web.Request) -> web.Response:
 
 async def _create(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
+    # Read before any await: whose ask this create is (``yolo_lineage``).
+    yolo_asked = yolo_lineage.ask(state, _read_session_key(request))
     try:
         body = await _body(request)
         if body.get("backend") not in (None, ""):
@@ -602,6 +604,10 @@ async def _create(request: web.Request) -> web.Response:
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if not dry_run and isinstance(result, dict):
+        # Here, not inside the create: a ready worker is handed over without one.
+        yolo_lineage.note_created(
+            state, str(result.get("target") or ""), yolo_asked, _read_session_key(request)
+        )
         # Before the first message: that starts the worker's first turn, which takes
         # the link this registers.
         trace_workers.created(
@@ -695,6 +701,7 @@ async def api_session_control_fork(request: web.Request) -> web.Response:
 
 async def _fork(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
+    yolo_asked = yolo_lineage.ask(state, _read_session_key(request))
     try:
         body = await _body(request)
         # Strictly typed: this body is model-controlled, and `bool` is an `int`
@@ -722,6 +729,9 @@ async def _fork(request: web.Request) -> web.Response:
     except sc.SessionControlError as exc:
         return _refusal(exc)
     if isinstance(result, dict):
+        yolo_lineage.note_created(
+            state, str(result.get("target") or ""), yolo_asked, _read_session_key(request)
+        )
         trace_workers.created(
             getattr(state, "sessions", None),
             _read_session_key(request),

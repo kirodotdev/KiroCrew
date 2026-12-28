@@ -1,6 +1,6 @@
 """A chat's own YOLO reaches the chats its agent created, and nothing else.
 
-Driven through the real ``create_session``: the grant is read live from the creator,
+Driven through the real ``create_session``, linked as its route links it: the grant is read live from the creator,
 so an end, an expiry and a mode picked in the created chat all apply at once.
 """
 
@@ -26,25 +26,21 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import yolo_lineage
 
 
-def _install(state) -> None:
-    """The reader the dashboard installs at boot."""
-    chat_yolo.set_borrow_reader(lambda s, c: yolo_lineage.may_borrow(state, s, c))
-
-
 @pytest.fixture
 def state(tmp_path: Path, home: Path):  # noqa: F811
     made = _make_state(tmp_path)
     _boot()
     chat_yolo.set_available(True)
-    _install(made)
     return made
 
 
-def _create(state, caller, *, turn: bool = True):
-    """``create_session`` from *caller*, by default with its turn running."""
+def _create(state, caller, *, turn: bool = True, follows: bool = True):
+    """What the create route does for *caller*, by default with the owner's turn running."""
     caller._turn_admission_reserved = turn
-    caller._turn_mode_opener = turn
+    caller._turn_mode_opener = turn and follows
+    asked = yolo_lineage.ask(state, _key(caller))
     created = asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
+    yolo_lineage.note_created(state, created["target"], asked, _key(caller))
     caller._turn_admission_reserved = False
     return state.get_slot(created["target"])
 
@@ -150,13 +146,59 @@ def test_a_cards_turn_creates_a_chat_yolo_never_reaches(state, monkeypatch, shar
 
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: not shared_crew)
     creator = _slot(state, "chat-1")
-    creator._turn_admission_reserved = True
-    creator._turn_mode_opener = False  # what a card's turn carries
-    created = asyncio.run(sc.create_session(state, caller_session_key=_key(creator)))
-    creator._turn_admission_reserved = False
+    child = _create(state, creator, follows=False)  # what a card's turn carries
     _arm(creator)
 
-    assert not _covered(state.get_slot(created["target"]))
+    assert not _covered(child)
+
+
+def test_a_teammates_turn_creates_a_chat_yolo_never_reaches(state):
+    creator = _slot(state, "chat-1")
+    creator._turn_teammate_sent = True
+    child = _create(state, creator)
+    _arm(creator)
+
+    assert not _covered(child)
+
+
+def test_an_ask_does_not_carry_over_to_the_next_turn(state):
+    creator = _slot(state, "chat-1")
+    child = _slot(state, "chat-2")
+    creator._turn_admission_reserved = creator._turn_mode_opener = True
+    asked = yolo_lineage.ask(state, _key(creator))
+    creator._turn_generation += 1
+
+    yolo_lineage.note_created(state, child.key, asked, _key(creator))
+    _arm(creator)
+
+    assert asked is not None
+    assert not _covered(child)
+
+
+def test_a_chat_opened_again_under_the_creators_name_lends_nothing(state):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    del state._slots[creator.key]
+    again = _slot(state, "chat-1")
+    _arm(again)
+
+    assert again is not creator
+    assert not _covered(child)
+
+
+def test_a_mode_picked_after_borrowing_withdraws_the_stored_auto(state):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    assert chat_yolo.live(_key(child))
+    heard = []
+    chat_yolo.set_change_callback(lambda: heard.append(chat_yolo.live(_key(child))))
+
+    child._mode_own_pick = True
+    chat_yolo.unlinked(_key(child))
+
+    assert heard == [False]  # what stops a timed background job
+    assert chat_yolo.refuses_auto(_key(child))
 
 
 def test_a_create_with_no_turn_running_records_nothing(state):
@@ -167,23 +209,14 @@ def test_a_create_with_no_turn_running_records_nothing(state):
     assert not _covered(child)
 
 
-def test_no_call_is_covered_without_the_dashboards_reader(state):
+def test_a_restart_drops_the_link(state):
     creator = _slot(state, "chat-1")
     child = _create(state, creator)
     _arm(creator)
-
-    chat_yolo.set_borrow_reader(None)
-
-    assert not chat_yolo.live(_key(child))
-
-
-def test_who_created_whom_survives_a_restart(state):
-    creator = _slot(state, "chat-1")
-    child = _create(state, creator)
-    _arm(creator)
+    assert _covered(child)
 
     _new_process()
     _boot()
-    _install(state)
 
-    assert _covered(child)
+    assert chat_yolo.live(_key(creator))  # the creator's own grant is kept
+    assert not _covered(child)

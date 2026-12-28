@@ -26,7 +26,6 @@ from kiro_crew.config.sections import (
     worker_session_defaults,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
-from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
@@ -324,8 +323,6 @@ async def create_session(
     # switch: the kit its running handle took (rfc-bot-workers-conduct.md 5.2).
     caller_conducts = holds_conducting_kit(state, caller_slot)
     via_code_channel = _refuse_ineligible_creator(state, caller_slot)
-    # Read before any await: whose ask this create is (``yolo_lineage``).
-    yolo_asked = yolo_lineage.lends_to_created(state, caller_slot, caller_session_key)
     # A code channel's conductor files its workers in the channel's own folder --
     # the folder its session is filed in -- beside that session, so the sidebar
     # nests each worker under the conductor that created it (its lineage edge),
@@ -1655,7 +1652,6 @@ async def create_session(
     # import is what binds the eager-spawn module's names (``chat_turn.compose``).
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
-    yolo_lineage.note_created(state, slot, live_caller, caller_session_key, asked=yolo_asked)
     await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
     lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)

@@ -256,14 +256,6 @@ async def _restore_dashboard_sessions(
         from kiro_crew.dashboard import late_press, yolo_migration
 
         await late_press.finish_late_press(state)
-        # A chat's own YOLO reaches the chats it had its agent create. Installed only
-        # now that each chat's own picked mode is back, which takes precedence.
-        from kiro_crew.dashboard import yolo_lineage
-
-        chat_yolo.set_borrow_reader(
-            lambda session, creator: yolo_lineage.may_borrow(state, session, creator)
-        )
-        _resync()
         # Nor does a mode picked on a conductor miss the workers built since.
         early_posture.finish_walks(state)
 

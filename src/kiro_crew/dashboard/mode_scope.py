@@ -1694,6 +1694,7 @@ async def after_pick(
     if owner_set and pick.is_newest():
         # A newer pick or an All chats press in the chat since decides its mark.
         note_own_pick(state, slot, True)
+        chat_yolo.unlinked(_session_of(slot))
     # Approve for me lives in a key set, not a slot flag: record the change now,
     # and write the record before the pick is answered, so a crash right after
     # the answer still restores the mode it acknowledged.

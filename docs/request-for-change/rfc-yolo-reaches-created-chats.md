@@ -35,15 +35,17 @@ background chat stops on an approval card while the owner believes YOLO is on.
 
 ## Design
 
-- The gateway records `created chat -> creator chat` at `session_create` and
-  `session_fork`, in the signed per-chat YOLO record that agents cannot write.
+- When an agent's `session_create` or `session_fork` succeeds, the gateway notes on
+  the new chat, in memory, which chat asked. The note names that chat itself, not
+  its name, and nothing about it is saved.
 - Nothing is copied. A created chat with no grant of its own reads its creator's
   live grant on every check (`chat_yolo`, `yolo_lineage`). Turning YOLO off, its
   timer running out and a policy deny reach the created chats at once, and there
   is no second timer.
-- The record is written only from a running turn that follows the creator's mode
-  and sends as the crew. A card's, an app's, a channel's or another person's turn
-  records nothing.
+- The note is written only for a running turn that follows the creator's mode,
+  sends as the crew and was not sent by a teammate, and only if that same turn is
+  still running when the chat is handed over (a ready worker included). A card's,
+  an app's, a channel's or another person's turn notes nothing.
 - A created chat takes nothing when it is an app's, a cron's, unattended or bound
   to a channel, when someone under the Shared Crew preview may steer it, or when
   the owner picked a mode in it. The walk up stops there, so chats below it take
@@ -57,18 +59,15 @@ background chat stops on an approval card while the owner believes YOLO is on.
 ## Why an agent gains nothing
 
 The only source of a grant is the owner's own pick on a chat. An agent in a chat
-with no YOLO above it creates chats with no YOLO. An agent cannot record an edge
+with no YOLO above it creates chats with no YOLO. An agent cannot write the note
 for a chat it did not create, and cannot make its own chat a child of another.
 
 ## Limits
 
-- Chats created before this ships have no record and keep asking.
-- Closing the creator chat ends the reach, because its grant is no longer read
-  through a chat that is not open.
-- An edge outlives the chats it names. A deleted chat whose name the owner gives
-  to a new chat would lend that chat's YOLO to the old chat's created chats.
-- At most 1000 edges are kept, oldest dropped first. A dropped edge asks.
-- A downgrade rewrites the record without the edges, so the chats ask again.
+- A restart drops the note: chats created before it ask again, while the creator
+  keeps its own YOLO. So do chats created before this ships.
+- Closing or deleting the creator chat ends the reach, also when a new chat takes
+  its name.
 
 ## Alternatives
 

@@ -9283,9 +9283,10 @@ After expiry, re-authorization is required. A 5-minute grace window allows `!yol
 **Grants kept across an exit the user did not choose** (`kept_grants.py`, `kept_yolo.py`, `dashboard/chat_trust_restart.py`; decision [2026-11-18](../../decisions/2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md)).
 
 - *Created chats.* A chat's own YOLO also reaches the chats its agent created, and theirs.
-  `session_create` and `session_fork` record the edge (`dashboard/yolo_lineage.py`) only when
-  the creating turn sends as the crew, and `chat_yolo` keeps it in the signed record. A created
-  chat reads its creator's live grant on each check and copies nothing. An app, cron,
+  The `session_create` and `session_fork` routes note on the new chat which chat asked
+  (`dashboard/yolo_lineage.py`), only for a running turn that sends as the crew. The note
+  is memory only and names the creator's slot object, so a restart or a reused name ends
+  it. A created chat reads its creator's live grant on each check and copies nothing. An app, cron,
   unattended or channel chat, one a teammate may steer, and one with its own picked mode take
   nothing, and neither does anything below it
   ([RFC](../../request-for-change/rfc-yolo-reaches-created-chats.md)).

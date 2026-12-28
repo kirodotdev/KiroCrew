@@ -1,13 +1,15 @@
 """Which chats a chat's own YOLO reaches besides itself: the ones it had its agent create.
 
-``chat_yolo`` keeps the creation edges and walks them; this module says when one is
-recorded (:func:`note_created`) and whether a created chat may take its creator's
-grant now (:func:`may_borrow`).
+The link is kept on the created chat's slot, in memory, and names the creator's slot
+object: a restart, or a chat deleted and opened again under the same name, has none.
+``chat_yolo`` walks it through :func:`creator_of`. The session-control create and
+fork routes record it (:func:`ask`, :func:`note_created`).
 """
 
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import Any
 
 from kiro_crew.dashboard import chat_yolo
@@ -16,41 +18,53 @@ from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key, effective_s
 logger = logging.getLogger(__name__)
 
 
-def lends_to_created(state: Any, creator: Any, caller_session_key: str) -> bool:
-    """Whether a chat *creator*'s agent creates now, calling as *caller_session_key*, is the owner's ask.
+def ask(state: Any, caller_session_key: str) -> tuple[Any, int] | None:
+    """The owner's ask behind a create or fork sent as *caller_session_key*, or None.
 
-    Only from a running turn that follows the creator's mode and sends as the crew
-    (``outside_text``): a chat a card's, an app's, a channel's or another person's turn
-    opened is not the owner's, so the creator's YOLO never reaches it. Never raises;
-    False on an error.
-
-    Read it before the create suspends, and again when it records
-    (:func:`note_created`): a turn that ends in between cannot lend the next one's answer.
+    Names the calling chat and its running turn. Only a turn that follows the chat's
+    mode, sends as the crew (``outside_text``) and was not sent by a teammate counts: a
+    chat a card's, an app's, a channel's or another person's turn opened is not the
+    owner's. Read it before the request suspends; :func:`note_created` reads it again,
+    so a turn that ends in between cannot lend the next one's answer. Never raises.
     """
     from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
     from kiro_crew.dashboard.deny_override import turn_follows_chat_mode
     from kiro_crew.dashboard.outside_text import sender_is_outside
+    from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
 
     try:
-        # ``sender_is_outside`` alone is not enough: under the Shared Crew preview it
-        # leaves a turn that takes no mode (a card's) for the receiving chat to judge.
-        return (
-            creator.running
-            and turn_follows_chat_mode(creator)
-            and not running_wake_takes_no_grant(creator)
-            and not sender_is_outside(state, caller_session_key)
-        )
+        creator = state._slots.get(caller_slot_key(state, caller_session_key))
+        if (
+            creator is None
+            or _chat_of(state, effective_session_key(creator)) is not creator
+            or not creator.running
+            or not turn_follows_chat_mode(creator)
+            or running_wake_takes_no_grant(creator)
+            or getattr(creator, "_turn_teammate_sent", False) is True
+            # ``sender_is_outside`` alone is not enough: under the Shared Crew preview it
+            # leaves a turn that takes no mode (a card's) for the receiving chat to judge.
+            or sender_is_outside(state, caller_session_key)
+        ):
+            return None
+        return creator, creator._turn_generation
     except Exception:
         logger.warning("Could not read who asked for a new chat", exc_info=True)
-        return False
+        return None
 
 
 def note_created(
-    state: Any, child: Any, creator: Any, caller_session_key: str, *, asked: bool
+    state: Any, target: str, asked: tuple[Any, int] | None, caller_session_key: str
 ) -> None:
-    """Record that *creator* created *child*, when :func:`lends_to_created` held throughout."""
-    if asked and lends_to_created(state, creator, caller_session_key):
-        chat_yolo.lend(effective_session_key(child), effective_session_key(creator))
+    """Link the chat in slot *target* to the chat that asked for it, when the ask still holds."""
+    if asked is None or ask(state, caller_session_key) != asked:
+        return
+    creator = asked[0]
+    child = state.get_slot(target)
+    if child is None or child is creator:
+        return
+    child._yolo_creator = weakref.ref(creator)
+    chat_yolo.set_creator_reader(lambda session: creator_of(state, session))
+    chat_yolo.linked()
 
 
 def _chat_of(state: Any, session: str) -> Any:
@@ -67,13 +81,18 @@ def _chat_of(state: Any, session: str) -> Any:
     return slot
 
 
-def may_borrow(state: Any, session: str, creator: str) -> bool:
-    """Whether the chat on *session* may take the chat on *creator*'s YOLO now. A memory read.
+def creator_of(state: Any, session: str) -> str | None:
+    """The session whose YOLO the chat on *session* may take now, or None. A memory read.
 
     Both must be open chats of the owner's. A mode picked in the created chat is
     that chat's own, so its creator's YOLO does not override it.
     """
     child = _chat_of(state, session)
     if child is None or child._mode_own_pick:
-        return False
-    return _chat_of(state, creator) is not None
+        return None
+    link = child._yolo_creator
+    creator = link() if link is not None else None
+    if creator is None:
+        return None
+    key = effective_session_key(creator)
+    return key if _chat_of(state, key) is creator else None
