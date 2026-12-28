@@ -24,10 +24,11 @@ vi.mock('../../api/client', () => ({
     generateSessionSummary: (slot: string) => generateSessionSummary(slot),
     backgroundTasks: (slot: string) => backgroundTasks(slot),
     backgroundTaskCancel: (slot: string, id: string) => backgroundTaskCancel(slot, id),
+    crewWorkerSearch: () => Promise.resolve({ sessions: [] }),
   },
 }))
 
-import MateSessionsList, { MateSessionRecap, RecapBody } from './MateSessionsList'
+import MateSessionsList, { MateSessionRecap, RecapBody, mateSessionsQueryKey } from './MateSessionsList'
 import { ApiError } from '../../api/apiError'
 import { appendSlotMessage } from '../../store/chatSlice'
 import { browserLiveStore } from '../../hooks/useBrowserLive'
@@ -55,7 +56,7 @@ function mount(live: Partial<ChatSlot>[] = [], onOpen: (w: CrewWorker) => void =
     <QueryClientProvider client={qc}>
       <Provider store={createTestStore()}>
         <MateSessionsList root={MATE} mateName="Ada" liveSlots={live as ChatSlot[]} slotsLoaded
-          empty={<p data-testid="empty">empty</p>} onOpen={onOpen} onWatch={onWatch} />
+          empty={<p data-testid="empty">empty</p>} onOpen={onOpen} onOpenKey={() => {}} onWatch={onWatch} />
       </Provider>
     </QueryClientProvider>,
   )
@@ -120,7 +121,7 @@ describe('MateSessionsList', () => {
     render(
       <QueryClientProvider client={qc}>
         <Provider store={createTestStore()}>
-          <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} />
+          <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} onOpen={() => {}} onOpenKey={() => {}} />
         </Provider>
       </QueryClientProvider>,
     )
@@ -319,7 +320,7 @@ describe('MateSessionsList background tasks', () => {
       <QueryClientProvider client={qc}>
         <Provider store={store}>
           <MateSessionsList root={MATE} taskSlot={MATE} mateName="Ada" liveSlots={[]} slotsLoaded hidden={hidden} onStopFailed={onStopFailed}
-            empty={<p data-testid="empty">empty</p>} onOpen={() => {}} />
+            empty={<p data-testid="empty">empty</p>} onOpen={() => {}} onOpenKey={() => {}} />
         </Provider>
       </QueryClientProvider>
     )
@@ -492,5 +493,22 @@ describe('MateSessionsList background tasks', () => {
     mountTasks()
     fireEvent.click(within(await screen.findByTestId('bot-task-list-error')).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByTestId('bot-task-row')).toBeTruthy()
+  })
+
+  it('filters running tasks by the name their row shows, with the sessions', async () => {
+    sessionStorage.setItem(mateSessionsQueryKey(MATE), 'site')
+    crewWorkers.mockResolvedValue({ workers: [
+      worker('m1', { title: 'Site build', status: 'working', group: 'working' }),
+      worker('m2', { title: 'Release notes', status: 'working', group: 'working' }),
+    ] })
+    answer(job('a'), job('b', { description: 'Lint the docs' }))
+    mountTasks()
+    const working = await screen.findByTestId('mate-sessions-group-working')
+    await within(working).findByTestId('bot-task-row')
+    expect(within(working).getAllByTestId('bot-task-row').map(r => r.textContent)).toEqual([expect.stringContaining('Run the site tests')])
+    expect(within(working).getAllByTestId('mate-session-row').map(r => r.textContent)).toEqual([expect.stringContaining('Site build')])
+    // The count is the matches, tasks included.
+    expect(within(working).getByRole('heading').textContent).toMatch(/· 2$/)
+    sessionStorage.clear()
   })
 })

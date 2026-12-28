@@ -51,7 +51,7 @@ function Frame() {
     <div className={phone ? 'p-2 bg-bg text-text' : 'p-4 bg-bg text-text'} data-capture-root>
       <div style={phone ? undefined : { width: 380 }} className="border border-border rounded-xl p-3">
         <MateSessionsList root={ROOT} mateName="Release Bot" liveSlots={sessions} slotsLoaded
-          empty={null} onOpen={() => {}}
+          empty={null} onOpen={() => {}} onOpenKey={() => {}}
           header={<BotSessionListSwitches member={member} displayName="Release Bot" />} />
       </div>
     </div>

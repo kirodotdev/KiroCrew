@@ -692,6 +692,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/chat/slots/{slot}/crew-workers/{worker}/recap",
         _deferred("crew_worker_recap", "api_crew_worker_recap"),
     )
+    # The Bot Sessions tab's transcript search over the root's own tree, closed
+    # sessions included. Same gate and tree as the list.
+    app.router.add_get(
+        "/api/chat/slots/{slot}/crew-workers/search",
+        _deferred("crew_worker_search", "api_crew_worker_search"),
+    )
     # Conductor mode "Pause all" / "Resume all": the Stop and Continue mechanisms over
     # the root's whole crew, under the same owner-only, no-app gate.
     app.router.add_post(

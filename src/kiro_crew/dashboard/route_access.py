@@ -487,6 +487,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/slots/{slot}/pinned-memory"): RouteAccess(
         "chat.pinned_memory.read", UNSTABLE
     ),
+    # Owner dashboard only, app tokens refused (handlers/crew_worker_search.py): the
+    # transcript search over one Bot's or conductor's own sessions, writes nothing.
+    ("GET", "/api/chat/slots/{slot}/crew-workers/search"): RouteAccess(
+        "crew_mode.search", UNSTABLE
+    ),
     # Dashboard user, or the slot's owner app through the slot-ownership checkpoint
     # (chat_history_search.py); bounded transcript reads, writes nothing.
     ("GET", "/api/chat/slots/{slot}/history/search"): RouteAccess(

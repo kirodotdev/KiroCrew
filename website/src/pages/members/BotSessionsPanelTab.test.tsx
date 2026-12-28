@@ -41,12 +41,12 @@ import { pressMouse } from '../../test/mousePress'
 
 const ROOT = 'dm-ada'
 
-function mount(onOpenKey = vi.fn()) {
+function mount(onOpenKey = vi.fn(), openHint?: { title?: string; transcriptKey?: string }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore({ dashboard: { slots: [] } } as never)
   const view = render(
     <QueryClientProvider client={qc}><Provider store={store}>
-      <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-old"
+      <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-old" openHint={openHint}
         onOpenKey={onOpenKey} onOpenInChat={vi.fn()} />
     </Provider></QueryClientProvider>,
   )
@@ -273,6 +273,19 @@ describe('BotSessionsPanelTab closed session', () => {
     expect(store.getState().chat.activeSlot).toBe(activeBefore)
     // The button is usable again, not left busy.
     expect(screen.getByTestId('bot-session-reopen')).not.toHaveAttribute('aria-busy')
+  })
+
+  it('reopens a search hit from its exact transcript under the worker key', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [] })
+    api.resumeChatSlot.mockResolvedValue({ ok: true, key: 'chat-old', mode: 'default', messages: [] })
+    const { onOpenKey } = mount(vi.fn(), {
+      title: 'Far task',
+      transcriptKey: 'dashboard_dashboard_chat-old',
+    })
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Far task')
+    fireEvent.click(screen.getByTestId('bot-session-reopen'))
+    await waitFor(() => expect(onOpenKey).toHaveBeenCalledWith('chat-old'))
+    expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard_dashboard_chat-old', 'Far task', 'chat-old')
   })
 
   it('drops a reopen that answers after the person left the session', async () => {

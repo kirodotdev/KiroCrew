@@ -112,6 +112,7 @@ export type {
   SessionInfo,
   CrewWorker,
   CrewWorkerRecap,
+  CrewWorkerSearchHit,
   CrewPause,
   CrewWorkFacts,
   CrewWorkItemFacts,

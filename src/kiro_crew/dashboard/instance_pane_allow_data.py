@@ -162,6 +162,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/chat/slots/{slot}/close-preview"),
         ("GET", "/api/chat/slots/{slot}/crew-timeline"),
         ("GET", "/api/chat/slots/{slot}/crew-workers"),
+        ("GET", "/api/chat/slots/{slot}/crew-workers/search"),
         ("GET", "/api/chat/slots/{slot}/crew-workers/{worker}/recap"),
         ("GET", "/api/chat/slots/{slot}/dashboard"),
         ("GET", "/api/chat/slots/{slot}/dashboard-card"),

@@ -37,7 +37,7 @@ function worker(key: string, over: Partial<CrewWorker> = {}): CrewWorker {
 function Tab() {
   return (
     <MateSessionsList root={MATE} mateName="Ada" liveSlots={SLOTS} slotsLoaded
-      empty={<p data-testid="empty">empty</p>} onOpen={() => {}} />
+      empty={<p data-testid="empty">empty</p>} onOpen={() => {}} onOpenKey={() => {}} />
   )
 }
 
