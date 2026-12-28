@@ -951,7 +951,16 @@ them late.
   `POST /api/notifications/push/subscribe` (HTTPS endpoint, vetted by
   `link_unfurl.vet_unfurl_url`) and `POST /api/notifications/push/unsubscribe`.
 - **Client.** `usePushSubscription` and `NotificationsPushSection.tsx` drive the
-  Settings toggle. `test/test_web_push.py`, `test/test_notification_push_routes.py`
+  Settings toggle. A subscription only works with the VAPID key it was made with,
+  and after a new keypair every push to it fails with 401 or 403, which removes
+  nothing. So when the section opens, the hook compares the browser subscription's
+  `applicationServerKey` with the gateway's key and shows the toggle off on a
+  mismatch; it changes nothing else, and when the keys cannot be compared the
+  toggle stays on. A gateway key that is not a 65-byte uncompressed P-256 point,
+  or that Web Crypto finds is not on the curve, counts as missing. Turning the
+  toggle on subscribes again on the current key, registers the result and then
+  asks the gateway to remove the old endpoint.
+  `test/test_web_push.py`, `test/test_notification_push_routes.py`
   and `website/src/test/notificationSharedTag.test.ts` cover the contract.
 
 ## Bell sheet dismissal (client)
