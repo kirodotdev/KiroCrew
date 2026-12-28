@@ -148,7 +148,6 @@ from kiro_crew.dashboard.chat_turn.account_identity import (
 )
 from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _binding_rebuild_allowed,
-    _has_strippable_images,
     _on_acp_binding_mismatch,
     _on_acp_context_overflow,
     _on_acp_image_unsupported,
@@ -160,11 +159,8 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_retry,
     _on_process_died,
     _on_request_timeout,
-    _overflow_recovered,
-    _overflow_superseded,
     _pre_token_transient_step,
     _settle_first_turn_history,
-    _strippable_sid,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -246,6 +242,7 @@ from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
     _on_subagent_activity,
     _on_subagent_list,
 )
+from kiro_crew.dashboard.chat_turn.overflow import _overflow_recovered
 from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
     _turn_build_prompt,

@@ -158,6 +158,7 @@ src/kiro_crew/dashboard/chat_turn/crew_log_attribution.py	L9
 src/kiro_crew/dashboard/chat_turn/eager_spawn.py	L9
 src/kiro_crew/dashboard/chat_turn/mcp_session.py	L9
 src/kiro_crew/dashboard/chat_turn/native_cards.py	L9
+src/kiro_crew/dashboard/chat_turn/overflow.py	L9
 src/kiro_crew/dashboard/chat_turn/prompt_assembly.py	L9
 src/kiro_crew/dashboard/chat_turn/prompt_mentions.py	L9
 src/kiro_crew/dashboard/chat_turn/queue_drain.py	L9

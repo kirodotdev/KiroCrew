@@ -1340,7 +1340,7 @@ judges) replaces this recycle only when the provider swaps conversations in plac
 that cannot swap in place recycles here as before.
 
 A dashboard turn refused as `context_overflow` on claude is made smaller and goes
-on (`acp_recovery._overflow_recovered`). First the images are taken out of the
+on (`overflow._overflow_recovered`). First the images are taken out of the
 native transcript in place (`claude_image_strip`), which keeps every word: the
 session is reset, the file rewritten, and the replay resumes it. With no image to
 take out, `/compact` runs in the live session. The automatic replay tries

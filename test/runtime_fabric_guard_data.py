@@ -145,6 +145,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.dashboard.chat_api.send_prep": "L9",
     "kiro_crew.dashboard.chat_api.slot_ownership": "L9",
     "kiro_crew.dashboard.chat_fork_withdraw": "L8b",
+    "kiro_crew.dashboard.chat_turn.overflow": "L9",
     "kiro_crew.dashboard.chat_turn.prompt_mentions": "L9",
     "kiro_crew.dashboard.chat_turn.turn_channel_pin": "L9",
     "kiro_crew.dashboard.handlers.work_ledger_bind_checks": "L8a",

@@ -23,7 +23,6 @@ if TYPE_CHECKING:
         SUBAGENT_COMPLETION_KIND,
         DashboardState,
         _ChatSlot,
-        _overflow_superseded,
         claude_image_strip,
         effective_session_key,
         expire_slack_options,
@@ -40,6 +39,7 @@ if TYPE_CHECKING:
         _cancel_mirror_stream_renewal,
         _stop_mirror_stream_renewal,
     )
+    from kiro_crew.dashboard.chat_turn.overflow import _overflow_superseded
     from kiro_crew.dashboard.chat_turn.queue_cycle import _arm_synthesis_recheck
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _REPLAYS_COMPLETION_KEY,
