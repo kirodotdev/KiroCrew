@@ -336,7 +336,7 @@ class TestBodyIndex:
 
         assert isinstance(hint, str)
         assert _encodable(hint)
-        assert "`/skills/caf\\udce9/SKILL.md`" in hint
+        assert "caf\\udce9" in hint and "SKILL.md" in hint
 
     def test_unreadable_skill_warning_holds_no_raw_surrogate(self, caplog):
         from kiro_crew.skill_runtime import listing

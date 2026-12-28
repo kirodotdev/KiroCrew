@@ -14,8 +14,6 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.skill_runtime.listing import escape_surrogates
-
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -71,6 +69,7 @@ def append_triggered_skills(
     *self* is the ``ContextBuilder``; the other values are ``build_message``'s own.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.skill_runtime.listing import escape_surrogates
 
     # Triggered skills (not for custom agents). A match injects the full body; an
     # unconfined skill with `inject_on_trigger: false` gets a pointer line instead.
