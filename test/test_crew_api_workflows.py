@@ -10,6 +10,7 @@ are tested on a real library and on ``WorkflowService.start_definition`` itself.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 from dataclasses import replace
@@ -731,6 +732,7 @@ async def test_start_definition_starts_an_app_run_only_when_the_revision_is_allo
         "revision": 2,
         "format": "python",
         "source": _SOURCE,
+        "content_hash": hashlib.sha256(_SOURCE.encode("utf-8")).hexdigest(),
         APPS_ALLOWED_KEY: 1,
     }
     svc.get_definition = lambda ref: dict(definition)

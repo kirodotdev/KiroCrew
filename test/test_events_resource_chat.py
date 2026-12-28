@@ -64,6 +64,9 @@ class Holders:
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         return server in self.paused_servers
 
+    def records(self, session_key: str = "") -> list[Any]:
+        return []
+
     async def charge_wake(self, *a: Any, **k: Any) -> Optional[tuple[int, Any]]:
         return 1, self.held[(a[0], a[1], a[2])]
 

@@ -3180,6 +3180,11 @@ against sweep completeness, and are torn down at `close_all`.
   guard above and `on_session_expire`. A turn on it before then (a resume, or
   another channel on a shared `unified` bucket) puts it back on the ordinary
   timeout, and a key in `session.idle_exempt_keys` keeps it.
+  New on the desktop agent's panel leaves a chat too: `SessionManager.supersede`
+  stamps its live session with `superseded_grace_secs` (300). Its idle limit is then
+  the shorter of the timeout it has and those 300 s from its last use, and the next
+  sweep ends it under the same guards and exceptions. With `session.timeout_secs` at 0
+  the sweep does not run, and nothing ends.
   A key listed in `session.idle_exempt_keys` never expires on the idle clock,
   for a chat that automation wakes hours apart and that would otherwise pay a
   cold start on every wake. `SessionCleanup._idle_exempt_keys()` reads the list
