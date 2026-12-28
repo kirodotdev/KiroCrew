@@ -1,4 +1,4 @@
-"""A score object the judge copies from the answer under test is not its verdict (#60272)."""
+"""A score object the judge copies from the answer under test is not its verdict."""
 
 from __future__ import annotations
 
