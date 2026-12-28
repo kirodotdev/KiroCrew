@@ -1789,8 +1789,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
-`MemberSessionRunner`) pass it as `owning_app`.
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
 background runtime, a review pool) gets the app as not known, which counts every `app`
@@ -4397,7 +4396,7 @@ The RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md) app
 
 ### Which MCP servers may run — `mcp_servers`
 
-A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identity`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
+A ruleset with the `mcp_server` matcher. The `mcp` scope judges a tool call by the server's name, which the person who adds the server chooses, so a rename steps around it. `mcp_servers` judges what the server IS (`platform/mcp_identity.mcp_server_identities`), read from the entry that starts it, and never its name. `kiro_crew/mcp_server_policy.py` is the one reader.
 
 | Server | Identity | Rule that matches it |
 |---|---|---|

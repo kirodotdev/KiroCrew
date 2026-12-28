@@ -1578,6 +1578,11 @@ async def start_dashboard(
     # Surface any prior crash dump from a previous gateway session.
     await _report_prior_crash_dump(state)
 
+    # Post-bind, after the config watcher's prime: learned Bot note rules, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
+
     # Refresh config.json's meta stamp when an upgrade left it naming the
     # previous build. Post-bind and fire-and-forget (never awaited on
     # the boot path), and the file I/O runs in a thread so the version check —

@@ -821,8 +821,11 @@ On Linux and macOS, Check again first scans the version managers' folders once m
 (`env.rescan_node_all_bin_dirs`, off the event loop). A harness found only in a folder
 that appeared after the gateway's own scan reads as it would after a restart: `missing`
 with the wrong release or the absent part named, or, when complete, `installed` with
-`restart_required`. Only the install probe searches that folder until a restart, so a press never changes
-where a chat searches. The GET gives the same answer from what the press found.
+`restart_required`. Only the install probe searches that folder until a restart, so a press never
+changes what a chat finds there or on the inherited PATH. The press also looks again for a Node
+unpacked into `~/.local/node` or `~/.local/share/node` (`env.look_for_node_trees`). Those
+stand behind the inherited PATH and replace no program on it, so a chat searches a new one at
+once, with no restart. The GET gives the same answer from what the press found.
 
 **A provider must declare:** every runtime it needs beyond its own entry point,
 how each is discovered, and how a missing one is reported *before* a session is
