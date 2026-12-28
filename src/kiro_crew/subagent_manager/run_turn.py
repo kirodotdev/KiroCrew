@@ -1395,24 +1395,24 @@ async def _run_inner_impl(
                         logger.debug(
                             "Failed to persist refined model for %s", info.id, exc_info=True
                         )
-            result_text += event.text
+            _chunk = _rts.apart(result_text, _final_segment, event.text)
+            result_text += _chunk
             _final_segment += event.text
             if event.text.strip():
                 _refused_text = ""  # a model answered after a refusal hop
             if not _attempt_has_text:
-                # The in-memory partial a stop or a cancel delivers. It
-                # keeps growing when the file cannot be written, which is
-                # exactly when it is the only copy left.
+                # The in-memory partial a stop or a cancel delivers: the only
+                # copy left when the file cannot be written.
                 _attempt_has_text = True
                 info.streaming_text = ""
             # The live partial takes what the text stream sends of the chunk
             # before the file is started off the loop, so a Stop landing in
             # that wait still delivers that text.
-            await _send_text(_text.feed(event.text) + _text.release_sentence_end())
+            await _send_text(_text.feed(_chunk) + _text.release_sentence_end())
             if _result_file_started:
                 # A refused append starts the file over on the next
                 # chunk, so a lost chunk leaves no hole mid-file either.
-                _result_file_started = await self._manager._append_result_chunk(info, event.text)
+                _result_file_started = await self._manager._append_result_chunk(info, _chunk)
             else:
                 _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_THINKING_CHUNK:

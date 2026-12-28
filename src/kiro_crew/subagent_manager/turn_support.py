@@ -83,6 +83,18 @@ async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]
         runs(False)
 
 
+def apart(so_far: str, segment: str, text: str) -> str:
+    """*text*, the next chunk of a reply, with a blank line in front when it opens a new part.
+
+    A tool call, or a turn that a background job's end started, ends a part: *segment*
+    holds nothing then, while *so_far* holds the parts before it. Without the blank line
+    a report reads "rerunning.Both jobs ended".
+    """
+    if not text or segment or not so_far or so_far[-1].isspace() or text[0].isspace():
+        return text
+    return "\n\n" + text
+
+
 def shows_something(event: Any) -> bool:
     """Whether *event* is this session's own and shows on the card.
 
