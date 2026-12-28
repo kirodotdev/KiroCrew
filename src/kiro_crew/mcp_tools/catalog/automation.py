@@ -40,13 +40,13 @@ _IDLE_SECONDS = {
     "type": "integer",
     "minimum": 15,
     "maximum": 86400,
-    "description": "Or repeat after N s quiet; max 24 wakes, 4 h.",
+    "description": "Or repeat after N s quiet (24 wakes/4 h max).",
 }
 
 _SCHEDULE_DESCRIPTION = (
     "Wake this chat later: your text comes as a new turn. "
     "Once: at or in_seconds. Repeat: cron or idle_seconds. Max 20. "
-    "Else, for no chat memory: cron_add."
+    "No chat memory: cron_add."
 )
 
 
@@ -65,7 +65,7 @@ def schemas() -> list[dict[str, Any]]:
                     "cron": {
                         "type": "string",
                         "maxLength": 100,
-                        "description": "Or a cron line.",
+                        "description": "Or cron, e.g. '0 9 * * *'.",
                     },
                     "timezone": {
                         "type": "string",
