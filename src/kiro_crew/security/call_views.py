@@ -116,6 +116,26 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
     return charge
 
 
+def own_substitution_budget(read: Callable[[], bool]) -> bool:
+    """*read()* under a fresh budget of the same size, leaving the call's own untouched.
+
+    A second reading of the same command (the mint floor's quote-literal twin) resolves
+    the same values again under other keys; it is not charged to the first reading. If
+    it spends its own budget the call is spent, so the gate refuses it."""
+    views = _CALL_VIEWS.get()
+    if views is None:
+        return read()
+    saved = views.pop(_BUDGET, None)
+    try:
+        return read()
+    finally:
+        own = views.pop(_BUDGET, None)
+        if saved is not None:
+            views[_BUDGET] = saved
+        if own is not None and own["spent"] > SUBSTITUTION_BUDGET_CHARS:
+            views.setdefault(_BUDGET, {"spent": 0, "seen": set()})["spent"] = own["spent"]
+
+
 def substitution_budget_spent() -> bool:
     """Whether a resolver of the current gate call left a use unresolved for the budget."""
     views = _CALL_VIEWS.get()

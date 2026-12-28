@@ -424,11 +424,13 @@ def reads_escapes(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
     """*predicate* (``text_lower, *, raw_text``) judged on the text as written, then on each reading."""
 
     @functools.wraps(predicate)
-    def wrapper(text_lower: str, *, raw_text: "str | None" = None) -> bool:
-        if predicate(text_lower, raw_text=raw_text):
+    def wrapper(
+        text_lower: str, *args: object, raw_text: "str | None" = None, **kwargs: object
+    ) -> bool:
+        if predicate(text_lower, *args, raw_text=raw_text, **kwargs):
             return True
         for view in escape_views(text_lower if raw_text is None else raw_text):
-            if predicate(view.lower(), raw_text=view):
+            if predicate(view.lower(), *args, raw_text=view, **kwargs):
                 return True
         return False
 
