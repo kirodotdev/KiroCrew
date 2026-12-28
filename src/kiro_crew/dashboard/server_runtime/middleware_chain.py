@@ -164,6 +164,8 @@ def _install_dashboard_middlewares(
     factories; the layers only this chain uses are built here.
     """
 
+    from kiro_crew.invalid_name import InvalidNameError
+
     # No-cache: prevents Chrome from caching stale assets
     @web.middleware  # type: ignore[misc]
     async def no_cache_middleware(
@@ -183,14 +185,27 @@ def _install_dashboard_middlewares(
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
     # frontend translates, instead of a generic 500. And it answers a method a
-    # routed Crew API path does not serve with that API's own 405.
+    # routed Crew API path does not serve with that API's own 405. And it answers a
+    # name that cannot be one (a NUL, a separator, ``..``) with a 400: the code that
+    # builds the path refuses it with ``InvalidNameError``, and a NUL is refused here,
+    # because the file calls it reaches raise a plain ValueError for it. The free-form
+    # ``path`` of an app's own pages is left to its handler.
     @web.middleware  # type: ignore[misc]
     async def spa_fallback(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
         try:
+            if request.path.startswith("/api/") and any(
+                "\x00" in value for key, value in request.match_info.items() if key != "path"
+            ):
+                raise InvalidNameError("a name in the address holds a NUL byte")
             return await handler(request)  # type: ignore[operator]
+        except InvalidNameError as exc:
+            logger.info("invalid name in the address: %r", request.path)
+            return web.json_response(
+                {"error": "not a valid name in the address", "code": exc.code}, status=400
+            )
         except web.HTTPNotFound:
             from kiro_crew.dashboard.headless import HEADLESS_KEY
 

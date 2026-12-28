@@ -1351,7 +1351,10 @@ For a request on the entry port it:
    `test_no_registered_route_sits_under_an_internal_v1_path`. On either port that `405`
    is the Crew API's own error body, `invalid_request_error` / `method_not_supported`,
    with `X-Request-Id`, `Crew-API-Version` and the router's `Allow` value
-   (`crew_api_errors.method_not_supported`). `spa_fallback` makes it from the router's
+   (`crew_api_errors.method_not_supported`). (The same layer answers a name in an
+   `/api/` address that cannot be one, a NUL byte, a separator or `..`, with `400
+   invalid_name`: the code that builds the path refuses it with
+   `invalid_name.InvalidNameError`.) `spa_fallback` makes it from the router's
    `405`. The router raises that `405` only after every middleware has passed the
    request on, so every check that refuses a caller has run first:
    a caller with no credential is still `401`, an app credential is still refused as it

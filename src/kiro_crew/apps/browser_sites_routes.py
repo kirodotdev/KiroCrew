@@ -28,6 +28,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.apps import browser_sites, permissions_waiting_note
+from kiro_crew.invalid_name import InvalidNameError
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,8 @@ async def handle_list_sites(request: web.Request) -> web.Response:
     name = request.match_info["name"]
     try:
         body = await asyncio.to_thread(_list_body, name)
+    except InvalidNameError:
+        raise  # The chain's ``spa_fallback`` layer answers it with a 400.
     except (OSError, ValueError):
         logger.warning("could not read an app's browser sites", exc_info=True)
         return _refused("unreadable", "this app's site list could not be read", 500)
@@ -119,6 +122,9 @@ async def handle_change_site(request: web.Request) -> web.Response:
     except browser_sites.SiteChangeError as exc:
         _audit(request, "denied", exc.code)
         return _refused(exc.code, str(exc), _STATUS_FOR_CODE.get(exc.code, 400))
+    except InvalidNameError:
+        _audit(request, "denied", InvalidNameError.code)
+        raise  # As in ``handle_list_sites``.
     except (OSError, ValueError):
         logger.warning("could not change an app's browser sites", exc_info=True)
         return _refused("unreadable", "this app's site list could not be changed", 500)
