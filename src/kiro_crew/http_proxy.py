@@ -527,19 +527,13 @@ def _matches_os_bypass(url: str, rules: OsBypassRules) -> bool:
     return any(_match_bypass_pattern(host, port, scheme, pattern) for pattern in rules.patterns)
 
 
-def proxy_for_url(
-    proxy: str | None,
-    url: str,
-    *,
-    os_bypass: OsBypassRules | None = None,
-) -> str | None:
+def proxy_for_url(proxy: str | None, url: str) -> str | None:
     """Return *proxy* for *url*, or direct when the environment or captured OS bypass matches.
 
     Runs strictly in pure Python on the event loop: ``NO_PROXY`` is read from
     ``os.environ``, and an OS-sourced proxy returned by :func:`env_or_system_proxy`
     carries the :class:`OsBypassRules` snapshot captured off the loop. An
-    explicit plain-string *proxy* argument is checked against ``NO_PROXY`` only
-    (unless *os_bypass* is supplied).
+    explicit plain-string *proxy* argument is checked against ``NO_PROXY`` only.
     """
     if proxy is None:
         return None
@@ -559,7 +553,7 @@ def proxy_for_url(
         if env_bypass is not None and bool(env_bypass(f"{host}:{effective_port}")):
             return None
     if not names_proxy(env):
-        rules = os_bypass if os_bypass is not None else getattr(proxy, "os_bypass", None)
+        rules = getattr(proxy, "os_bypass", None)
         if isinstance(rules, OsBypassRules) and _matches_os_bypass(url, rules):
             return None
     chosen = usable_proxy({"proxy": str(proxy)}, ("proxy",), schemeless=True)
