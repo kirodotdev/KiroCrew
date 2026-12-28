@@ -61,7 +61,7 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
       }
       queryClient.invalidateQueries({ queryKey: ['cleanup-preview'] })
     },
-    onError: (e) => setCleanupError(e instanceof Error ? e.message : i18nT('pages.chatSidebar.archive_failed')),
+    onError: () => setCleanupError(i18nT('pages.chatSidebar.archive_failed')),
   })
   return { cleanupDays, setCleanupDays, cleanupExpanded, setCleanupExpanded, cleanupError, setCleanupError, cleanupPreview, cleanupPreviewLoading, cleanupPreviewError, activeIsStale, cleanupMutation }
 }

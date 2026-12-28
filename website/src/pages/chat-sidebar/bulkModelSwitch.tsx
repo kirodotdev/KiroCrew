@@ -191,7 +191,7 @@ export function useBulkModelSwitch({ localSlots, slots }: {
         resetBulkPanel()
       }
     },
-    onError: (e) => setBulkModelError(e instanceof Error ? e.message : i18nT('pages.chatSidebar.switch_failed')),
+    onError: () => setBulkModelError(i18nT('pages.chatSidebar.switch_failed')),
   })
   // Roving-focus keyboard nav for the model list (WAI-ARIA listbox). No filter
   // input here, so the hook moves focus into the list on open; Escape/Tab close.

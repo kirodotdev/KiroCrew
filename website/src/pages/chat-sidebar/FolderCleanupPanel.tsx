@@ -237,7 +237,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
       }
       onClose()
     },
-    onError: (e) => setError(e instanceof Error ? e.message : i18nT('components.errorBoundary.something_went_wrong')),
+    onError: () => setError(i18nT('components.errorBoundary.something_went_wrong')),
   })
   const title = root
     ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name })

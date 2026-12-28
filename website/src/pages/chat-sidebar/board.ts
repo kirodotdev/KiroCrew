@@ -301,11 +301,11 @@ export function useBoardColumnMutations({ queryClient, setBoardError, orderedCol
       // is the width owner's job (widenForBoard).
       if (next !== painted) widenForBoard(next)
     },
-    onError: (err) => {
+    onError: () => {
       // Without this the toggle has already flipped to board view and nothing
       // renders: no board, no message, no way to tell it failed from an empty
       // one. Report it and hand back list view when nothing was created.
-      setSeedError(err instanceof Error ? err.message : String(err))
+      setSeedError(i18nT('components.errorBoundary.something_went_wrong'))
       queryClient.invalidateQueries({ queryKey: ['tag-columns'] })
     },
   })
