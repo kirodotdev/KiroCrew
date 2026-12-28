@@ -109,7 +109,9 @@ _MAIN_AGENT_NAME = "kirocrew"
 # Last-resort fallback for the claude_code (CC) seam ONLY: that backend cannot
 # resolve the "auto" sentinel, so an unpinned background role needs a concrete
 # cheap model. The kiro-cli path uses the resolved role model (default "auto").
-_BACKGROUND_CC_MODEL = "claude-sonnet-4.6"
+# The family alias, not a versioned id: Claude Code resolves it to its current
+# Sonnet (on Bedrock through its own per-family default setting).
+_BACKGROUND_CC_MODEL = "sonnet"
 
 
 def _background_agent_model() -> str:

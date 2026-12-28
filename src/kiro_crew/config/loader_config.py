@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew import model_registry, model_scope, platform_compat
+from kiro_crew import agent_state, model_registry, model_scope, platform_compat
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_EFFORT_AT_LAUNCH,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
@@ -23,7 +23,12 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, SubagentRun, capabilities_for
+from kiro_crew.agent_sdk.capabilities import (
+    MODEL_NAMESPACE_ACP,
+    MODEL_NAMESPACE_CLAUDE_CODE,
+    SubagentRun,
+    capabilities_for,
+)
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -1218,8 +1223,9 @@ class KiroCrewConfig:
 
         Precedence: ``model_override`` (an explicit caller model or the value
         the session layer resolved) > a named agent's own kiro ``model`` pin
-        (``kirocrew`` itself and the no-agent case use the global directly) >
-        the collapsed global. ``global_model`` lets the factory pass its
+        (``kirocrew`` itself and the no-agent case use the global directly; on
+        ``claude_code`` a spec that pins nothing defers to the agent's stored
+        ``cc_model`` first) > the collapsed global. ``global_model`` lets the factory pass its
         build-time collapsed ``agent.model``; when omitted it is recomputed
         the same way (``agent.model``, collapsed through
         :meth:`_resolve_agent_model` when it is the ``auto`` sentinel).
@@ -1277,7 +1283,14 @@ class KiroCrewConfig:
             candidates.append((model_override, "model_override"))
         if agent and agent != "kirocrew":
             candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
-            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
+            spec_model = self._resolve_named_agent_model(agent)
+            # Claude Code cannot pick a model from the kiro spec's ``auto``, so a
+            # spec that pins nothing defers to the agent's stored ``cc_model``
+            # (the background agents' cheap model) before the global.
+            if namespace == MODEL_NAMESPACE_CLAUDE_CODE and spec_model in ("", DEFAULT_MODEL):
+                cc_model = agent_state.get_cc_model(agent) or ""
+                candidates.append((cc_model, f"agent state {agent}.cc_model"))
+            candidates.append((spec_model, f"agent spec {agent}"))
         candidates.append((global_model, "agent.model"))
         # A pin says WHAT was picked, never for WHICH harness, so a backend switch
         # hands the next session a model the new harness never served. Scope each

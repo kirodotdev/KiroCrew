@@ -127,10 +127,11 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
 
 # Bare family aliases Claude Code resolves to its own current model. On the
 # ``claude_code`` provider ``to_provider_id`` passes one through unchanged, not
-# folded onto a versioned id that goes stale each release, but only when the
-# backend advertised that exact alias (``advertised_models``). With a cold cache,
-# or a backend that advertises only versioned ids (Bedrock's
-# ``global.anthropic.*``), the registry fold applies.
+# folded onto a versioned id that goes stale each release. That holds with a
+# cold cache and with a backend that advertises only versioned ids (Bedrock's
+# ``global.anthropic.*``) too: claude-agent-acp resolves an unlisted family
+# alias to the newest listed model of that family, so the fold would only pin
+# an older one.
 #
 # ``claude_code`` only: on the ``acp`` (kiro) path these spellings are distinct
 # models (see ``to_acp_id``), so an ``acp`` caller still folds. ``haiku`` is
@@ -1091,15 +1092,9 @@ def to_provider_id(canonical_or_id: str, provider: str) -> str:
     """
     if canonical_or_id == "":
         return ""
-    # A bare family alias passes through unchanged on claude_code only when the
-    # claude backend advertised that alias: an advertised id is one the adapter
-    # accepts back. A cold cache or a versioned-only list falls through to the
-    # registry fold below. See ``CLAUDE_CODE_PASSTHROUGH_ALIASES``.
-    if (
-        provider == "claude_code"
-        and canonical_or_id in CLAUDE_CODE_PASSTHROUGH_ALIASES
-        and canonical_or_id in advertised_models("claude_code")
-    ):
+    # A bare family alias passes through unchanged on claude_code, advertised or
+    # not. See ``CLAUDE_CODE_PASSTHROUGH_ALIASES``.
+    if provider == "claude_code" and canonical_or_id in CLAUDE_CODE_PASSTHROUGH_ALIASES:
         return canonical_or_id
     key = _resolve_canonical(canonical_or_id, provider)
     if key is not None:

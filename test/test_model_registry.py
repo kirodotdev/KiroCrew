@@ -304,24 +304,22 @@ class TestModelRegistry:
             == "global.anthropic.claude-opus-4-8[1m]"
         )
 
-    def test_claude_code_alias_folds_when_not_advertised(self, monkeypatch):
-        # Cold cache: nothing was advertised, so the alias folds onto the
-        # registry's versioned provider id.
+    def test_claude_code_alias_passes_through_when_not_advertised(self, monkeypatch):
+        # Cold cache: nothing was advertised, and the alias is still sent as
+        # written; the adapter resolves it to its family's newest model.
         monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
-        assert mr.to_provider_id("opus", "claude_code") == "global.anthropic.claude-opus-4-8[1m]"
-        assert (
-            mr.to_provider_id("sonnet", "claude_code") == "global.anthropic.claude-sonnet-4-6[1m]"
-        )
+        assert mr.to_provider_id("opus", "claude_code") == "opus"
+        assert mr.to_provider_id("sonnet", "claude_code") == "sonnet"
 
-    def test_claude_code_alias_folds_when_backend_advertises_only_versioned_ids(self, monkeypatch):
+    def test_claude_code_alias_passes_through_when_only_versioned_ids_advertised(self, monkeypatch):
         # A backend that advertises only versioned ids (e.g. a Bedrock deployment)
-        # does not advertise the bare alias, so the registry fold applies.
+        # still gets the bare alias, not the registry's older versioned id.
         monkeypatch.setattr(
             mr,
             "_ADVERTISED_MODELS",
             {"claude_code": ["global.anthropic.claude-opus-4-8[1m]"]},
         )
-        assert mr.to_provider_id("opus", "claude_code") == "global.anthropic.claude-opus-4-8[1m]"
+        assert mr.to_provider_id("opus", "claude_code") == "opus"
 
     def test_kiro_dotted_aliases_resolve(self):
         # AIM-managed agents ship kiro dotted ids; they must map deterministically
@@ -339,11 +337,9 @@ class TestModelRegistry:
             mr.to_provider_id("claude-opus-4.6", "claude_code")
             == "global.anthropic.claude-opus-4-8[1m]"
         )
-        # bare 'opus'/'sonnet' aliases
-        assert mr.to_provider_id("opus", "claude_code") == "global.anthropic.claude-opus-4-8[1m]"
-        assert (
-            mr.to_provider_id("sonnet", "claude_code") == "global.anthropic.claude-sonnet-4-6[1m]"
-        )
+        # Bare 'opus'/'sonnet' aliases are sent as written; Claude Code resolves them.
+        assert mr.to_provider_id("opus", "claude_code") == "opus"
+        assert mr.to_provider_id("sonnet", "claude_code") == "sonnet"
 
     def test_legacy_dotted_ids_do_not_regress_to_flagship(self):
         # Models the OLD _CC_MODEL_ALIASES mapped to cheaper classes must NOT
@@ -378,7 +374,7 @@ class TestModelRegistry:
 
     def test_fable_5_aliases_resolve(self):
         expected = "global.anthropic.claude-fable-5[1m]"
-        assert mr.to_provider_id("fable", "claude_code") == expected
+        assert mr.to_provider_id("fable", "claude_code") == "fable"
         assert mr.to_provider_id("fable-5", "claude_code") == expected
         assert mr.to_provider_id("claude-fable-5", "claude_code") == expected
 

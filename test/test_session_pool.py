@@ -964,9 +964,9 @@ class TestModelMatchesPoolDefault:
         pooled.client.set_model.assert_awaited_once_with("opus")
 
     @pytest.mark.asyncio
-    async def test_pool_claude_backend_folds_an_unadvertised_bare_alias(self, monkeypatch):
-        """With no advertised bare alias, 'opus' and the pool's versioned flagship id
-        fold to the same registry provider id, so no redundant switch is sent."""
+    async def test_pool_claude_backend_switches_to_an_unadvertised_bare_alias(self, monkeypatch):
+        """With no advertised bare alias, 'opus' is still sent unchanged: the adapter
+        resolves it to its newest Opus, which the pool's versioned id may not be."""
         from kiro_crew import model_registry
         from kiro_crew.providers.acp import AcpProvider
 
@@ -985,7 +985,7 @@ class TestModelMatchesPoolDefault:
         with patch.object(type(mgr), "_resolve_agent_model", return_value="claude-opus-4.8"):
             await mgr.get_or_create("test-key", agent="kirocrew", model="opus")
 
-        pooled.client.set_model.assert_not_awaited()
+        pooled.client.set_model.assert_awaited_once_with("opus")
 
     @pytest.mark.asyncio
     async def test_pool_claude_backend_skips_redundant_switch_cross_namespace(self):

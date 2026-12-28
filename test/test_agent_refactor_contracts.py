@@ -54,7 +54,7 @@ BASE_SURFACE: dict[str, str] = {
     "Path": "class Path",
     "REQUIRED_KIRO_AGENT_FILES": "value tuple d3a5d201c05d5c9b",
     "SecurityEvent": "class SecurityEvent",
-    "_BACKGROUND_CC_MODEL": "value str e5710d6b1810296f",
+    "_BACKGROUND_CC_MODEL": "value str 64cf7274ef5e9d5b",
     "_BUNDLED_CFG_DIR": "value host",
     "_CC_MCP_JSON": "value host",
     "_CONDUCTOR_AGENT_FILENAME": "value str 923f5ca0627d569f",
