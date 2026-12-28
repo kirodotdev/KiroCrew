@@ -121,6 +121,39 @@ async def test_a_close_during_the_hard_stop_respawn_leaves_no_session(verbs) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_successor_and_any_other_start_are_in_flight_until_they_end() -> None:
+    """What ``GET /v1/crew/owner/bots/{slug}/health`` asks before it says ``idle``."""
+    factory = _Factory()
+    manager = SessionManager(KiroCrewConfig(), provider_factory=factory)
+    cold = None
+    try:
+        await manager.get_or_create(KEY)
+        assert not manager.start_in_flight(KEY)
+        # The successor's task has not run yet, so no allocation holds the key.
+        assert await manager.stop_turn(KEY, preserve_queue=True) == "hard"
+        assert not manager._has_allocation_reservation(KEY)
+        assert manager.start_in_flight(KEY)
+        factory.gate.set()
+        await _settle(manager)
+        assert not manager.start_in_flight(KEY)
+        # A first start is no successor: only the allocation holds its key.
+        factory.gate.clear()
+        factory.starting.clear()
+        cold = asyncio.create_task(manager.get_or_create(CHANNEL_KEY))
+        await await_until(factory.starting, what="the first start")
+        assert _state(manager).respawns == {}
+        assert manager.start_in_flight(CHANNEL_KEY)
+        factory.gate.set()
+        await await_until(cold, what="the first start's end")
+        assert not manager.start_in_flight(CHANNEL_KEY)
+    finally:
+        factory.gate.set()
+        if cold is not None:
+            await asyncio.gather(cold, return_exceptions=True)
+        await manager.close_all()
+
+
+@pytest.mark.asyncio
 async def test_a_close_before_the_respawn_runs_starts_nothing() -> None:
     factory = _Factory()
     manager = SessionManager(KiroCrewConfig(), provider_factory=factory)

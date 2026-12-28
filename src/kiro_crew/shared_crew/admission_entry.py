@@ -13,7 +13,7 @@ import asyncio
 import inspect
 import json
 import logging
-from typing import Any, Awaitable, Callable, Coroutine, Mapping
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Mapping
 
 from kiro_crew.shared_crew import admission_gate as _gate
 from kiro_crew.shared_crew import admission_parked as _parked
@@ -47,6 +47,8 @@ def _hold(task: "asyncio.Future[Any]") -> None:
 
 #: Slot key -> the work id of its dispatched turn still waiting for admission.
 _PENDING_SLOTS: dict[str, str] = {}
+#: Slot key -> the queue ids of the drained sends its waiting turn runs, in send order.
+_PENDING_QUEUE_IDS: dict[str, tuple[str, ...]] = {}
 #: Slot key -> the work id of its admitted turn that passed revalidation and runs.
 _RUNNING_SLOTS: dict[str, str] = {}
 #: Slot key -> the admission a dashboard send waits in before its runner starts.
@@ -72,6 +74,11 @@ def admission_pending(slot_key: str) -> bool:
 def pending_work_id(slot_key: str) -> str:
     """The work id of *slot_key*'s turn still waiting for admission, else ``""``."""
     return _PENDING_SLOTS.get(slot_key, "")
+
+
+def pending_queue_ids(slot_key: str) -> list[str]:
+    """The queue ids of the drained sends *slot_key*'s waiting turn runs, else ``[]``."""
+    return list(_PENDING_QUEUE_IDS.get(slot_key, ()))
 
 
 def startable_work_id(slot: Any, named: object) -> str:
@@ -476,6 +483,7 @@ async def admitted_chat_turn(
     on_ended: Callable[[], Any],
     stop_count: Callable[[], int] | None = None,
     stoppable: bool = False,
+    queue_ids: Iterable[str] = (),
 ) -> Any:
     """Run a dispatched chat turn through its admission: wait, revalidate, run.
 
@@ -485,16 +493,21 @@ async def admitted_chat_turn(
     Stop (:func:`cancel_waiting_send`). Right before the turn runs the slot must
     still be live and *stop_count* (the Stop count of the session the turn runs
     on) must not have grown since the wait began; either ends the work unstarted.
-    Only growth is a Stop: teardown resets the count.
+    Only growth is a Stop: teardown resets the count. *queue_ids* name the drained
+    sends the turn runs (:func:`pending_queue_ids`).
     """
     work_id = admission.work.work_id if admission.work is not None else ""
     mark_admission_pending(slot_key, True, work_id)
+    own_queue_ids = tuple(queue_ids)
+    _PENDING_QUEUE_IDS[slot_key] = own_queue_ids
     if stoppable:
         _WAITING_SENDS[slot_key] = admission
     stops_before = stop_count() if stop_count is not None else 0
 
     def _clear_own() -> None:
         mark_admission_pending(slot_key, False, work_id)
+        if _PENDING_QUEUE_IDS.get(slot_key) is own_queue_ids:
+            del _PENDING_QUEUE_IDS[slot_key]
         # A later send on the same slot may already hold the entry.
         if _WAITING_SENDS.get(slot_key) is admission:
             del _WAITING_SENDS[slot_key]
@@ -1021,6 +1034,7 @@ __all__ = [
     "chat_replay",
     "chat_replay_response",
     "explicit_idempotency_key",
+    "pending_queue_ids",
     "queued_work_ids",
     "refuse_if_slot_closed",
     "stamp_queued_work",

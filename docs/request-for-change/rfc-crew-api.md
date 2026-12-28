@@ -461,6 +461,7 @@ The rule has three parts:
 | `tool_choice` | `auto` or `none`; any other value is 400 |
 | `store` | Only `true`; `false` is 400. Conversations always live in the user's Kiro Crew |
 | `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. Proposed amendment, 2026-12-18, in place of a failed turn with `structured_output_invalid`: the gateway does not rely on the reply's text. It gives the turn's session one tool, `submit_result`, whose input schema is the request's schema, and the prompt tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, an app's turn included: it only hands the result to this turn, so it is the one exception to "every tool call waits for the owner", for that tool on that turn alone. The answer's `output_text` is the last matching arguments, as JSON, each string redacted as reply text is (a result whose redaction would change a property name or break the schema is answered as the tool's error); the reply's own text is not sent. A turn that ends without a result is asked once more; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output. A schema outside the subset the gateway checks (at most 5 levels and 100 properties, and at most 64 KiB of schema and description together, a proposed limit; `oneOf`, `anyOf`, `$ref` and other keywords it cannot check) is 400 `invalid_request` |
+| `crew.max_credits` | Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667. A soft cap, above 0, on the credits this request's own turns are billed: the first one, each continuation of it, and a second `json_schema` attempt. **With a cap, an error or a refusal is not retried automatically**: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. When a person's message already waits on the session, that message runs in place of most such continuations, as without a cap, and the request is `completed`, its cap spent or not. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. At the cap the request sends no further prompt; one that still needed one is `incomplete`, `incomplete_details.reason` `budget_exceeded`. What was billed is compared with the cap to nine decimal places: engines bill up to 17 decimals, and a running total is a float whose last digit can move. `usage.credits` is not rounded. It is not a limit on the total cost: what a sub-agent spends, and a sub-agent report, workflow result or wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A finished answer is `completed` over the cap too: read `usage.credits`. An agent whose engine does not report credits answers 422 `capability_unavailable`; when the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`, except that a `json_schema` result already handed in is given and the response is `completed`. Any other field in `crew` is 400 `unsupported_parameter` |
 | `reasoning.summary` | Phase 2, off by default. Summaries only, never the raw reasoning |
 | `prompt` | 400 `unsupported_parameter`. It points to a prompt template stored at OpenAI, which Kiro Crew cannot fetch |
 | `include`, `truncation`, `service_tier`, `user`, `parallel_tool_calls`, `max_tool_calls`, `top_logprobs`, and other OpenAI fields the server does not know | Accepted and ignored; listed in `crew.ignored_parameters` |
@@ -768,8 +769,11 @@ client turns the retry off or handles them itself:
    Accepted amendment, 2026-12-22: a [remote owner credential](#remote-owner-credential) may not read it.
 3. 429 `quota_exhausted`: `Retry-After` can be hours; wait for it, not for the SDK's own backoff.
 
-Two results are not HTTP errors:
+Three results are not HTTP errors:
 
+- `budget_exceeded` is the reason on a turn's result (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the
+  request's own turns were billed its `crew.max_credits` or more and it still needed another prompt.
+  The request returns 200 and the Response object has `status: incomplete`.
 - `output_schema_mismatch` is the reason on a turn's result (proposed amendment, 2026-12-18, in
   place of `structured_output_invalid`): a `json_schema` turn that gave no result that matches its
   schema. The request returns 200 and the Response object has `status: incomplete`.
@@ -1506,6 +1510,55 @@ at the gateway. Without `approvals:answer` only the owner can answer: the turn w
 then the tool is declined, the approval reads `expired` and the turn goes on without the tool. When
 the turn has too little time left to wait at all, the tool is declined at once and no approval is
 listed.
+
+#### 8.1 A Bot that is stuck (amendment, 2026-12-23)
+
+Accepted by maintainer rayrayxu on 2026-12-24, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and, for the
+sentence on the engine's own sub-agents in item 4, on 2026-12-25, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8084440262. Accepted by maintainer
+Bolin Chen on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300.
+
+`GET /v1/crew/owner/bots/{slug}/health` tells the owner whether the Bot's own chat is moving. It
+answers the state of the chat, the state of its engine, how many messages are queued and, while a turn
+runs, when the turn started, when something last happened in it and what it waits for: an approval, an answer to a question, its workers, a timer
+it set, a rate limit, a retry, the engine, or nothing.
+
+1. `stalled` is the verdict the dashboard's session health already gives: no progress for
+   `stall_after_seconds`. The API adds no second threshold. A turn that waits for a person is never
+   `stalled`.
+2. `GET /v1/crew/owner/bots/{slug}` keeps its body.
+3. No event tells a change of this answer yet: a client reads it when it wants to know. An event
+   for it is a follow-up (#58489).
+4. `status` is `running` while a turn runs. It is `idle` only when no turn runs and no Kiro Crew
+   sub-agent or workflow of the chat runs, waits to start or still hands back its result; this is asked the
+   way the dashboard's Reload session asks it. When one of those runs or cannot be ruled out, `status` is
+   `unknown`, never `idle`. The engine's own background sub-agents make `status` `unknown` when the
+   gateway knows of them. It does not know of all of them, so `idle` does not rule them out (#58270
+   tracks how the owner sees them). `engine` is `unknown` when the engine could not be asked.
+
+   The same rule holds for every field: what could not be read, or has no record yet, is `unknown`
+   (`queued` is `null`), never `idle` or `0`. That is so when the Bot's chat record cannot be read, and
+   when the gateway has started again and has not brought the chat back yet. A client treats `unknown`,
+   and any value it does not know, as "work may be running": it does not end or replace the Bot's session
+   on that answer, reads again later, or has the owner look at the chat on the dashboard.
+5. The API shows a stuck Bot and does not end the turn. The owner does that on the dashboard: Stop if a
+   turn runs, then Reload session. Reload session is refused while a turn runs.
+
+After the gateway dies. This was measured on a real gateway that was ended with SIGKILL while a Bot's
+turn ran.
+
+6. No terminal event is sent for that turn, because nothing is left to send it.
+7. After the gateway starts again the turn does not read as running: `health` answers `unknown` until
+   the chat is brought back, then `idle` with no `turn`, and the chat's row in `GET /v1/crew/chats` is `idle`. The transcript holds a row that says the
+   turn was interrupted.
+8. The owner's instance stream may answer `410 resync_required` to an old cursor. The caller then reads
+   `health` and the transcript and goes on from `latest_seq`.
+9. The message is not sent again. The next message starts a new engine session.
+
+It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
+as `false`.
 
 ### 9. Versioning and compatibility
 

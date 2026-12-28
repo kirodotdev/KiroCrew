@@ -413,39 +413,62 @@ def on_other_spaces(window_ids: "Iterable[int]") -> "frozenset[int]":
     A window on no Space (an app's hidden helper, one of a background launch, a minimized
     one on some versions) is not among them. Empty when macOS lacks one of the three reads.
     """
+    return _by_space(window_ids, current=False)
+
+
+def on_current_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that belong to the Space on the screen, shown there or not.
+
+    A hidden app's windows and a minimized one do, and an app's helpers on no Space do not.
+    """
+    return _by_space(window_ids, current=True)
+
+
+def on_no_space(window_ids: "Iterable[int]") -> "frozenset[int]":
+    """Those of *window_ids* that macOS says are on no Space. One that could not be asked about
+    is not among them."""
+    _active, spaces = _spaces_by_window(window_ids)
+    return frozenset(window_id for window_id, found in spaces.items() if not found)
+
+
+def _by_space(window_ids: "Iterable[int]", *, current: bool) -> "frozenset[int]":
+    active, spaces = _spaces_by_window(window_ids)
+    return frozenset(
+        window_id for window_id, found in spaces.items() if found and (active in found) is current
+    )
+
+
+def _spaces_by_window(window_ids: "Iterable[int]") -> "tuple[int, dict[int, list[int]]]":
+    """The Space on the screen, and the Spaces of each window that could be asked about."""
     spi = _get_spi()
     if None in (spi.connection, spi.active_space, spi.spaces_for_windows):
-        return frozenset()
+        return 0, {}
     connection = c_int32(int(spi.connection()))
     active = int(spi.active_space(connection))
     if not active:
-        return frozenset()
-    found = set()
-    for window_id in window_ids:
-        spaces = _spaces_of(spi, connection, int(window_id))
-        if spaces and active not in spaces:
-            found.add(int(window_id))
-    return frozenset(found)
+        return 0, {}
+    asked = {int(w): _spaces_of(spi, connection, int(w)) for w in window_ids}
+    return active, {window_id: found for window_id, found in asked.items() if found is not None}
 
 
-def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int]":
-    """The ids of the Spaces *window_id* is on."""
+def _spaces_of(spi: _SkyLightSPI, connection: c_int32, window_id: int) -> "list[int] | None":
+    """The ids of the Spaces *window_id* is on, or ``None`` when that could not be read."""
     libs = macos_ffi._frameworks()
     number = c_void_p(
         libs.cf.CFNumberCreate(None, macos_ffi.K_CF_NUMBER_SINT32, ctypes.byref(c_int32(window_id)))
     )
     if not number:
-        return []
+        return None
     array = result = None
     try:
         array = c_void_p(libs.cf.CFArrayCreate(None, (c_void_p * 1)(number), 1, None))
         if not array:
-            return []
+            return None
         result = c_void_p(spi.spaces_for_windows(connection, _SPACES_ALL, array))
         if not result:
-            return []
+            return None
         ids = [macos_ffi.cf_number_int(item) for item in macos_ffi.cf_array_items(result)]
-        return [space for space in ids if space]
+        return [space for space in ids if space] if all(ids) else None
     finally:
         for ref in (result, array, number):
             if ref:
@@ -1017,6 +1040,8 @@ __all__ = [
     "click_recipe",
     "key_window",
     "key_window_records",
+    "on_current_space",
+    "on_no_space",
     "on_other_spaces",
     "sky_click",
 ]

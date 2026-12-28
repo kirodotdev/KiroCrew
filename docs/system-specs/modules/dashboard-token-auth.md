@@ -2622,8 +2622,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork`, `…/stop`, `…/interrupt`, `…/slack-link`, `…/mirror-link` and
-  `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt`, `…/side/stop`, `…/slack-link`, `…/mirror-link`
+  and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2643,6 +2643,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   another session while the handler awaits is refused 403 `owner_only`. Stop and
   interrupt check the session of the turn they cancel (`_cancel_target`) the same
   way, so a turn that started before its slot was rebound is the owner's to stop.
+  The side stop is held at the checkpoint only: its handler makes no
+  point-of-use check, for the session or for a cron's creator.
   To stop a session it manages, an agent uses `session_stop`, which has its own
   fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,

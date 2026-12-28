@@ -1239,7 +1239,7 @@ def service_profile_attachment(
     (a moved install, or an update under a profile attached to one tree's exact
     path) reads as ``None`` until ``kirocrew service install`` re-renders the
     profile. Shared by ``kirocrew doctor`` and the update engine's re-attach
-    question, so the two can never disagree.
+    question.
 
     *profile_path*/*profile_name* default to the service profile, resolved in
     the body so a test's ``monkeypatch.setattr(apparmor, "PROFILE_PATH", ...)``

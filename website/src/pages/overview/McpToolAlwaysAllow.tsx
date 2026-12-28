@@ -1,4 +1,3 @@
-import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useId, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -45,8 +44,8 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   const { data, error } = useToolGrants(server)
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
-  const held = useOwnerOnlyAction('security_policy.write')
-  const text = held ? i18nT('sharedCrew.owner_only') : refusalText(data?.refusal)
+  // A teammate writes a tool grant as the owner does (no owner-only row covers it).
+  const text = refusalText(data?.refusal)
   if (error) return (
     // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
     <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
@@ -99,7 +98,6 @@ export function McpOtherToolGrants({ servers, listsTools }: {
 function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; granted: boolean; onOff: (ref: string) => void }) {
   const qc = useQueryClient()
   const refId = useId()
-  const held = useOwnerOnlyAction('security_policy.write')
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
   const off = useMutation({
@@ -118,7 +116,7 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
       <span className="inline-flex items-center gap-2">
         <Toggle
           checked={granted}
-          disabled={!granted || held}
+          disabled={!granted}
           busy={off.isPending}
           label={i18nT('pages.overview.mcpTab.always_allow')}
           describedBy={refId}

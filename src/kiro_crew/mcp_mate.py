@@ -316,12 +316,7 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         refused = _error_for(name, d)
         if refused:
             return refused
-        # Named by the route for a caller on KAS, whose tool-result cut is smaller;
-        # kept out of the page the model reads.
-        budget = d.pop("read_budget", None)
-        return fit_page_reply(
-            d, args.get("offset", 0), _render, budget if isinstance(budget, int) else None
-        )
+        return fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)

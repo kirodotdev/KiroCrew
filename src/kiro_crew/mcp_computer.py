@@ -341,9 +341,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_LIST_APPS,
             "description": (
-                "List desktop applications that currently have an on-screen "
-                f"window, with their {app_id_field} and window title. Start here when "
-                "you do not already know how the user names the app."
+                f"List open desktop applications, with their {app_id_field} and window "
+                "title. Start here when you do not already know how the user names the app."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

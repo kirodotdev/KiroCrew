@@ -1155,6 +1155,47 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   is not connected (on an entry with no owner id of its own) heads the line
   `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
+- **A reply goes free.** The recorded decision
+  ([2026-12-26](../../decisions/2026-12-26-a-text-reply-where-a-message-came-from-needs-no-approval.md)):
+  when someone the Bot listens to messages it, a text reply into that same
+  conversation runs with no approval card, in a trusted or an untrusted turn alike
+  (`reply_grant`). The host sets the mark, never the text or the model:
+  `boot.deliver` passes `deliver_to_session(replies_to={(server, bot, conversation)})`
+  for a plain message the running server of an entry that talks to the chat app
+  itself received, on a page that running server vouched for (`page_vouched`, which
+  the shim sets on every event of a vouched page, a read-back one included), from a
+  sender the Bot's list admits (`boot.admits`: by name, or `*` in a conversation it
+  lists, never a one-to-one direct message; `boot.heard`, `deliver.heard_message`:
+  live, or read back after a restart). A reaction, a button
+  press or any other event carries none. A turn holds one destination at most: a
+  queue drain ends a merge run where the next entry's mark differs, one with none
+  included (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart
+  or an edit drops it), and a verbatim recovery replay keeps it. The host never
+  steers a channel message into a running turn; a dashboard steer adds nothing and
+  clears nothing; a wake, a cron, a sub-agent's call and a turn no channel message
+  started have none, so they ask as before. `tool_approval` asks `reply_grant.allows`
+  after the deny tiers, governance and the hook gate passed the call, against the
+  facade the ASKING client mounted under the alias the call names
+  (`reply_grant.mounted_facades`, read off the loop: the final `mcpServers` array a
+  session's handle recorded once it was sent (`record_mcp_launches`, where KAS hoists
+  the servers), the KAS entry the session runs now, and the array a session-array
+  client was sent; an entry KAS starts through Crew's launcher counts only when it is
+  exactly the launcher entry Crew wrote and is read from its launch snapshot
+  (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
+  the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
+  inherits it; pi's handoff gives none, so its replies ask. It then asks the
+  operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
+  governance failing closed: a refusal there is the call's and takes the refusal
+  path, and a check that could not be evaluated only keeps the grant away. Not for a
+  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
+  `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
+  MCP identity and trusted, unredacted arguments (read through the harness
+  envelopes, `agent_sdk.mcp_call_arguments`) whose `conversation` is the mark's; a
+  file, an edit, a reaction, a read, another server's tool and a reply anywhere else
+  keep today's rule. The facade (`facade_bridge.ChannelBridge`) and the server
+  (`kirocrew_channel_kit.guard.Guard`) scrub the reply's text on the way out, as
+  they do every call's.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
   (`[Channel message, owner] ...` for the owner's message, `[Channel message,
@@ -1573,7 +1614,8 @@ from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed
 it keeps; the time lives in cron instead of the inbox store.
 
 - **Tools.** `schedule` (`text`, and one of `at` or `in_seconds` for once, or `cron` with
-  `timezone` for a time of day that repeats; `to` may only be `self`), `list` and `cancel` (by
+  `timezone` for a time of day that repeats, or `idle_seconds` to repeat after quiet time; `to`
+  may only be `self`), `list` and `cancel` (by
   id), on `kirocrew-core` in the `automation` domain (`mcp_tools/automation.py`). The tool sends
   one copy of its arguments; the route checks the running turn's open call against that copy,
   all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
@@ -1598,6 +1640,34 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Quiet time.** `schedule(idle_seconds=N)` (15 to 86,400, today's `idle_secs` clamp) repeats
+  once the chat has been quiet N seconds, with the timing rules of a `monitor_start` loop
+  (`scheduling/idle.py`; behaviour rows NU-A1, A2, A7, A8, A9, A17, A19, A31, A33). It is an
+  `every` job of the second engine, the only form that makes one. Its event waits in the inbox
+  until its deadline: N after the end of the last turn it started (kept with
+  its wake count in a file beside the schedules' store, written only after a first wake), or the
+  engine's fire before the first. Any turn of the chat, a person's above all, holds it; a
+  deadline still ahead when that turn ends comes at its time, one that passed during it comes
+  10 s after that turn ends, and no wait is longer than N from now. The reader sets it aside
+  with the rows a look leaves, so other events still start, and looks again when the hold ends
+  or a new event comes (at most every 30 s). Of one job's events only the newest runs, and the
+  engine fires an overdue job once: one wake at most for the time a gateway was off. A send the
+  store refuses is tried again after 15 s doubling to 300 s (never past N) within the run's
+  time limit. Its own turn ends before the full N starts again, so a chat cannot loop faster
+  than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
+  after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
+  count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
+  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
+  `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
+  check before the turn starts, and holds the wake while the job store is not loaded or could
+  not be read. So `cancel` differs by kind: a quiet-time schedule's waiting wake is dropped,
+  a one-time or cron schedule's last event still comes once. Only a wake this gateway
+  signed for a job of this chat moves its count and deadline; an outside event's id never
+  does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
+  no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
+  names it `after N quiet`, with its deadline as next. The `monitor_start` loop and its engine
+  are unchanged.
 - **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
   `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
   nothing.
@@ -1628,6 +1698,8 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  When the chat is gone, its repeating schedules are removed too, but one-shots are kept; if
+  Session Storage has the transcript in Trash, only the event is dropped.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
   repeats its words loses the bracket before them (`deliver._unheadered`).
 
