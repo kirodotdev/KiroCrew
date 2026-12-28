@@ -7,9 +7,11 @@ so an end, an expiry and a mode picked in the created chat all apply at once.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
+import test_session_control_routes as routes
 from chat_test_helpers import _make_state
 from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _agent_resolves,
@@ -24,6 +26,7 @@ from test_chat_yolo import _boot, _new_process, home  # noqa: F401 -- home is a 
 from kiro_crew.dashboard import chat_yolo, effective_mode
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import yolo_lineage
+from kiro_crew.dashboard.handlers import session_control as handlers_sc
 
 
 @pytest.fixture
@@ -38,8 +41,16 @@ def _create(state, caller, *, turn: bool = True, follows: bool = True):
     """What the create route does for *caller*, by default with the owner's turn running."""
     caller._turn_admission_reserved = turn
     caller._turn_mode_opener = turn and follows
-    asked = yolo_lineage.ask(state, _key(caller))
-    created = asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
+    asked = None
+
+    async def _route():
+        nonlocal asked
+        asked = yolo_lineage.ask(state, _key(caller))
+        out = await sc.create_session(state, caller_session_key=_key(caller))
+        yolo_lineage.opened(state.get_slot(out["target"]))
+        return out
+
+    created = asyncio.run(_route())
     yolo_lineage.note_created(state, created["target"], asked, _key(caller))
     caller._turn_admission_reserved = False
     return state.get_slot(created["target"])
@@ -166,6 +177,7 @@ def test_an_ask_does_not_carry_over_to_the_next_turn(state):
     child = _slot(state, "chat-2")
     creator._turn_admission_reserved = creator._turn_mode_opener = True
     asked = yolo_lineage.ask(state, _key(creator))
+    asked.opened = child
     creator._turn_generation += 1
 
     yolo_lineage.note_created(state, child.key, asked, _key(creator))
@@ -220,3 +232,71 @@ def test_a_restart_drops_the_link(state):
 
     assert chat_yolo.live(_key(creator))  # the creator's own grant is kept
     assert not _covered(child)
+
+
+def test_a_turn_holding_a_teammates_words_creates_a_chat_yolo_never_reaches(state):
+    creator = _slot(state, "chat-1")
+    creator._turn_contributors = ("teammate",)
+    child = _create(state, creator)
+    _arm(creator)
+
+    assert not _covered(child)
+
+
+def test_a_chat_that_took_the_created_ones_name_gets_nothing(state):
+    creator = _slot(state, "chat-1")
+    made = _slot(state, "chat-2")
+    creator._turn_admission_reserved = creator._turn_mode_opener = True
+    asked = yolo_lineage.ask(state, _key(creator))
+    asked.opened = made
+    del state._slots[made.key]
+    again = _slot(state, "chat-2")
+
+    yolo_lineage.note_created(state, "chat-2", asked, _key(creator))
+    _arm(creator)
+
+    assert not _covered(again)
+
+
+def test_closing_the_creator_tells_the_listeners_the_borrowing_ended(state):
+    creator = _slot(state, "chat-1")
+    child = _create(state, creator)
+    _arm(creator)
+    assert chat_yolo.live(_key(child))
+    heard = []
+    chat_yolo.set_change_callback(lambda: heard.append(chat_yolo.live(_key(child))))
+
+    del state._slots[creator.key]
+    yolo_lineage.note_closed(creator)
+
+    assert heard and not any(heard)
+
+
+@pytest.mark.parametrize("verb", ["create", "fork"])
+def test_the_route_links_what_it_opens(state, tmp_path, verb):
+    route = routes.TestTheRoutesRequireTheInternalSecret()
+    request = route._request(tmp_path, internal=True, path=f"/api/session-control/{verb}")
+    state = request.app["state"]
+    creator = _slot(state, "chat-1")
+    creator.append("user", "hello", "msg msg-u")
+    creator._turn_admission_reserved = creator._turn_mode_opener = True
+    request.headers = {**request.headers, "X-Session-Key": _key(creator)}
+
+    async def _json():
+        return {"title": "worker", "source": creator.key}
+
+    request.json = _json
+    handler = getattr(handlers_sc, f"api_session_control_{verb}")
+    response = asyncio.run(handler(request))
+    _arm(creator)
+
+    assert response.status == 200, response.text
+    assert _covered(state.get_slot(json.loads(response.text)["target"]))
+
+
+def test_only_the_chats_own_agent_asks_for_it(state):
+    creator = _slot(state, "chat-1")
+    creator._turn_admission_reserved = creator._turn_mode_opener = True
+
+    assert yolo_lineage.ask(state, _key(creator)) is not None
+    assert yolo_lineage.ask(state, "subagent:run-1") is None

@@ -474,16 +474,16 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     """
     _note_sender(request)
     mark_session_control_path(request, "unknown")
+    # Read before any await: whose ask this create is (``yolo_lineage``).
+    yolo = yolo_lineage.ask(request.app["state"], _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
-    return await session_control_replay.once(request, "create", lambda: _create(request))
+    return await session_control_replay.once(request, "create", lambda: _create(request, yolo))
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Response:
     state: DashboardState = request.app["state"]
-    # Read before any await: whose ask this create is (``yolo_lineage``).
-    yolo_asked = yolo_lineage.ask(state, _read_session_key(request))
     try:
         body = await _body(request)
         if body.get("backend") not in (None, ""):
@@ -606,7 +606,7 @@ async def _create(request: web.Request) -> web.Response:
     if not dry_run and isinstance(result, dict):
         # Here, not inside the create: a ready worker is handed over without one.
         yolo_lineage.note_created(
-            state, str(result.get("target") or ""), yolo_asked, _read_session_key(request)
+            state, str(result.get("target") or ""), yolo, _read_session_key(request)
         )
         # Before the first message: that starts the worker's first turn, which takes
         # the link this registers.
@@ -693,15 +693,16 @@ async def api_session_control_fork(request: web.Request) -> web.Response:
     A resend of the same ``request_id`` gets the first fork's reply rather than a
     second fork (``session_control_replay``).
     """
+    # Read before any await: whose ask this fork is (``yolo_lineage``).
+    yolo = yolo_lineage.ask(request.app["state"], _read_session_key(request))
     refused = await _require_internal(request)
     if refused is not None:
         return refused
-    return await session_control_replay.once(request, "fork", lambda: _fork(request))
+    return await session_control_replay.once(request, "fork", lambda: _fork(request, yolo))
 
 
-async def _fork(request: web.Request) -> web.Response:
+async def _fork(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Response:
     state: DashboardState = request.app["state"]
-    yolo_asked = yolo_lineage.ask(state, _read_session_key(request))
     try:
         body = await _body(request)
         # Strictly typed: this body is model-controlled, and `bool` is an `int`
@@ -730,7 +731,7 @@ async def _fork(request: web.Request) -> web.Response:
         return _refusal(exc)
     if isinstance(result, dict):
         yolo_lineage.note_created(
-            state, str(result.get("target") or ""), yolo_asked, _read_session_key(request)
+            state, str(result.get("target") or ""), yolo, _read_session_key(request)
         )
         trace_workers.created(
             getattr(state, "sessions", None),

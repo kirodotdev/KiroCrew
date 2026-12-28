@@ -43,7 +43,8 @@ background chat stops on an approval card while the owner believes YOLO is on.
   timer running out and a policy deny reach the created chats at once, and there
   is no second timer.
 - The note is written only for a running turn that follows the creator's mode,
-  sends as the crew and was not sent by a teammate, and only if that same turn is
+  sends as the crew and holds no teammate's words, only for the chat's own agent
+  (not a sub-agent or a workflow step), and only if that same turn is
   still running when the chat is handed over (a ready worker included). A card's,
   an app's, a channel's or another person's turn notes nothing.
 - A created chat takes nothing when it is an app's, a cron's, unattended or bound
