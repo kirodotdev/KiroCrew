@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,9 @@ class GroupLimits:
         self._path = path
         self._clock = clock
         self._taken: dict[str, list[float]] = self._read()
+        #: Groups' messages are taken on worker threads at once: one count at a time,
+        #: so no older write lands after a newer one.
+        self._lock = threading.Lock()
 
     def _read(self) -> dict[str, list[float]]:
         try:
@@ -61,6 +65,10 @@ class GroupLimits:
 
     def take(self, sender: str) -> str | None:
         """Count one message from *sender*; the cap it is past instead, if any."""
+        with self._lock:
+            return self._take(sender)
+
+    def _take(self, sender: str) -> str | None:
         now = float(self._clock())
         day_ago = now - DAY_SECS
         self._taken = {

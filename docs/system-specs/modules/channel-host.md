@@ -57,15 +57,25 @@ go to the Bot's own chat, and each group the Bot lists to a session of its own
   chat goes to the Bot's own chat unrouted (`ChannelHost(direct=...)`), and each
   listed group to a session opened under the Bot on its first message
   (`group_sessions.open_group_session`, routes in
-  `channel-host/routes/<server>.json`). That session is temporary (memory mode
-  tightened before its first turn), runs in its own folder
+  `channel-host/routes/<server>.json`). Its birth record (`create_session`'s
+  `memory_mode` and `project_dir`) makes it temporary and puts it in its own folder,
+  so a restart restores it so; the gateway's own record of it
+  (`channel-host/group-sessions/<hash>.json`: server, bot, group, owning Bot) is on
+  disk before its background start (armed again after the write) and before the
+  route names it. A record that cannot be read fails closed: the session's spec
+  raises and every Kiro Crew tool refuses. Its folder is
   (`group_sessions.group_folder`: `<workspace root>/channel-groups/<server>/<bot>/g-<hash>`,
   the server's `CHANNEL_GROUP_ROOT`, where its files are kept too and the only place
-  it uploads from), and is put on normal (`settle_channel_seat`), so the Bot's Trust
-  never reaches it; every WeCom turn is untrusted anyway. Its spec
+  it uploads from, the file the gate read included; `download_file` takes the
+  group as `conversation`, as the scoped facade requires), and it is put on normal
+  (`settle_channel_seat`, again when restored), so the Bot's Trust never reaches it;
+  every WeCom turn is untrusted anyway. A queued group event is data
+  (`ChannelHost` drops the shim's live proof), and is judged again as it drains: a
+  group delisted or a sender removed since starts nothing, and an entry that now
+  names another Bot gets a new session under that Bot, the queue moved to it. Its spec
   (`group_session_spec`, through `channel_session_spec`) has the group brief, the
   facade with `--only-conversation <group>`, no session or sub-agent harness tool,
-  no pre-allow but `nothing_to_do`, and `mcp_shared_calls` refuses every other Kiro
+  no pre-allow but `nothing_to_do` (a `toolsSettings` denial stays), and `mcp_shared_calls` refuses every other Kiro
   Crew tool (`group_sessions.tool_refusal`). An owner who closes it gets a new one
   on the group's next message, with the queue moved to it. A group sender must be
   listed by id, or the list holds `*`: everyone in a group the Bot lists, never in a

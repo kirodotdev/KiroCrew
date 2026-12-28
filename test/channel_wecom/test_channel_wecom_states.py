@@ -223,6 +223,8 @@ async def group_routed(run: Run) -> None:
         return object()
 
     run.mp.setattr(group_sessions, "open_group_session", open_group_session)
+    run.mp.setattr(group_sessions, "route_of", lambda key: (SERVER, "momo", "wrA", "Momo"))
+    run.mp.setattr("kiro_crew.channel_host.bot_messaging.settle_channel_seat", _settle)
     run.mp.setattr(deliver, "_resolve_slot", open_slot)
     run.host.orch.dashboard_state = SimpleNamespace()
     await run.fake.callback(text_body("g1", "大家好", chattype="group", chatid="wrA"))
@@ -240,6 +242,13 @@ async def group_routed(run: Run) -> None:
     other = {**event, "data": {**event["data"], "conversation_id": "wrZ"}}
     assert await routing["pre_route"](SERVER, "momo", other) == DROPPED
     assert routing["direct"](SERVER, {"data": {"conversation_id": "u:alice"}})
+    # Asked again as the queue drains: a sender not on the list starts nothing.
+    stranger = {**event, "data": {**event["data"], "user_id": "mallory"}}
+    assert await run.host.deliver(SERVER, "momo", group_key, stranger) == DROPPED
+
+
+async def _settle(state: Any, key: str, fresh: bool = False) -> None:
+    pass
 
 
 async def stranger(run: Run) -> None:

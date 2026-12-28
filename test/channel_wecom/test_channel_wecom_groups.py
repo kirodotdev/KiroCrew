@@ -159,7 +159,10 @@ def test_a_group_s_files_stay_in_its_own_folder(tmp_path: Path) -> None:
         # into the group's own folder.
         with pytest.raises(ToolError, match="no longer here"):
             await _tool(mcp, "download_file", BOT_CHAT, file_id=fid)
-        got = await _tool(mcp, "download_file", GROUP_A, file_id=fid)
+        with pytest.raises(ToolError, match="no longer here"):
+            await _tool(mcp, "download_file", GROUP_A, file_id=fid, conversation="wrB")
+        # Named as the scoped facade passes it: the group's own conversation.
+        got = await _tool(mcp, "download_file", GROUP_A, file_id=fid, conversation="wrA")
         folder = group_folder(tmp_path / "groups", "momo", "wrA")
         assert Path(got["path"]).resolve().is_relative_to(folder.resolve())
         (tmp_path / "work").mkdir(exist_ok=True)

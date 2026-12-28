@@ -812,6 +812,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             target, data = await anyio.to_thread.run_sync(read)
         except kit_files.FileError as exc:
             raise ToolError(str(exc)) from None
+        if scope_of(ctx) and not target.resolve().is_relative_to(folder.resolve()):
+            # The file the gate read, not only the path asked for: a link changed
+            # since cannot take a group's upload outside its folder.
+            raise ToolError("a WeCom group's session uploads only from its own folder")
         # The Guard asked at dispatch; the host may have revoked the grant since. Asked
         # again before any byte leaves, and before the uploaded file is posted.
         if not await posting.may_write(bot, conversation):
@@ -834,18 +838,22 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         description="Download a file a person posted (the id on its (file) line) into your work "
         f"dir's received/ folder; returns the local path. At most {file_max} bytes. A file is "
         f"kept in memory for {int(media_store.KEEP_S // 3600)} hours after its message "
-        "arrived, and not across a restart."
+        "arrived, and not across a restart. In a group, name the group as conversation."
     )
-    async def download_file(ctx: Context, file_id: str) -> dict[str, Any]:
+    async def download_file(ctx: Context, file_id: str, conversation: str = "") -> dict[str, Any]:
         bot = model_bot(keys, ctx)
         folder = folder_of(bot, ctx)
         found = store.get(file_id)
-        conversation = str(found[0].get("conversation") or "") if found is not None else ""
+        kept_in = str(found[0].get("conversation") or "") if found is not None else ""
         try:
-            # Only a file of a chat this session may use: another's reads as gone.
-            target_of(ctx, conversation)
+            # Only a file of a chat this session may use, and of the one it names (a
+            # group's session names its group): another's reads as gone.
+            target_of(ctx, kept_in)
+            if conversation and conversation != kept_in:
+                found = None
         except ToolError:
             found = None
+        conversation = kept_in
         if found is None:
             # Gone at a restart, after its hours, pushed out by newer files, or never here.
             raise ToolError(NO_LONGER_HERE)

@@ -164,8 +164,14 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    memory_mode: str = "",
+    project_dir: str = "",
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
+
+    *memory_mode* only tightens the child's (``"temporary"``), and *project_dir* is
+    a folder the gateway itself made for it; both are in the birth record. Neither
+    is an MCP argument: a WeCom group's session (``channel_host.group_sessions``).
 
     The new slot is an ordinary dashboard session -- it appears in the sidebar, the
     user can read it, type into it and close it -- so this gives a workstream a home
@@ -544,9 +550,11 @@ async def create_session(
     # way a folder project is: a project switch inside one of the awaits would
     # otherwise start the child in the caller's former project.
     caller_project_raw = "" if folder_project else str(getattr(caller_slot, "project", "") or "")
+    given_project = project_dir
     project_dir = folder_project or await asyncio.to_thread(
         _inherited_project_dir, caller_project_raw, workspace
     )
+    project_dir = given_project or project_dir
 
     # ONE invariant covers every branch of agent resolution: the agent that will
     # actually ANSWER must be bound to the caller's workspace. Authorization reads
@@ -846,6 +854,9 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
+        if memory_mode:
+            # ``with_mode`` only tightens.
+            child_execution = child_execution.with_mode(memory_mode)
         bindings = replace(
             bindings,
             execution_context=child_execution,

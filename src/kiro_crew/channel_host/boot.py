@@ -811,8 +811,10 @@ async def _start_channel_host(
         path = group_sessions.routes_file(home / STATE_DIRNAME, name)
         await asyncio.to_thread(ensure_directory, path.parent)
         # Keyed by the entry's own bot name, which names the group's folder too.
-        routes = group_routes[name] = Routes(path, open_session, lambda bot: bot)
+        routes = Routes(path, open_session, lambda bot: bot)
+        # Kept only once read: a failed read is tried again, never an empty table.
         await routes.load()
+        group_routes[name] = routes
         return routes
 
     async def pre_route(server: str, bot: str, event: dict[str, Any]) -> bool | str:
@@ -834,16 +836,27 @@ async def _start_channel_host(
     async def group_moved(
         server: str, bot: str, session_key: str, event: dict[str, Any]
     ) -> bool | None:
-        """When the owner closed a group's session: the group gets a new one, and this
+        """When the owner closed a group's session, or the entry now names another
+        Bot than the one it was opened under: the group gets a new one, and this
         queue's whole backlog, this event first, moves to it in order. True once moved,
-        False to hold; ``None`` when the session is still open."""
+        False to hold; ``None`` when the session is still the group's."""
+        from kiro_crew.channel_host import bot_messaging
         from kiro_crew.channel_host.deliver import _resolve_slot
 
         state = orch.dashboard_state
         if state is None:
             return False
-        if await _resolve_slot(state, session_key) is not None:
-            return None
+        spec = bots.get((server, bot))
+        try:
+            route = await asyncio.to_thread(group_sessions.route_of, session_key)
+        except (OSError, ValueError):
+            return False  # its record cannot be read: held, asked again
+        owner = route[3] if route is not None else ""
+        if spec is not None and owner == spec.crew_bot:
+            if await _resolve_slot(state, session_key) is not None:
+                # Restored after a restart: kept off the Bot's Trust, as when opened.
+                await bot_messaging.settle_channel_seat(state, session_key)
+                return None
         delivery = host.deliveries[server]
         target = await group_routes[server].replace(
             session_key,
@@ -856,6 +869,15 @@ async def _start_channel_host(
             return False
         delivery.wake(target)
         return True
+
+    def hears_in_group(server: str, bot: str, group: str, event: dict[str, Any]) -> bool:
+        """Whether *bot* takes *group* and hears the event's sender there now: by id, or
+        ``*`` (everyone in a group it lists)."""
+        spec = bots.get((server, bot))
+        if spec is None or not takes(server, bot, group):
+            return False
+        sender = str(event.get("data", {}).get("user_id") or "")
+        return sender in spec.allow_senders or "*" in spec.allow_senders
 
     def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
         """Whether *bot* takes an event from *conversation*: its own conversation
@@ -897,6 +919,10 @@ async def _start_channel_host(
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
         group = server in group_routes and group_sessions.is_group(conversation)
+        if group and not hears_in_group(server, bot, conversation, event):
+            # Asked again as the queue drains: a group delisted, or a sender removed,
+            # since the event was queued opens nothing and starts no turn.
+            return DROPPED
         if group and (moved := await group_moved(server, bot, session_key, event)) is not None:
             return moved
         # Read after the last wait above, with no wait before the trust is decided

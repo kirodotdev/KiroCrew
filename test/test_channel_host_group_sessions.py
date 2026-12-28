@@ -24,11 +24,12 @@ BOT_CHAT = "dashboard:member-momo"
 
 @pytest.fixture
 def routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The host's routes file: group wrA has a session; Alice's chat is the Bot's."""
+    """The gateway's record that GROUP_KEY is group wrA's session; the Bot's chat has none."""
     monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path)
-    path = group_sessions.routes_file(tmp_path, SERVER)
+    path = group_sessions._marker(GROUP_KEY)
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"momo": {"wrA": GROUP_KEY, "u:alice": BOT_CHAT}}))
+    record = {"server": SERVER, "bot": "momo", "group": "wrA", "crew_bot": "Momo"}
+    path.write_text(json.dumps(record))
     return path
 
 
@@ -49,7 +50,10 @@ def test_a_group_session_gets_its_brief_its_group_s_facade_and_nothing_unasked(
         "prompt": "You are Momo.",
         "tools": ["*"],
         "allowedTools": ["@kirocrew-core/memory_recall", "execute_bash"],
-        "toolsSettings": {"execute_bash": {"allowedCommands": [".*"]}},
+        "toolsSettings": {
+            "execute_bash": {"allowedCommands": [".*"]},
+            "fs_read": {"deniedPaths": ["/secret"]},
+        },
         "mcpServers": {"kirocrew-core": {"command": "x", "autoApprove": ["*"]}},
     }
     out = group_sessions.group_session_spec(spec, GROUP_KEY)
@@ -58,7 +62,9 @@ def test_a_group_session_gets_its_brief_its_group_s_facade_and_nothing_unasked(
     assert args[args.index("--server") + 1] == SERVER
     assert args[-2:] == ["--only-conversation", "wrA"]
     assert out["allowedTools"] == ["@kirocrew-core/nothing_to_do"]
-    assert "toolsSettings" not in out and "autoApprove" not in out["mcpServers"]["kirocrew-core"]
+    # The grants go; the Bot's own denial stays.
+    assert out["toolsSettings"] == {"fs_read": {"deniedPaths": ["/secret"]}}
+    assert "autoApprove" not in out["mcpServers"]["kirocrew-core"]
     assert "@wecom" in out["tools"] and "*" not in out["tools"] and "session" not in out["tools"]
     # The Bot's own chat, and any other session, are not changed.
     assert group_sessions.group_session_spec(spec, BOT_CHAT) is spec
@@ -87,13 +93,13 @@ def test_the_shared_gate_refuses_a_group_session_s_call_before_it_runs(routes: P
     assert out == group_sessions.GROUP_TOOL_REFUSAL and ran == []
 
 
-def test_an_unreadable_routes_file_holds_a_temporary_session_to_the_list(
-    routes: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_unreadable_record_fails_closed(routes: Path) -> None:
     routes.write_text("{not json")
-    monkeypatch.setattr(group_sessions, "_temporary", lambda key: key == GROUP_KEY)
     assert group_sessions.tool_refusal(GROUP_KEY, "kirocrew-core", "memory_recall")
     assert group_sessions.tool_refusal(BOT_CHAT, "kirocrew-core", "memory_recall") == ""
+    # The session does not start with the Bot's ordinary spec.
+    with pytest.raises(ValueError):
+        group_sessions.group_session_spec({"prompt": "x"}, GROUP_KEY)
 
 
 @pytest.mark.asyncio
@@ -106,12 +112,13 @@ async def test_a_group_s_session_is_temporary_normal_and_in_its_own_folder(
     # The Bot's chat runs on Trust: its worker would inherit it at creation.
     child = _ChatSlot("chat-9-1")
     child._trust = child._trust_reads = True
-    child.project = "/the/bot/s/repo"
     state = SimpleNamespace(_slots={"chat-9-1": child}, _restricted_keys=set())
-    created: list[str] = []
+    created: list[tuple[str, str, str]] = []
+    started: list[Any] = []
 
-    async def create(state: Any, *, caller_session_key: str, title: str) -> dict[str, str]:
-        created.append(caller_session_key)
+    async def create(state: Any, *, caller_session_key: str, title: str, **birth: str) -> Any:
+        created.append((caller_session_key, birth["memory_mode"], birth["project_dir"]))
+        child.memory_mode, child.project = birth["memory_mode"], birth["project_dir"]
         return {"target": "chat-9-1"}
 
     async def home(get_state: Any, cfg_load: Any, crew_bot: str) -> str:
@@ -120,15 +127,24 @@ async def test_a_group_s_session_is_temporary_normal_and_in_its_own_folder(
     monkeypatch.setattr(session_create, "create_session", create)
     monkeypatch.setattr(bot_messaging, "open_home_session", home)
     monkeypatch.setattr(group_sessions, "group_root", lambda server: tmp_path / server)
+    monkeypatch.setattr(group_sessions, "_state_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner.schedule_eager_spawn",
+        lambda st, slot: started.append(slot),
+    )
     monkeypatch.setattr(
         "kiro_crew.channel_host.deliver._resolve_slot", _resolve(state), raising=True
     )
     key = await group_sessions.open_group_session(lambda: state, "Momo", SERVER, "momo", "wrA")
-    assert key == GROUP_KEY and created == [BOT_CHAT]
+    folder = group_sessions.group_folder(tmp_path / SERVER, "momo", "wrA")
+    # Temporary and in its own folder from the birth record, so a restart keeps both.
+    assert key == GROUP_KEY and created == [(BOT_CHAT, "temporary", str(folder))]
     assert child.memory_mode == "temporary" and GROUP_KEY in state._restricted_keys
     assert child._trust is False and child._trust_reads is False
-    folder = group_sessions.group_folder(tmp_path / SERVER, "momo", "wrA")
     assert child.project == str(folder) and folder.is_dir()
+    # Its record is on disk, and its start armed again after it.
+    assert group_sessions.route_of(GROUP_KEY) == (SERVER, "momo", "wrA", "Momo")
+    assert started == [child]
     # Each group its own folder.
     assert folder != group_sessions.group_folder(tmp_path / SERVER, "momo", "wrB")
 

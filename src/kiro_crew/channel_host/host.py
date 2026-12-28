@@ -918,6 +918,9 @@ class ChannelHost:
                     # (nor takes a seat of the Bot's session cap).
                     return True
                 delivery = self.deliveries[server.spec.name]
+                # Queued on disk as data: the shim's live proof is a callable for this
+                # process only, so a queued event is no live one.
+                event = {**event, "data": {**event["data"], "live": "false"}, "vouched": None}
                 try:
                     if self.pre_route is not None:
                         # Asked before routing: a conversation the policy refuses

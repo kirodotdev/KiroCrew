@@ -748,6 +748,32 @@ class TestServerProcess:
         await channel_host.deliveries[spec.name].stop()
 
     @pytest.mark.asyncio
+    async def test_a_live_event_is_queued_as_data(self, tmp_path: Path) -> None:
+        # The shim's live proof is a callable: a routed event goes on disk without it,
+        # and as no live one, or the write would fail and hold the whole feed.
+        from kiro_crew.channel_host.routing import Routes
+
+        async def open_session(crew_bot: str, channel: str) -> str:
+            return f"dashboard:{channel}"
+
+        async def deliver(*a: Any) -> bool:
+            return False
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", open_session, str)
+        channel_host = host.ChannelHost([spec], tmp_path, deliver, dict, routed={spec.name: routes})
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        (tmp_path / "queues").mkdir()
+        shim = channel_host._shim(server, "momo", "")
+        data = {"kind": "message", "conversation_id": "c", "live": "true"}
+        assert await shim.deliver({"eventId": "e1", "data": data, "vouched": lambda: True})
+        [queued] = channel_host.deliveries[spec.name].queues["dashboard:c"]
+        assert queued["event"]["vouched"] is None and queued["event"]["data"]["live"] == "false"
+        await channel_host.deliveries[spec.name].stop()
+
+    @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
