@@ -5,9 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -36,12 +34,6 @@ def holder(monkeypatch) -> _Holder:
     return fake
 
 
-def _age(path: Path, seconds: float = 100) -> None:
-    """Back-date *path*'s write time so its stamp is settled (older than a FAT tick)."""
-    old = time.time_ns() - int(seconds * 1e9)
-    os.utime(path, ns=(old, old))
-
-
 @pytest.fixture
 def linked(tmp_path: Path) -> tuple[ArtifactStore, Path]:
     """A store rooted in ``tmp_path``, whose data home allows a file beside it."""
@@ -49,7 +41,6 @@ def linked(tmp_path: Path) -> tuple[ArtifactStore, Path]:
     src = tmp_path / "proj" / "doc.md"
     src.parent.mkdir(parents=True)
     src.write_text("# original", encoding="utf-8")
-    _age(src)
     art = store.create(name="doc", content="# original", slug="doc", source_path=str(src))
     assert art.source_copy_only is False
     return store, src
@@ -420,16 +411,18 @@ def test_a_retry_on_a_file_past_the_size_cap_demotes_instead_of_raising(
     linked, holder, monkeypatch
 ) -> None:
     store, src = linked
-    holder.held = True
-    store.update("doc", content="# edited while held\n")
-    holder.held = False
 
     def too_large(raw, *args, max_bytes=None, **kwargs):
         raise hooks.FileTooLargeError("over the cap", size=max_bytes)
 
     # The retry reads the file under the cap; past it the read raises
     # FileTooLargeError, which must read as a refusal, not escape get/update.
+    # Patched before the save too, so the record holds the stamp alone.
     monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", too_large)
+    holder.held = True
+    pending = store.update("doc", content="# edited while held\n").source_mirror_pending
+    assert pending and "#" not in pending
+    holder.held = False
     art = store.get("doc")
     assert art.source_copy_only is True
     assert art.source_mirror_pending == ""
@@ -549,96 +542,82 @@ def test_a_failed_rewrite_of_an_ended_hold_still_serves_the_read(
     assert "source_mirror_pending" not in _record(store)
 
 
-_TICK_START_NS = 1_700_000_000_000_000_000  # an even second
-
-
-@pytest.fixture
-def same_tick(monkeypatch) -> None:
-    """Pin the clock half a second after ``_TICK_START_NS``, inside one FAT tick."""
-    now = _TICK_START_NS + 500_000_000
-    monkeypatch.setattr(source_link, "time", SimpleNamespace(time_ns=lambda: now), raising=False)
-
-
-def _write_in_the_tick(path: Path, text: str) -> None:
-    path.write_text(text, encoding="utf-8")
-    os.utime(path, ns=(_TICK_START_NS, _TICK_START_NS))
-
-
-def test_a_same_size_edit_in_the_same_write_time_tick_is_never_written_over(
-    linked, holder, same_tick
-):
-    """FAT keeps a 2 s write-time tick: a same-size edit leaves ``mtime_ns:size`` as it was."""
-    store, src = linked
-    _write_in_the_tick(src, "# text v1 abcd")
+def _hold_a_save(store: ArtifactStore, holder: _Holder, content: str) -> tuple[int, int]:
+    """Save *content* while the file is held; return the file's (atime, mtime) then."""
+    st = os.stat(store.get("doc").source_path)
     holder.held = True
-    store.update("doc", content="# saved in Kiro\n")
+    art = store.update("doc", content=content)
+    assert art.source_mirror_pending
+    return st.st_atime_ns, st.st_mtime_ns
+
+
+def test_a_same_size_edit_that_leaves_the_stamp_as_it_was_is_never_written_over(linked, holder):
+    """FAT keeps a 2 s write-time tick: a same-size edit in it leaves ``mtime_ns:size`` equal."""
+    store, src = linked
+    src.write_text("# text v1 abcd", encoding="utf-8")
+    times = _hold_a_save(store, holder, "# saved in Kiro\n")
     holder.held = False
-    _write_in_the_tick(src, "# text v2 wxyz")  # the stamp reads as it did
+    src.write_text("# text v2 wxyz", encoding="utf-8")  # same size
+    os.utime(src, ns=times)  # the same tick: the stamp reads as it did
     art = store.get("doc")
     assert src.read_text(encoding="utf-8") == "# text v2 wxyz"
     assert art.source_copy_only is True
 
 
-def test_an_unchanged_file_in_the_tick_gets_the_held_save(linked, holder, same_tick):
-    store, src = linked
-    _write_in_the_tick(src, "# text v1 abcd")
-    holder.held = True
-    art = store.update("doc", content="# saved in Kiro\n")
-    assert "!" in art.source_mirror_pending
-    holder.held = False
-    assert store.get("doc").source_copy_only is False
-    assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"
-
-
-def test_a_same_tick_edit_of_malformed_utf8_bytes_is_never_written_over(linked, holder, same_tick):
-    """Two edits that decode alike (both as U+FFFD) are still two edits."""
+def test_a_same_size_edit_of_malformed_utf8_bytes_is_never_written_over(linked, holder):
+    """Two edits that decode alike (each byte as U+FFFD) are still two edits."""
     store, src = linked
     src.write_bytes(b"# caf\xe9 ")
-    os.utime(src, ns=(_TICK_START_NS, _TICK_START_NS))
-    holder.held = True
-    store.update("doc", content="# saved in Kiro\n")
+    times = _hold_a_save(store, holder, "# saved in Kiro\n")
     holder.held = False
     src.write_bytes(b"# caf\xe8 ")
-    os.utime(src, ns=(_TICK_START_NS, _TICK_START_NS))
+    os.utime(src, ns=times)
     art = store.get("doc")
     assert src.read_bytes() == b"# caf\xe8 "
     assert art.source_copy_only is True
 
 
-def test_a_second_held_save_keeps_the_digest_of_the_file_it_verified(linked, holder, same_tick):
+def test_a_moved_stamp_on_unchanged_bytes_still_gets_the_held_save(linked, holder):
     store, src = linked
-    _write_in_the_tick(src, "# text v1 abcd")
-    holder.held = True
-    store.update("doc", content="# saved B\n")
-    src.write_text("# saved B\n", encoding="utf-8")  # the holder wrote B itself, still held
-    os.utime(src, ns=(_TICK_START_NS, _TICK_START_NS))
-    art = store.update("doc", content="# saved C\n")
-    assert art.source_copy_only is False
+    atime, mtime = _hold_a_save(store, holder, "# saved in Kiro\n")
     holder.held = False
-    assert store.get("doc").source_copy_only is False
-    assert src.read_text(encoding="utf-8") == "# saved C\n"
-
-
-def test_an_unreadable_held_file_in_the_tick_keeps_the_save_pending(
-    linked, holder, same_tick, monkeypatch
-):
-    store, src = linked
-    _write_in_the_tick(src, "# text v1 abcd")
-    monkeypatch.setattr(source_link, "_try_read_source_bytes", lambda *_a, **_k: None)
-    holder.held = True
-    art = store.update("doc", content="# saved in Kiro\n")
-    pending = art.source_mirror_pending
-    monkeypatch.setattr("kiro_crew.platform_compat.file_held_open_elsewhere", lambda _p: True)
+    os.utime(src, ns=(atime, mtime + 5_000_000_000))  # touched, or a FAT time shift
     art = store.get("doc")
     assert art.source_copy_only is False
-    assert art.source_mirror_pending == pending
+    assert art.source_mirror_pending == ""
+    assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"
 
 
-def test_an_unchanged_settled_file_still_gets_the_held_save(linked, holder):
+def test_a_second_held_save_over_a_file_holding_the_first_keeps_the_link(linked, holder):
+    """An earlier retry wrote save B, then failed to record it: B is the new base."""
     store, src = linked
+    _hold_a_save(store, holder, "# saved B\n")
+    holder.held = False
+    src.write_bytes(b"# saved B\n")
+    art = store.update("doc", content="# saved C\n")
+    assert art.source_copy_only is False
+    assert art.source_mirror_pending == ""
+    assert src.read_bytes() == b"# saved C\n"
+
+
+def test_a_hold_that_denies_reads_records_the_stamp_alone(linked, holder, monkeypatch):
+    store, src = linked
+    monkeypatch.setattr(source_link, "_try_read_source_bytes", lambda *_a, **_k: None)
     holder.held = True
-    art = store.update("doc", content="# saved in Kiro\n")
-    assert "!" not in art.source_mirror_pending
+    pending = store.update("doc", content="# saved in Kiro\n").source_mirror_pending
+    assert pending and "#" not in pending
+    monkeypatch.undo()
     holder.held = False
     assert store.get("doc").source_copy_only is False
     assert src.read_text(encoding="utf-8") == "# saved in Kiro\n"
+
+
+def test_an_ordinary_save_reads_no_base(linked, holder, monkeypatch):
+    store, src = linked
+    reads = []
+    real = source_link._try_read_source_bytes
+    monkeypatch.setattr(
+        source_link, "_try_read_source_bytes", lambda *a, **k: reads.append(k) or real(*a, **k)
+    )
+    store.update("doc", content="# saved in Kiro\n")
+    assert not [k for k in reads if k.get("whole")]

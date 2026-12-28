@@ -16,7 +16,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -108,9 +107,12 @@ def _try_read_source_path(
 
 
 def _try_read_source_bytes(
-    self: ArtifactStore, source_path: str, source_root: str = ""
+    self: ArtifactStore, source_path: str, source_root: str = "", *, whole: bool = False
 ) -> bytes | None:
     """Read the source file for a file-backed artifact (live pointer).
+
+    *whole* refuses (None) a file past ``MAX_CONTENT_BYTES`` instead of returning
+    its first ``MAX_CONTENT_BYTES``: a prefix is a view, never proof of a file's bytes.
 
     Returns None on any failure (missing file, permission denied,
     sensitive path, outside allowed roots, oversize). Caller falls back
@@ -187,7 +189,7 @@ def _try_read_source_bytes(
             str(p),
             within_root=str(containing),
             max_bytes=MAX_CONTENT_BYTES,
-            allow_truncate=True,
+            allow_truncate=not whole,
         )
         if raw is None:
             logger.warning("source_path %r refused by the descriptor-pinned read gate", source_path)
@@ -195,7 +197,7 @@ def _try_read_source_bytes(
         if len(raw) == MAX_CONTENT_BYTES:
             logger.warning("source file %s hit MAX_CONTENT_BYTES; view is truncated", p)
         return raw
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, hooks.FileTooLargeError) as exc:
         logger.warning("failed to read source_path %r: %s", source_path, exc)
         return None
 
@@ -218,7 +220,12 @@ def _try_write_source_path(
 
 
 def _source_write_outcome(
-    store: ArtifactStore, source_path: str, content: str, source_root: str = "", stamp: str = ""
+    store: ArtifactStore,
+    source_path: str,
+    content: str,
+    source_root: str = "",
+    stamp: str = "",
+    base_hash: str = "",
 ) -> str:
     """The write-back behind :meth:`_try_write_source_path`, with its outcome.
 
@@ -276,8 +283,11 @@ def _source_write_outcome(
         # / regular-file / real-path / sensitive checks on that descriptor.
         # The engine, not its bool wrapper, so a file another program holds
         # open answers "busy" instead of reading as a refusal.
-        base_hash, max_bytes = None, None
-        if stamp:
+        # *base_hash* is the digest of the bytes the file held when a save went
+        # pending: the write is a compare-and-swap on exactly those, and a file
+        # that holds anything else answers "conflict".
+        max_bytes = MAX_CONTENT_BYTES if base_hash else None
+        if stamp and not base_hash:
             # A pending save's retry is a compare-and-swap on the bytes found at
             # the stamp, so a save the holder makes during the write wins.
             found = hooks.safe_read_file_bytes_nolink(
@@ -289,11 +299,17 @@ def _source_write_outcome(
                 return "refused"
             base_hash, max_bytes = hashlib.sha256(found).hexdigest(), MAX_CONTENT_BYTES
         outcome = hooks._pinned_replace(
-            str(p), content, within_root=str(containing), base_hash=base_hash, max_bytes=max_bytes
+            str(p),
+            content,
+            within_root=str(containing),
+            base_hash=base_hash or None,
+            max_bytes=max_bytes,
         )
         if outcome == "busy":
             logger.info("source_path %r is open in another program; not written yet", source_path)
             return "busy"
+        if outcome == "conflict" and base_hash:
+            return "conflict"
         if outcome != "ok":
             logger.warning(
                 "source_path %r refused by the descriptor-pinned write gate", source_path
@@ -313,71 +329,89 @@ def mirror_to_source(
     """Write *content* back to linked artifact *art*'s file and record the outcome.
 
     The caller holds the store lock and persists *art*. A busy file keeps the
-    link and records its stamp in ``source_mirror_pending``; a file edited
-    while the save was pending is never written over: the artifact demotes.
+    link and records its stamp in ``source_mirror_pending``, with the digest of
+    the bytes it held when they could be read; a file edited while the save was
+    pending is never written over: the artifact demotes.
     """
-    # The record holds the stamp, then (see _STAMP_UNSETTLED) "!" and the digest of the
-    # text the file held at the save, when it could be read.
-    pending, marked, digest = art.source_mirror_pending.partition(_STAMP_UNSETTLED)
+    pending, _, base = art.source_mirror_pending.partition(_BASE_SEP)
+    if pending and base:
+        _retry_on_base(store, art, content, prior, base)
+        return
     # Taken BEFORE the attempt, so a holder's save during it moves the stamp.
     stamp = _file_stamp(art.source_path)
-    # An unsettled stamp never proves the file is as it was: a same-size edit in the
-    # same write-time tick leaves it equal. It takes the bytes check below, like a
-    # moved stamp, so that edit is never written over.
-    unsettled = bool(marked) if pending else _is_unsettled(stamp)
-    if unsettled and not pending:
-        before = _try_read_source_bytes(store, art.source_path, art.source_root)
-        digest = "" if before is None else _digest(before)
-    if pending and (stamp != pending or unsettled):
-        # The stamp moved, but the file may hold this save, the *prior* one it
-        # replaces (a retry that wrote it, then failed to persist the stamp), or the
-        # text it held when the save went pending.
-        found = _try_read_source_bytes(store, art.source_path, art.source_root)
-        from kiro_crew.platform_compat import file_held_open_elsewhere
-
-        if found is None and file_held_open_elsewhere(Path(art.source_path).expanduser()):
-            return  # still held: it cannot be told from an edit yet, so the save stays pending
-        saves = (content.encode("utf-8"), (content if prior is None else prior).encode("utf-8"))
-        # Raw bytes, not decoded text: two malformed-UTF-8 edits decode alike.
-        if found is None or not (found in saves or (digest and _digest(found) == digest)):
+    if pending and stamp != pending:
+        # The stamp moved, but the file may hold this save or the *prior* one
+        # it replaces: a retry that wrote it, then failed to persist the stamp.
+        found = store._try_read_source_path(art.source_path, art.source_root)
+        if found not in (content, content if prior is None else prior):
             logger.warning("artifact %s: %s changed while a save waited", art.slug, art.source_path)
             _demote_to_copy(art)
             return
-        digest = _digest(found)  # what the file holds now, kept if the write is still busy
         pending = stamp  # still a compare-and-swap, on the bytes at this stamp
-        unsettled = _is_unsettled(stamp)
     outcome = _source_write_outcome(store, art.source_path, content, art.source_root, pending)
     if outcome == "ok":
         art.source_mirror_pending = ""
         return
     if outcome == "busy":
-        art.source_mirror_pending = (pending or stamp) + (
-            _STAMP_UNSETTLED + digest if unsettled else ""
-        )
+        art.source_mirror_pending = pending or _stamp_with_base(store, art, stamp)
         return
     _demote_to_copy(art)
+
+
+def _retry_on_base(
+    store: ArtifactStore, art: Artifact, content: str, prior: str | None, base: str
+) -> None:
+    """Retry a pending save as a compare-and-swap on *base*, the bytes it found held.
+
+    The stamp is not consulted: a same-size edit in one write-time tick (FAT keeps
+    a 2 s tick) leaves it as it was, and a touch moves it with the bytes unchanged.
+    """
+    outcome = _source_write_outcome(
+        store, art.source_path, content, art.source_root, base_hash=base
+    )
+    if outcome == "conflict":
+        # The file may hold this save, or the *prior* one it replaces: a retry
+        # that wrote it, then failed to persist the outcome.
+        found = _try_read_source_bytes(store, art.source_path, art.source_root, whole=True)
+        if found is not None and found == content.encode("utf-8"):
+            outcome = "ok"
+        elif found is not None and prior is not None and found == prior.encode("utf-8"):
+            base = _digest(found)
+            outcome = _source_write_outcome(
+                store, art.source_path, content, art.source_root, base_hash=base
+            )
+    if outcome == "ok":
+        art.source_mirror_pending = ""
+    elif outcome == "busy":
+        pending = art.source_mirror_pending.partition(_BASE_SEP)[0]
+        art.source_mirror_pending = f"{pending}{_BASE_SEP}{base}"
+    else:
+        logger.warning("artifact %s: %s changed while a save waited", art.slug, art.source_path)
+        _demote_to_copy(art)
+
+
+#: Splits a pending record's ``mtime_ns:size`` stamp from the sha256 of the bytes
+#: the file held when the save went pending.
+_BASE_SEP = "#"
 
 
 def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-#: Marks a pending stamp whose mtime was within one write-time tick of the clock when
-#: taken, followed by the digest of the file's bytes then (empty when a hold kept it
-#: unreadable, so a changed file there demotes and ``relocate`` re-links it).
-#: shortcut: FAT keeps a 2 s tick (see acp/session_mcp.py), so 2 s covers it and the
-#: finer clocks of exFAT and NTFS; a file saved that recently also takes the bytes check.
-_STAMP_UNSETTLED = "!"
-_STAMP_TICK_NS = 2_000_000_000
+def _stamp_with_base(store: ArtifactStore, art: Artifact, stamp: str) -> str:
+    """*stamp*, with the digest of the file's bytes when they are still at *stamp*.
 
-
-def _is_unsettled(stamp: str) -> bool:
-    """True when *stamp*'s mtime is under one write-time tick old, or ahead of the clock."""
-    try:
-        mtime_ns = int(stamp.split(":", 1)[0])
-    except ValueError:
-        return False  # "unknown" never equals a later stamp anyway
-    return time.time_ns() - mtime_ns < _STAMP_TICK_NS
+    Read only after a write answered busy (Windows), never on an ordinary save.
+    shortcut: a hold that also denies reads, or a file past ``MAX_CONTENT_BYTES``,
+    records the stamp alone, and that retry trusts an equal stamp, so a same-size
+    edit inside one FAT tick can still be written over; upgrade when the writer can
+    hash the bytes it was refused.
+    """
+    found = _try_read_source_bytes(store, art.source_path, art.source_root, whole=True)
+    if found is None or _file_stamp(art.source_path) != stamp:
+        return stamp  # moved while read: those bytes are not the ones at *stamp*
+    return f"{stamp}{_BASE_SEP}{_digest(found)}"
 
 
 def _file_stamp(source_path: str) -> str:
