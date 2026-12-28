@@ -291,8 +291,9 @@ def _token(args: argparse.Namespace) -> None:
         return
     _probe_dashboard_health(port)
 
-    _emit_session_urls(port, token)
+    # Before the URLs, so the last line in a terminal is the one to copy.
     _print_gateway_id_line(port)
+    _emit_session_urls(port, token)
 
 
 def _grants(args: argparse.Namespace) -> None:
