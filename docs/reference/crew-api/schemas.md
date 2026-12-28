@@ -1322,7 +1322,7 @@ The one place an inbound webhook sends to.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
@@ -2040,7 +2040,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 | `id` | string | yes |  |
 | `object` | `response` | yes |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). |
+| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. |
 | `model` | string | yes |  |
 | `output` | array of [OutputItem](schemas.md#outputitem) | yes |  |
 | `error` | object or null | no |  |
@@ -2052,7 +2052,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 
 ## ResponseStatus
 
-requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request).
+requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation.
 
 Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancelled`, `incomplete`.
 
