@@ -622,6 +622,17 @@ def last_stop_record() -> tuple[float, list[str]] | None:
     return None if found is None else (found[0], _names_of(found[1]))
 
 
+def last_stop_was_another_build() -> bool:
+    """Whether another build than this process's wrote the last stop's record.
+
+    ``kirocrew restart`` asks it after an update: the gateway it started then resumes the
+    stop's chats by itself (:func:`take_stop_cut_by_update`). Read by the build alone,
+    because that start may have marked the record already.
+    """
+    found = _stop_record()
+    return found is not None and found[1].get("build") != running_build()
+
+
 def read_last_stop() -> list[str]:
     """The chats the last stop cut."""
     record = last_stop_record()
