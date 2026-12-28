@@ -1708,7 +1708,13 @@ it keeps; the time lives in cron instead of the inbox store.
   delivery id, as above.
 - **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
   began) has an inbox, read by one task while something in it waits; after a start `backlog`
-  says which. It comes after the running turn, never steered, and only to its conversation.
+  says which. The reading is the Receiver's (`channel_host/wake_receiver.py`, `WakeReceiver`,
+  with the claim rules of `channel_host/wake_batch.py`). `scheduling/` keeps the jobs, their
+  times and the sends, and knows the Receiver only as `ChatWakes.reader` (a `Reader`
+  protocol), so it never imports it; `test/test_service_boundaries.py` holds what
+  `scheduling/` and `events/` still import from the gateway's side to a list that only
+  shrinks. What a reader settles (a fire's wait, a quiet-time turn end) and the gone checks
+  stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
   An older build may have saved the chat with `dashboard_` once or twice more in the file name.
@@ -1737,7 +1743,7 @@ the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.run
 any other runs untrusted. In this change only schedules send.
 
 **One turn for what waited.** A chat's reader hands rows over through
-`scheduling/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
+`channel_host/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
 over, and the first row says why it waits. When the chat can start one, the reader sets aside
 what waits (up to 64 rows, `park` with the reason `held: read with the rows behind it`),
 decides, and puts each row back in its old place before it takes and acknowledges it. A
@@ -1769,7 +1775,7 @@ when that tab is the Bot's own thread (a `member` slot whose live DM binding nam
 any other chat, a worker of the Bot included, is refused `not_your_address`. The Event service
 stores and sends to the address as to a chat's, and never reads it. The chat wakes' one
 store, find, watch and idle path reads Bot inboxes too: the Bot handler (`BotInbox`)
-registers the `bot:` prefix (`ChatWakes.add_reader`) and supplies only what differs. Chats and
+registers the `bot:` prefix (`WakeReceiver.add_reader`) and supplies only what differs. Chats and
 each reader kind are held to `CHATS_MAX` readers apart, so Bot readers never starve chat
 readers or the other way round; both share the one inbox store and its account-wide inbox
 limit, where a Bot holds one inbox and a gone Bot's is removed. With MCP event subscriptions
@@ -1795,7 +1801,8 @@ Known limits: a fire that waits when the gateway stops is filed `cancelled` by t
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`, and on a real gateway with a
+Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
+`test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals

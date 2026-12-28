@@ -32,7 +32,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.apps import builtin_host_grants as _host_grants
 from kiro_crew.apps import deps_boot as _deps_boot_module
 from kiro_crew.apps import legacy_state_moves as _legacy_state_moves
@@ -238,7 +238,8 @@ def _find_node_tool(name: str) -> str | None:
     nvm_path = _resolve_nvm_path(name)
     if nvm_path:
         return nvm_path
-    found = shutil.which(name)
+    inherited = env_wsl.path_without_windows_drives()
+    found = shutil.which(name, path=inherited)
     if found:
         return found
     from kiro_crew import env, soffice_discovery
@@ -266,6 +267,7 @@ def _npm_child_path(node: str, path: str) -> str:
 
     Appended, so a node *path* already holds keeps winning.
     """
+    path = env_wsl.path_without_windows_drives(path)
     return os.pathsep.join(p for p in (path, os.path.dirname(node)) if p)
 
 
