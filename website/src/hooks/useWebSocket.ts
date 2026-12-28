@@ -11,6 +11,7 @@ import { dispatchLiveNotification } from './notificationEvent'
 import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import {
   fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
@@ -508,7 +509,8 @@ export function useWebSocket() {
             // moving along its lifecycle at no higher priority. A no_sound note
             // keeps every other surface and only plays no sound. With "Silence chats opened by Bots and scheduled jobs"
             // on, a note a worker chat published plays none either.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
+            // Nor does a routine note in a crew pane while the hub's Do Not Disturb is on.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound && !hostDndQuietsNote(n)
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
               ringNote(n)
             }

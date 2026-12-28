@@ -4456,8 +4456,10 @@ than at one gate, so it is not folded into the approved set.
 held: `not_declared` (no `permissions.sessionApproval`), `consent_pending`,
 `disabled`, or `unavailable` (nothing readable, or the record and the enabled
 read disagree). Every `403 session_approval_not_granted`, from
-`deny_session_approval_caller` and from the question routes' post-body recheck,
-is built by `dashboard/session_approval_refusal.py`. It reads the cause again
+`deny_session_approval_caller`, from the question routes' post-body recheck and
+from the channel approve route's app-grant check and its re-read after the body
+(`handlers_channel._refuse_app_without_session_approval`), is built by
+`dashboard/session_approval_refusal.py`. It reads the cause again
 off the event loop, after the decision, and returns it as `cause`, with `error`
 saying who clears it: the developer adds
 `"sessionApproval": true` and updates the app (which disables it until the owner
@@ -7975,6 +7977,7 @@ and dispatches the row; no app markup or code runs in the menu.
   and with it `session_create_item: { app, id }`, the row it ran, for the title
   notice below (`createChatSlot` sends the field only when a row is named). The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
+  where a failed lookup counts as no directory,
   not sensitive; then not inside the data home), the overlap judged for the backend
   the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
   directory a Claude chat's launch accepts is not refused on the create, and applies

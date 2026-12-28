@@ -1277,8 +1277,18 @@ Four things the shape decides, each for a reason worth keeping:
   nothing about it** -- a `NO_CHANGE`. `PENDING` is the domain's not-concluded
   class -- `checks_incomplete`, `checks_pending`, `review_threads_incomplete` and
   the rest -- so a pending tick never counts and a watch is never retired for
-  being early. `PROVIDER_ERROR` never counts either, being no evidence about the
-  subject and already carrying its own budget. **Every other tick zeroes the
+  being early. An `ACTIONABLE` tick whose observation is `in_flight` counts as
+  not concluded too. The pull-request builder sets the flag on any `ACTIONABLE`
+  tick while a check is pending, for every provider, since all of them go
+  through it. A failed check beside running ones is the common case:
+  `checks_failed` outranks `checks_pending`, the fingerprint leaves the pending
+  checks out, and a later result can still fail and wake. Once no check is
+  pending the tick counts as before, so a red board that finished still
+  retires. The price is that a pending check that never finishes (a GitHub
+  `EXPECTED` status nobody posts, a GitLab manual job) holds such a watch until
+  its runtime budget, as a permanent draft is held. `PROVIDER_ERROR` never
+  counts either, being no evidence about the subject and already carrying its
+  own budget. **Every other tick zeroes the
   streak**, because it means the watch was working: a wake acted, a `RECORD_ONLY`
   held a change inside the coalescing floor, a `RETRY_PROVIDER` waited on
   incomplete evidence, a stop already ended it. Counting a deferral is the same

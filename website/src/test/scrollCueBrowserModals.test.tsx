@@ -1,5 +1,5 @@
 /**
- * The MCP and Skill browser modals cap their results column (and the skill
+ * The Skill browser modal caps its results column (and the skill
  * preview caps its bundle file list at max-h-40). With the scrollbar hidden
  * until scroll, a mouse user saw a list that just ended. Each scroller now
  * carries the MORE_BELOW_MASK fade while `useScrollEdgesY` reports rows below
@@ -19,9 +19,6 @@ const { mockApi, MockApiError } = vi.hoisted(() => {
   }
   return {
     mockApi: {
-      mcpDiscover: vi.fn(),
-      mcpDiscoverDetail: vi.fn(),
-      mcpDiscoverInstall: vi.fn(),
       discoverSkills: vi.fn(),
       previewDiscoveredSkill: vi.fn(),
       installDiscoveredSkill: vi.fn(),
@@ -35,7 +32,6 @@ vi.mock('../components/MarkdownRenderer', () => ({
 }))
 vi.mock('../components/SkillDirectoryBrowser', () => ({ SkillMetaStrip: () => null }))
 
-import McpBrowserModal from '../components/McpBrowserModal'
 import SkillBrowserModal from '../components/SkillBrowserModal'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 
@@ -76,27 +72,9 @@ function wrap(ui: React.ReactNode) {
   return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
 }
 
-const server = (id: string) => ({
-  id, name: id, title: id, description: 'd', provider: 'official', display_provider: 'MCP Registry',
-  version: '1', repo_url: '', installed: false, methods: ['npx'], deprecated: false,
-})
 const skill = (id: string) => ({
   id, name: id, description: 'd', provider: 'skillsh', display_provider: 'skills.sh',
   repo_url: '', author: 'a', installed: false, tags: [], installs: 1,
-})
-
-describe('MCP browser results column', () => {
-  it.each([
-    ['fades the bottom when servers sit below the fold', 300, true],
-    ['shows no fade when the list fits', 0, false],
-  ])('%s', async (_name, hidden, faded) => {
-    hiddenBelow['mcp-results-list'] = hidden
-    mockApi.mcpDiscover.mockResolvedValue({ results: [server('a'), server('b')], providers: ['official'] })
-    wrap(<McpBrowserModal open onClose={() => {}} />)
-    const list = await screen.findByRole('listbox')
-    expect(list.id).toBe('mcp-results-list')
-    await waitFor(() => expect(list.classList.contains(MASK_CLASS)).toBe(faded))
-  })
 })
 
 describe('Skill browser', () => {

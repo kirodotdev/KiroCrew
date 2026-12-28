@@ -11,6 +11,7 @@ import { DURABLE_PREF_KEYS } from '../lib/uiPrefsKeys'
 import { PREVIEW_FIRST_RUN_CARDS } from '../utils/previewFlags'
 import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { usePageIntro } from '../hooks/usePageIntro'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import type { AppsData } from '../pages/apps/useAppsData'
 import type { RegistryApp } from '../components/appstore/types'
 
@@ -174,6 +175,25 @@ describe('the page guide of Discover', () => {
     expect(guide()).toBeInTheDocument()
     sources()
     expect(pathBox()).toHaveValue(PATH)
+  })
+
+  it('Try one in chat is off and says why while the gateway is away, and on again after', async () => {
+    const { store } = visit()
+    act(() => { store.dispatch(sseDisconnected()) })
+    const off = within(guide()!).getByRole('button', { name: 'Try one in chat disabled — gateway offline' })
+    const why = 'Gateway offline — reconnect to create sessions'
+    expect(off).toBeEnabled()
+    expect(off).toHaveAttribute('aria-disabled', 'true')
+    expect(off).toHaveAttribute('title', why)
+    expect(within(guide()!).getByRole('button', { name: 'Turn off page guides' })).toBeEnabled()
+    fireEvent.click(off)
+    await act(async () => {})
+    expect(mocks.createChatSlot).not.toHaveBeenCalled()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: why })
+
+    act(() => { store.dispatch(sseConnected()) })
+    expect(store.getState().chat.agentSwitchNotice).toBeNull()
+    expect(within(guide()!).getByRole('button', { name: 'Try one in chat' })).not.toHaveAttribute('aria-disabled')
   })
 
   it.each([

@@ -1036,7 +1036,7 @@ export interface Notification {
   /** A held note's priority from before it was held; with Smart notification off
    *  the note is shown and counted with it again (`restoreHeldPriorities`). */
   held_priority?: string | null
-  /** A waiting note that asks now, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
+  /** A note the crew's own Do Not Disturb spares, for a hub's Do Not Disturb (backend `inbox.ASKS_NOW_FIELD`). */
   asks_now?: boolean
 }
 
