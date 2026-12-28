@@ -479,3 +479,21 @@ def test_a_python_name_is_not_resolved_to_a_delete_target() -> None:
 def test_dd_over_a_file_is_an_overwrite_not_a_delete() -> None:
     reading = analyzer.analyze("dd if=a of=b")
     assert reading["losses"] == [{"noun": "overwrite", "count": 1}]
+
+
+@pytest.mark.parametrize("opening", ["<<EOF", "<<-EOF"])
+def test_a_heredoc_the_shell_rewrites_is_not_previewed(opening: str) -> None:
+    command = f"cat {opening} >s.sh\necho \\\\'\nrm -rf ~\n'\nEOF\nbash s.sh"
+    step = analyzer.analyze(command)["steps"][-1]
+    assert step["scripts"] == [{"name": "s.sh", "reason": "written_unknown"}]
+
+
+def test_a_comment_in_a_rewritten_heredoc_stays_on_the_card() -> None:
+    reading = analyzer.analyze("bash <<EOF\necho a\\\n# b; rm -rf ~\nEOF")
+    assert reading["unchecked"] and "rm -rf ~" in str(reading["steps"])
+
+
+@pytest.mark.parametrize("command", ['rm -rf "$(pwd)"', "rm -rf $(pwd)/x y", "rm -rf a$(id)b"])
+def test_a_substituted_command_is_never_shown_as_a_target(command: str) -> None:
+    title = analyzer.analyze(command)["steps"][0]["title"]
+    assert title == {"k": "s.delete_files"}

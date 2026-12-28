@@ -226,7 +226,15 @@ def _count(targets: list[str | None]) -> int:
 
 
 def _names(targets: list[str]) -> str:
+    """The targets as written, or "?" when a ``$(...)`` cut one short or stands in it."""
+    if any(SUBST in t or t.endswith("$") for t in targets):
+        return "?"
     return ", ".join(targets)
+
+
+def _as_written(body: Any) -> bool:
+    """Whether a heredoc body reaches its reader unchanged."""
+    return body.quoted or not any(c in body.body for c in "$`\\")
 
 
 def _flag_tip(program: str, raw: str) -> str:
@@ -391,7 +399,7 @@ class _Shell:
                     _part(target, "", "w.append_to" if append else "w.write_to", path=path)
                 )
             body = command.heredocs[0] if command.heredocs else None
-            if body is not None and path.endswith((".sh", ".py")):
+            if body is not None and path.endswith((".sh", ".py")) and _as_written(body):
                 # Written text that is code: its comments go, as in any other code.
                 find = python_comments if path.endswith(".py") else shell_comments
                 self.skip += [(body.start + a, body.start + b) for a, b in find(body.body)]
@@ -405,10 +413,10 @@ class _Shell:
                     body is not None
                     and program == "cat"
                     and [w.raw for w in argv[1:]] in ([], ["-"])
-                    and (body.quoted or "$" not in body.body)
+                    and _as_written(body)
                     # Only this shape: the heredoc feeds stdin and stdout goes to this file.
                     and re.fullmatch(
-                        r"0?<<(?!<)[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?!<)[^ ]*",
+                        r"0?<<(?![<-])[^ ]* 1?>\|?[\w./-]*|1?>\|?[\w./-]* 0?<<(?![<-])[^ ]*",
                         " ".join(w.raw for w, _ in command.redirects),
                     )
                 )
@@ -592,7 +600,7 @@ class _Shell:
                 or "--recursive" in values
             )
             key_ = "s.delete_tree" if recursive else "s.delete_path"
-            if targets:
+            if targets and _names(targets) != "?":
                 step.say(key_, _DELETE, "bad", path=_names(targets))
             else:
                 step.say("s.delete_files", _DELETE, "bad")
@@ -601,7 +609,7 @@ class _Shell:
             )
         elif base == "dd" and any(v.startswith("of=") for v in values):
             path = next(v[3:] for v in values if v.startswith("of="))
-            step.say("s.overwrite", _DELETE, "bad", path=path)
+            step.say("s.overwrite", _DELETE, "bad", path=_names([path]))
             reading.lose(step, "overwrite", 1)
         elif base == "find" and any(v in _FIND_ACTIONS | _FIND_OUTPUTS for v in values):
             self._find(values, step)
@@ -927,18 +935,12 @@ class _Shell:
             body = command.heredocs[0]
             step.say("s.inline", _PROGRAM)
             step.fold = (body.start, body.end)
-            if not body.quoted and "$" in body.body:
+            if not _as_written(body):
                 reading.unread(step, "u.expanded")
-            if language == "python":
-                self.skip += [
-                    (body.start + a, body.start + b) for a, b in python_comments(body.body)
-                ]
-                read(body.body, step)
             else:
-                self.skip += [
-                    (body.start + a, body.start + b) for a, b in shell_comments(body.body)
-                ]
-                read(body.body, step)
+                find = python_comments if language == "python" else shell_comments
+                self.skip += [(body.start + x, body.start + y) for x, y in find(body.body)]
+            read(body.body, step)
             self.bodies.append((body.start, body.end))
         else:
             reading.unread(step, "u.from_input", name=base)
