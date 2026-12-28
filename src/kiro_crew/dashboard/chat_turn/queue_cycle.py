@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         synthesis_fire_verdict,
         teardown_hold_active,
         title_then_refresh,
+        turn_credit_cap,
     )
     from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
@@ -788,6 +789,7 @@ class _TurnExit:
         "actor",
         "bell_settled",
         "billed",
+        "capped_from",
         "depth",
         "ended",
         "engine_ended",
@@ -816,8 +818,10 @@ class _TurnExit:
         # The turn rang its own dead-turn note, or a person stopped it: its time
         # limit rings none (``_notify_turn_limit``).
         self.bell_settled = False
-        # What the engine billed the turn (``turn_stats._note_turn_billed``); None for nothing.
+        # What the engine billed the turn (``turn_billed._note_turn_billed``); None for nothing.
         self.billed: TurnUsage | None = None
+        # Set when the turn is a capped request's own: the row its rows start after.
+        self.capped_from: str | None = None
         self.depth = 0
         # How the turn ended (``turn_end_event.RESULTS``), for its
         # ``chat.turn.completed`` frame; None while it recorded none.
@@ -951,6 +955,7 @@ async def _end_turn_tail(
       queued entry in turn.
     """
     turn_exit.handed_off = True
+    turn_credit_cap.note_ended(slot, turn_exit)
     outcome = turn_exit.outcome
     # A Regenerate replaces the previous reply only now that the turn is over
     # and before a queued successor can start (``regenerate_swap``). Whatever

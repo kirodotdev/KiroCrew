@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_stats import _turn_clock
+    from kiro_crew.dashboard.chat_turn.turn_stats import _note_unrecorded_billing, _turn_clock
 
 
 def _session_stop_generation(turn) -> int:
@@ -1334,6 +1334,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     _native_tracker = turn._native_tracker
     slot = turn.slot
     state = turn.state
+    _note_unrecorded_billing(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.

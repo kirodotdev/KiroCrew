@@ -367,7 +367,7 @@ async def test_a_withdrawn_turn_is_kept_with_what_it_used(real, store, monkeypat
 
     from kiro_crew.acp.types import TurnUsage
     from kiro_crew.dashboard import crew_api_responses as responses
-    from kiro_crew.dashboard.chat_turn.turn_stats import _note_turn_billed
+    from kiro_crew.dashboard.turn_billed import _note_turn_billed
 
     async with _background(real, store, monkeypatch) as turn:
         slot = real.turn.entered[0]["slot"]
