@@ -222,6 +222,7 @@ def test_only_the_hooks_directory_consumers_read_the_config_key() -> None:
     allowed = {
         "agent_materialization/kiro_hooks.py": "the shared reader validates the setting",
         "sandbox_seals.py": "the launch seal snapshots the accepted folder",
+        "sandbox_roots_answer.py": "the spawn probe asks the folder as written, before any walk",
         "security/paths.py": "the file-tool fence snapshots the accepted folder",
     }
     found: set[str] = set()
@@ -394,8 +395,12 @@ def test_a_home_spelled_in_another_unicode_form_still_holds_its_sensitive_folder
     """macOS opens a home named ``Cafe\u0301`` as ``Caf\u00e9``: the fence matches both forms."""
     from kiro_crew.security import paths_targets
 
-    # As on macOS; ``raising=False`` lets the test fail by its assertions where it is absent.
-    monkeypatch.setattr(paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False)
+    if sys.platform != "darwin":
+        # As on macOS, where the real switch is tested unpatched. ``raising=False`` lets the
+        # test fail by its assertions where the switch is absent.
+        monkeypatch.setattr(
+            paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False
+        )
     home = tmp_path / home_name
     (home / ".ssh").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
