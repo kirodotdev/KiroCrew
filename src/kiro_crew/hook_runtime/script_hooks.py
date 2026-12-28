@@ -357,11 +357,6 @@ async def run_script_hook(
                 f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
                 f"{hook_policy_name(each)!r}, so it was not run{tools} ({gov_denied})"
             )
-        from kiro_crew.hook_event_governance import refusal_source
-
-        layer, bind = await timing.hop(
-            "gov_source", decision.ask, refusal_source, sk, agent, gov_denied
-        )
         return ScriptHookResult(
             hook_id=hook.id,
             hook_name=hook.name,
@@ -370,8 +365,9 @@ async def run_script_hook(
             exit_code=2,  # PreToolUse "block tool" convention
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),
-            governance_layer=layer,
-            governance_bind=bind,
+            # Who refused, as the refusal names it (``PolicyRefusal``); plain text names no one.
+            governance_layer=str(getattr(gov_denied, "layer", "") or ""),
+            governance_bind=str(getattr(gov_denied, "bind", "") or ""),
         )
     # Shell deny-list: the command runs via ``/bin/sh -c`` (``cmd /c`` on Windows)
     # below, OUTSIDE the ACP tool-permission/hook flow -- the same out-of-band

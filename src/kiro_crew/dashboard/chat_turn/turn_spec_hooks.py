@@ -79,6 +79,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
     should_queue_refusal_recovery,
 )
+from kiro_crew.hook_event_governance import PolicyRefusal
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -114,7 +115,6 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
     )
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
-    from kiro_crew.dashboard.chat_turn.cron_fork_offer import HookRefusalMarker
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
         _credential_tool_hint_for,
         _redact_display_text,
@@ -1309,10 +1309,10 @@ async def _fire(
                 who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
                 # Who refused rides on the marker, for the cron tab's Fork offer.
                 injected.append(
-                    HookRefusalMarker(
+                    PolicyRefusal(
                         f"BLOCKED:{who}:{r.failure_detail}",
-                        getattr(r, "governance_layer", ""),
-                        getattr(r, "governance_bind", ""),
+                        bind=getattr(r, "governance_bind", ""),
+                        layer=getattr(r, "governance_layer", ""),
                     )
                 )
                 logger.warning(

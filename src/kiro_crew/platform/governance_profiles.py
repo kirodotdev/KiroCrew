@@ -1573,12 +1573,14 @@ def governance_permits_each(
     except Exception:
         return dict.fromkeys(items, _degraded())
     decisions: dict[str, object] = {}
+    bind = getattr(getattr(profile, "bind", None), "type", "") or ""
     for item in items:
         try:
             if ceiling is None and profile is None:
                 decisions[item] = Decision(True, "ungoverned", rule="default")
             else:
-                decisions[item] = resolve(ceiling, profile, scope, item)
+                decided = resolve(ceiling, profile, scope, item)
+                decisions[item] = replace(decided, bind=bind) if bind else decided
         except PlatformCompositionError:
             raise
         except Exception:

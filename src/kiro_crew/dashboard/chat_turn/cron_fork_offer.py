@@ -3,33 +3,19 @@ typed a reply in a cron job's chat and hit the cron surface profile is pointed a
 fork, whose child runs as a normal dashboard chat (RFC ``rfc-cron-tab-refusal-fork-hint``).
 
 The profile may refuse the call itself (the tool gate's ``ToolHookResult``) or a
-PreToolUse hook the call needs (:class:`HookRefusalMarker`, the ``BLOCKED:`` marker
-``turn_spec_hooks`` writes for a hook governance refused to run, which blocks the call).
+PreToolUse hook the call needs (the ``BLOCKED:`` marker ``turn_spec_hooks`` writes for
+a hook governance refused to run is a ``PolicyRefusal`` naming who refused it).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.hook_event_governance import PolicyRefusal
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.hooks import ToolHookResult
-
-
-class HookRefusalMarker(str):
-    """A PreToolUse ``BLOCKED:`` marker for a hook governance refused to run, carrying
-    who refused it: the evaluator layer and the bind type of the profile, as
-    ``ToolHookResult.governance_layer`` / ``governance_bind`` carry them for a call."""
-
-    governance_layer: str
-    governance_bind: str
-
-    # Defaults, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text alone.
-    def __new__(cls, text: str, layer: str = "", bind: str = "") -> HookRefusalMarker:
-        self = super().__new__(cls, text)
-        self.governance_layer = layer
-        self.governance_bind = bind
-        return self
 
 
 def _fork_lifts(turn: _ChatTurn, layer: str, bind: str) -> bool:
@@ -78,9 +64,7 @@ def _cron_hook_fork_offer_meta(
         return meta
     blocks = [r for r in pre_hook_results if not isinstance(r, str) or r.startswith("BLOCKED:")]
     if not blocks or not all(
-        isinstance(r, HookRefusalMarker)
-        and _fork_lifts(turn, r.governance_layer, r.governance_bind)
-        for r in blocks
+        isinstance(r, PolicyRefusal) and _fork_lifts(turn, r.layer, r.bind) for r in blocks
     ):
         return meta
     return _offered(turn, meta)

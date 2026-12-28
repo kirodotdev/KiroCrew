@@ -194,6 +194,35 @@ async def test_a_hook_the_cron_profile_refuses_names_the_cron_surface_profile(pr
     assert who == ("profile", "surface")
 
 
+@pytest.mark.asyncio
+async def test_a_surface_refusal_of_an_agents_hook_names_the_surface_not_its_task_profile(
+    profiles,
+):
+    """The agent's own task profile permits the hook; the cron surface profile refuses
+    it. The refusal names the profile that refused, not the one bound to the agent."""
+    import dataclasses
+
+    from kiro_crew.agent_sdk.spec_hooks import _convert
+    from kiro_crew.hooks import run_script_hook
+
+    _write(
+        profiles,
+        "mate-task",
+        {
+            "name": "mate-task",
+            "bind": {"type": "task", "id": "mate"},
+            "capabilities": {"script_hooks": {"enabled": True}},
+        },
+    )
+    gp.reset_store()
+    hooks, _ = _convert("mate", {"hooks": {"preToolUse": [{"command": "echo hi"}]}})
+    (hook,) = [dataclasses.replace(h, spec_origin="user") for h in hooks]
+    result = await run_script_hook(hook, "", {"session_key": JOB_KEY})
+    assert result.refused
+    who = (getattr(result, "governance_layer", None), getattr(result, "governance_bind", None))
+    assert who == ("profile", "surface")
+
+
 # ── The job's key stays on the cron profile while the owner's turn runs ─────────
 
 
