@@ -54,6 +54,7 @@ from kiro_crew.apps.sel_routes import register_sel_routes
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.token_auth import replace_legacy_app_secret
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.pre_exec_stops import register_force_exit_stop
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -1453,3 +1454,18 @@ async def stop_spawned_backends_at_exit() -> None:
         await _await_stops(stops + [(name, _submit_stop(pool, name)) for name in names])
     finally:
         pool.shutdown(wait=False)
+
+
+def stop_spawned_backends_blocking() -> None:
+    """:func:`stop_spawned_backends_at_exit` for the second signal's force exit.
+
+    That exit runs on a thread of its own and ends in a hard exit, which would
+    leave every backend still tracked running under PID 1. The sweep stops each
+    backend on a worker of its own and only waits for them, so it needs no
+    particular loop and runs on a fresh one here. Bounded by the sweep's budget.
+    """
+    asyncio.run(stop_spawned_backends_at_exit())
+
+
+# Imported with the dashboard, which is what spawns backends, so registered then.
+register_force_exit_stop("App backends", stop_spawned_backends_blocking)

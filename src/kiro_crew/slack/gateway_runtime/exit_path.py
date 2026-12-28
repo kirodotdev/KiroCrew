@@ -677,9 +677,10 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # wedged disk delays this exit, never holds it. Never raises.
         from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
 
-        # The children the pre-exec stops would end (a pod's browser forward) outlive
-        # an os._exit too: each owner's blocking stop ends them.
-        run_force_exit_stops()
+        # The children the pre-exec stops would end (the app backends, the browser
+        # harness, the instance tunnels) outlive an os._exit too: each owner's
+        # blocking stop runs here, and the pre-exec stops on the loop meanwhile.
+        run_force_exit_stops(loop)
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the
@@ -1151,8 +1152,11 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # 3 s each), the session log's drain (about 7 s), the trace span flush
 # (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
 # 5 s), the Slack post record's drain (``sent_log.SHUTDOWN_DRAIN_SECONDS``, 2 s) and
-# the gateway.log drain (2 s) -- with room for the orphan sweep, which has
-# no bound of its own, so it only ever cuts a step that has overrun.
-_FORCE_EXIT_DEADLINE_SECS = 30.0
+# the gateway.log drain (2 s) -- and the stops before them, about 11 s: the
+# pre-exec stops' own bound plus a margin, with the app backend sweep (4 s for
+# launches to settle, then 6 s) running inside it. With room for the orphan
+# sweep, which has no bound of its own, so it only ever cuts a step that has
+# overrun.
+_FORCE_EXIT_DEADLINE_SECS = 45.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.
 _CTRL_C_MARK_WAIT_SECS = 5.0

@@ -20,6 +20,7 @@ import functools
 import io
 import logging
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -38,7 +39,7 @@ from kiro_crew import skill_usage
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.slack import gateway as gw
 from kiro_crew.slack import sent_log
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, default_timeout
 from kiro_crew.tracing import provider as tracing_provider
 
 
@@ -245,6 +246,82 @@ async def test_the_force_exit_runs_every_force_exit_stop(monkeypatch, seams) -> 
     _join_force_exit(seams)
     assert ran == ["child"]
     seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_the_force_exit_runs_the_pre_exec_stops_on_the_loop(monkeypatch, seams) -> None:
+    """A browser harness or an instance tunnel outlives ``hard_exit`` too: its pre-exec
+    stop runs on the gateway's loop, which still turns, before the exit."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    loop = asyncio.get_running_loop()
+    ran_on: list[asyncio.AbstractEventLoop] = []
+
+    async def _stop() -> None:
+        ran_on.append(asyncio.get_running_loop())
+        seams.compat.hard_exit.assert_not_called()
+
+    pre_exec_stops.register_pre_exec_stop("Supervised child", _stop)
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    # Joined off the loop: the stop it runs needs this loop to turn.
+    exits = [t for t in seams.threads if t.name == "kc-force-exit"]
+    assert len(exits) == 1
+    await asyncio.to_thread(exits[0].join, FALLBACK_TIMEOUT_SECS)
+    assert not exits[0].is_alive()
+    assert ran_on == [loop]
+    seams.compat.hard_exit.assert_called_once_with(0)
+
+
+@pytest.mark.asyncio
+async def test_force_exit_stops_on_the_loop_thread_skip_the_loop_ones(monkeypatch) -> None:
+    """Run inline on the loop's own thread, waiting on that loop would block it: the
+    blocking stops still run, the loop ones are left to the graceful exit."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(pre_exec_stops, "_force_exit_stops", {})
+    stop = AsyncMock(name="pre-exec stop")
+    monkeypatch.setattr(pre_exec_stops, "_stops", {"child": stop})
+    ran: list[str] = []
+    pre_exec_stops.register_force_exit_stop("blocking", lambda: ran.append("blocking"))
+
+    pre_exec_stops.run_force_exit_stops(asyncio.get_running_loop())
+
+    assert ran == ["blocking"]
+    stop.assert_not_called()
+
+
+def test_the_app_backend_sweep_is_a_force_exit_stop() -> None:
+    """Registered at import, so a second signal's ``hard_exit`` cannot leave a
+    tracked backend running under PID 1. In a child process: the floor gives every
+    test an empty registry."""
+    code = (
+        "import kiro_crew.apps.hooks_integration as h, kiro_crew.pre_exec_stops as s\n"
+        "print(s._force_exit_stops.get('App backends') is h.stop_spawned_backends_blocking)\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert run.stdout.split() == ["True"], run.stderr
+
+
+def test_the_blocking_backend_sweep_stops_every_tracked_backend(monkeypatch) -> None:
+    from kiro_crew.apps import hooks_integration
+
+    stopped: list[str] = []
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", lambda: ["app"])
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", lambda n: bool(stopped.append(n)))
+
+    hooks_integration.stop_spawned_backends_blocking()
+
+    assert stopped == ["app"]
 
 
 @pytest.mark.asyncio
