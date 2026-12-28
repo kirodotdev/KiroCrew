@@ -15,6 +15,7 @@ import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { Btn, ContentSkeleton, IconButton, SearchInput } from '../../components/ui'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 import { useDetailsInPlace } from '../../hooks/useDetailsInPlace'
+import { useGroupMoves } from '../../hooks/useGroupMoves'
 import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
 import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { compareText, fmtListParts, fmtNumber } from '../../i18n/format'
@@ -42,7 +43,6 @@ import {
   type McpGroup, type McpStatusKind, type PendingChange, type ScopeKey,
 } from './mcpServerModel'
 import { MCP_SERVER_PARAM, useMcpRowHighlight } from './useMcpRowHighlight'
-import { useMcpRowMoves } from './useMcpRowMoves'
 
 async function fetchServers(): Promise<McpServer[]> {
   return await api.mcpServers()
@@ -107,7 +107,7 @@ export default function McpTab(props: McpTabProps = {}) {
 const intoView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: 'center' })
 
 /** The servers that connections use, placed by the `<names/>` tag of the line that says so.
- *  Each name opens its server in this list: its tool switches and setup are only here. */
+ *  Each name opens its server in this list, where its setup is. */
 function ConnectedServers({ servers }: { servers: { server: string; label: string }[] }) {
   const [params] = useSearchParams()
   const hrefs = servers.map(({ server }) => {
@@ -317,6 +317,8 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
       void checkSwitchedOn(Object.entries(submittedDraft(submitted)!.pending).filter(([, p]) => p.scopes?.kirocrew).map(([name]) => name))
       if (r.applied !== 0) onSaved?.()
     },
+    // A refused change does not hold back the others: the list says which were saved.
+    onError: refreshLists,
   })
 
   const discard = () => {
@@ -377,9 +379,6 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
     onMutate: () => { probeRound.start(); setAnswered(new Set()) },
     onSuccess: data => {
       probeRound.writeRound(data)
-      // The round read the list when it started: a server added or removed since
-      // then is wrong in it.
-      void queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
       // These rows are a fresh check, so a Reconnect failure that said "the status
       // shown is from the last check" is no longer true.
       setFailedChecks(new Set())
@@ -487,7 +486,7 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
   }
 
   const groupOf = (s: McpServer, kind: McpStatusKind) => mcpGroup(kind === 'checking' ? settledKind(s) : kind)
-  const rowMoves = useMcpRowMoves(new Map(own.map(s => [s.name, groupOf(s, kindOf(s))])))
+  const rowMoves = useGroupMoves(new Map(own.map(s => [s.name, groupOf(s, kindOf(s))])))
 
   const current = servers.find(s => s.name === openName) ?? null
   // Kiro Crew's own server is locked on, by its SAVED state: one that is off keeps
