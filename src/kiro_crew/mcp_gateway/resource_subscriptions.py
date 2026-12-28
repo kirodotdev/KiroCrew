@@ -705,6 +705,15 @@ class ResourceSubscriptionService:
             return None
         return record.subscriptions.get(uri)
 
+    def held(self) -> list[tuple[str, str, str, SubscriptionMeta]]:
+        """Every held subscription: (session, server, URI, its record)."""
+        return [
+            (record.session_key, record.server, uri, meta)
+            for record in list(self._records.values())
+            for uri, meta in record.subscriptions.items()
+            if uri in record.uris or uri in record.paused_uris
+        ]
+
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         """Whether the holder or this URI is paused, excluding the daily wake budget."""
         record = self._records.get((session_key, server))
@@ -736,12 +745,16 @@ class ResourceSubscriptionService:
         *,
         day: str,
         limit: int,
-    ) -> Optional[int]:
-        """Count one wake on UTC *day* before delivery; return the day's count.
+    ) -> Optional[tuple[int, SubscriptionMeta]]:
+        """Count one wake on UTC *day* before delivery; return the day's count and the
+        subscription as it was charged.
 
         ``None`` means the expected subscription is gone or the service is closed.
-        Zero means its daily budget is exhausted. The deciding check and increment
-        are serialized, and a counted charge is stored before it is published.
+        A count of zero means its daily budget is exhausted. The deciding check and
+        increment are serialized, and a counted charge is stored before it is
+        published. The returned copy is read under the same lock, so its
+        instruction and grant are the ones of the subscription this wake was
+        charged to, whatever re-subscribe commits next.
         """
 
         def _charge(meta: SubscriptionMeta) -> bool:
@@ -758,7 +771,22 @@ class ResourceSubscriptionService:
         meta, changed = await self._update_meta_if((session_key, server), uri, _charge)
         if meta is None or meta.id != subscription_id:
             return None
-        return meta.wakes if changed else 0
+        return (meta.wakes if changed else 0), meta
+
+    async def bind_address(
+        self, session_key: str, server: str, uri: str, subscription_id: str, to: str
+    ) -> Optional[str]:
+        """The address *subscription_id* wakes: its own, or *to* written once into a record
+        that has none (one written before addresses were stored). None when it is gone."""
+
+        def _bind(meta: SubscriptionMeta) -> bool:
+            if meta.id != subscription_id or meta.to:
+                return False
+            meta.to = to
+            return True
+
+        meta, _ = await self._update_meta_if((session_key, server), uri, _bind)
+        return meta.to if meta is not None and meta.id == subscription_id else None
 
     async def refund_wake(
         self, session_key: str, server: str, uri: str, subscription_id: str, *, day: str
@@ -831,13 +859,25 @@ class ResourceSubscriptionService:
     # -- writes --------------------------------------------------------------
 
     async def subscribe(
-        self, session_key: str, server: str, uri: str, *, instruction: str = ""
+        self,
+        session_key: str,
+        server: str,
+        uri: str,
+        *,
+        instruction: str = "",
+        bind_for: Optional[Callable[[str], Awaitable[tuple[str, str]]]] = None,
     ) -> dict[str, Any]:
         """Subscribe *session_key* to *uri* on *server*; the server's answer.
 
         *instruction* is what the subscription's wakes carry (§4.9.2). The same
         (session, server, URI) again keeps its id and wake count and replaces
         the instruction (§4.9.3).
+
+        *bind_for* answers, for the subscription id, the inbox address of the
+        conversation it wakes and the setter's signed right; it is awaited
+        inside the commit, under the write lock, and both are stored in the
+        same write as the subscription. Every subscribe replaces the right; one
+        with no *bind_for* stores none and keeps the address it had.
 
         Raises :class:`SubscribeRefused` with the reason when a cap, the switch,
         the store or the gateway rules the subscribe out before it reaches the
@@ -1084,8 +1124,14 @@ class ResourceSubscriptionService:
                             if uri not in proposed.uris:
                                 proposed.uris.append(uri)
                             kept = proposed.subscriptions.get(uri)
+                            sub_id = kept.id if kept is not None else new_subscription_id()
+                            # No binder (the CLI, or the switch off): the address stays.
+                            kept_to = kept.to if kept is not None else ""
+                            to, grant = await bind_for(sub_id) if bind_for else (kept_to, "")
                             proposed.subscriptions[uri] = SubscriptionMeta(
-                                id=kept.id if kept is not None else new_subscription_id(),
+                                id=sub_id,
+                                grant=grant,
+                                to=to,
                                 instruction=instruction,
                                 wake_day=kept.wake_day if kept is not None else "",
                                 wakes=kept.wakes if kept is not None else 0,

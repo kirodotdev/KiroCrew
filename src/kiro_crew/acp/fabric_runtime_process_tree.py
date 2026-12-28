@@ -113,12 +113,12 @@ async def guarded_tree_pass_on(
     read inside its walk's executor call, and one snapshot of *recorded* (row 4.84).
     """
     loop = asyncio.get_running_loop()
-    if not root_holds():
-        return TreePass("refused")
     # One snapshot, on the loop before the first await: the executor calls and the
     # targets filter read it, never the caller's live mapping, which the loop may
     # change while a call runs (AcpClient updates its record in place).
     recorded_then = dict(recorded)
+    if not await loop.run_in_executor(executor, root_holds):
+        return TreePass("refused")
 
     def first_walk() -> "tuple[list[int], dict[int, str | None]]":
         # Add-only mode compares each recorded child's start id with what reads back
@@ -177,7 +177,7 @@ async def guarded_tree_pass_on(
             return TreePass("unchanged")
         record = {**recorded, **confirmed}
         write = functools.partial(probes.write, confirmed, parent_pid=pid)
-    if not root_holds():
+    if not await loop.run_in_executor(executor, root_holds):
         return TreePass("refused")
     if not await loop.run_in_executor(executor, write):
         return TreePass("write_failed", confirmed=confirmed, kept=kept)

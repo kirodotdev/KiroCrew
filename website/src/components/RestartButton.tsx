@@ -7,13 +7,16 @@ import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import ErrorNotice from './ErrorNotice'
 
-export default function RestartButton({ onRestarted, quiet = false }: {
+export default function RestartButton({ label, onRestarted, quiet = false }: {
+  /** Names what restarts, where nothing beside the button says it. */
+  label?: string
   /** Every open chat now runs the saved config. */
   onRestarted?: () => void
   /** A plain button, where nothing waits for a restart. */
   quiet?: boolean
 } = {}) {
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
+  const name = label ?? i18nT('components.restartButton.apply_restart')
   const [restarting, setRestarting] = useState(false)
   const [ok, setOk] = useState('')
   const [err, setErr] = useState('')
@@ -26,9 +29,9 @@ export default function RestartButton({ onRestarted, quiet = false }: {
     // chat. The confirm says what stays (chats, history), that a running reply
     // finishes first, and what does not wait, before anything happens.
     if (await confirm({
-      title: i18nT('components.restartButton.apply_restart'),
+      title: name,
       body: i18nT('components.restartButton.confirm'),
-      confirmLabel: i18nT('components.restartButton.apply_restart'),
+      confirmLabel: name,
       danger: false,
     }) !== true) return
     setRestarting(true)
@@ -116,7 +119,7 @@ export default function RestartButton({ onRestarted, quiet = false }: {
         <span className={`transition-transform duration-300 ${restarting ? 'animate-spin' : 'group-hover:rotate-12'}`}><Zap className="lucide-inline" /></span>
         {restarting
           ? <span>{i18nT('components.restartButton.restarting')}</span>
-          : <span>{i18nT('components.restartButton.apply_restart')}</span>
+          : <span>{name}</span>
         }
       </button>
     </div>

@@ -2084,10 +2084,15 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   per returned scope — so a companion re-surfaces its Claude toggle with no core
   edit, and the public build (empty list) shows Kiro only.
   - **`/api/mcp/apply` omitted-field semantics (contract).** A per-server change
-    object carries a presence boolean per scope. Every scope key, the core
-    `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
+    object carries a presence boolean per scope. Every scope key, `kirocrew`, the
+    core `kiroGlobal` and each seam scope `f"{id}Global"`, is `omit → preserve`: an
     omitted key leaves that file as it is, the entry and its `disabled` flag,
-    and only an explicit `false` removes the server. The
+    and only an explicit `false` turns the server off in Kiro Crew or removes it
+    from a global. A page therefore sends only the scope its user changed, so a copy
+    of the others that another tab made stale is never written back. When the change
+    removes the last global entry, the store first gets what only that entry said
+    ([mcp](../../architecture/mcp.md)); with `kirocrew` left out, the on or off state
+    the server had goes along. The
     OSS SPA does not know a companion's scope keys, so it omits them, and
     omit-preserve keeps an unrelated apply from silently deleting a
     companion-managed server from its provider global (e.g. `~/.claude.json`); a

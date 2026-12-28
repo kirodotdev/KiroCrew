@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _sanitize_open_slot_key,
         _sync_dashboard_slots,
         _transcripts_may_be_remote_only,
+        _unsaved_notice,
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
@@ -1469,6 +1470,8 @@ async def _build_recent_session(
     :class:`_BeingDeleted`; a session that is to be left alone (closed, deleted or already
     open by now) is ``False``.
     """
+    from kiro_crew.dashboard.state import _normalize_slot_key
+
     state, conv_log, reads, files = run.state, run.conv_log, run.reads, run.files
     key = session.get("key", "")
     meta, messages, _member_id, agent, effort_marker, tail = await files.read(
@@ -1538,4 +1541,7 @@ async def _build_recent_session(
             pending_backfills=run.pending_backfills,
             lazy_tail=tail,
         )
+    # By the tab's own name: an old file name gives *slot_name* a prefix the tab lacks.
+    slot = state._slots.get(_normalize_slot_key(slot_name))
+    await _unsaved_notice.note(state, slot, key, read=files.read)
     return slot_name in state._slots

@@ -18,7 +18,7 @@ from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.dashboard import resource_event_sink as sink
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.events.local import LocalEvents
-from kiro_crew.events.resource_source import SOURCE_RESOURCE, ResourceSource
+from kiro_crew.events.resource_source import SOURCE_RESOURCE, THIS, ResourceSource
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message, NotNow
@@ -239,8 +239,11 @@ class Holders:
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         return False
 
-    async def charge_wake(self, *a: Any, **k: Any) -> int | None:
-        return 1
+    async def charge_wake(self, *a: Any, **k: Any) -> tuple[int, Any] | None:
+        return 1, self.held[(a[0], a[1], a[2])]
+
+    async def bind_address(self, *a: Any) -> str | None:
+        return a[4]
 
 
 def _busy_slot() -> SimpleNamespace:
@@ -261,15 +264,15 @@ async def test_a_chat_busy_for_an_hour_gets_one_turn_with_the_newest(
     holders = Holders()
     session = "dashboard:tab-1"
 
-    async def address_of(_key: str) -> str:
-        return CHAT.inbox
+    async def where(_key: str, _to: str) -> str:
+        return THIS
 
     inbox = sink.ChatInbox(lambda: wakes)
     events = LocalEvents(sink.store_path(home), inbox)
     source = ResourceSource(
         events,
         holders,
-        address_of,
+        where,
         build_event=sink.signed_event,
         async_send=inbox,
         window_secs=0.0,
@@ -277,12 +280,12 @@ async def test_a_chat_busy_for_an_hour_gets_one_turn_with_the_newest(
     await source.start()
     store, address = _store(home)
     try:
-        holders.held[(session, "files", "file:///a")] = SimpleNamespace(
-            id="rs1", instruction="read it"
-        )
         said = sink._said("files", "rs1", "file:///a", "read it")
         grant = wake_rights.sign_grant(CHAT.inbox, "rs1", said, follows=True)
-        await source.put(session, "files", "file:///a", "rs1", grant=grant, to=CHAT.inbox)
+        # The right is the subscription's own; the row comes with the first update.
+        holders.held[(session, "files", "file:///a")] = SimpleNamespace(
+            id="rs1", instruction="read it", grant=grant, to=CHAT.inbox
+        )
         for _ in range(10):
             fields = {"session_key": session, "server": "files", "uri": "file:///a"}
             source.handle(

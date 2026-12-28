@@ -1856,7 +1856,8 @@ the slot detail page read, a fork and a peer transfer). A bounded open (`GET
 /api/chat/slots/{slot}` with `limit`) of a row whose window has not loaded does not
 load it: the row holds nothing in memory, so `slot_window_tail.read_row_page`
 serves the page as a ranged read of the transcript, decoding only the rows it
-returns, behind the same transient-role byte search. A hit, a failed read, a load
+returns, behind the same transient-role byte search. A hit, a failed read, a row that owes
+its "not saved" notice (*A chat stored only under an old file name*), a load
 that lands during the read, or a rotated archive whose rows the page needs or
 whose row count is not stored sends the open down the usual
 path, which loads the window first. A read that reaches a pending
@@ -3847,6 +3848,36 @@ public so callers that account for or reclaim a session's disk usage
 re-deriving the sanitization. A second copy of that rule would drift the moment
 this one changed, and the failure is silent and destructive: the pairing misses,
 and a caller deleting "the session" removes one half and leaves the other behind.
+
+### A chat stored only under an old file name
+
+An earlier version could store a dashboard chat as `dashboard_dashboard_<name>.jsonl`.
+The chat is read from that file, but every save goes to `dashboard_<name>.jsonl`.
+`write_guards.delete_won` finds no file there, takes the chat for a deleted one and
+drops the rows. **Such a chat says so when it opens**: `dashboard/unsaved_notice.py` adds
+a `notice` row after the owner's reopen and after the start has built the tab. The dashboard
+draws it from its token `chat_not_saved` in the reader's language (`gatewayNotice.ts`).
+
+It asks `delete_won` itself about the built slot, so the row shows when the saves are
+refused and only then. A failed read is tried once more and then adds no row: the save
+that meets it is tried again too. At the start the check has the start's own limits (*No file
+can hold the restore*), and one that runs out of time adds no row and is not tried again. A
+persistent chat whose old file records no `created_at` gets no row: its first turn writes the
+plain file's metadata line (`bind_session_execution`), and with no creation time to compare
+`delete_won` then lets its saves through. A tab
+whose rows still wait on disk gets the row when they load, so the start reads none of them,
+and a bounded open of such a tab loads its window. The row carries the time of the row before
+it, or none, is not sent live and is skipped by the sidebar's activity and unread scans
+(`slot_row_memo`), so it moves no sidebar time and marks nothing unread. It does not count as a row that waits to be
+saved, so a close that a new message interrupts does not fail over it, and a clear leaves it in
+the window (`unsaved_notice.row_index`). Only a stacked name is asked about, so any
+other chat costs one string test. No file of the chat is changed. The row points to a new chat, because a fork of such a chat is refused too.
+
+The start can also replay a stacked copy onto a tab that is already open, and that tab's
+saves then stop. The row shows there too, once. In a Bot's thread its token is
+`bot_chat_not_saved`, because a Bot has no second chat. The Bot's own chat page draws no notice
+rows (`isCrewmateChatRow`, decision 2026-10-09), so that row shows where Sessions draws the
+thread. A stacked copy alone never opens as a Bot's thread.
 
 - `set_title(key, title)` — persists a title into the session's metadata line (first line of JSONL)
 

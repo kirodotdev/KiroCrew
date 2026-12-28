@@ -326,6 +326,19 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "the page."
                         ),
                     },
+                    "summaries": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {"type": "object"},
+                        "description": (
+                            "Optional summaries of your refresh data; leave it out to "
+                            "keep them, [] removes them. Each is "
+                            '`{"name", "from": [refresh types], "prompt"}` (up to 400 '
+                            "characters). Crew writes `custom.latest.<name>.data.text`, "
+                            "calling a model only when that data changed, at most 24 "
+                            "calls an hour for all of them, once your owner turns each on."
+                        ),
+                    },
                     "widgets": {
                         "type": "array",
                         "maxItems": 4,

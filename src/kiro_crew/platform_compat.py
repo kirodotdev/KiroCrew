@@ -137,6 +137,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.platform_compat_winproc",
     "kiro_crew.platform_compat_wintree",
     "kiro_crew.platform_compat_kill",
+    "kiro_crew.platform_compat_swap",
     "kiro_crew.platform_compat_metrics",
 )
 
@@ -593,6 +594,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         limit_malloc_arenas,
         linux_memory_psi_full_avg10,
         log_malloc_arena_cap,
+        macos_available_pages,
         macos_vm_statistics,
         macos_volume_available_bytes,
         memory_pressure_level,
@@ -704,6 +706,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _DARWIN_MAXPATHLEN,
         _DARWIN_OFF_START_TVSEC,
         _DARWIN_OFF_START_TVUSEC,
+        _DARWIN_PBI_PGID_OFFSET,
         _DARWIN_PBI_PPID_OFFSET,
         _DARWIN_PBI_START_TVSEC_OFFSET,
         _DARWIN_PBI_START_TVUSEC_OFFSET,
@@ -877,6 +880,16 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         startfile_with_user_lookup,
         stdout_renders_escapes,
         strftime,
+    )
+    from kiro_crew.platform_compat_swap import (  # noqa: F401
+        _DEFAULT_SWAP_DIR,
+        _SWAP_USAGE_SYSCTL,
+        _SWAPFILE_PREFIX_MAX,
+        _SWAPFILE_PREFIX_SYSCTL,
+        MACOS_SWAP_GROWTH_MARGIN_BYTES,
+        _swap_dir,
+        _XswUsage,
+        macos_swap_headroom_bytes,
     )
     from kiro_crew.platform_compat_trust import (  # noqa: F401
         _ACL_GROUP,

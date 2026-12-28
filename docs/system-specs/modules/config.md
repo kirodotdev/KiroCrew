@@ -255,13 +255,21 @@ writers refuse, so it works on a full disk, over a file that is `{}`, cannot be 
 (one nested too deep to parse included; set aside first; `replacing_config` holds the config lock from the first check to the end), and over an outside edit held for review, which
 it keeps and names. A copy whose content does not match its digest is counted as damaged and is neither
 listed, restored nor offered as an undo. A save by another process can rename the version it
-replaces after the list was read; `config_history.read` then looks for it once under its new name. It prints
+replaces after the list was read; `config_history.read` then looks for it once under its new name. One that a
+save removed after the list was read (`config_history.gone`) is not counted as damaged. A version whose settings are
+in effect already is not written again, unless the next load would carry the default Bot's template into
+`agent.default_agent` after one of the two and not after the other (`config_put_back.same_template`; for a file
+whose `default_agent` names no row, the default Bot is the one the load picks, `migration.resolved_default_row`): the
+digest leaves `meta` out, so a file from before 0.10 and a later one can share an id. When they do and those settings are
+in effect, the id names the newest file that would change that, and the list marks as in effect only a file that would not. It prints
 the command that undoes it when the replaced version was kept, and the one that uses a held edit when that
 is a kept version. When the config writer would refuse that version for what it holds, such as a provider key
 in plain text (`loader_document.content_refusal` asks the writer's own rules), it prints no command, but the
 version's id, the folder its file is in (the name ends with `<id>.json`: retention can delete one copy and a
 save renames the newest), the writer's reason, and to set the settings back by hand with `config edit`, never
-copying a refused value. With no room even for the new file it changes nothing and says how much to
+copying a refused value. When the two share an id and the next load would carry another template after the
+one than after the other, the undo is `config set agent.default_agent` with the template the replaced file
+carried, as the load would store it, or `kirocrew` when it carried none; it needs no kept file. With no room even for the new file it changes nothing and says how much to
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no
@@ -297,6 +305,10 @@ the notification log, because an agent can write there.
 (once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
 save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
 `config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
+A new note whose log write failed is written at the next sync. The refused-save mark goes, and the sandbox mark is
+left, only once the note is in the log, so a restart before that rings again. While the sandbox is off, only its
+newest note stays open. An ended one is saved as read and resolved in
+one row (`ack_notification(ts, fields=...)`) and stays open until that write lands.
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at

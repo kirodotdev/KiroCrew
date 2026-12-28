@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { AlertTriangle, Braces, RefreshCw, Trash2 } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { Btn, Toggle } from '../../components/ui'
 import { fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -14,12 +15,12 @@ import McpRowClientSecret from './McpRowClientSecret'
 import McpServerSignIn, { type McpSignInPlan } from './McpServerSignIn'
 import { McpFixButton, type McpServerOps } from './McpServerRow'
 import McpToolsPanel from './McpToolsPanel'
-import { asksForSignIn, canCheck, disabledInSharedConfig, isEditable, failedLast, isRemovable, keyOnOAuthServer, mcpFix, mcpReasonLine, mcpSourceLabel, tempRefusalNote, type McpFix, type McpStatusKind, type PendingChange, type ScopeKey } from './mcpServerModel'
+import { asksForSignIn, canCheck, disabledInSharedConfig, isEditable, failedLast, isRemovable, keyOnOAuthServer, lastCheckedAt, mcpFix, mcpReasonLine, mcpSourceLabel, tempRefusalNote, type McpFix, type McpStatusKind, type PendingChange, type ScopeKey } from './mcpServerModel'
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({ label, tip, children }: { label: string; tip?: string; children: ReactNode }) {
   return (
     <div className="flex gap-3 py-1.5 text-[13px]">
-      <dt className="w-20 shrink-0 text-muted">{label}</dt>
+      <dt className="w-20 shrink-0 text-muted">{label}{tip && <span className="ml-1 inline-flex align-middle"><InfoTip text={tip} placement="top" /></span>}</dt>
       <dd className="m-0 min-w-0 flex-1 break-words text-text">{children}</dd>
     </div>
   )
@@ -118,6 +119,7 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
   onToggleTool: (tool: string, enabled: boolean) => void
 }) {
   const configOff = disabledInSharedConfig(s)
+  const checkedAt = lastCheckedAt(s)
   const probeError = s.status === 'error' ? s.error : undefined
   // The probe never started this server and says why; nothing failed.
   const notProbed = s.status === 'outdated' && !s.probeFailing ? s.error : undefined
@@ -182,12 +184,12 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
           </Fact>
         )}
         <Fact label={i18nT('pages.mcpServers.fact_source')}>{mcpSourceLabel(s)}</Fact>
-        {!!s.probedAt && (
+        {checkedAt > 0 && (
           <Fact label={i18nT('pages.mcpServers.fact_checked')}>
-            <span title={fmtDateTime(s.probedAt * 1000)}>{timeAgo(s.probedAt)}</span>
+            <span title={fmtDateTime(checkedAt * 1000)}>{timeAgo(checkedAt)}</span>
           </Fact>
         )}
-        <Fact label={i18nT('pages.mcpServers.fact_on_in')}>
+        <Fact label={i18nT('pages.mcpServers.fact_on_in')} tip={i18nT('pages.mcpServers.on_in_hint')}>
           <OnIn server={s} on={on} pending={pending} locked={locked} builtinLocked={builtinLocked} extraScopes={extraScopes} onToggle={onToggleScope} />
         </Fact>
         {/* A Bot's worker gets a server only from that Bot's own abilities
@@ -201,6 +203,7 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
           server={s.name}
           tools={s.tools}
           disabledTools={s.disabledTools || []}
+          offInFile={s.disabledToolsShared || []}
           pendingTools={pendingTools}
           locked={s.enabled === false || kind === 'blocked'}
           notice={denyNotice}

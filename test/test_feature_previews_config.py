@@ -137,6 +137,49 @@ def test_a_default_on_preview_is_on_until_the_owner_saves_false(tmp_config):
     assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
 
 
+@pytest.mark.parametrize("saved,on", [({}, False), ({"bot_messaging": True}, True)])
+def test_bot_messaging_is_off_until_the_owner_saves_true(tmp_config, saved, on):
+    from kiro_crew.channel_host import bot_messaging
+
+    tmp_config.write_text(json.dumps({"dashboard": {"feature_previews": saved}}), encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.feature_previews.get("bot_messaging", False) is on
+    assert bot_messaging.preview_on(cfg) is on
+
+
+def test_bot_messaging_requires_a_readable_overlay(tmp_config, monkeypatch):
+    from kiro_crew.channel_host import bot_messaging
+    from kiro_crew.config import loader
+
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {"bot_messaging": True}}}),
+        encoding="utf-8",
+    )
+    overlay = tmp_config.parent / "config.local.json"
+    overlay.write_text(
+        json.dumps({"dashboard": {"feature_previews": {"bot_messaging": False}}}),
+        encoding="utf-8",
+    )
+    read = loader.read_config_text
+
+    def unreadable(path, **kwargs):
+        if path == overlay:
+            raise PermissionError("overlay unreadable")
+        return read(path, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(loader, "read_config_text", unreadable)
+        cfg = KiroCrewConfig.load()
+        assert cfg._overlay_unreadable is True
+        assert bot_messaging.preview_on(cfg) is False
+
+    assert bot_messaging.preview_on(KiroCrewConfig.load()) is False
+    overlay.write_text("{}", encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert cfg._overlay_unreadable is False
+    assert bot_messaging.preview_on(cfg) is True
+
+
 def _make_dangling(path):
     path.symlink_to(path.parent / "missing-target.json")
 

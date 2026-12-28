@@ -4507,6 +4507,8 @@
         "throttle_resuming": "Requests are being throttled — finishing this answer…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "New messages in this chat are not saved. Copy what you want to keep.",
+        "chat_not_saved": "New messages in this chat are not saved. Start a new chat to write messages that are saved.",
         "context_overflow_compacting": "This chat got too big to send. It is compacted to continue.",
         "context_overflow_removing_images": "This chat got too big to send. Images are removed to continue.",
         "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",
@@ -4676,7 +4678,7 @@
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
         "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
-        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. Of the background tasks it could measure and stop, this one used the most memory ({{mb}} MB).",
+        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. It was one of the background tasks using the most memory ({{mb}} MB).",
         "queue_removal_unsaved": "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.",
         "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
       },
@@ -6742,7 +6744,17 @@
         "off_failed": "{{source}} refresh was switched off after it failed",
         "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
         "not_recording": "Refreshes are paused: Crew isn't recording page data right now.",
-        "bot_paused": "Refreshes are paused while this Bot is paused."
+        "bot_paused": "Refreshes are paused while this Bot is paused.",
+        "summary_off": "“{{source}}” summary is off",
+        "summary_off_teammate": "“{{source}}” summary is off · the Crew's owner turns it on",
+        "summary_turn_on": "Turn on",
+        "summary_on": "“{{source}}” summary is on",
+        "summary_turn_off": "Turn off",
+        "summary_definition": "Reads {{sources}}: “{{prompt}}”",
+        "summary_refused": "“{{source}}” summary is blocked by the security policy and not running",
+        "summary_cost": "Uses model credits only after a change in {{sources}}, at most {{calls}} calls an hour.",
+        "summary_turn_on_tip": "Writes a short text about them on this page.",
+        "summary_remove_approval": "Remove approval"
       }
     },
     "migrationPage": {

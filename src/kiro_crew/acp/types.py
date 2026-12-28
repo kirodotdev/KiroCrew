@@ -830,6 +830,9 @@ class TurnUsage:
     #: Entries the engine listed that ``request_ids`` does not carry (malformed,
     #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
     request_ids_dropped: int = 0
+    #: Prompt answers the turn took that gave no token counts
+    #: (``claude_queued_steer``): with one, the counts above are not the whole turn's.
+    unbilled_answers: int = 0
 
 
 #: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
@@ -1611,6 +1614,8 @@ class AcpPromptStats:
     request_ids: tuple[str, ...] = ()
     # The frame's entries ``request_ids`` does not carry; assigned with it.
     request_ids_dropped: int = 0
+    # See ``TurnUsage.unbilled_answers``. PER-TURN.
+    unbilled_answers: int = 0
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.
@@ -1847,6 +1852,7 @@ class AcpPromptStats:
             context_sum_tokens=context_sum,
             request_ids=self.request_ids,
             request_ids_dropped=self.request_ids_dropped,
+            unbilled_answers=self.unbilled_answers,
         )
 
     @staticmethod
