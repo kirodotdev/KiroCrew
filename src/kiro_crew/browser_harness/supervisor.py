@@ -753,6 +753,14 @@ class HarnessSupervisor:
 
     # ── internals ──
 
+    def forget_failed_try(self) -> None:
+        """Drop the last try's failure: an install that just finished answers it.
+
+        A live connection, a start in progress and a stop in progress keep their state.
+        """
+        if self._connection == ERROR:
+            self._set(DISCONNECTED, "")
+
     def _set(self, connection: str, detail: str) -> None:
         self._connection = connection
         self._detail = detail

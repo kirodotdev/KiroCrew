@@ -152,6 +152,12 @@ hard exit of a graceful shutdown that ran out of time: the same cleanup hook and
 `pre_exec_stops` seam as the supervisor (below), under a registration of its own
 (`Browser Harness install`), so neither stop waits on the other's time limit.
 
+**A successful install clears the last failure.** The connection keeps the detail of
+its last failed try, which often says to click Install. When an install job
+succeeds, `HarnessSupervisor.forget_failed_try` sets a connection in `error` back to
+`disconnected`, so Settings shows Test and not that old text. A failed job, and a
+connection that is live, starting or stopping, change nothing.
+
 **Startup auto-install.** The owner never has to press Install: at every gateway
 start, in the background task that first reclaims a stray daemon
 (`server_runtime/browser_lifecycle.py`) and then takes its turn as the last job of the
