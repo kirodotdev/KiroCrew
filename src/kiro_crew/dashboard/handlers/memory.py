@@ -282,8 +282,9 @@ def _store_unavailable_response(
     """
     message = f"the vector store for memory store {store!r} is unavailable"
     if document and isinstance(error, OSError):
-        reason = error.strerror or type(error).__name__
-        message = f"{document} of memory store {store or 'default'!r} can't be opened: {reason}"
+        # The guarded reader's own refusal (a hard link, a size over the cap) has only a text.
+        reason = error.strerror or str(error) or type(error).__name__
+        message = f"{document} of memory store {store or 'default'!r} is unavailable: {reason}"
     elif error is not None:
         message = f"memory store {store or 'default'!r} is unavailable: {error}"
     message, _ = redact_local_paths(message)

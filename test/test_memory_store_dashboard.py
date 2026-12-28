@@ -1296,7 +1296,7 @@ async def test_a_document_that_cannot_be_opened_is_named_and_the_stats_still_ans
     answer = await handler(_request("GET", route, env.state()))
     assert answer.status == 503
     assert _body(answer) == {
-        "error": f"{filename} of memory store 'default' can't be opened: Permission denied",
+        "error": f"{filename} of memory store 'default' is unavailable: Permission denied",
         "code": "store_unavailable",
     }
     stats = await memory_handlers.api_memory_stats(
@@ -1304,6 +1304,34 @@ async def test_a_document_that_cannot_be_opened_is_named_and_the_stats_still_ans
     )
     assert stats.status == 200
     assert _body(stats)["has_legacy_memory"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal,reason",
+    [
+        (lambda path: OSError(f"Refusing {path}: it has 2 hard links"), "it has 2 hard links"),
+        (lambda path: OSError(), "OSError"),
+    ],
+    ids=["reader-refusal", "no-text"],
+)
+async def test_a_document_the_reader_refuses_keeps_the_reason_and_hides_the_path(
+    env, monkeypatch, refusal, reason
+) -> None:
+    mem = env.markdown(DEFAULT_MEMORY_STORE)
+
+    def refuse(self):
+        raise refusal(self._preferences_file)
+
+    monkeypatch.setattr(type(mem), "read_preferences", refuse)
+    answer = await memory_handlers.api_memory_preferences(
+        _request("GET", "/api/memory/preferences", env.state())
+    )
+    assert answer.status == 503
+    error = _body(answer)["error"]
+    assert error.startswith("preferences.md of memory store 'default' is unavailable: ")
+    assert error.endswith(reason)
+    assert str(mem._preferences_file) not in error
 
 
 # ── 11. The stats probe for legacy markdown runs off the event loop ──────────

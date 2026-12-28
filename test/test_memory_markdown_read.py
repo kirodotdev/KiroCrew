@@ -1456,6 +1456,7 @@ async def test_private_anchor_get_returns_scoped_unavailable_reason_without_cont
     body = json.loads(response.text)
     assert body["code"] == "store_unavailable"
     assert "member-alice" in body["error"] and "hard links" in body["error"]
+    assert body["error"].startswith(f"{document}.md of memory store ")
     assert "DO-NOT-EXPOSE-THIS-PRIVATE-CONTENT" not in response.text
 
 
