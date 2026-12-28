@@ -42,7 +42,7 @@ describe('thrown request text (#60983)', () => {
     const qc = client()
     const { result } = renderHook(() => useBoardColumnMutations({
       queryClient: qc, setBoardError: vi.fn(), orderedColumns: [], rawColumns: [], columnsReady: true,
-      paintedWidthRef: { current: 260 }, widenForBoard: vi.fn(), setSeedError,
+      paintedWidthRef: { current: 260 }, widenForBoard: vi.fn(), setSeedError, setSeedErrorReport: vi.fn(),
     }), { wrapper: wrap(qc) })
     await act(async () => { await result.current.seedStateLanesMutation.mutateAsync().catch(() => undefined) })
     expect(setSeedError).toHaveBeenCalledWith('Check the connection to the gateway, then press Try again.')
