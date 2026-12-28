@@ -125,6 +125,11 @@ def pgroup_exists(pgid: int) -> bool:
     return True
 
 
+def _taskkill_encoding() -> str:
+    """The codec taskkill writes its redirected error output with (OEM on Windows)."""
+    return "oem" if IS_WINDOWS else "utf-8"
+
+
 def _raise_taskkill_error(pid: int, rc: int, stderr: bytes) -> None:
     """Translate a Windows taskkill non-zero rc into ProcessLookupError /
     PermissionError / OSError so callers' POSIX-style ``except`` guards
@@ -136,7 +141,7 @@ def _raise_taskkill_error(pid: int, rc: int, stderr: bytes) -> None:
     (PermissionError, POSIX analog of EPERM); anything else = generic
     OSError with the stderr blob.
     """
-    msg = (stderr or b"").decode("utf-8", "replace").strip() or f"taskkill rc={rc}"
+    msg = (stderr or b"").decode(_taskkill_encoding(), "replace").strip() or f"taskkill rc={rc}"
     exc: OSError
     if rc == 128:
         exc = ProcessLookupError(f"[taskkill rc=128] {msg}")
