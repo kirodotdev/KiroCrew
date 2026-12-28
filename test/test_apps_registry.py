@@ -1560,7 +1560,7 @@ def _fake_which(present):
     """A ``shutil.which`` that honours ``path=`` and finds *name* in the *present* dirs."""
 
     def _which(name, path=None):
-        for d in (path or "").split(os.pathsep):
+        for d in (os.environ["PATH"] if path is None else path).split(os.pathsep):
             if d in present:
                 return f"{d}/{name}"
         return None
