@@ -65,7 +65,7 @@ function Approvals({ conversation }: { conversation: string }) {
 | `useBots()` | `GET /v1/crew/bots`, every page |
 | `useGrant()` | `GET /v1/crew/grant`, and `problem`: `revoked`, `paused`, `signed_out` or `unreachable` |
 | `useConversationItems(id)` | `GET /v1/conversations/{id}/items`, oldest first |
-| `usePendingApprovals(id?)` | `GET /v1/crew/approvals?state=pending`; with a conversation id, kept current from `GET /v1/crew/events` |
+| `usePendingApprovals(id?)` | `GET /v1/crew/approvals?state=pending`; with a conversation id, kept current from `GET /v1/crew/events`, and `GET /v1/crew/grant` while the grant is paused |
 | `useResponseStream()` | `POST /v1/responses` streamed; `cancel` is `POST /v1/responses/{id}/cancel` |
 
 A read hook returns `{ data, error, loading, refresh }`. `useResponseStream`
@@ -137,6 +137,10 @@ function App() {
   without reading a fresh list. A 429 keeps the cursor and list without setting
   an error, and retries after a growing wait. When a stream ends cleanly, it
   reads the pending list again before resuming from the last event number.
+  While the owner has paused the grant it sets the error and reads
+  `GET /v1/crew/grant`, at most 10 seconds apart, until the grant is resumed;
+  then it reads the list again. Your server must forward that route too.
+  When the grant does not read as paused, it tries once more and then stops.
   The SDK hides keepalive comments, so even a healthy but quiet stream
   reconnects this way.
 - **Leaving stops the turn.** The gateway stops a turn whose stream nobody
