@@ -151,8 +151,9 @@ class SetAside:
             if not (self.source.exists() and self.source.samefile(self.kept_at)):
                 os.chmod(self.kept_at, 0o600)
         logger.warning(
-            "the config.json that was replaced is set aside in %s. To use it, copy all of its "
-            "text, run `kirocrew config edit`, and paste it over what the editor shows",
+            "the config.json that was replaced is set aside in %s. To use it, run "
+            "`kirocrew config edit` and set the settings you want from it by hand. Do not copy "
+            "a key: if the editor's save is refused, set it the way the message says",
             self.kept_at,
         )
 
@@ -327,6 +328,20 @@ def read(copy: Copy) -> dict | None:
         return None
     document = parse(content)
     return document if document is not None and digest(document) == copy.digest else None
+
+
+def gone(copy: Copy) -> bool:
+    """Whether no file has *copy* any more: a save can remove an old one after it was listed."""
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            copy.path.lstat()
+            return False
+        _renamed(copy)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass  # It cannot be told, so it is not said to be gone.
+    return False
 
 
 def _renamed(copy: Copy) -> Path:

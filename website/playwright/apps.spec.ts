@@ -46,6 +46,12 @@ test.beforeEach(async ({ page }) => {
   await showBuiltin(page)
 })
 
+test.afterEach(async ({ page }) => {
+  // Library and an app's page read the list again on each opening. A read still inside
+  // route.fetch when the test ends throws once the page closes; drop the handler first.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 /**
  * Catalog cards. The same aria-label is emitted by FeaturedSpotlight AND
  * AppListRow, so one app can legitimately match 2-3 times on

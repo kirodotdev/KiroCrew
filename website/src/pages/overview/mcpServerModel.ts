@@ -177,6 +177,12 @@ export type McpStatusKind =
   | 'connected' | 'signed_in' | 'sign_in_needed' | 'cant_connect' | 'cant_start'
   | 'not_checked' | 'blocked' | 'off' | 'checking'
 
+/** When the server was last checked, in seconds, or 0: `probedAt` keeps the time of the
+ *  last good check while a later one fails. */
+export function lastCheckedAt(s: Pick<McpServer, 'probedAt' | 'lastFailedAt'> | undefined): number {
+  return Math.max(s?.probedAt ?? 0, s?.lastFailedAt ?? 0)
+}
+
 /** A last reading too old to stand by: the gateway keeps one for 30 minutes. A
  *  quarantined row and one the probe refused before any start are also
  *  `outdated`, but a new check is not what they wait for. */

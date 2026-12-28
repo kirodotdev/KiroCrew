@@ -59,6 +59,8 @@ WORKER_REPORT_PREFIX = "[Worker report]"
 MAX_REPORT_CHARS = 4000
 #: How long the single writer waits before retrying a failed write.
 PENDING_WRITE_RETRY_SECS = mate_pending_writer.PENDING_WRITE_RETRY_SECS
+#: How long an adopt waits for the kept record to drop a deleted Bot's reports.
+HANDOVER_WRITE_TIMEOUT_SECS = 30.0
 
 _BEGIN = "<<<worker reply"
 _END = ">>>end of worker reply"
@@ -822,6 +824,63 @@ def forget_reports_of(state: Any, slug: str) -> list[str]:
     return gone
 
 
+async def hand_over_thread(state: Any, thread_key: str) -> bool:
+    """Drop what deleted Bot thread *thread_key* holds before another Bot takes the key.
+
+    A Bot that adopts a deleted Bot's kept memory store derives the same thread key.
+    A delete that closed no worker (the CLI's) leaves the deleted Bot's reports held
+    here and in the kept record, and its workers running. So the reports held for the
+    key go, the kept ones too once the writer reads the record (``_merge_loaded``),
+    and the open sessions it created, and those that sent the reports held or out for
+    delivery, are fenced: what they report later is never held. A scheduled run's
+    session is not fenced: the schedule outlives the delete under the same member id,
+    so its later runs are the adopting Bot's. Returns whether the record has dropped
+    them, so the adopt is refused rather than leaving them for the next start.
+    """
+    fenced = [
+        key
+        for key, slot in list(getattr(state, "_slots", {}).items())
+        if getattr(slot, "_created_by", "") == thread_key
+    ]
+    # A batch out for delivery comes back through ``return_from_delivery`` when its
+    # turn is refused; its sessions are fenced so it is not put back for the new Bot.
+    for batch in (_pending(state).get(thread_key), _delivering(state).get(thread_key)):
+        fenced += [
+            entry["key"]
+            for worker, entry in (batch or {}).items()
+            if isinstance(entry.get("key"), str) and not worker.startswith("cron:")
+        ]
+    _fenced_workers(state).update(fenced)
+    _handed_over(state).add(thread_key)
+    if _pending(state).pop(thread_key, None):
+        logger.info("dropped the worker reports of deleted Bot thread %s", thread_key)
+    generation = mate_pending_writer.changed(state)
+    try:
+        return await asyncio.wait_for(
+            mate_pending_writer.written(state, generation), HANDOVER_WRITE_TIMEOUT_SECS
+        )
+    except asyncio.TimeoutError:
+        return False
+
+
+def _handed_over(state: Any) -> set[str]:
+    """Thread keys :func:`hand_over_thread` handed to another Bot. Held in memory."""
+    keys = getattr(state, "_mate_handed_over_threads", None)
+    if not isinstance(keys, set):
+        keys = set()
+        state._mate_handed_over_threads = keys
+    return keys
+
+
+def _fenced_workers(state: Any) -> set[str]:
+    """The sessions :func:`hand_over_thread` fenced. Held in memory: a restart ends them."""
+    fenced = getattr(state, "_mate_fenced_workers", None)
+    if not isinstance(fenced, set):
+        fenced = set()
+        state._mate_fenced_workers = fenced
+    return fenced
+
+
 def has_pending_report(state: Any, key: str) -> bool:
     """Whether a worker report waits for thread *key* or is being removed."""
     return bool(_pending(state).get(key) or _delivering(state).get(key))
@@ -1310,6 +1369,9 @@ def _record_report(
     """
     from kiro_crew.mate_capability_catalog import session_unusable
 
+    if key in _fenced_workers(state):
+        logger.info("dropped a report from %s, a worker of a deleted Bot", key)
+        return _pending_generation(state)
     reports = _pending(state).setdefault(thread_key, {})
     worker = worker or key
     prior = reports.get(worker)

@@ -2484,7 +2484,9 @@ be answerable from the manifest, as `spawn` and `jobs` are.
 > leaves the app off. A companion program on the same machine can send the user to
 > that page in the desktop app with `kirocrew://apps/detail/<name>`; the link opens
 > the page and nothing more, so the consent click stays the user's. It is enforced for app-token
-> user-session calls, in addition to `permissions.api`. The app must be enabled.
+> user-session calls, in addition to `permissions.api`. The channel agent approve route
+> (`POST /api/channels/{id}/agents/{aid}/approve`) refuses an app-token caller without it
+> too ([api-reference](api-reference.md#approvals)). The app must be enabled.
 > The grant reaches existing local user-owned sessions only; cron, system, remote
 > and other apps' sessions are denied, and a member-mode session is denied unless
 > the manifest also declares `permissions.memberThreads`, which admits a

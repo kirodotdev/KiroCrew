@@ -590,6 +590,9 @@ export interface McpServer {
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null
+  /** The tools the Kiro CLI config file switches off. A chat adds them to Kiro Crew's
+   *  own list, so only that file turns one on again. */
+  disabledToolsShared?: string[]
   /** WHY the row is off, when the switch is not the honest story: `invalid`
    *  means the config's `disabled` is not a boolean (`"false"`, `1`, `null`) and
    *  the backend read it fail-closed -- an invalid value never launches a

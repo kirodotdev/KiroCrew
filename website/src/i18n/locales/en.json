@@ -4659,7 +4659,7 @@
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
         "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
-        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. Of the background tasks it could measure and stop, this one used the most memory ({{mb}} MB).",
+        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. It was one of the background tasks using the most memory ({{mb}} MB).",
         "queue_removal_unsaved": "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.",
         "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
       },
