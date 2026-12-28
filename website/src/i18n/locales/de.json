@@ -14546,7 +14546,7 @@
         "share_refused_other": "{{count}} Server, die du teilen willst, werden nicht geteilt: {{names}}. Jeder Chat startet seinen eigenen MCP-Server.",
         "share_refused_review": "Freigabe öffnen",
         "share_status_failed": "Konnte nicht prüfen, ob die Server, die du teilen willst, freigegeben sind.",
-        "unreadable_file": "{{productName}} konnte {{file}} nicht lesen, weil {{reason}}. Die MCP-Server darin werden nicht aufgeführt.",
+        "unreadable_file": "{{productName}} konnte {{file}} nicht lesen, weil {{reason}}. Die MCP-Server darin fehlen möglicherweise in dieser Liste.",
         "unreadable_files_failed": "Konnte nicht prüfen, welche MCP-Konfigurationsdateien übersprungen wurden.",
         "apply": "Anwenden",
         "applying": "Wird angewendet…",

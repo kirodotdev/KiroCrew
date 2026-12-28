@@ -268,7 +268,11 @@ prefix as their working directory, because a pod gateway's cwd is the agent's
 workspace and a `pip/` package written there would otherwise run as the owner the
 moment they press Install. Their environment also sets `PIP_CONFIG_FILE` to the
 null device, so pip loads no config file (the user's `~/.config/pip/pip.conf` or
-`~/.pip/pip.conf`, `/etc/pip.conf`, the venv's own). The one exception to the
+`~/.pip/pip.conf`, `/etc/pip.conf`, the venv's own), and
+`PYTHONDONTWRITEBYTECODE=1`: `pip --python` restarts the gateway's pip under the
+venv's interpreter, which does not load the write ban the Mac app's interpreter
+ships, and a cache written beside that pip would break the app's code signature
+(see [desktop-app](../../build/desktop-app.md)). The one exception to the
 `PIP_*` scrub is the first pip install attempt when the user has pip index
 settings: its `PIP_CONFIG_FILE` stays the null device, and it carries whichever
 of the five index keys (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,

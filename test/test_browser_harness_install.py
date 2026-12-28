@@ -806,7 +806,13 @@ def test_the_installers_children_get_a_scrubbed_env_and_the_prefix_as_cwd(
     assert not any(
         k.upper().startswith(("PYTHON", "PIP_"))
         for k in env
-        if k not in ("PYTHONIOENCODING", "PIP_NO_INPUT", "PIP_CONFIG_FILE")
+        if k
+        not in (
+            "PYTHONIOENCODING",
+            "PYTHONDONTWRITEBYTECODE",
+            "PIP_NO_INPUT",
+            "PIP_CONFIG_FILE",
+        )
     )
     assert env["PYTHONIOENCODING"] == "utf-8" and env["PIP_NO_INPUT"] == "1"
     # The null device, not the inherited file: pip then loads no config file at all.
@@ -828,6 +834,26 @@ def test_the_installers_children_get_a_scrubbed_env_and_the_prefix_as_cwd(
     install._run([sys.executable, "-I", "-c", "pass"], 1.0, cwd=prefix)
     assert seen["cwd"] == str(prefix)
     assert "PYTHONPATH" not in seen["env"]  # type: ignore[operator]
+
+
+@_REAL_CHILD
+def test_a_pip_restarted_in_the_venv_writes_no_bytecode_beside_its_sources(tmp_path: Path) -> None:
+    """The gateway's pip lives in the signed Mac app, where one added file breaks the seal.
+
+    ``pip --python <venv>`` runs that pip again as a plain script under the venv's
+    interpreter, so only the environment can stop it from caching what it imports.
+    """
+    shipped = tmp_path / "shipped"
+    (shipped / "shipped_pip").mkdir(parents=True)
+    (shipped / "shipped_pip" / "__init__.py").write_text("LOADED = True\n", encoding="utf-8")
+    runner = shipped / "runner.py"
+    runner.write_text("import shipped_pip\nprint(shipped_pip.LOADED)\n", encoding="utf-8")
+    before = sorted(shipped.rglob("*"))
+
+    result = install._run([sys.executable, str(runner)], FALLBACK_TIMEOUT_SECS, cwd=tmp_path)
+
+    assert result.stdout.strip() == "True", result.stderr
+    assert sorted(shipped.rglob("*")) == before
 
 
 @_REAL_CHILD

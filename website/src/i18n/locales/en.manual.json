@@ -8418,7 +8418,7 @@
         "share_refused_other": "{{count}} servers set to share are not shared: {{names}}. Each chat launches its own MCP server.",
         "share_refused_review": "Open Sharing",
         "share_status_failed": "Could not check whether the servers set to share are approved.",
-        "unreadable_file": "{{productName}} could not read {{file}} because {{reason}}. Its MCP servers are not listed.",
+        "unreadable_file": "{{productName}} could not read {{file}} because {{reason}}. Its MCP servers may be missing from this list.",
         "unreadable_files_failed": "Could not check which MCP config files were skipped.",
         "not_verified": "Not verified",
         "not_probed_routing_guide": "How to route this server through the MCP gateway",

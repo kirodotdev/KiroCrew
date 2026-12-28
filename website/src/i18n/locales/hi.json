@@ -14546,7 +14546,7 @@
         "share_refused_other": "साझा करने के लिए सेट {{count}} सर्वर साझा नहीं हैं: {{names}}। हर चैट अपना MCP सर्वर शुरू करती है।",
         "share_refused_review": "साझा करना खोलो",
         "share_status_failed": "जाँच नहीं हो सकी कि साझा करने के लिए सेट सर्वर मंज़ूर हैं या नहीं।",
-        "unreadable_file": "{{productName}} {{file}} को नहीं पढ़ सका, क्योंकि {{reason}}। इसके MCP सर्वर सूची में नहीं हैं।",
+        "unreadable_file": "{{productName}} {{file}} को नहीं पढ़ सका, क्योंकि {{reason}}। हो सकता है कि इसके MCP सर्वर इस सूची में न हों।",
         "unreadable_files_failed": "यह जाँच नहीं हो सकी कि कौन-सी MCP कॉन्फ़िग फ़ाइलें छोड़ी गईं।",
         "apply": "लागू करें",
         "applying": "लागू हो रहा है…",
