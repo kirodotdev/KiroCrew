@@ -153,6 +153,17 @@ describe('OtherCrewsBots', () => {
     expect(localStorage.getItem(OPEN_KEY)).toBe('1')
   })
 
+  it('opens again for a search typed again after a click folded it', async () => {
+    const { rerender } = setup('scou', false, 0, false)
+
+    await screen.findByText('Scout', undefined, BOTS_CHAIN())
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nT('pages.membersPage.other_crews_heading')) }))
+    expect(screen.queryByText('Scout')).not.toBeInTheDocument()
+    rerender(<ul><OtherCrewsBots search="" /></ul>)
+    rerender(<ul><OtherCrewsBots search="scou" /></ul>)
+    expect(screen.getByText('Scout')).toBeInTheDocument()
+  })
+
   it('shows a failed read during a search even while folded', async () => {
     setup('scou', true, 0, false)
 

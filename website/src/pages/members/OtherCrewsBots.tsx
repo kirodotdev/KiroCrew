@@ -71,12 +71,14 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     retry: false,
   })
   const [userOpen, setUserOpen] = usePersistedBool(OTHER_CREWS_OPEN_KEY, false)
+  const needle = search.trim().toLowerCase()
   // A click with a search typed folds or opens the rows for that search only;
-  // the saved choice is the one made with no search.
+  // the saved choice is the one made with no search. Any change to the search,
+  // clearing it too, drops that click, so a search typed again opens as new.
   const [searchFold, setSearchFold] = useState<{ needle: string; open: boolean } | null>(null)
+  if (searchFold && searchFold.needle !== needle) setSearchFold(null)
   const { selectInstance } = useSelectInstance(instances)
   const dispatch = useAppDispatch()
-  const needle = search.trim().toLowerCase()
   const openBot = (crewId: string, name: string) => {
     const w = warm[crewId]
     const reloads = selectInstance(crewId)
@@ -112,7 +114,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
   // not remembered.
   const autoOpen = needle !== '' && (groups.length > 0 || botsQuery.isError)
   const open = needle === '' ? userOpen
-    : searchFold?.needle === needle ? searchFold.open
+    : searchFold ? searchFold.open
     : userOpen || autoOpen
   const toggle = () => (needle === '' ? setUserOpen(!open) : setSearchFold({ needle, open: !open }))
   // With a search typed, the count is the matches shown. Without one it is the
