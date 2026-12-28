@@ -91,9 +91,9 @@ next chat founding one that fails; a session start there timed out (an
 `AcpRequestTimeout` marked `session_start_failed`, joiner or founder, no memo: a
 SIGSTOPped engine took the timed-out session straight back on its resume, by its
 sticky placement, and timed it out again); the engine could not read the
-organization's settings (a `KasGovernanceOffError`, joiner or founder: it reads them
-once, at its start, so every session on it starts without its tools; each chat that
-failed there is started once more, on another engine); the RSS case above (`rss_limit_for`;
+organization's settings (a `KasGovernanceOffError`, joiner or founder: until the
+engine's own next read every session that starts there has no tools and fails too; each
+chat that failed there is started once more, on another engine); the RSS case above (`rss_limit_for`;
 see *An engine over its RSS ceiling* below); it is past its
 `max_age_secs` (`FabricRuntimeOwnership._drained_for_age`, checked at placement, cheap
 and without I/O); a co-tenant's `session/close` went unconfirmed

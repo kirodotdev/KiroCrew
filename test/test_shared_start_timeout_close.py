@@ -152,8 +152,8 @@ def test_a_founders_timeout_with_cotenants_closes_the_engine_and_kills_nothing(f
 def test_chats_on_an_engine_with_the_settings_unread_each_start_again_elsewhere(
     fresh_table, fabric
 ):
-    """The engine reads them once, at its start. While others are on it, main's mark on the
-    failure says that a new start meets the same engine; closed, it does not."""
+    """While others are on the engine, main's mark on the failure says that a new start
+    meets the same engine; closed, it does not."""
     unread = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
     fresh = _PlacedRuntime(pid=7586, backend=ACP_BACKEND_KAS)
     spawn = spawner(unread, fresh)

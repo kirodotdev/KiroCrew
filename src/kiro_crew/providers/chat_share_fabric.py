@@ -665,7 +665,7 @@ class ChatSharePlacement:
         joins first (:func:`_close_poisoned`). A *failure* on a process that is dead
         is marked :data:`SHARED_ENGINE_DIED`: the claim starts again on another one. So is
         a chat's, by main's own mark, when the engine never read the organization's
-        settings: the engine is closed here, so the next start reads them on another.
+        settings: the engine is closed here, so the next start is on another.
         """
         _close_poisoned(runtime, self.joined, failure)
         if isinstance(failure, KasGovernanceOffError):
@@ -846,8 +846,8 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
     stays open so each next chat does not found another that fails. A session start
     that timed out closes it too, joiner or founder and with no memo: an engine that
     did not answer one (stopped, wedged) took the same session back on its resume.
-    So does an engine that could not read the organization's settings: it reads them
-    once, at its start, so every session on it would start without its tools.
+    So does an engine that could not read the organization's settings: every session
+    that starts there before the engine's own next read has no tools and fails too.
     Never raises.
     """
     server = _failed_mcp_server(failure)
