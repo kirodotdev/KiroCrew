@@ -23610,6 +23610,7 @@
       "state_failed": "{{productName}} ist nicht erreichbar",
       "allow_mic": "Erlaube das Mikrofon in den Einstellungen",
       "busy": "Arbeitet noch an der letzten Anfrage",
+      "start_helper": "Einen Helfer starten: {{task}}?",
       "not_taken": "Warte, bis dieser Chat frei ist, und sende dann noch einmal.",
       "not_taken_editor": "Beende die Bearbeitung der wartenden Nachricht im Chat und sende dann noch einmal.",
       "not_taken_stopping": "Warte einen Moment und sende dann noch einmal.",

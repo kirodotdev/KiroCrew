@@ -24140,6 +24140,7 @@
       "state_failed": "No se pudo conectar con {{productName}}",
       "allow_mic": "Permite el micrófono en Configuración",
       "busy": "Sigue con la solicitud anterior",
+      "start_helper": "¿Iniciar un ayudante: {{task}}?",
       "not_taken": "Espera a que este chat esté libre y vuelve a enviar.",
       "not_taken_editor": "Termina de editar el mensaje en espera en el chat y vuelve a enviar.",
       "not_taken_stopping": "Espera un momento y vuelve a enviar.",

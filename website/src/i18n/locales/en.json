@@ -10265,6 +10265,7 @@
       "state_failed": "Could not reach {{productName}}",
       "allow_mic": "Allow microphone in Settings",
       "busy": "Still working on the last request",
+      "start_helper": "Start a helper: {{task}}?",
       "not_taken": "Wait until this chat is free, then send again.",
       "not_taken_editor": "Finish editing the waiting message in the chat, then send again.",
       "not_taken_stopping": "Wait a moment, then send again.",

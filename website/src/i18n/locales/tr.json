@@ -23610,6 +23610,7 @@
       "state_failed": "{{productName}} uygulamasına ulaşılamadı",
       "allow_mic": "Ayarlar'da mikrofona izin verin",
       "busy": "Önceki istek hâlâ sürüyor",
+      "start_helper": "Bir yardımcı başlatılsın mı: {{task}}?",
       "not_taken": "Bu sohbet boşalana kadar bekleyin, sonra yeniden gönderin.",
       "not_taken_editor": "Sohbette bekleyen iletiyi düzenlemeyi bitirin, sonra yeniden gönderin.",
       "not_taken_stopping": "Biraz bekleyin, sonra yeniden gönderin.",
