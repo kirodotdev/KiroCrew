@@ -8569,8 +8569,8 @@ One text says when a crew agent stops for a person. It lives in
   request can take, a clearly best option, a ruling already made, a done
   report even when the next step is the person's), and the safety
   holds (another spelling of a blocked effect is the same block; the reroute
-  path must not hit (a)-(e) itself; no bypassing an approval or review, no ask
-  to loosen a rule, sandbox or approval mode).
+  path must not hit (a)-(e) itself). The rules name no approval mode and no
+  bypass of an approval: the gateway enforces approvals from outside.
 - `CONDUCTOR_ASK_TAIL`: a worker's ask is a claim the conductor checks against
   (a)-(e).
 - `WORKER_ASK_TAIL`: try an allowed path before `blocked` or `question`;
