@@ -999,7 +999,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
             logger.warning("capability-manager mcp uninstall failed for %r: %s", name, exc)
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the
-    # Kiro Crew store (<data home>/mcp.json). The Add Custom path writes a
+    # Kiro Crew store (<data home>/mcp.json). The Add your own path writes a
     # server ONLY to the store, so removing one of those left the entry (and
     # its projection into the agent spec) in place while the response said
     # removed:false. ``removed`` is true when EITHER store held the entry.
@@ -1219,7 +1219,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     # Saved as before (back-compat), but a field of the wrong shape is named in
     # the reply: this file is the one kiro-cli reads too, and a list command,
     # string args or list env lands there unchanged. The shape rule is the
-    # Add Custom form's; body-scope import because mcp_custom imports this module.
+    # Add your own form's; body-scope import because mcp_custom imports this module.
     from kiro_crew.dashboard.handlers.mcp_custom import _validate_spec
 
     shape_error = _validate_spec({**entry, **({"env": body["env"]} if body.get("env") else {})})

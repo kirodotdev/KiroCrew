@@ -881,6 +881,11 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
     """End the startup drain's attempt: an accepted card it did not start waits
     for a person like any other restored card, so readers stop counting it as
     work coming. A started card's successor is picked by id, not by this mark."""
+    from contextvars import copy_context
+
+    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard.chat_runner import _RESTORED_DRAIN_IDS
+
     released = False
     for key in keys:
         slot = state._slots.get(key)
@@ -888,6 +893,18 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
             released = item.pop(RESTORED_BOOT_ACCEPTED_KEY, False) or released
     if released:
         state.push_slots_update()
+    # An accepted card kept its thread busy, and one the drain let go or dropped left no
+    # turn end for a report that waited behind it: each such thread's reports go now.
+    # Outside the drain's accepted ids, so the report turn's own drain never sends a
+    # card the start let go.
+    due = [key for key in keys if mate_thread_wakes.has_pending(state, key)]
+    if not due:
+        return
+    outside_the_drain = copy_context()
+    outside_the_drain.run(_RESTORED_DRAIN_IDS.set, {})
+    loop = asyncio.get_running_loop()
+    for key in due:
+        loop.call_soon(mate_thread_wakes.schedule_flush, state, key, context=outside_the_drain)
 
 
 # Startup publishes the memory task after restoring slots; there is no event for that assignment.

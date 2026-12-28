@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+from kiro_crew.testing.wait import wait_until
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]

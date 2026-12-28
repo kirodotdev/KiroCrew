@@ -209,7 +209,7 @@ _NOTICE = {"type": "text", "text": "[JOB NOTIFICATION] A background job you star
 
 def _owe_a_job_notice() -> None:
     """A job ended during a turn that then failed: KAS cleared its notice unread."""
-    held_job_notices.note_held(_SID, "notify-job-j1", "j1", _NOTICE["text"])
+    held_job_notices.note_held(_SID, "notify-job-j1", _NOTICE["text"])
     held_job_notices.note_turn_end(_SID, held_job_notices.STOP_FAILED)
     held_job_notices.note_cleared(_SID, ["notify-job-j1"])
 
