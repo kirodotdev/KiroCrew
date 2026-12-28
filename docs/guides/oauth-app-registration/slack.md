@@ -13,18 +13,18 @@ This runbook covers the **Slack MCP server** (`https://mcp.slack.com/mcp`), whic
 
 - A Slack workspace where you can create and install apps. If app approval is turned on for the workspace, an admin must approve the app before it can be installed (see section 4).
 - Your Slack workspace must allow the app to use the MCP server. Slack states: "Only directory-published apps or internal apps may use MCP." An app you create in your own workspace and never distribute is an internal app, so a single-workspace install qualifies. Do **not** turn on public distribution: "unlisted apps are prohibited from using MCP."
-- Kiro Crew installed and its dashboard reachable, so you can open **Settings → Connections**.
+- Kiro Crew installed and its dashboard reachable, so you can open **Settings → Connections & MCP**.
 - Facts you will need to type exactly:
   - Redirect URI: `http://localhost:48106/callback`
   - MCP endpoint: `https://mcp.slack.com/mcp`
   - Slack does not support Dynamic Client Registration, so the Client ID must be created by hand and entered into Kiro Crew.
   - The app must have **PKCE** enabled (the manifest in section 1 turns it on), and Kiro Crew needs both the app's **Client ID** and its **Client Secret** (section 5).
   - The Slack card connects only when Kiro Crew does the sign-in itself: the Crew-owned sign-in preview is on and your chats run on Kiro Agent. Until then the card shows a link to that setting instead of **Connect**. Kiro Crew keeps the app's Client Secret in its vault and never writes it into an MCP entry or an agent file.
-  - Already have a `slack` MCP server set up with its own Client ID? Kiro Crew does not rewrite that entry, so the Kiro CLI keeps signing in with it. A `slack` server you added from the dashboard also keeps its own **Sign in** on the MCP Servers page, and a sign-in made there keeps working, for as long as no Slack app is saved under **Settings → Connections**. Once you save one there (section 5), the Slack card owns the entry: connect on the card, and a sign-in made from the MCP Servers page is not used any more. Kiro Crew does not read the secret from your MCP entry.
+  - Already have a `slack` MCP server set up with its own Client ID? Kiro Crew does not rewrite that entry, so the Kiro CLI keeps signing in with it. A `slack` server you added from the dashboard also keeps its own **Sign in** on the MCP Servers page, and a sign-in made there keeps working, for as long as no Slack app is saved under **Settings → Connections & MCP**. Once you save one there (section 5), the Slack card owns the entry: connect on the card, and a sign-in made from the MCP Servers page is not used any more. Kiro Crew does not read the secret from your MCP entry.
 
 ## 1. Create the app from the Slack card
 
-1. In the Kiro Crew dashboard open **Settings → Connections** and find the **Slack** card.
+1. In the Kiro Crew dashboard open **Settings → Connections & MCP** and find the **Slack** card.
 2. Point at the warning triangle beside the card's action (**Before you connect**) and click **Create the Slack app**. Slack's create page opens in a new tab with the app filled in.
 3. Pick the workspace Kiro Crew should read and click **Create**. You land on **Basic Information**.
 
@@ -87,7 +87,7 @@ Scopes are additive per installation and cannot be removed from an existing toke
 
 ## 5. Enter the credentials in Kiro Crew
 
-1. Open the Kiro Crew dashboard and go to **Settings → Connections**.
+1. Open the Kiro Crew dashboard and go to **Settings → Connections & MCP**.
 2. Find the **Slack** card.
 3. Paste the **Client ID** from Basic Information → App Credentials into **Client ID**.
 4. Paste the **Client Secret** from the same App Credentials section into **Client secret**. It is required: Kiro Crew refuses to start a Slack sign-in without it, because Slack's MCP server asks for `client_id` and `client_secret` ("Slack supports confidential OAuth for MCP clients"). Kiro Crew stores it encrypted in the secrets vault and never shows it again. It still sends the PKCE parameters on every Slack flow.
@@ -98,7 +98,7 @@ Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS
 
 ## 6. Verify the connection
 
-1. In the dashboard open **Settings → Connections**. The Slack card should have changed from "Needs configuration" to **Connect**.
+1. In the dashboard open **Settings → Connections & MCP**. The Slack card should have changed from "Needs configuration" to **Connect**.
 2. Click **Connect**. A browser tab opens Slack's consent page at `https://slack.com/oauth/v2_user/authorize` listing the user scopes from section 3. Pick the workspace if asked and click **Allow**.
 3. If the gateway runs on the same machine as the browser, the tab lands on the loopback callback and the card shows **Connected**. If the gateway is remote, copy the landing URL from the address bar and paste it into the dashboard prompt.
 4. Ask the agent something read-only, for example "search Slack for the last message in #general". A `missing_scope` error means a scope from section 3 was not added; add it and reinstall.
@@ -106,7 +106,7 @@ Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Slack shows `bad_redirect_uri` | The URI Kiro Crew sent does not match a saved Redirect URL, or PKCE is not enabled on the app so Slack treats `http://localhost` as a server redirect and demands https | Check the redirect and the PKCE setting on OAuth & Permissions against section 3 |
-| Slack rejects the authorization because of bot scopes | The sign-in asked for a bot scope; desktop redirects cannot request bot scopes. The Slack card asks for user scopes only, so the sign-in did not come from the card (for example a hand-made MCP entry that lists bot scopes) | Connect from the Slack card under **Settings → Connections**. Don't remove the app's Bot Token Scopes if the Kiro Crew bot uses it: the bot needs them, and the card's sign-in does not ask for them |
+| Slack rejects the authorization because of bot scopes | The sign-in asked for a bot scope; desktop redirects cannot request bot scopes. The Slack card asks for user scopes only, so the sign-in did not come from the card (for example a hand-made MCP entry that lists bot scopes) | Connect from the Slack card under **Settings → Connections & MCP**. Don't remove the app's Bot Token Scopes if the Kiro Crew bot uses it: the bot needs them, and the card's sign-in does not ask for them |
 | Slack shows `invalid_team_for_non_distributed_app` | You authorised against a different workspace than the one the app was created in | Sign in to the correct workspace and retry; do not enable distribution |
 | Consent page says the app needs admin approval | Workspace has app approval turned on | Ask an admin to approve the request (section 4) |
 | Connected, but tools return `missing_scope` | A user scope from section 3 is missing | Add the scope under User Token Scopes, then reconnect |
