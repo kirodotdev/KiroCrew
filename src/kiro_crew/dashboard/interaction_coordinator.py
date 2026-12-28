@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.approval_reading.gateway import keep_reading
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew.cron_service.claims import RUN_CLAIM
 from kiro_crew.dashboard.crew_api_question_index import (
@@ -172,6 +173,8 @@ class ApprovalCoordinator:
         session_allow: str = "",
         deny_override: dict[str, str] | None = None,
         requester: str = "",
+        shell_command: str = "",
+        shell_cwd: str = "",
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -194,6 +197,15 @@ class ApprovalCoordinator:
         (a cron job's id, agent and name); it is user-authored, so it is folded to
         one line, redacted and bounded like the purpose.
         """
+        reading_id = ""
+        if shell_command:
+            # Before the future exists, so a cancelled read leaves nothing pending.
+            why = (
+                "deny_override"
+                if deny_override is not None
+                else "soft_confirm" if soft_confirm else "unknown"
+            )
+            reading_id = await keep_reading(shell_command, cwd=shell_cwd, why=why)
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
         state._approval_futures[approval_id] = future
@@ -222,6 +234,8 @@ class ApprovalCoordinator:
             record["person_only"] = True
             if yolo_answers:
                 record["yolo_answers"] = True
+        if reading_id:
+            record["reading_id"] = reading_id
         if aws_first_use:
             record["aws_first_use"] = aws_first_use
         if soft_confirm:

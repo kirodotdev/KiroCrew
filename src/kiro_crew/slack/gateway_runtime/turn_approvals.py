@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.approval_reading.gateway import reading_args
+
 if TYPE_CHECKING:
     import asyncio
     import re
@@ -843,6 +845,7 @@ def _interactive_approval(
                             is_background=is_background,
                             requester=requester,
                             **_person_only,
+                            **reading_args(event),
                         )
                     )
 
@@ -945,6 +948,7 @@ def _interactive_approval(
                     is_background=is_background,
                     requester=requester,
                     **_person_only,
+                    **reading_args(event),
                     on_host_decision=(
                         None
                         if on_host_decision is None

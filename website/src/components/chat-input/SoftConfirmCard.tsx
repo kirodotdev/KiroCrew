@@ -14,6 +14,7 @@ import { offlineMenuRow } from '../../utils/offline'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem
 } from '../ui/dropdown-menu'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 
 /** Where the owner manages the rows this card's Always allow turns off. */
 export const SOFT_CONFIRM_SETTINGS_URL = '/settings/security/soft_confirm'
@@ -58,7 +59,7 @@ function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string
  *  write lands; if the write fails, nothing is approved. The two narrower tiers
  *  send the card's own words, which the server parses or checks again, so the
  *  stored words are the parser's. */
-export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessionAllow, disabled, className, onAllowOnce, onAlwaysSaved, onError, modal }: {
+export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessionAllow, readingId, disabled, className, onAllowOnce, onAlwaysSaved, onError, modal }: {
   rule: string
   always: boolean
   /** How the exact and root tiers read (`soft_confirm_exact`, `soft_confirm_root`); empty hides them. */
@@ -68,6 +69,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   ruleLabel?: string
   /** What a yes covers for the rest of the session (`allowLabel`); empty for one call. */
   sessionAllow?: string
+  /** The card's command reading: names what Allow once destroys. */
+  readingId?: string
   disabled: boolean
   className: string
   onAllowOnce: () => void
@@ -105,8 +108,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   }
   return (
     <>
-      <Btn type="button" disabled={disabled || saving} className={`text-left ${className}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
-        <CheckCircle size={12} className="shrink-0" />{allowLabel(sessionAllow)}
+      <Btn type="button" disabled={disabled || saving} className={`text-left ${className} ${CONFIRM_DANGER_CLASS}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
+        <CheckCircle size={12} className="shrink-0" /><ConfirmLabel id={readingId}>{allowLabel(sessionAllow)}</ConfirmLabel>
       </Btn>
       {always && !ruleHeld && (
         <DropdownMenu modal={modal}>

@@ -456,7 +456,9 @@ async def _on_permission_prompt(
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
+    from kiro_crew.approval_reading.gateway import keep_reading, reading_args
     from kiro_crew.dashboard import session_approvals
+    from kiro_crew.dashboard.effective_mode import MODE_NORMAL, effective_chat_mode
     from kiro_crew.dashboard.session_approvals import deny_kind
 
     _soft_mark = await person_ask.soft_card_mark(turn._web_ask, event, turn._session_allowed)
@@ -508,6 +510,30 @@ async def _on_permission_prompt(
                 and not refuses(_exact, _shown)
             ):
                 perm_meta["soft_confirm_exact"] = _exact
+    # What the card can say the command does (``approval_reading``): read here, off
+    # the loop, and fetched by the card. No gate or grant reads it.
+    if reading_call := reading_args(event):
+        _why = (
+            "deny_override"
+            if _override_offer is not None
+            else (
+                "soft_confirm"
+                if _soft_mark
+                else (
+                    "rule"
+                    if turn._web_ask or turn._bot_limit_held
+                    else (
+                        "yolo_off"
+                        if effective_chat_mode(state, slot, turn).mode == MODE_NORMAL
+                        else "unknown"
+                    )
+                )
+            )
+        )
+        if reading_id := await keep_reading(
+            reading_call["shell_command"], cwd=reading_call["shell_cwd"], why=_why
+        ):
+            perm_meta["reading_id"] = reading_id
     from kiro_crew.dashboard import grant_answers
 
     if turn._card_origin:

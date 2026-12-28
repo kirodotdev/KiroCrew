@@ -128,6 +128,7 @@ export interface PendingApproval {
    *  catalog row: each card's warning lives on the chat's own card. */
   aws_first_use?: string
   soft_confirm?: string
+  reading_id?: string
 }
 
 /** Whether the bell's inbox leaves an approval to its chat's own card: a deny-rule
@@ -417,7 +418,7 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
         addAttention({ id: `native-approval:${s.key}:${approval.request_id}:${approval.request_mid}`, slot: s.key, kind: 'approval', native: true,
           approvalMode: effectiveApprovalMode(source.approvalMode || 'normal', s),
           approval: { id: approval.request_id, request_mid: approval.request_mid, slot: s.key, tool: approval.tool, tool_input: approval.tool_input, tool_purpose: approval.tool_purpose, ...(approval.session_allow ? { session_allow: approval.session_allow } : {}),
-            ...(approval.aws_first_use ? { aws_first_use: approval.aws_first_use } : {}), ...(approval.soft_confirm ? { soft_confirm: approval.soft_confirm } : {}) } })
+            ...(approval.aws_first_use ? { aws_first_use: approval.aws_first_use } : {}), ...(approval.soft_confirm ? { soft_confirm: approval.soft_confirm } : {}), ...(approval.reading_id ? { reading_id: approval.reading_id } : {}) } })
       } else if (approval.origin !== 'coordinator' || !source.approvals.some(a => a.id === approval.request_id && slotKey(a.slot || '') === s.key)) {
         // Only a proven coordinator mirror is deduplicated by the inventory
         // loop below, which retains its exact raw routing slot. Otherwise the

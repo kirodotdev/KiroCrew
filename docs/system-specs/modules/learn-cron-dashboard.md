@@ -4589,6 +4589,26 @@ The in-turn accumulator (`_record_turn_snapshot`) holds every distinct path of t
 
 **Agent Config**: PUT saves to `~/.kiro/agents/kirocrew.json` and auto-restarts all kiro-cli sessions so changes take effect immediately.
 
+### Readable approval card (`approval_reading/`)
+
+A shell approval carries `reading_id` on its permission row, coordinator record and
+slot card mark. The gateway keeps the reading in memory (newest 200) and serves it
+at `GET /api/approvals/reading/{id}`, to the owner's dashboard only; app callers get
+404. A reading is display only: it never affects allow or deny, and on any failure
+the card shows the command as before.
+
+`analyzer.py` is pure: command, script texts and a program lookup in; steps,
+irreversible losses and an "unchecked" flag out, as message ids plus arguments that
+the web catalogs word. `rules.json` is the shipped table. `gateway.py` reads a
+script only when its path is literal, it is a regular file opened without following
+a link, it is not protected (checked before opening) and is under 256 KB; at most
+four per command, one script deep, redacted, off the event loop. Nothing is run to
+learn about a command, the card never says a command is safe, and the owner row
+always says ownership cannot be told.
+
+Surfaces: the chat input card, background request cards, the notification feed and
+detail panel, and the inbox. Design: the readable approval card RFC (PR #60942).
+
 ### Tool-Approval Resolution Persistence
 
 A pending tool approval has **two** pieces of state that must stay in lockstep: the in-memory `asyncio.Future` in `slot._approval_futures[request_id]`, which the chat runner awaits, and the `permission` message in `slot.messages`, whose `cls` JSON is what the UI renders the approval bar from. The message is the durable half — it is the only piece that survives a history reload.

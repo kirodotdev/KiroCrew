@@ -22,6 +22,8 @@ import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './Ap
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
 import { allowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
+import { ReadingView } from '../approval-reading/ReadingView'
 
 /* The pending tool approval as a card above the composer, and the one-line
    receipt that replaces it once a decision made here lands. `useToolApproval`
@@ -232,7 +234,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalReadingId,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -303,6 +305,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // The string the card already shows whole, in the command box or the
   // override warning, and so leaves out of the payload.
   const shownCommand = approvalDenyRule ? approvalDenyCommand : command
+  // A readable card is taller than a command box; it still never passes the cap.
+  const regionMax = approvalReadingId ? '55svh' : '40svh'
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
   const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
   // The call every Trust row and override row also approves, as shown above:
@@ -343,7 +347,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         // With the command opened, all the room up to the overlay's line, even
         // past 40svh, and never past that line: a region lifted under a fixed
         // overlay would hide lines no scroll reaches.
-        style={{ maxHeight: regionCap === null ? '40svh' : commandOpen ? `${regionCap.cap}px` : `min(40svh, ${regionCap.cap}px)` }}
+        style={{ maxHeight: regionCap === null ? regionMax : commandOpen ? `${regionCap.cap}px` : `min(${regionMax}, ${regionCap.cap}px)` }}
         className={`px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)}`}
       >
         <div ref={attachRegionContent} className="mt-2 mb-2.5 ml-1.5 border-l-2 pl-3 flex flex-col gap-2" style={{ borderLeftColor: 'color-mix(in srgb, var(--warn) 70%, transparent)' }}>
@@ -383,7 +387,14 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           )}
           {/* Keyed per request, so the next one opens at its own first line,
               closed, with its edges measured afresh. */}
-          {command && <ApprovalCommand key={approvalKey} command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} />}
+          {command && (
+            <ReadingView
+              key={approvalKey}
+              id={approvalReadingId}
+              relayed={approvalIsUnattended}
+              fallback={<ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} />}
+            />
+          )}
           {payload && (
             <CuedScrollBox key={approvalKey} className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={i18nT('components.chatInput.approval_input_label')}>
               <FormattedPayloadCard text={payload}>
@@ -426,7 +437,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
             primary, and so not where the focus-approval chord lands: a command
             that cannot be undone is never one keystroke from running. */}
         {softConfirm && (
-          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
+          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} readingId={approvalReadingId} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
         )}
         {!approvalDenyRule && !softConfirm && <>
           {/* One dropdown carries every standing grant (trust-reads is a tier in it), and a card with none
@@ -462,7 +473,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           {/* The one filled control, last in the row and so nearest the
               composer. `data-approval-primary` is where the focus-approval
               chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
+          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={`${approvalPrimaryBtnClass} ${CONFIRM_DANGER_CLASS}`} onClick={() => handleApprovalAction('approved')}><ConfirmLabel id={approvalReadingId}>{allowLabel(approvalSessionAllow)}</ConfirmLabel></Btn>
         </>}
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}

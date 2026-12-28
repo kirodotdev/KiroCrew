@@ -236,6 +236,7 @@ if TYPE_CHECKING:
         _subagent_activity_at,
         _wait_end_reason,
         api_approval_resolve,
+        api_approval_reading,
         api_approvals,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.tool_policy import (  # noqa: F401

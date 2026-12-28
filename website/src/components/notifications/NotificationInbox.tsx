@@ -47,6 +47,8 @@ import { PeerContentCtx } from '../markdown/contexts'
 import { coversIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import type { NotificationInboxData } from './useNotificationInbox'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
+import { ReadingView } from '../approval-reading/ReadingView'
 
 export interface NotificationInboxProps {
   inbox: NotificationInboxData
@@ -173,7 +175,7 @@ function ApprovalRowAnswer({ n, onAnswer, onAnswerFailed, onOpenChat, onHandoff 
         code block), drawn as the feed and the detail panel draw it. The buttons sit
         below its scroll box, so a longer request says there is more to read. */}
     {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the whole request. */}
-    <div ref={bindBody} tabIndex={0} className="max-w-full max-h-[40vh] overflow-auto break-words text-[12.5px] text-text" data-testid="notification-inbox-approval-body"><div ref={attachText}><MarkdownRenderer content={n.body || ''} readOnlyCode /></div></div>
+    <div ref={bindBody} tabIndex={0} className="max-w-full max-h-[40vh] overflow-auto break-words text-[12.5px] text-text" data-testid="notification-inbox-approval-body"><div ref={attachText}><ReadingView id={n.reading_id} relayed foldSteps fallback={<MarkdownRenderer content={n.body || ''} readOnlyCode />} /></div></div>
     {(edges.top || edges.bottom) && <MoreBelowCue visible={edges.bottom} testId="notification-inbox-approval-more" scrollerRef={bodyRef} />}
     {n.approval_reason && <p className="text-[12px] text-warn break-words">{n.approval_reason}</p>}
     <ErrorNotice variant="inline" message={failed} askAgent onHandoff={onHandoff} />
@@ -185,7 +187,7 @@ function ApprovalRowAnswer({ n, onAnswer, onAnswerFailed, onOpenChat, onHandoff 
       // they decide, never in view while it is scrolled out of sight.
       ? <div className="flex gap-2">
         {/* The button names what its yes covers (`decideApprovalRow` sends that scope), as the feed's does. */}
-        <Btn primary={!coversIrreversible(n.session_allow)} className="min-h-9" busy={pending} onClick={() => decide('approve')}>{sessionAllowLabel(n.session_allow) || t('components.notifications.notificationFeed.approve')}</Btn>
+        <Btn primary={!coversIrreversible(n.session_allow)} className={`min-h-9 ${CONFIRM_DANGER_CLASS}`} busy={pending} onClick={() => decide('approve')}><ConfirmLabel id={n.reading_id}>{sessionAllowLabel(n.session_allow) || t('components.notifications.notificationFeed.approve')}</ConfirmLabel></Btn>
         <Btn className="min-h-9" busy={pending} onClick={() => decide('reject')}>{t('components.notifications.notificationFeed.reject')}</Btn>
       </div>
       : <>

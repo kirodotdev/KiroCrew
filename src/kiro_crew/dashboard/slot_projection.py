@@ -58,6 +58,9 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     the same fields.
     """
     out: dict[str, str] = {}
+    # What the card says the command does (``approval_reading``), fetched by id.
+    if marks.get("reading_id"):
+        out["reading_id"] = str(marks["reading_id"])
     # A first-use AWS card (``person_ask.aws_card_mark``): a form that relays it shows
     # its text beside the approving choice, or offers none.
     if marks.get("aws_first_use") == "1":

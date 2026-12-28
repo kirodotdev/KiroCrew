@@ -416,6 +416,7 @@ def register(app: web.Application) -> None:
     app.router.add_delete("/api/security/mcp-body-fields", handlers.api_mcp_body_fields_remove)
     app.router.add_post("/api/security/redacted-value", handlers.api_owner_value_reveal)
     app.router.add_get("/api/approvals", handlers.api_approvals)
+    app.router.add_get("/api/approvals/reading/{id}", handlers.api_approval_reading)
     app.router.add_post("/api/approvals/{id}/{action}", handlers.api_approval_resolve)
 
     # Local token bootstrap (file-based secret auth in handler, bypasses middleware)

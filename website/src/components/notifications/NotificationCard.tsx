@@ -8,6 +8,7 @@ import { KIND_META, DEFAULT_META, notePriority, noteText, stripMd, fmtRelativeMi
 import { CrewmateNoteFace, CrewmateNoteName, noteMember } from './CrewmateNoteFace'
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 
 /** Corner radius of every notification pane (the card, a deck shell, the
  *  feed's controls card): Tailwind's `rounded-2xl`, in px for `Glass`. */
@@ -20,6 +21,8 @@ const TONE_CLASS: Record<CardActionTone, string> = {
 }
 
 export interface NotificationCardAction {
+  /** An approval's command reading: its yes names what it destroys. */
+  readingId?: string
   id: string
   label: ReactNode
   tone?: CardActionTone
@@ -170,9 +173,9 @@ export default function NotificationCard({
               key={a.id}
               type="button"
               aria-expanded={a['aria-expanded']}
-              className={`${MAC_ACTION_BTN_CLASS} ${TONE_CLASS[a.tone ?? 'text']} ${a.trailing ? 'ml-auto' : ''}`}
+              className={`${MAC_ACTION_BTN_CLASS} ${TONE_CLASS[a.tone ?? 'text']} ${a.trailing ? 'ml-auto' : ''} ${a.readingId ? CONFIRM_DANGER_CLASS : ''}`}
               onClick={e => { e.stopPropagation(); a.onClick(e) }}
-            >{a.label}</button>
+            ><ConfirmLabel id={a.readingId}>{a.label}</ConfirmLabel></button>
           ))}
         </div>
       )}

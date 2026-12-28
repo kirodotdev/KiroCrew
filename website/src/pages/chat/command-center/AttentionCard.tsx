@@ -32,6 +32,8 @@ import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
 import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../../../components/approval-reading/ConfirmLabel'
+import { ReadingView } from '../../../components/approval-reading/ReadingView'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss, onOpenSession }: {
   slot: string
@@ -387,8 +389,10 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
         {/* A spawn held with a reason says it below: "no reason given" would contradict it. */}
         {/* A host row (`bare`) draws the purpose as its brief's "why you" part. */}
         {!bare && (item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{showInvisible(item.approval.tool_purpose?.trim() || '') || t('commandCenter.purpose_missing')}</p>}
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens. */}
-        <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
+        <ReadingView id={item.approval.reading_id} relayed={!item.native} fallback={
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens.
+          <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
+        } />
         {/* A gone approval has nothing left to answer: no buttons, no help on them. */}
         {!expired && <>
           {/* A spawn's reason, whole: the heading names the task only. */}
@@ -400,7 +404,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           {/* No `data-answer-actions` (a host card's sticky foot): these buttons
               authorize the request above, so they never stay in view without it. */}
           <div className="flex gap-2">
-            <Btn primary={!coversIrreversible(item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
+            <Btn primary={!coversIrreversible(item.approval.session_allow)} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}><ConfirmLabel id={item.approval.reading_id}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</ConfirmLabel></Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

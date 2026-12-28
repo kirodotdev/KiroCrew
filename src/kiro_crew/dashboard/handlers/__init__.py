@@ -503,6 +503,7 @@ from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
     _parse_usage,
     _remove_slot_for_history_key,
     _reset_all_sessions,
+    api_approval_reading,
     api_approval_resolve,
     api_approvals,
     api_session_archive_list,

@@ -18,6 +18,7 @@ from aiohttp import web
 
 from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
+from kiro_crew.approval_reading.gateway import kept_reading
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
@@ -62,6 +63,23 @@ async def api_approvals(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     return web.json_response(list(state._pending_approvals.values()))
+
+
+async def api_approval_reading(request: web.Request) -> web.Response:
+    """GET /api/approvals/reading/{id} — what a waiting card's command does.
+
+    Read by the card of a native or a state-level approval. The owner's dashboard
+    only, as the list above: the answer carries script text.
+    """
+    if str(request.get("app") or ""):
+        return web.json_response({"error": "not found"}, status=404)
+    denied = await require_owner_for_dashboard_caller(request, "approval_reading")
+    if denied is not None:
+        return denied
+    reading = kept_reading(request.match_info["id"])
+    if reading is None:
+        return web.json_response({"error": "not found"}, status=404)
+    return web.json_response(reading)
 
 
 async def _resolve_app_approval(

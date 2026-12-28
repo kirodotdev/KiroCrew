@@ -993,6 +993,8 @@ export interface Notification {
    *  each decided only on its chat's own card (`decidedInItsChat`). */
   soft_confirm?: string
   aws_first_use?: string
+  /** The gateway's reading of a shell command (`components/approval-reading`). */
+  reading_id?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -1098,6 +1100,8 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** The gateway's reading of a shell command (`components/approval-reading`). */
+  reading_id?: string
   /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
    *  account and role the request resolved to), so a form shows it beside the
    *  approving choice or offers none. */
