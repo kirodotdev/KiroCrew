@@ -181,7 +181,7 @@ class Backend:
     launch_hash: str = ""
     # The command and args :func:`spawn_backend` ran, so a forced stop can name a
     # ``wsl.exe`` launch. Empty for a backend no spawn made (a test double).
-    launch_argv: tuple[str, ...] = ()
+    launch_argv: tuple[str, ...] = field(default=(), repr=False)
     # What the ``mcp_servers`` scope judges a call served by this process on
     # (``mcp_server_policy.shared_server``), read once before it was spawned. Set by
     # gatewayd's spawn; None for a backend no spawn made.

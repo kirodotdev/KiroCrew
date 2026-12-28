@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import ntpath
 import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
@@ -742,7 +743,10 @@ async def recycle_if_idle(self: Backend) -> bool:
                     pid,
                     kill_failed,
                 )
-            _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            try:
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
             # SEL audit: SIGKILLing a pooled backend is a security-relevant
             # action — record it in the HMAC-chained event log regardless
             # of which path (abort frame or plain disconnect) got us here.
@@ -790,9 +794,9 @@ def _warn_wsl_survivor(pid: int, argv: tuple[str, ...]) -> None:
     SIGHUP keeps running. The gateway holds no Linux-side handle to end it. The
     args are left out of the line: they can carry a credential.
     """
-    from kiro_crew.doctor_deadpath import _runs_in_wsl
-
-    if not argv or not _runs_in_wsl(argv[0]):
+    # Same test as ``doctor_deadpath._runs_in_wsl``, spelled here: that module is not
+    # loaded in the daemon, and a late import after the kill can raise mid-stop.
+    if not argv or ntpath.basename(argv[0]).casefold().removesuffix(".exe") != "wsl":
         return
     logger.warning(
         "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
@@ -904,7 +908,10 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     self.process.kill()
                 except ProcessLookupError:
                     pass
-            _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            try:
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
             try:
                 await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:

@@ -472,6 +472,23 @@ class TestBackgroundTasksAndShutdown:
         assert "--api-key" not in caplog.text
 
     @pytest.mark.asyncio
+    async def test_a_failing_wsl_warning_never_cuts_the_stop_short(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            backend_mod.platform_compat, "kill_process_tree_async", AsyncMock(return_value=True)
+        )
+        from kiro_crew.mcp_gateway import backend_liveness
+
+        monkeypatch.setattr(
+            backend_liveness, "_wsl_distribution", MagicMock(side_effect=RuntimeError("boom"))
+        )
+        backend = _make_backend()
+        backend.launch_argv = ("wsl.exe", "-d", "Ubuntu", "--", "python3", "s.py")
+        await backend.shutdown(timeout=0)
+        assert backend.dead_reason == "shutdown rc=None"
+
+    @pytest.mark.asyncio
     async def test_tree_kill_failure_falls_back_to_process_kill(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
