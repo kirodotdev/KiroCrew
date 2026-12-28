@@ -309,12 +309,11 @@ RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST = "unbounded_session_host"
 # controller is not delegated). Same limits as ``session_host`` and no OOM bias:
 # the scope's ``memory.max`` bounds it. It gets the nice increment instead.
 RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST = "unweighted_session_host"
-# A first-party document parser fed untrusted bytes (``pdf_extract_child``,
-# ``office_extract_child``). Its ceiling is FIXED, not read from
-# ``resource_limits``: the ``tool`` profile only applies RLIMIT_AS when an
-# operator sets ``max_address_space_mb`` (default 0), and a parser whose
-# allocation precedes any length check needs a memory bound that is on by
-# default. RLIMIT_AS caps VIRTUAL address space, which is why ``tool``
+# A first-party document parser fed untrusted bytes (``pdf_extract_child``). Its
+# ceiling is FIXED, not read from ``resource_limits``: the ``tool`` profile only
+# applies RLIMIT_AS when an operator sets ``max_address_space_mb`` (default 0),
+# and a parser whose allocation precedes any length check needs a memory bound
+# that is on by default. RLIMIT_AS caps VIRTUAL address space, which is why ``tool``
 # leaves it opt-in (Node/V8 reserves far more than it touches); this child is
 # pure CPython plus ``pdfplumber``, measured at ~270 MB VmPeak on a one-page
 # document, so 1 GiB is headroom for a large document and a hard stop for a
