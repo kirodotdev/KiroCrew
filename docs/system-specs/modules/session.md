@@ -6316,6 +6316,52 @@ so absence clears it.
   credits `_queue_persisted_sig`, so queue drift alone does not re-run the save on
   every tick.
 
+- **A closing chat starts nothing from its queue.** `_start_next_queued_turn`
+  returns without a dequeue while `slot.is_closing`, on entry and again just before
+  the dequeue, because a close can begin during the drain's own reads. The turn a
+  close cuts off therefore writes no row for the next message and starts no turn for
+  it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
+  waiting under the same rule as a gateway restart. That save keeps no cron result,
+  webhook message or app message, and no typed or Bot's message past its size and count
+  bounds. Each message still queued that the saved queue does not hold rings the bell
+  once, with its whole text, cut into several notes when it is longer than one note
+  takes (`slot_close_handoff._notify_unsaved_messages`). These rules bound it:
+  - A message of a webhook connection that ended is dropped, as the drain drops it.
+  - The gateway's own entries, an automation steer included, stay silent.
+  - A webhook message is settled by its note, whose key is its delivery id and part
+    number. The note is written to the bell's file first; only then does the webhook
+    inbox record the message as dropped. The inbox never runs a message whose note is in
+    the bell, and after a restart it adds the parts that a stop left out
+    (`slot_close_handoff.bell_holds`). From the pop until the bell has rung, the
+    inbox keeps the message (`slot_close_handoff.close_at_work`), so a stop in between
+    runs it after the restart. A note that cannot be written is shown from memory, and no
+    drop is recorded.
+  - One close puts at most `MAX_NOTES` (100) notes in the bell, half of what the bell
+    keeps, and one message takes at most `MAX_NOTES_PER_MESSAGE` (20) of them. Each
+    waiting message gets one note before any gets a second; the rest is shared in queue
+    order. A message that needs more than its share is cut at its end, and its first note
+    starts by saying how many characters are missing. When more messages wait than there
+    are notes, the note of the last message told says how many messages are missing.
+  - The check for a permanent delete is the last wait before the notes are pushed, so a
+    chat deleted by then rings nothing. A slot that went back into the table rings
+    nothing either.
+  - A private chat's note is marked `restricted`.
+
+  The close that popped the slot calls it last, on every exit, so a hand-over to a chat
+  recreated under the same key rings too, except for the messages that the hand-over
+  counted (`_handed_over_ids`): it reports the lost ones itself. A turn that outlives the
+  close's wait gives its unread steers back to the popped slot, so the same check runs
+  once more when that turn ends and rings what was not told or saved before. The first
+  check leaves one of the 100 notes free for it. An armed
+  sub-agent summary does not start in a closing chat either. A close that fails and
+  puts the slot back calls `slot_close_handoff._reopen_after_failed_close`, which lifts
+  the fence, asks for a held summary again, and, once the cancelled turn has ended,
+  runs the ordinary parked-queue drain.
+  A permanent delete raises the same fence when it pops the slot, so the turn it
+  cancels cannot start a queued message that would write the deleted transcript again.
+  Pinned by `test/test_close_keeps_the_queue.py` and
+  `test/test_closed_chat_unsaved_messages.py`.
+
 - **Run now dispatches an idle queued card; it does not cancel child work.**
   `POST /api/chat/slots/{slot}/interrupt` keeps its stop-and-preserve behavior
   while the parent turn is running. When the parent is idle, the endpoint

@@ -707,7 +707,9 @@ async def _start_next_queued_turn(
     # is what the next start reads in place of the ending turn's: the restart would
     # show the recovery's row, not the cut reply. The queue stays as it is, so the
     # history save keeps it for the next start, as the parked drain already does.
-    if _gateway_shutdown_requested(state):
+    # A closing chat is the same: its session is about to go, so a turn started here
+    # is cut off, and the close's own save keeps the queue for when it is opened again.
+    if _gateway_shutdown_requested(state) or slot.is_closing:
         return False
 
     # After a person's Stop no sub-agent report starts a turn: each waits aside for
@@ -898,8 +900,9 @@ async def _start_next_queued_turn(
         return False
 
     # Asked again after the parked-work probes above: a Pause all published
-    # during them holds this drain too, with the queue left as it is.
-    if slot._queue and crew_pause.holds_slot(slot):
+    # during them holds this drain too, with the queue left as it is. So does a close
+    # that began during them.
+    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
         return False
 
     try:
