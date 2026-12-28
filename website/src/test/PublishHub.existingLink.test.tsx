@@ -99,8 +99,8 @@ afterEach(() => {
   localStorage.clear()
 })
 
-const LONG_SITE_ID_A = 'northeast-region-quarterly-revenue-and-pipeline-das-2dcd4fc9b6bf'
-const LONG_SITE_ID_B = 'northeast-region-quarterly-revenue-and-pipeline-das-df396bce2ebb'
+const LONG_SITE_ID_A = 'northeast-region-quarterly-revenue-and-pipeline-das_2dcd4fc9b6bf'
+const LONG_SITE_ID_B = 'northeast-region-quarterly-revenue-and-pipeline-das_df396bce2ebb'
 
 describe('deploySiteIdFor', () => {
   it('keeps an ordinary slug as it is', () => {

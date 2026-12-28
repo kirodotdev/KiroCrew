@@ -70,7 +70,6 @@ from kiro_crew.deploy.handlers_guards import (
 from kiro_crew.deploy.handlers_sites import (
     _PROFILE_SPEC,
     _REGION_SPEC,
-    _SITE_ID_MAX,
     DEFAULT_REGION,
     _do_deploy,
     _do_destroy,
@@ -79,8 +78,8 @@ from kiro_crew.deploy.handlers_sites import (
     _load_config,
     _ProfileResolveError,
     _resolve_profile,
-    _safe_site_id,
     _save_config,
+    _site_id_candidates,
 )
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sandbox import SandboxUnavailableError
@@ -729,8 +728,9 @@ async def _expire_manifest_best_effort(art: Any) -> str:
     # to 64 characters is read second, for a site whose manifest sits under that
     # key; the distribution-id check below guards both keys alike.
     manifest_doc: dict[str, Any] = {}
-    site_id = _safe_site_id(slug)
-    for key_id in dict.fromkeys((site_id, slug[:_SITE_ID_MAX])):
+    candidates = _site_id_candidates(slug)
+    site_id = candidates[0]
+    for key_id in candidates:
         try:
             rc_m, out_m, _ = await asyncio.to_thread(
                 engine.run_aws,
@@ -1500,7 +1500,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _base_remediation,
     )
     from kiro_crew.deploy.handlers_sites import (  # noqa: F401
+        _SITE_ID_MAX,
         _record_base_stack_host,
+        _resolve_site_id,
+        _safe_site_id,
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes

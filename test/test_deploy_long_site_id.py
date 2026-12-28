@@ -24,14 +24,14 @@ _BASE_OUTPUTS = json.dumps([{"OutputKey": "BucketName", "OutputValue": "base-buc
 
 
 @pytest.fixture(autouse=True)
-def _isolate_config(tmp_path: Path, monkeypatch):
+def _isolate_config(tmp_path: Path, _floor_monkeypatch):
     """Redirect the deploy config and KIROCREW_HOME to tmp_path."""
     import kiro_crew.deploy as _deploy_pkg
 
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(handlers, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(profiles_mod, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(_deploy_pkg, "config_dir", lambda: tmp_path)
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    _floor_monkeypatch.setattr(handlers, "config_dir", lambda: tmp_path)
+    _floor_monkeypatch.setattr(profiles_mod, "config_dir", lambda: tmp_path)
+    _floor_monkeypatch.setattr(_deploy_pkg, "config_dir", lambda: tmp_path)
     handlers._save_config("p", "us-west-2")
 
 
@@ -63,8 +63,8 @@ def test_long_slugs_get_distinct_site_ids():
     # website/src/test/PublishHub.existingLink.test.tsx.
     a = handlers._safe_site_id(_LONG_SLUG_A)
     b = handlers._safe_site_id(_LONG_SLUG_B)
-    assert a == "northeast-region-quarterly-revenue-and-pipeline-das-2dcd4fc9b6bf"
-    assert b == "northeast-region-quarterly-revenue-and-pipeline-das-df396bce2ebb"
+    assert a == "northeast-region-quarterly-revenue-and-pipeline-das_2dcd4fc9b6bf"
+    assert b == "northeast-region-quarterly-revenue-and-pipeline-das_df396bce2ebb"
     assert len(handlers._safe_site_id("x" * 80)) == handlers._SITE_ID_MAX
     assert handlers._safe_site_id(a) == a
     assert handlers._safe_site_id("launch-notes") == "launch-notes"
@@ -100,3 +100,51 @@ async def test_teardown_of_a_short_slug_reads_one_key(monkeypatch):
     monkeypatch.setattr(engine, "run_aws", _fake_aws(key, reads, puts))
     assert await handlers._expire_manifest_best_effort(_art("launch-notes")) == "expired-now"
     assert reads == [key] and puts == [key]
+
+
+def test_no_artifact_slug_equals_a_hashed_site_id():
+    # A hashed id carries "_", which the artifact slug rule refuses, so naming an
+    # artifact after another artifact's site id cannot reach that site.
+    from kiro_crew.artifact_store.rules import _SLUG_RE
+
+    site_id = handlers._safe_site_id(_LONG_SLUG_A)
+    assert "_" in site_id
+    assert not _SLUG_RE.match(site_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fn,verb", [("_do_recall", "recall"), ("_do_destroy", "destroy")])
+async def test_recall_and_destroy_reach_a_site_tagged_with_the_cut_id(fn, verb, monkeypatch):
+    # The cut id ends in "-": the long slug and the exact listed id both reach it.
+    slug = "a" * 63 + "-" + "b" * 10
+    cut = slug[:64]
+    looked_up: list[str] = []
+    acted: list[str] = []
+
+    def _find(site_id, *a, **kw):
+        looked_up.append(site_id)
+        return {"distribution_id": "D1", "bucket": "b1"} if site_id == cut else None
+
+    monkeypatch.setattr(engine, "find_site_by_tag", _find)
+    monkeypatch.setattr(engine, verb, lambda site_id, *a, **kw: acted.append(site_id) or {})
+    for given in (slug, cut):
+        status, payload = await getattr(handlers, fn)({"site_id": given})
+        assert status == 200 and payload["site_id"] == cut
+        status, _ = await getattr(handlers, fn)({"site_id": given, "confirm": True})
+        assert status == 200
+    assert acted == [cut, cut]
+    assert handlers._safe_site_id(slug) in looked_up
+
+
+@pytest.mark.asyncio
+async def test_recall_of_an_ordinary_id_does_one_lookup(monkeypatch):
+    looked_up: list[str] = []
+
+    def _find(site_id, *a, **kw):
+        looked_up.append(site_id)
+        return {"distribution_id": "D1", "bucket": "b1"}
+
+    monkeypatch.setattr(engine, "find_site_by_tag", _find)
+    status, payload = await handlers._do_recall({"site_id": "launch-notes"})
+    assert status == 200 and payload["site_id"] == "launch-notes"
+    assert looked_up == ["launch-notes"]

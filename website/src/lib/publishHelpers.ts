@@ -33,16 +33,17 @@ const SITE_ID_MAX = 64
  * (`_safe_site_id` in the deploy handlers): lowercased, every character other
  * than a letter, digit, `-` or `_` replaced by `-`, leading and trailing `-`/`_`
  * stripped. An id of up to 64 characters is used as is. A longer one keeps its
- * first 51 characters, without trailing `-`/`_`, plus `-` and the first 12 hex
+ * first 51 characters, without trailing `-`/`_`, plus `_` and the first 12 hex
  * digits of the SHA-256 of the whole normalized id, so two long slugs that share
- * a prefix get two sites. Comparing the raw slug would miss such a site.
+ * a prefix get two sites. Artifact slugs never contain `_`, so no artifact slug
+ * equals a hashed id. Comparing the raw slug would miss such a site.
  */
 export function deploySiteIdFor(slug: string): string {
   const normalized = Array.from(slug.trim().toLowerCase(), c => (/[\p{L}\p{N}_-]/u.test(c) ? c : '-')).join('')
   const chars = Array.from(normalized.replace(/^[-_]+|[-_]+$/g, ''))
   if (chars.length <= SITE_ID_MAX) return chars.join('')
   const head = chars.slice(0, SITE_ID_MAX - 13).join('').replace(/[-_]+$/, '')
-  return `${head}-${sha256Hex(chars.join('')).slice(0, 12)}`
+  return `${head}_${sha256Hex(chars.join('')).slice(0, 12)}`
 }
 
 /**
