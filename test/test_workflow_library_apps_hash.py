@@ -1,4 +1,4 @@
-"""The owner's apps tick holds only for the source the owner ticked (P600323552).
+"""The owner's apps tick holds only for the source the owner ticked.
 
 ``apps_may_run`` compared the tick with the record's ``revision`` alone, so a hand
 edit of the saved file that kept the revision number ran new source under the old
