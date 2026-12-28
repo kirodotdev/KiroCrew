@@ -24,6 +24,7 @@ path ignores, so a bridged note never comes back as a turn or a note.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -233,6 +234,101 @@ def render_reply_text(
     return ""
 
 
+#: The host's line under a fence whose hidden characters are drawn as codes.
+CODES_LINE = "Characters you cannot see are shown as codes, like [U+200C]."
+
+#: A drawn code, and a typed ``[`` that would read as the start of one.
+_CODE_RE = re.compile(r"\[U\+([0-9A-F]{4,6})\]")
+_TYPED_CODE_RE = re.compile(r"\[(?=U\+[0-9A-F]{4,6}\])")
+
+
+def _coded_input(detail: str) -> tuple[str, str]:
+    """*detail* with each hidden character drawn as ``[U+XXXX]``, and without them.
+
+    The characters are the ones :func:`_input_is_hidden` hides for, on its own
+    reading: colour escapes stripped, a CRLF and a closing carriage return as line
+    breaks. A typed ``[`` that opens the text of a code is drawn as ``[U+005B]``,
+    so a code in the result is always one drawn here.
+    """
+    # Lazy: the hidden-character rule lives with the native approval cards.
+    from kiro_crew.messaging.approval_scan import _has_hidden_chars
+    from kiro_crew.messaging.display_safety import strip_ansi
+
+    text = strip_ansi(detail).removesuffix("\r").replace("\r\n", "\n")
+    hidden = [ord(ch) for ch in set(text) if _has_hidden_chars(ch)]
+    coded = _TYPED_CODE_RE.sub("[U+005B]", text).translate({cp: f"[U+{cp:04X}]" for cp in hidden})
+    return coded, text.translate(dict.fromkeys(hidden))
+
+
+def _wire_forms(text: str, transport: str, capabilities: Any) -> list[str]:
+    """What the delivery leg would hand the client for *text*, or ``[]``. MAY BLOCK.
+
+    The leg's own passes in its own order (``_deliver_channel_dm``: the display
+    pass, the options pass, the chunker) with the live transport's *capabilities*;
+    for Telegram also the HTML it renders, beside the plain text it sends when that
+    is refused. ``[]`` unless it is one message that Telegram's client cap leaves
+    whole (the chunker's own limit is under Discord's and Webex's).
+    """
+    # Lazy: the shared renderer is not needed until a note is bound.
+    from kiro_crew.messaging.renderer import (
+        chunk_for_transport,
+        display_safe_for,
+        render_options_as_text,
+    )
+    from kiro_crew.platform.context import redact_via_context
+
+    shown = display_safe_for(text, capabilities, redactor=redact_via_context)
+    forms = chunk_for_transport(
+        render_options_as_text(shown, capabilities), capabilities, redactor=redact_via_context
+    )
+    if len(forms) != 1:
+        return []
+    if transport == "telegram":
+        from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT
+        from kiro_crew.telegram.renderer import md_to_telegram_html_safe
+
+        forms.append(md_to_telegram_html_safe(forms[0]))
+        if any(len(form.encode("utf-16-le")) // 2 > TELEGRAM_MAX_TEXT for form in forms):
+            return []
+    return forms
+
+
+def _coded_reply_text(
+    head: str, detail: str, transport: str, capabilities: Any, identity: str = "", risk: str = ""
+) -> str:
+    """The reply note that shows a hidden approval *detail* with codes, or ``""``. MAY BLOCK.
+
+    ``""`` keeps the note :func:`render_reply_text` built, which hides the input.
+    The coded note is :func:`render_reply_text` of :func:`_coded_input` with
+    :data:`CODES_LINE` above the prompt. It is returned only when what the leg would
+    send for it (:func:`_wire_forms`) is, with the codes and that line taken out,
+    exactly what the leg would send for the same input without its hidden
+    characters: a later pass that masks, cuts or rewrites one and not the other
+    keeps the input hidden. So does input the display scrub masks as the tool gets
+    it, and a note that carries the host's *risk* line apart from its detail.
+    """
+    # Lazy: the shared display scrub lives with Telegram's renderer.
+    from kiro_crew.messaging.display_safety import strip_ansi
+    from kiro_crew.telegram.renderer import _display_safe
+
+    if not _input_is_hidden(detail) or (risk.strip() and not detail.startswith(risk)):
+        return ""
+    coded, twin = _coded_input(detail)
+    if not twin.strip() or _display_safe(detail) != strip_ansi(detail):
+        return ""
+    prompt = f"{CODES_LINE}\n{APPROVAL_PROMPT}"
+    shown = render_reply_text(head, coded, transport, prompt, identity=identity)
+    plain = render_reply_text(head, twin, transport, identity=identity)
+    ours, mains = (_wire_forms(text, transport, capabilities) for text in (shown, plain))
+    undrawn = [
+        _CODE_RE.sub(
+            lambda m: "[" if m[1] == "005B" else "", form.replace(f"{CODES_LINE}\n", "", 1)
+        )
+        for form in ours
+    ]
+    return shown if mains and undrawn == mains else ""
+
+
 def _text(note: Mapping[str, Any], field: str) -> str:
     value = note.get(field)
     return value if isinstance(value, str) else ""
@@ -278,6 +374,9 @@ class TransportBridgeSink:
         token, action_detail, prompt = self._reply_action(note)
         text = render_transport_text(note)
         if token:
+            from kiro_crew.messaging.approval import INPUT_HIDDEN
+
+            identity, risk = _approval_identity_line(note), _text(note, APPROVAL_RISK_KEY)
             # Off the loop: the display scan reads the whole, model-authored detail.
             reply_text = await asyncio.to_thread(
                 render_reply_text,
@@ -286,9 +385,22 @@ class TransportBridgeSink:
                 self.transport,
                 prompt,
                 whole=prompt == QUESTION_PROMPT,
-                identity=_approval_identity_line(note),
-                risk=_text(note, APPROVAL_RISK_KEY),
+                identity=identity,
+                risk=risk,
             )
+            if prompt == APPROVAL_PROMPT and INPUT_HIDDEN in reply_text:
+                # The hidden input is shown with codes when the leg would send it
+                # as it sends the same input without its hidden characters.
+                coded = await asyncio.to_thread(
+                    _coded_reply_text,
+                    text,
+                    action_detail,
+                    self.transport,
+                    live.capabilities,
+                    identity,
+                    risk,
+                )
+                reply_text = coded or reply_text
             text, token = (reply_text, token) if reply_text else (text, "")
         posted: list[tuple[str, str]] = []
         sent, code, detail = await messaging._deliver_channel_dm(
