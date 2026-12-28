@@ -63,6 +63,7 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
     _builtin_stays_on,
     _mark_live_sessions,
     _mcp_hot_reload_active,
+    _rebuild_for_ask_lists,
     _shared_token_refusal,
     _sync_mcp_to_agent,
     _sync_mcp_to_agent_batch,
@@ -741,6 +742,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
 
@@ -922,6 +925,8 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
+    if enabled:
+        await _rebuild_for_ask_lists(was_enabled)
     _mark_live_sessions(request)
     return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
 
@@ -1267,6 +1272,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp server register", "kirocrew.json")
 
+    await _rebuild_for_ask_lists([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:

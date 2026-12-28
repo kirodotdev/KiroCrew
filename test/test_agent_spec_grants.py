@@ -19,9 +19,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import agent as agent_mod
+from kiro_crew.dashboard.handlers import mcp
 from kiro_crew.dashboard.handlers.tool_grants import api_tool_grant_remove, api_tool_grants_list
-from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
 
+#: ``mcp_provenance.ASK_TOOLS_KEY``.
+ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
 #: A command every machine running the suite has, so the rebuild resolves it.
 _ENTRY = {"command": sys.executable, "args": ["-c", "pass"]}
 _TOOLS = ["add", "read", "word"]
@@ -76,6 +79,8 @@ def _client() -> TestClient:
     app["state"] = types.SimpleNamespace(owner_id="", sessions=None)
     app.router.add_get("/api/security/tool-grants", api_tool_grants_list)
     app.router.add_post("/api/security/tool-grants/remove", api_tool_grant_remove)
+    app.router.add_post("/api/mcp/toggle", mcp.api_mcp_toggle)
+    app.router.add_post("/api/mcp/toggle-all", mcp.api_mcp_toggle_all)
     return TestClient(TestServer(app))
 
 
@@ -143,28 +148,34 @@ def test_a_card_added_server_under_the_same_launch_keeps_every_tool_on_ask() -> 
     assert asked_by_mount({"a": {**_ENTRY, ASK_TOOLS_KEY: []}}, {"a": "a"}, frozenset()) == {}
 
 
-def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypatch):
-    """The page's switches edit the spec with no rebuild after them."""
-    from kiro_crew.dashboard.handlers import agents, mcp_agent_sync
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/mcp/toggle", "/api/mcp/toggle-all"])
+async def test_the_switch_gives_the_other_tools_their_grants_back(env, monkeypatch, path):
+    """The page's switches edit the spec with no rebuild of their own after them."""
+    from kiro_crew.dashboard.handlers import agents, mcp_config_files
 
+    kiro_global = env["home"] / "kiro-global.json"
+    for owner in (mcp_config_files, mcp):
+        monkeypatch.setattr(owner, "_global_mcp_json", lambda: kiro_global)
+    monkeypatch.setattr(mcp, "_mcp_lock_path", lambda: env["home"] / "mcp.lock")
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", kiro_global)
     monkeypatch.setattr(agents, "_installed_agent_config", lambda: env["spec"])
     # A name with a colon is a legal one on the page.
     entry = {**_ENTRY, MOUNT_ONLY_KEY: True, ASK_TOOLS_KEY: ["add"]}
     env["store"].write_text(json.dumps({"mcpServers": {"team:notes": entry}}), encoding="utf-8")
+    kiro_global.write_text(json.dumps({"mcpServers": {"team:notes": {}}}), encoding="utf-8")
     agent_mod.rebuild_agent_config()
     others = ["@team:notes/read", "@team:notes/word"]
     assert _allowed(env, "team") == others
-    one = mcp_agent_sync._sync_mcp_to_agent_unlocked
-    many = mcp_agent_sync._sync_mcp_to_agent_batch_unlocked
-    for switch in (lambda on: one("team:notes", on), lambda on: many(["team:notes"], on)):
-        switch(False)
-        assert _allowed(env, "team") == []
-        switch(True)
-        assert _allowed(env, "team") == others
+    async with _client() as client:
+        for enabled, granted in ((False, []), (True, others)):
+            resp = await client.post(path, json={"name": "team:notes", "enabled": enabled})
+            assert resp.status == 200, await resp.text()
+            assert _allowed(env, "team") == granted
 
 
 @pytest.mark.asyncio
-async def test_a_tool_that_asked_before_still_asks(env):
+async def test_a_tool_that_asked_before_still_asks(env, monkeypatch):
     """Only what ran without a card keeps its grant when one tool is set to Ask."""
     _add(env)
     spec = json.loads(env["spec"].read_text(encoding="utf-8"))
@@ -173,6 +184,12 @@ async def test_a_tool_that_asked_before_still_asks(env):
     async with _client() as client:
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
         assert resp.status == 200
+    assert _allowed(env) == ["@notes/read"]
+    # Nor does a tool the server gains start to run unasked.
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: [*_TOOLS, "write"]
+    )
+    agent_mod.rebuild_agent_config()
     assert _allowed(env) == ["@notes/read"]
 
 
@@ -366,6 +383,10 @@ async def test_ask_works_beside_a_deny_rule_on_another_tool(env):
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
         assert resp.status == 200, await resp.text()
     assert _allowed(env) == ["@notes/read"]
+    store = json.loads(env["store"].read_text(encoding="utf-8"))["mcpServers"]
+    assert store["notes"][ASK_TOOLS_KEY] == [
+        "add"
+    ]  # the denied tool is the rule's, not this list's
     # Without the page's own entry the next rebuild would grant it again.
     env["store"].write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
     from kiro_crew.dashboard import agent_spec_grants

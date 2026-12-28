@@ -26,11 +26,11 @@ _WHOLE_SERVER = "*"
 
 def _tool_part(entry: Any, alias: str) -> str:
     """The tool pattern an ``allowedTools`` *entry* grants for *alias*, or ``""``."""
-    from kiro_crew.acp.kas_permissions import _mcp_pattern
+    from kiro_crew.agent_sdk import mcp_grant_pattern
 
     if not isinstance(entry, str) or not entry.startswith("@"):
         return ""
-    server, _, part = (_mcp_pattern(entry) or "").partition("/")
+    server, _, part = (mcp_grant_pattern(entry) or "").partition("/")
     return part if server == alias else ""
 
 
@@ -58,7 +58,7 @@ def allowed_tools(server: str) -> list[str]:
     so is a server a Connection bridges, whose gateway proxy asks itself. Raises
     ``OSError`` when the spec cannot be read.
     """
-    from kiro_crew.acp.kas_auto_approve import auto_approve_refs
+    from kiro_crew.agent_sdk import server_auto_approve_refs
     from kiro_crew.connections.crew_oauth_proxy import serves_connection
     from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.platform.governance import may_skip_gate_now
@@ -72,7 +72,7 @@ def allowed_tools(server: str) -> list[str]:
         part
         for entry in (
             *(listed if isinstance(listed, list) else ()),
-            *auto_approve_refs(spec, audit=False),
+            *server_auto_approve_refs(spec),
         )
         if (part := _tool_part(entry, alias)) and may_skip_gate_now(entry)
     ]
@@ -96,23 +96,26 @@ def covers(patterns: list[str], tool: str) -> bool:
     return any(fnmatchcase(tool, pattern) for pattern in patterns)
 
 
+def _granted_by_rebuild(server: str, patterns: list[str]) -> bool:
+    """Whether a rebuild writes *patterns* itself: the whole server, or its other tools
+    by name beside a deny rule on one of them."""
+    from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.governance import withheld_by_auto_deny_tools
+
+    return _WHOLE_SERVER in patterns or withheld_by_auto_deny_tools(f"@{mcp_server_alias(server)}")
+
+
 def ask_refusal(server: str, patterns: list[str]) -> str:
     """Why no tool of *server* can be set to Ask, or ``""`` (blocking I/O)."""
     from kiro_crew.dashboard.always_allow_tool import server_is_crew_owned
     from kiro_crew.dashboard.handlers.mcp_config_entries import _get_kirocrew_entry
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
-    from kiro_crew.mcp_utils import mcp_server_alias
-    from kiro_crew.platform.governance import withheld_by_auto_deny_tools
 
     if not patterns:
         return ""
-    # What a rebuild grants on its own: the whole server, or its other tools by name
-    # beside a deny rule on one.
-    rebuilt = _WHOLE_SERVER in patterns or withheld_by_auto_deny_tools(
-        f"@{mcp_server_alias(server)}"
-    )
     if server_is_crew_owned(server) or (
-        rebuilt and not mcp_entry_installs_server(_get_kirocrew_entry(server))
+        _granted_by_rebuild(server, patterns)
+        and not mcp_entry_installs_server(_get_kirocrew_entry(server))
     ):
         return ASK_REFUSAL_ALLOWED_ELSEWHERE
     return ""
@@ -120,10 +123,10 @@ def ask_refusal(server: str, patterns: list[str]) -> str:
 
 def auto_approved(server: str, tool: str) -> bool:
     """Whether *server*'s own ``autoApprove`` lets *tool* run, whatever Ask writes."""
-    from kiro_crew.acp.kas_auto_approve import auto_approve_refs
+    from kiro_crew.agent_sdk import server_auto_approve_refs
     from kiro_crew.mcp_utils import mcp_server_alias
 
-    return f"@{mcp_server_alias(server)}/{tool}" in auto_approve_refs(_spec(), audit=False)
+    return f"@{mcp_server_alias(server)}/{tool}" in server_auto_approve_refs(_spec())
 
 
 def _ask_in_spec(
@@ -204,16 +207,13 @@ def ask_first(server: str, tool: str, still: Callable[[], bool]) -> None:
         if not entry or not mcp_entry_installs_server(entry):
             return
         asked = ask_tools(entry)
-        if asked is None:
-            if entry.get(MOUNT_ONLY_KEY):
-                return
-            # The rebuild grants what is not on the list, so a tool that asks now goes on it.
-            asked = [name for name in listed_tools if not covers(patterns, name)]
-        stamped = {
-            **entry,
-            MOUNT_ONLY_KEY: True,
-            ASK_TOOLS_KEY: list(dict.fromkeys([*asked, tool])),
-        }
+        if asked is None and entry.get(MOUNT_ONLY_KEY):
+            return
+        stamped = {**entry, MOUNT_ONLY_KEY: True}
+        # The rebuild grants every tool that is not on the list. A spec someone narrowed to
+        # some tools never granted that much, so it gets the stamp and keeps its entries.
+        if asked is not None or _granted_by_rebuild(server, patterns):
+            stamped[ASK_TOOLS_KEY] = list(dict.fromkeys([*(asked or []), tool]))
         if not _replace_kirocrew_spec(server, stamped):
             raise OSError(f"the Ask list of {server} could not be written")
 

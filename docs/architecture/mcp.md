@@ -5244,12 +5244,13 @@ change card, and the server is written to the template's additions record
   the spec, so each call asks; `/remove` still edits the spec, for a chat on KAS. Choosing Ask for one tool (`/remove`,
   `dashboard/agent_spec_grants.py` `ask_first`) stamps the store entry
   `x-kirocrew-mount-only` with the tool in `x-kirocrew-ask-tools`
-  (`mcp_provenance.ASK_TOOLS_KEY`; a tool that already asked joins the list), and rebuilds. For a stamped entry with that list the
+  (`mcp_provenance.ASK_TOOLS_KEY`), and rebuilds. For a stamped entry with that list the
   rebuild grants every other known tool by name (`operator_deny_grants.exact_tool_grants`:
   the probe cache's list, or the remembered one after a restart), so switching the server
   off and on, an edit, a deny rule on another tool or a tool the server gains later adds no
   card for a tool nobody set to Ask. A card-added entry has the stamp and no list, and an
-  add body cannot carry the key (`_ALLOWED_SPEC_KEYS`). With no tool list at all the route
+  add body cannot carry the key (`_ALLOWED_SPEC_KEYS`). A spec somebody narrowed by hand to
+  some of the server's tools gets the stamp and no list, so it is never widened. With no tool list at all the route
   writes nothing. Where something else allows the tool, a rebuild would write the grant
   back or the tool would run all the same: the store does not install the server (Kiro
   Crew's own, an app's, one from another config file), or the entry's own `autoApprove`
@@ -5257,8 +5258,9 @@ change card, and the server is written to the template's additions record
   `askRefusal` says so and Ask is greyed out with the reason. An entry of the grant list
   still goes. The route answers 500 when the spec cannot be read or the tool would still
   run after the rebuild. `agentAllows` also holds the tools the entry's own `autoApprove`
-  names; another agent's grants are not shown. A switch runs no rebuild after it, so
-  `mcp_agent_sync._grant_tools_not_asked` grants the same names there.
+  names; another agent's grants are not shown. Switching the server off drops its grants, and only
+  the rebuild knows the ones to give back, so switching on a server with that list runs it
+  (`mcp_agent_sync._rebuild_for_ask_lists`).
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every
