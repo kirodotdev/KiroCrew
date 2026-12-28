@@ -71,6 +71,7 @@ READERS = {
     ("mcp_gateway/read_limits.py", "config_read_buffer_limit"): "default",
     ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
     ("resource_status.py", "_xdist_cap_config"): "default",
+    ("sandbox_roots_answer.py", "_configured_hooks_as_written"): "default",
     ("sandbox_seals.py", "_configured_kiro_hooks_dirs"): "default",
     ("security/paths.py", "_configured_kiro_hooks_targets"): "default",
     ("slack/handler_runtime/commands.py", "_bang_voice"): "default",

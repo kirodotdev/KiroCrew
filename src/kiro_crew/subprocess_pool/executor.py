@@ -481,8 +481,13 @@ class _Child:
         # sensitive-path match, which fails OPEN on a security gate. Callers also
         # absolutize before sending (see ``realpath_spellings``), so this is the
         # second of two defences, not the only one.
+        # The interpreter is the program this process runs, never ``sys.executable``:
+        # in an environment the account owns that is a ``bin/python`` the agent's
+        # sandbox leaves writable, and this child runs outside the sandbox.
+        from kiro_crew import supervised_tree  # call time: the pool loads before it
+
         return subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", self.source],
+            [*supervised_tree.supervisor_interpreter_prefix(), "-I", "-S", "-c", self.source],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

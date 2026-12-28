@@ -349,6 +349,7 @@ from kiro_crew.session_pid import (
     _untrack_session_pid,
     group_vouching_available,
     register_protected_pid,
+    signal_orphaned_spawn_group,
     unregister_protected_pid,
 )
 from kiro_crew.session_token_sig import publish_session_token

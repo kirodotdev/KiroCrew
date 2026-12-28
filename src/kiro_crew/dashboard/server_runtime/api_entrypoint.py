@@ -377,6 +377,11 @@ async def start_api_server(
     from kiro_crew.shared_crew import teammate_gate
 
     teammate_gate.install(app)
+    # The scope refusals it is still counting are written on every planned exit, as on
+    # the dashboard, whose ``routes.system`` installs it beside the token exchange.
+    from kiro_crew.dashboard import app_token_denials
+
+    app_token_denials.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often

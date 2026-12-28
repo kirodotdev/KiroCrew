@@ -4899,9 +4899,10 @@ use it.
 - **What the author changed** is what git finds (`round_delta` in `review-round.sh`). It
   merges the change the last review read onto the current base (`git merge-tree`), then
   compares the result with the code under review. A rebase, a merge of the base or a base
-  that moved leaves nothing. A resolved conflict is the author's change. A conflict that
-  leaves no markers, such as a file the base deleted, cannot be compared, and the lane
-  reviews the whole diff. The merge starts at the fork point that review recorded, so a
+  that moved leaves nothing. A resolved conflict is the author's change. A file that the
+  base deleted and the author keeps shows in full, and so does the deletion of a file that
+  the base modified. Another conflict that leaves no markers, such as a rename, cannot be
+  compared, and the lane reviews the whole diff. The merge starts at the fork point that review recorded, so a
   pull request that moves to another target branch shows the commits this adds.
 - **An edit of the title or the description** starts nothing over. The code is the one the
   lane read, and a second full reading of it only draws a new sample. A stacked pull
