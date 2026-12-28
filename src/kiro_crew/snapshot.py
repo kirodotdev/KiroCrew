@@ -98,6 +98,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _copy_database_consistently,
     _copytree_safe,
     _could_not_carry,
+    _count_bundle_trees,
     _data_filter,
     _dir_flags_nofollow,
     _entries_refusal,
