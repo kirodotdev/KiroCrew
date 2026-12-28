@@ -349,6 +349,76 @@ async def test_kill_ends_a_member_that_joins_the_group_after_the_sigterm(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_kill_ends_a_late_member_when_the_root_wait_times_out(monkeypatch):
+    """A reaped root's open pipes do not route a user's server through the argv gate."""
+    r = _bare_runtime()
+    proc = r._process
+    monkeypatch.setattr(rt.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(
+        rt.platform_compat,
+        "get_process_start_id",
+        lambda pid: "root-start" if proc.returncode is None else None,
+    )
+    tree: list[int] = []
+
+    def _ends_root(pid, start, sig):
+        tree.append(sig)
+        proc.returncode = -15
+        return True
+
+    monkeypatch.setattr(rt.platform_compat, "kill_process_tree_pinned", _ends_root)
+    monkeypatch.setattr(rt.platform_compat, "pgroup_exists", lambda pgid: True, raising=False)
+    monkeypatch.setattr(rt.platform_compat, "pid_exists", lambda pid: False)
+    monkeypatch.setattr(rt, "_untrack_pid", lambda pid: None)
+    monkeypatch.setattr(rt, "_untrack_session_pid", lambda pid: None)
+    runtime_group = MagicMock(return_value={})
+    monkeypatch.setattr(rt, "_signal_orphaned_runtime_group", runtime_group)
+    spawn_group = MagicMock(return_value=({}, {}))
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", spawn_group, raising=False)
+
+    # The fixture's zero wait bounds force escalation even though the root is reaped.
+    await asyncio.wait_for(r.kill(), timeout=60)
+
+    assert tree == [rt.platform_compat.SIGTERM]
+    runtime_group.assert_called_once_with(
+        54321, rt.platform_compat.SIGKILL, "inst-abc", expected=None
+    )
+    spawn_group.assert_called_once_with(54321, rt.platform_compat.SIGKILL, "inst-abc")
+
+
+@pytest.mark.asyncio
+async def test_kill_ends_late_members_before_group_wait_cancellation_propagates(monkeypatch):
+    """Cancellation inside the group grace still awaits the instance-verified signal."""
+    from kiro_crew.acp import runtime_tree_kill
+
+    r = _bare_runtime()
+    monkeypatch.setattr(rt.AcpRuntime, "_KILL_TERM_TIMEOUT", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(r, "_root_identity", lambda: "holds")
+
+    async def _exits():
+        r._process.returncode = -15
+        return -15
+
+    async def _signal_tree(*args, **kwargs):
+        return {}
+
+    async def _cancel_group_wait(pgid, deadline):
+        assert pgid == 54321
+        raise asyncio.CancelledError
+
+    r._process.wait = _exits
+    monkeypatch.setattr(r, "_signal_tree", _signal_tree)
+    monkeypatch.setattr(runtime_tree_kill, "_wait_for_group_exit", _cancel_group_wait)
+    spawn_group = MagicMock(return_value=({}, {}))
+    monkeypatch.setattr(rt, "signal_orphaned_spawn_group", spawn_group, raising=False)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(r.kill(), timeout=60)
+
+    spawn_group.assert_called_once_with(54321, rt.platform_compat.SIGKILL, "inst-abc")
+
+
+@pytest.mark.asyncio
 async def test_kill_does_not_trust_an_unset_returncode(monkeypatch):
     """asyncio reaps in the background and propagates returncode a callback
     later, so an unset returncode does not prove the pid is still held."""
@@ -974,7 +1044,7 @@ _SERVER_STARTED_AGAIN = (
     "    os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
     "    os._exit(0)\n"
     "signal.signal(signal.SIGTERM, _again)\n"
-    "print('ready', flush=True)\n"
+    "print(os.getpid(), flush=True)\n"
     "while True:\n"
     "    signal.pause()\n"
 )
@@ -1010,21 +1080,31 @@ async def test_kill_ends_a_server_started_again_after_the_sigterm(monkeypatch, t
     env = dict(os.environ)
     env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
     env[KIROCREW_SPAWN_INSTANCE_ENV] = "inst-abc"
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        _ROOT_WITH_A_SERVER,
-        str(late_file),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        start_new_session=True,
-        env=env,
-    )
+    proc: asyncio.subprocess.Process | None = None
+    root_start: str | None = None
+    server: int | None = None
+    server_start: str | None = None
     late: int | None = None
     late_start: str | None = None
+    subreaper = False
     try:
+        _set_child_subreaper(True)
+        subreaper = True
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _ROOT_WITH_A_SERVER,
+            str(late_file),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        root_start = _kernel_start_id(proc.pid)
         assert proc.stdout is not None
-        assert (await asyncio.wait_for(proc.stdout.readline(), timeout=60)).strip() == b"ready"
+        server = int(await asyncio.wait_for(proc.stdout.readline(), timeout=60))
+        server_start = _kernel_start_id(server)
         stub = rt.platform_compat
         monkeypatch.setattr(stub, "kill_process_tree", platform_compat.kill_process_tree)
         monkeypatch.setattr(stub, "pid_exists", platform_compat.pid_exists)
@@ -1035,25 +1115,36 @@ async def test_kill_ends_a_server_started_again_after_the_sigterm(monkeypatch, t
         r._process = proc
         r._start_time = _kernel_start_id(proc.pid)
 
-        await r.kill()
+        await asyncio.wait_for(r.kill(), timeout=60)
 
+        # This subreaper holds even an exited copy's pid until the group is reaped.
         late = int(late_file.read_text())
         late_start = _kernel_start_id(late)
+        assert late_start is not None, "the late copy must remain identifiable until reaped"
         await async_wait_until(
             lambda: not _still_running(late, late_start),
-            timeout=10,
             describe=lambda: f"the second copy {late} still runs after kill()",
         )
     finally:
-        if late is None and late_file.exists():
-            late = int(late_file.read_text())
-            late_start = _kernel_start_id(late)
-        if late is not None and _still_running(late, late_start):
-            os.kill(late, signal.SIGKILL)
-        if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-        await asyncio.wait_for(proc.wait(), timeout=60)
+        try:
+            if proc is not None:
+                if _still_running(proc.pid, root_start) or (
+                    server is not None and _still_running(server, server_start)
+                ):
+                    # An owned member still holds this group's number.
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                if late is None and late_file.exists():
+                    late = int(late_file.read_text())
+                    late_start = _kernel_start_id(late)
+                if late is not None and _still_running(late, late_start):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(late, signal.SIGKILL)
+                await asyncio.wait_for(proc.wait(), timeout=60)
+                await asyncio.wait_for(asyncio.to_thread(_reap_group, proc.pid), timeout=60)
+        finally:
+            if subreaper:
+                _set_child_subreaper(False)
 
 
 #: A runtime root whose shell job outlived its shell: the middle process starts a

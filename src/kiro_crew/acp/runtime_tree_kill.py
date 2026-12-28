@@ -966,29 +966,29 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                 await asyncio.shield(escalate())
                 raise
             await escalate()
-        elif root_held and not escalated:
-            # The root went down inside the grace, but its group need not have:
-            # the sandbox launcher dies on the SIGTERM at once, and the agent it
-            # forked into the same group closes the root's pipes as it exits, so
-            # wait() returns while that agent is still exiting or not yet
-            # reaped. Pruning now would retain it as a survivor, and a reset's
-            # survivor check would force-kill a process the SIGTERM already ended.
-            if not await _wait_for_group_exit(pid, grace_ends) and instance:
-                # A member is still there when the grace ends. It may be one that
-                # joined the group after the SIGTERM, so no signal reached it: an
-                # MCP server the agent started again as its first copy exited.
-                # The root is reaped, so its number may be someone else's by now:
-                # each member is found by this spawn's instance token and killed
-                # pinned to its start, never by the group number.
-                # The argv gate is off, as for a stopped launch child: a user's MCP
-                # server has no runtime argv, and a process that left on purpose
-                # called setsid and is not in this group.
-                await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(),
-                    functools.partial(
-                        signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
-                    ),
-                )
+        elif root_held:
+            # A late member may hold the root's pipes open past wait()'s timeout,
+            # or outlive a root whose wait() returns inside the grace. Both paths
+            # owe that member an instance-verified signal without the runtime argv
+            # gate: a user's MCP server need not have runtime argv.
+            async def escalate_spawn_group() -> None:
+                if instance:
+                    await asyncio.get_running_loop().run_in_executor(
+                        subprocess_executor(),
+                        functools.partial(
+                            signal_orphaned_spawn_group, pid, platform_compat.SIGKILL, instance
+                        ),
+                    )
+
+            try:
+                group_empty = await _wait_for_group_exit(pid, grace_ends)
+            except asyncio.CancelledError:
+                # Shutdown cancellation must not skip the signal owed to members
+                # still in this spawn's group. A further cancel leaves it running.
+                await asyncio.shield(escalate_spawn_group())
+                raise
+            if not group_empty:
+                await escalate_spawn_group()
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
