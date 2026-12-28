@@ -28,6 +28,7 @@ from dashboard_approval_helpers import (
     _set_stream,
 )
 
+from kiro_crew.acp.types import EVENT_STEER_CONSUMED
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.handlers.sessions import api_approval_resolve
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
@@ -134,7 +135,9 @@ class TestDenialCascadeLifetime:
     no card, breaking deny → discuss → revise → retry.
     """
 
-    @pytest.mark.parametrize("resume_kind", [EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK])
+    @pytest.mark.parametrize(
+        "resume_kind", [EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_STEER_CONSUMED]
+    )
     @pytest.mark.asyncio
     async def test_later_sequential_call_is_evaluated_independently(self, tmp_path, resume_kind):
         """Call N+1 gets its own prompt once the model resumed after N was denied."""
@@ -143,7 +146,8 @@ class TestDenialCascadeLifetime:
         denied = _permission_event(title="tool_a")
         denied.request_id = "req-1"
         denied.tool_call_id = "tc-1"
-        # Model-authored output between the two calls: the denied group is over
+        # Model-authored output, or a steer the model read, between the two calls (it can
+        # call at once, with no text first): the denied group is over
         # and req-2 is a NEW decision, not a remaining member of that group.
         resumed = LLMEvent(kind=resume_kind, text="Understood - trying a different edit.")
         revised = _permission_event(title="tool_b")
