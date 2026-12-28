@@ -163,7 +163,7 @@ async def _host_delivery(
     # The save is not what these tests read; a refused one would be retried on a timer.
     state.flush_slot_now = MagicMock(return_value=True)
     cfg = KiroCrewConfig()
-    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
+    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "wecom_v2": True, "mcp_events": True}
     if workflows:
         # Kiro Workflows can run: the switch on a Kiro Agent gateway.
         cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -729,6 +729,34 @@ async def test_a_heard_message_marks_where_its_text_reply_may_go(
         await _turn_ended(slot)
 
     assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sender", "marked"), [(OWNER, True), (OTHER, False)])
+async def test_a_wecom_one_to_one_message_marks_its_chat_for_a_text_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str, marked: bool
+) -> None:
+    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``, never Trust.
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, channel_type="wecom", conversation_id=f"u:{sender}")
+    event["page_vouched"] = event["vouched"]
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, channel_type="wecom", allow_senders=(OWNER,)
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", f"u:{OWNER}")}) if marked else frozenset()]
 
 
 @pytest.mark.asyncio
