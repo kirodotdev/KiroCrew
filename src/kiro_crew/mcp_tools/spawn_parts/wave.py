@@ -109,10 +109,12 @@ def _carried_in_reply(
     (*block_of*: member -> index), never by its text, since two members can
     return identical text. Omitted members are counted and logged once.
     """
+    from kiro_crew.mcp_reply_limit import length
+
     ends: list[int] = []
     end = -2
     for block in blocks:
-        end += 2 + len(sanitize_string(block))
+        end += 2 + length(sanitize_string(block))
         ends.append(end)
     if not ends or ends[-1] <= max_len:
         return sorted(block_of)  # nothing is cut
@@ -745,26 +747,38 @@ class _SubAgentsStep(DeferredTool):
         records: list[str],
         block_of: Mapping[str, int],
         *,
-        max_len: int = MAX_RESPONSE_LEN,
+        max_len: "int | None" = None,
     ) -> tuple[str, list[str]]:
         """The reply text and the members it carries, with every closing record whole.
 
         ``sanitize_response`` cuts the TAIL off a reply over *max_len*, where the
         call's own *records* follow the member *results*, and the records reach the
         caller nowhere else. So over the cap the cut is made in the results, with the
-        same mark, and the records follow it whole within *max_len*; records that
-        alone do not fit leave the ordinary cut. On the class: a module-level name
-        would need an entry in the ``mcp_tools.spawn`` facade manifest.
+        same mark, and the records follow it whole within *max_len*. Records that
+        alone do not fit leave the reply to a later cut: the transport's keeps the
+        first *max_len*, so members are judged against that, while an engine that takes
+        less may show only the two ends, so none is carried. On the class: a module-level name
+        would need an entry in the ``mcp_tools.spawn`` facade manifest. Without *max_len*
+        the cut is what the calling engine takes (``mcp_reply_limit``); below the
+        transport's it is always made here, so a member counted as carried is.
         """
+        from kiro_crew.mcp_reply_limit import length, limited, reply_limit
+
+        max_len = reply_limit() if max_len is None else max_len
         blocks = results + records
         whole = "\n\n".join(blocks)
-        if records and len(sanitize_string(whole)) > max_len:
-            tail = sanitize_string("\n\n".join(records))
-            budget = max_len - len(cls._CUT_MARK) - 2 - len(tail)
+        if (records or limited()) and length(sanitize_string(whole)) > max_len:
+            tail = "\n\n" + sanitize_string("\n\n".join(records)) if records else ""
+            budget = max_len - len(cls._CUT_MARK) - length(tail)
             if budget > 0:
                 head = sanitize_string("\n\n".join(results))
                 carried = _carried_in_reply(results, block_of, max_len=budget)
-                return head[:budget] + cls._CUT_MARK + "\n\n" + tail, carried
+                kept = head[:budget]
+                while length(kept) > budget:
+                    kept = kept[: len(kept) - (length(kept) - budget + 1) // 2]
+                return kept + cls._CUT_MARK + tail, carried
+            if limited():
+                return whole, []
         return whole, _carried_in_reply(blocks, block_of, max_len=max_len)
 
     def _collect(self) -> str:
@@ -933,6 +947,8 @@ class _SubAgentsStep(DeferredTool):
                 record = {"status": "past_the_cut", "task_ids": ids, "query": "spawn_status"}
                 return json.dumps({**record, "note": note})
 
+            from kiro_crew.mcp_reply_limit import reply_limit
+
             widest = past(sorted(_block_of))
             _, carried = self._fit_reply(results, records + [widest], _block_of)
             named = past(sorted(set(_block_of) - set(carried)))
@@ -940,7 +956,7 @@ class _SubAgentsStep(DeferredTool):
                 results,
                 records + [named],
                 _block_of,
-                max_len=MAX_RESPONSE_LEN - len(widest) + len(named),
+                max_len=reply_limit() - len(widest) + len(named),
             )
         self._counts = {
             "completed": completed,

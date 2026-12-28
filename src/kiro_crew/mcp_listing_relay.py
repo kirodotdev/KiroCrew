@@ -141,6 +141,7 @@ _LISTING_IMPORTS = (
     "mcp_core_parts/gateway.py",
     "mcp_core_parts/identity.py",
     "mcp_panel_snapshot.py",
+    "mcp_reply_limit.py",
     "mcp_shared.py",
     "mcp_shared_policy.py",
     "mcp_shared_wire.py",

@@ -326,7 +326,7 @@ def _summary(read: Any) -> dict:
 def test_the_summary_names_kept_reasons_bounded_and_fitted(monkeypatch) -> None:
     from kiro_crew import work_board_summary
     from kiro_crew.dashboard.handlers import fabric_work_ledger_read as read
-    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+    from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, REPLY_LIMIT_ENV
 
     ids = _items(3)
     before = _summary(read)
@@ -340,9 +340,9 @@ def test_the_summary_names_kept_reasons_bounded_and_fitted(monkeypatch) -> None:
     page = _summary(read)  # the board has 3 of them: the other 1000 name no open item
     assert page["unfinished_total"] == 3
     batch.STARTS.failed[CONDUCTOR] = dict(many)
-    doc = before | batch.unfinished(CONDUCTOR) | {"read_budget": KAS_SKILL_READ_CAPACITY}
-    text = work_board_summary.fit_summary(doc)
-    assert len(text) <= KAS_SKILL_READ_CAPACITY and '"unfinished_total": 1000' in text
+    monkeypatch.setenv(REPLY_LIMIT_ENV, str(KAS_ANSWER_LIMIT))
+    text = work_board_summary.fit_summary(before | batch.unfinished(CONDUCTOR))
+    assert len(text) <= KAS_ANSWER_LIMIT and '"unfinished_total": 1000' in text
 
 
 def test_a_kept_reason_ends_when_its_item_is_bound_or_closed(monkeypatch) -> None:

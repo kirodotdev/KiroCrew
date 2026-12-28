@@ -3415,7 +3415,9 @@ through the same helper), is never torn by the tool-reply cut, which keeps the
 first `MAX_RESPONSE_LEN` characters of the sanitized reply and so would drop the newest
 rows and the `Pass since=` line. `mcp_session_read_fit.fit_read_reply` measures the
 rendered reply after the same `sanitize_string` pass; when it passes the cut, rows are
-left out until it is under `MAX_READ_REPLY_CHARS` (`MAX_RESPONSE_LEN` less 10,000). A
+left out until it is under `page_limit` (90,000 characters). For a session on KAS the cut
+is that engine's (`mcp_reply_limit`), so a long chat comes in pages that each reach the
+model whole, and one row over it goes to the tool layer, which saves it. A
 tail read leaves out its oldest rows and keeps its cursor; a `since` read leaves out its
 newest and its cursor resumes at the first one left out, so `total` past it tells the
 caller to read again at once. At least one row stays; a crew row carries no length cap

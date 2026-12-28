@@ -31,6 +31,7 @@ from kiro_crew import work_verify
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, REPLY_LIMIT_ENV
 from kiro_crew.platform_compat import symlink_or_junction
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.work_vocab import verdict_after_report
@@ -1466,12 +1467,12 @@ def test_the_crew_log_fold_keeps_the_same_events_as_the_store():
     assert all(e["kind"] != "steer" for e in item["events"])
 
 
-def test_a_summary_page_is_cut_by_the_units_kas_counts():
+def test_a_summary_page_is_cut_by_the_units_kas_counts(monkeypatch):
+    monkeypatch.setenv(REPLY_LIMIT_ENV, str(KAS_ANSWER_LIMIT))
     row = {"item_id": "it_0", "needs": ["blocked"], "summary": "\U0001f600" * 400}
     doc = {
         "needs_you": [dict(row, item_id=f"it_{i:08d}") for i in range(40)],
         "next_after": None,
-        "read_budget": 29_000,
     }
     text = work_board_summary.fit_summary(doc)
     assert len(text.encode("utf-16-le")) // 2 <= 29_000

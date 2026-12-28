@@ -432,6 +432,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         binary_fingerprint,
         pool_binary_version,
     )
+    from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit  # noqa: F401
     from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,

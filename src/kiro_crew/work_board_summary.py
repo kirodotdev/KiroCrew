@@ -21,6 +21,8 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Iterable
 
+from kiro_crew.mcp_reply_limit import length
+
 #: Why an open item is the conductor's to act on, in the order a page lists them.
 #: ``reply`` is a remote worker's answer to the conductor's follow-up.
 #: An item with several reasons is listed once, under its first.
@@ -258,13 +260,8 @@ def build(
     }
 
 
-def _units(text: str) -> int:
-    """*text*'s length as KAS counts it: UTF-16 units, two for an emoji."""
-    return len(text.encode("utf-16-le", "surrogatepass")) // 2
-
-
 def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
-    """Render a ``summary=true`` read under *budget* chars (``mcp_work``'s read budget).
+    """Render a ``summary=true`` read under *budget* chars (the caller's room, ``mcp_work._room``).
 
     The counts are a fixed size; only the page can be too long (200 rows of 500-char
     summaries). Rows go from the end of the page, and ``next_after`` moves back to the
@@ -273,11 +270,10 @@ def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     """
     from kiro_crew import mcp_work
 
-    named = doc.pop("read_budget", mcp_work._READ_BUDGET_CHARS)  # the route's, for a KAS caller
-    limit = named if budget is None else budget
+    limit, whole = mcp_work._room() if budget is None else (budget, budget)
     text = mcp_work._render(doc)
     rows = doc.get("needs_you")
-    if _units(text) <= limit or not isinstance(rows, list) or not rows:
+    if length(text) <= whole or not isinstance(rows, list) or not rows:
         return text
     original = list(rows)
 
@@ -292,7 +288,7 @@ def fit_summary(doc: dict[str, Any], budget: int | None = None) -> str:
     kept, upper = 1, len(original)
     while kept < upper:
         middle = (kept + upper + 1) // 2
-        if _units(_keep(middle)) <= limit:
+        if length(_keep(middle)) <= limit:
             kept = middle
         else:
             upper = middle - 1

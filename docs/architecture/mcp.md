@@ -929,6 +929,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   print a registry address that carries a password. Kiro Crew never opens the
   settings holding the registry (`~/.npmrc`), and never a file whose path a
   child printed (`test/test_mcp_probe_npm_sign_in.py`).
+  A probe ends its server's whole process group in its own `finally`. The gateway's
+  exit and its in-place restart can come first, while a server has yet to answer, so
+  `_stop_running_checks` is registered with `pre_exec_stops` for both and ends every
+  server a probe still waits on, and one a queued probe starts after that.
 - **HTTP** servers get the same two JSON-RPC calls over POST. The configured url
   is first SSRF-vetted off the event loop through `link_unfurl.vet_unfurl_url`
   (the vet the link preview, calendar, WeCom and OAuth-discovery fetches share)
@@ -950,7 +954,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   address must have the configured url's own origin, so the entry's headers never
   leave it. No stream, or one that names no address in 5 seconds, keeps the
   POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
-  by `test/test_mcp_discovery_probe_sse.py`.
+  by `test/test_mcp_discovery_probe_sse.py`. On either transport an answer over 8 MB
+  (`MAX_STREAM_CHARS`) fails the probe before it is read whole, because the probe
+  runs in the gateway's own process. The probe asks for no compression and counts what
+  a server compresses anyway as it grows. Only the probe has this limit: the event
+  client (`channel_host/mcp_http.py`) shares the parser and not the limit.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -3337,7 +3345,8 @@ grant asks and opens before any request (is a server's backend up, is it kept on
 per chat, the sessions opened ahead). `http_front_budget.py` holds the descriptors its
 connections and sessions share. `http_front_stop.py` holds what ends things (a
 revoke, the sweep, room in a full table, a closed session's socket drain, the front's
-two-step stop). `http_front_stream.py` holds the event streams: the GET, and what a held call's POST opens with. The last four read
+two-step stop). `http_front_stream.py` holds the event streams (the GET, and what a held call's POST opens with) and
+puts KAS's answer limit in each `tools/call` to one of Kiro Crew's own servers, as a stub does from its environment (`naming_limit`, `mcp_reply_limit`, `test_mcp_http_front_reply_limit.py`). The last four read
 every name they share with the front, their own functions included, as
 `http_front.<name>` at call time (only `_handle_get` calls its own `_next_event`
 directly, and the budget its own counts), so a patch on `http_front` reaches them; new front code goes to the module

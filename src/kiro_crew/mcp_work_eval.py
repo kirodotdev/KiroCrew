@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from kiro_crew import mcp_work_once, work_verify
 from kiro_crew.ledger_writes_fabric import report_identity
+from kiro_crew.mcp_reply_limit import length
 from kiro_crew.mcp_shared_calls import DeferredTool
 
 #: Wall time one step spends evaluating before it yields (at least one item each).
@@ -339,12 +340,17 @@ class LedgerEval(DeferredTool):
         return self._render(document)
 
 
-def fit_settle(document: dict[str, Any], render: Callable[[Any], str], budget: int) -> str:
-    """*document* under *budget* chars: each list that grows with the board loses rows
+def fit_settle(
+    document: dict[str, Any],
+    render: Callable[[Any], str],
+    budget: int,
+    whole: int | None = None,
+) -> str:
+    """*document* whole up to *whole* chars (*budget* when not given), else under *budget*: each list that grows with the board loses rows
     from the end until the reply fits, ``skipped`` first. A cut ``not_settled`` names
     its ids under ``omitted``; any other cut list is counted under ``<list>_omitted``."""
     text = render(document)
-    if len(text) <= budget:
+    if length(text) <= (budget if whole is None else whole):
         return text
     document["truncated"] = True
     lists = ("skipped", "not_settled", "worker_open", "write_failed", "write_unknown")
@@ -361,7 +367,7 @@ def _trim_until_fits(
         if document.get(key):
             answers = key in ("results", "not_settled")
             text = trim_list(document, key, render, budget, name_ids=answers)
-            if len(text) <= budget:
+            if length(text) <= budget:
                 break
     return text or render(document)
 
@@ -394,7 +400,7 @@ def trim_list(
     kept, upper = 0, len(original)
     while kept < upper:
         middle = (kept + upper + 1) // 2
-        if len(_keep(middle)) <= budget:
+        if length(_keep(middle)) <= budget:
             kept = middle
         else:
             upper = middle - 1
@@ -560,10 +566,11 @@ def accept_eval_on(
     from_ledger: bool,
     caller_key: str,
     budget: int | None = None,
+    whole: int | None = None,
 ) -> "str | DeferredTool":
     """``accept_eval`` with the fabric on: a document is evaluated inline (no settle); a
-    ledger-fed call is a :class:`LedgerEval` stepped on the step pool. *budget* is the
-    read's ``read_budget`` (main's ``_READ_BUDGET_CHARS`` when it names none)."""
+    ledger-fed call is a :class:`LedgerEval` stepped on the step pool. *budget* and *whole*
+    are the caller's room, as ``mcp_work._fit_answers`` takes them."""
     from kiro_crew import mcp_work
 
     if not from_ledger:
@@ -573,11 +580,15 @@ def accept_eval_on(
                 "items out to settle [invalid_value, field=settle]"
             )
         return mcp_work._accept_eval(args, None)
-    return ledger_eval(args, resp, caller_key, budget)
+    return ledger_eval(args, resp, caller_key, budget, whole)
 
 
 def ledger_eval(
-    args: dict[str, Any], board: dict[str, Any], caller_key: str, budget: int | None = None
+    args: dict[str, Any],
+    board: dict[str, Any],
+    caller_key: str,
+    budget: int | None = None,
+    whole: int | None = None,
 ) -> DeferredTool:
     """``accept_eval`` over the caller's own *board*, as a call the stdio loop steps.
 
@@ -592,11 +603,11 @@ def ledger_eval(
 
     limit = mcp_work._READ_BUDGET_CHARS if budget is None else budget
 
-    def _finish(document: dict[str, Any], whole: dict[str, Any]) -> str:
-        facts = work_verify.row_facts(whole)
+    def _finish(document: dict[str, Any], read: dict[str, Any]) -> str:
+        facts = work_verify.row_facts(read)
         for answer in (*document["results"], *document.get("skipped", [])):
             answer.update(facts.get(str(answer.get("id")), {}))
-        return mcp_work._fit_answers(document, limit)
+        return mcp_work._fit_answers(document, limit, whole)
 
     def _reported_since_fail(item_id: str) -> bool:
         one = mcp_work._get(
@@ -644,6 +655,6 @@ def ledger_eval(
         settle=bool(args.get("settle")),
         close_workers=bool(args.get("close_workers")),
         record=_record,
-        render=lambda document: fit_settle(document, mcp_work._render, limit),
+        render=lambda document: fit_settle(document, mcp_work._render, limit, whole),
         reported_since_fail=_reported_since_fail,
     )

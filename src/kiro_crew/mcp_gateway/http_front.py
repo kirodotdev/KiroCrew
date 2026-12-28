@@ -155,6 +155,7 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _handle_get,
     _next_event,
     call_event,
+    naming_limit,
 )
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
@@ -1453,8 +1454,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     """The HTTP answer to one request on *session*: plain JSON, or an SSE stream if held."""
     from aiohttp import web
 
-    session_id = request.headers.get("Mcp-Session-Id", "")
-    arriving = (session.server, session_id, _id_key(msg.get("id")))
+    arriving = (session.server, request.headers.get("Mcp-Session-Id", ""), _id_key(msg.get("id")))
+    msg = naming_limit(msg, session.server in grant.own)
     call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
     opens = http_front_handshakes.is_out(grant, session)
     if msg.get("method") == "initialize":
@@ -1475,8 +1476,7 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
         return web.json_response(call.result(), headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
     # request that sends no response headers within its own timeout (300 s in KAS's
-    # fetch), so the answer goes as an SSE stream, headers now, a keepalive comment
-    # every _SSE_KEEPALIVE_SECS, then the one message, as streamable HTTP allows.
+    # fetch), so the answer goes as an SSE stream: headers now, keepalives, the message.
     sse = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
     response = web.StreamResponse(headers={**sse, **headers})
     try:

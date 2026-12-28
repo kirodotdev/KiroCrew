@@ -19,6 +19,7 @@ import json
 from typing import Any, Optional
 
 from kiro_crew.mcp_gateway.http_front_events import question_open
+from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, with_reply_limit
 
 #: What a call gets when its answer was lost with its session or its daemon: the model
 #: reads it as the tool's error. It never says to retry, since the call may have run.
@@ -28,6 +29,15 @@ OUTCOME_UNKNOWN = (
 _CALL_EVENT = "call:"
 #: The longest event id sent: it comes back in a header, bounded by ``_MAX_FIELD_SIZE``.
 _MAX_EVENT_ID = 1024
+
+
+def naming_limit(msg: dict[str, Any], own: bool) -> dict[str, Any]:
+    """*msg*; a tool call to a server of Kiro Crew's *own* names the answer length KAS takes.
+
+    The stub this front stands for does the same (``mcp_reply_limit``). KAS is the one engine
+    the front serves (``ACP_BACKENDS_HTTP_CREW_MCP``).
+    """
+    return (with_reply_limit(msg, str(KAS_ANSWER_LIMIT)) if own else None) or msg
 
 
 def call_event(req_id: Any) -> bytes:

@@ -442,6 +442,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _EMPTY_CEILING_DOCUMENT,
         _LIVE_TARGET_PRECREATE_CONTENT,
         _MD_NOTEBOOK_PRECREATE_CONTENT,
+        _move_into_place,
     )
     from kiro_crew.sandbox_probe import (  # noqa: F401
         _CLONE_NEWNS,

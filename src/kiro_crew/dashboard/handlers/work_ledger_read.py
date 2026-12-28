@@ -70,8 +70,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     derived flags among them, with no events, acceptance or batch. A compact or
     ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
-    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers. For a
-    caller on KAS the answer carries ``read_budget``, a bound under that engine's cut.
+    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
     """
     key, refusal = await _caller_key(request, "work_ledger_read")
     if refusal is not None:
@@ -212,20 +211,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # The whole board, or its open part (the patrol's own read): its health goes
         # on the turn reading it (patrol counts).
         trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
-    # KAS saves a tool result of 30,000 characters or more to a file and shows the
-    # model only its first and last 500, so a caller on KAS is told that engine's
-    # smaller bound, and the MCP tool fits the reply to it.
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    budget = kas_read_budget(
-        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
-    )
     if published_only:
         return web.json_response(
             _published_payload(
                 record, [(item, bool(row.get("stale"))) for item, row in zip(shown, rows)]
             )
-            | budget
         )
     # ``goal_items_used`` is derived, never stored: the goal's item count, read
     # off the header. The compact read carries it so a round report can state
@@ -248,8 +238,8 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
 
         page = fabric.summary_page(state, key, record, items, shown, rows, event_tails, options)
-        return web.json_response({"conductor": conductor, **page, **budget})
-    payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
+        return web.json_response({"conductor": conductor, **page})
+    payload: dict[str, Any] = {"conductor": conductor, "items": rows}
     if compact:
         payload["compact"] = True
     elif runtime_fabric_on() and not options.get("batch", True):
