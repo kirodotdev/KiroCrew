@@ -257,6 +257,7 @@ jobs:
               - "ensure-python.sh"
               - "scripts/lib/pinned-mise.sh"
               - "scripts/lib/acp-adapter-pin.sh"
+              - "scripts/lib/venv-with-pip.sh"
               - "test/installer_test_helpers.py"
               - "test/test_installer_*.py"
               - "test/test_ensure_python_*.py"

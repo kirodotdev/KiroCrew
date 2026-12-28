@@ -85,6 +85,8 @@ KIROCREW_PORT="${KIROCREW_PORT:-5476}"
 # ACP_NPM_PKG and acp_adapter_spec (the exact pinned version).
 # shellcheck source=scripts/lib/acp-adapter-pin.sh
 . "$KIROCREW_APP_DIR/scripts/lib/acp-adapter-pin.sh"
+# shellcheck source=scripts/lib/venv-with-pip.sh
+. "$KIROCREW_APP_DIR/scripts/lib/venv-with-pip.sh"
 
 # ── Colors & Formatting ──
 if [ -t 1 ] && command -v tput >/dev/null 2>&1; then
@@ -663,9 +665,9 @@ else
         warn "Existing venv predates the Python 3.12 floor — recreating it"
         rm -rf "$_venv"
     fi
-    "$_py" -m venv "$_venv" || die "Failed to create venv. You may need: $_py -m pip install virtualenv"
-    ok "venv created at $_venv"
 fi
+venv_with_pip "$_py" "$_venv" || die "Failed to set up the virtual environment at $_venv (see above)"
+ok "venv ready at $_venv"
 
 info "Installing Python package…"
 

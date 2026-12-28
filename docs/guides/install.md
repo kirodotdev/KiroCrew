@@ -444,6 +444,12 @@ skips any interpreter whose throwaway `--without-pip` venv cannot run python,
 such as a shared-libpython build behind a launcher wrapper (Toolbox's kirocrew
 Python), and moves on to the next candidate or mise.
 
+Debian and Ubuntu keep `ensurepip` in a separate package, so building `.venv`
+there stops until you run `sudo apt-get install -y python3.12-venv` (the error
+names your Python's version). Then run the same command again: `make backend` and
+the installer scripts add pip to an existing `.venv` that has none, and keep what
+is in it.
+
 `setup.sh` asks before it adds `~/.local/bin` to `~/.bashrc` or `~/.zshrc`; it
 only ever appends to them, and on `n` leaves them untouched.
 

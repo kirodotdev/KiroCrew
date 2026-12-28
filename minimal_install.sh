@@ -45,6 +45,8 @@ cd "$REPO_DIR"
 # ACP_NPM_PKG and acp_adapter_spec (the exact pinned version).
 # shellcheck source=scripts/lib/acp-adapter-pin.sh
 . "$REPO_DIR/scripts/lib/acp-adapter-pin.sh"
+# shellcheck source=scripts/lib/venv-with-pip.sh
+. "$REPO_DIR/scripts/lib/venv-with-pip.sh"
 
 has() { command -v "$1" >/dev/null 2>&1; }
 die() { echo "ERROR: $1" >&2; exit 1; }
@@ -125,8 +127,8 @@ if [ -x "$_venv/bin/python" ] \
 fi
 if [ ! -d "$_venv" ] || [ ! -x "$_venv/bin/python" ]; then
     echo "→ Creating virtual environment…"
-    "$_py" -m venv "$_venv" || die "Failed to create venv. Try: $_py -m pip install --user virtualenv"
 fi
+venv_with_pip "$_py" "$_venv" || die "Failed to set up the virtual environment at $_venv (see above)"
 
 echo "→ Installing kirocrew (pip)…"
 "$_venv/bin/pip" install --upgrade pip setuptools wheel -q \
