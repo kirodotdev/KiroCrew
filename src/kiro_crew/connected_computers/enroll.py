@@ -27,9 +27,72 @@ ENROLL_SUBCOMMAND: Final[str] = "connected-computer enroll --stdin"
 FORGET_SUBCOMMAND: Final[str] = "connected-computer forget --stdin"
 #: Largest remote stdout read for an answer.
 _MAX_ANSWER_BYTES: Final[int] = 64 * 1024
+#: Per-pipe head/tail retention for ssh stdout and stderr (first and last 256 KiB).
+_PIPE_CAP_BYTES: Final[int] = 256 * 1024
+_PIPE_CHUNK_BYTES: Final[int] = 64 * 1024
 
 #: ssh's own exit status when it could not connect or authenticate.
 _SSH_CONNECT_FAILED: Final[int] = 255
+
+
+async def _communicate_capped(
+    proc: asyncio.subprocess.Process,
+    request: bytes,
+    *,
+    cap: int = _PIPE_CAP_BYTES,
+) -> tuple[bytes, bytes]:
+    """Send *request* on stdin and drain stdout/stderr concurrently, bounded.
+
+    Keeps at most the first *cap* and last *cap* bytes of each pipe so a remote
+    (or banner / ProxyCommand) printing without end cannot grow memory without
+    bound while still preserving the trailing JSON answer line for :func:`_answer`.
+    """
+
+    async def drain(stream: asyncio.StreamReader | None) -> bytes:
+        if stream is None:
+            return b""
+        head = bytearray()
+        tail = bytearray()
+        while chunk := await stream.read(_PIPE_CHUNK_BYTES):
+            if len(head) < cap:
+                room = cap - len(head)
+                head += chunk[:room]
+                overflow = chunk[room:]
+            else:
+                overflow = chunk
+            if overflow:
+                tail += overflow
+                if len(tail) > cap:
+                    del tail[:-cap]
+        return bytes(head) + bytes(tail)
+
+    async def feed() -> None:
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        try:
+            if request:
+                stdin.write(request)
+                await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the remote stopped reading; still drain its output and exit code
+        finally:
+            stdin.close()
+
+    tasks = [
+        asyncio.ensure_future(drain(proc.stdout)),
+        asyncio.ensure_future(drain(proc.stderr)),
+        asyncio.ensure_future(feed()),
+    ]
+    try:
+        out, err, _ = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    await proc.wait()
+    return out, err
 
 
 class EnrollmentFailed(RuntimeError):
@@ -120,7 +183,7 @@ async def run_remote(
         raise EnrollmentUnavailable(f"could not start ssh: {type(exc).__name__}") from exc
     request = json.dumps(payload).encode("utf-8") + b"\n"
     try:
-        out, _err = await asyncio.wait_for(proc.communicate(request), timeout)
+        out, _err = await asyncio.wait_for(_communicate_capped(proc, request), timeout)
     except asyncio.TimeoutError as exc:
         await kill_and_reap(proc)
         raise EnrollmentUnavailable("the remote gateway did not answer in time") from exc
