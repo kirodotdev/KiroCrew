@@ -168,6 +168,8 @@ A command cron runs under `sh -c` and is vetted when it is added and again each 
 
 The `command` field is capped at 5000 characters. A command cron needs a working POSIX `/bin/sh` that passes the gateway's probe, so it never runs on Windows. For any of these, use a script cron instead: its body is scanned in full.
 
+When the command's first word is a path to a script that starts with a UTF-8 byte-order mark or has a CR before its first line feed (a file saved by a Windows editor), the run fails without starting it and the error names the cause; convert the file with `dos2unix`. A script started any other way (`bash job.sh`, `cd dir && ./job.sh`, `$HOME/job.sh`; only `~` is expanded) is not checked.
+
 A command cron runs in the same sandbox as a script body, which hides credential directories such as `~/.aws`, `~/.kube` and an SSO cookie directory from the command and from every process it starts. So a command that reads its credential from a file there fails in a command cron even though it works in your terminal, and a script cron fails the same way. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
 
 For script crons, `message` is available as `ctx.message`. Import the context helpers and flow-control exceptions from `kiro_crew.cron_script`:

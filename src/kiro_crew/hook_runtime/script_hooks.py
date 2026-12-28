@@ -423,6 +423,29 @@ async def run_script_hook(
                 refused=True,
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
+    # A script saved on Windows with a BOM or CRLF would run under /bin/sh as other
+    # bytes than its author wrote, and a BOM guard exits 0: block it with exit 2. Not
+    # ``refused``: that marks a policy refusal, and a file's bytes are not one.
+    if command and not hook.bundled_audit and not platform_compat.IS_WINDOWS:
+        from kiro_crew.script_line_endings import line_ending_refusal
+
+        line_endings = await timing.hop("line_endings", line_ending_refusal, command, cwd)
+        if line_endings:
+            line_endings = redact_via_context(line_endings)
+            hook.last_run = time.time()
+            hook.last_status = "blocked"
+            hook.last_error = line_endings[:500]
+            hook.run_count += 1
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=line_endings,
+                # The deny reason a guard's exit 2 hands the agent is read from stderr.
+                stderr=line_endings,
+                exit_code=2,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
     # Build hook event JSON for STDIN
     if hook_event is None:
         hook_event = {"hook_event_name": firing_event, "cwd": os.getcwd()}

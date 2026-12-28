@@ -417,6 +417,13 @@ platforms**: `/bin/sh -c <command>` on POSIX, `%ComSpec% /c "<command>"` on
 Windows. Write `$KIROCREW_HOOK_EVENT` on one and `%KIROCREW_HOOK_EVENT%` on the
 other; single quotes group nothing under `cmd.exe`.
 
+On POSIX, when the command's first word is a path to a script that starts with a
+UTF-8 byte-order mark or has a CR before its first line feed (a file saved by a
+Windows editor), the hook is not run and reports `blocked`, so a `PreToolUse`
+guard refuses the tool instead of running as other bytes than you saved. Convert
+the file with `dos2unix`. A script started any other way (`bash guard.sh`,
+`cd dir && ./guard.sh`, `$HOME/guard.sh`; only `~` is expanded) is not checked.
+
 Both platforms get `KIROCREW_HOOK_EVENT` and `KIROCREW_HOOK_CONTEXT` in the
 environment, and the hook-event JSON on stdin. `KIROCREW_HOOK_CONTEXT` is capped
 at 500 characters on every event. Read the full text from stdin instead: `prompt`

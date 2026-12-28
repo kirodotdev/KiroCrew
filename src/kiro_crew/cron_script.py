@@ -1335,6 +1335,13 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        # A BOM or CRLF script would run under the shell as other bytes than saved.
+        # Inside the claim, so a cancel during a slow read is still seen below.
+        if not platform_compat.IS_WINDOWS:
+            from kiro_crew.script_line_endings import line_ending_refusal
+
+            if line_endings := line_ending_refusal(command):
+                return {"status": "error", "output": line_endings, "exit_code": -1}
         _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
