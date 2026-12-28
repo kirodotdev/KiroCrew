@@ -434,6 +434,9 @@ class WebhookInbox:
         if data.get("history") and _history_key(slot) != data["history"]:
             # Another chat has the key now: the message is not for it.
             raise _Retry(delivery.CHAT_UNAVAILABLE)
+        if _holds_delivery(slot.messages, delivery_id):
+            # The load put its row back from the turn-in-flight marker.
+            return None if await _flushed(state, slot) else NotNow("its row is not saved yet")
         key = slot_history_key(slot)
         if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
             return None

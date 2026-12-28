@@ -45,9 +45,11 @@ def _local_turn_generation_for(slot: _ChatSlot) -> int:
 
 # Keys of the opening row copied into the marker: the row's identity (``mid`` and
 # the client's ``sendId``), its attachment lists, for an inject the kind that
-# makes the classifier count it as a turn opener, and the marks that say whose
-# text the row is. Mirrors ``_LOCAL_TURN_PROMPT_META_KEYS`` in
-# ``slot_persistence/turn_marker.py``, which re-checks each one at restore.
+# makes the classifier count it as a turn opener, the marks that say whose text the
+# row is, and the inbox deliveries it took (``session_deliver.DELIVERY_ID_META_KEY``),
+# so the inbox finds a restored row and does not deliver it again. Mirrors
+# ``_LOCAL_TURN_PROMPT_META_KEYS`` in ``slot_persistence/turn_marker.py``, which
+# re-checks each one at restore.
 # Everything else about the row is recomputed by ``_ChatSlot.append``, belongs to
 # the process that wrote it, or grants the row something (the person-typed mark).
 _LOCAL_TURN_PROMPT_META_KEYS = (
@@ -68,6 +70,7 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "webhookLabel",
     "outOfMemory",
     "author",
+    "inboxDeliveryId",
 )
 
 
@@ -202,6 +205,19 @@ def unanswered_turn_opener(slot: _ChatSlot) -> "dict[str, Any] | None":
     return None
 
 
+#: Shown on the error row of a turn :func:`_begin_local_turn_marker` refused.
+_NOT_SAVED_TEXT = "Kiro Crew could not save this message to disk, so it did not run it."
+
+
+def _took_a_delivery(row: "dict[str, Any] | None") -> bool:
+    """Whether *row* carries the id of a message an inbox delivered."""
+    # Lazy import: ``session_deliver`` imports the runner this module is part of.
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    meta = (row or {}).get("meta")
+    return isinstance(meta, dict) and bool(meta.get(DELIVERY_ID_META_KEY))
+
+
 async def _begin_local_turn_marker(
     state: DashboardState,
     slot: _ChatSlot,
@@ -227,6 +243,11 @@ async def _begin_local_turn_marker(
     Best-effort like the queue's own durable copy: a
     failure leaves the value in memory for the next save and never refuses the
     turn -- the marker is a recovery hint, not the user's words.
+
+    A turn that took an inbox delivery must have that delivery's id on disk before
+    the model gets it, or a restart delivers the message again. When the line did not
+    take the copy (too long, or its write failed), the rows are saved here instead,
+    and when that fails too the turn ends with an error instead of running unrecorded.
 
     Both writes are fenced to THIS slot incarnation. A tab closed mid-turn and
     reopened under the same key (``close_slot`` pops the slot, then waits up to
@@ -264,7 +285,8 @@ async def _begin_local_turn_marker(
     # save in ``_save_slot_to_history``). A copy too long for the line's bounded
     # readers stays in memory only; the generation alone flags the turn on disk.
     line_prompt = turn_prompt_for_line(slot._turn_in_flight_prompt)
-    if line_prompt is None and slot._turn_in_flight_prompt is not None:
+    took_delivery = _took_a_delivery(opener or slot._turn_in_flight_prompt)
+    if line_prompt is None and slot._turn_in_flight_prompt is not None and not took_delivery:
         logger.warning(
             "Turn opener copy for slot %s is %s bytes on the metadata line (limit %d); "
             "it is not written there, so a restart cannot put that row back",
@@ -314,17 +336,27 @@ async def _begin_local_turn_marker(
             exc_info=True,
         )
         slot._dirty = True
-        return
-    if not merged and state._slots.get(slot_name) is slot:
-        await run_to_completion(
-            save_slot_off_loop(
-                state,
-                slot,
-                force=True,
-                expected_history_key=history_key,
-                expected_slot_name=slot_name,
+        if not took_delivery:
+            return
+        merged = False
+    id_on_line = line_prompt is not None or not took_delivery
+    if not (merged and id_on_line) and state._slots.get(slot_name) is slot:
+        try:
+            saved = await run_to_completion(
+                save_slot_off_loop(
+                    state,
+                    slot,
+                    force=True,
+                    best_effort=not took_delivery,
+                    expected_history_key=history_key,
+                    expected_slot_name=slot_name,
+                )
             )
-        )
+        except Exception as exc:
+            slot._dirty = True
+            raise RuntimeError(_NOT_SAVED_TEXT) from exc
+        if took_delivery and not saved:
+            raise RuntimeError(_NOT_SAVED_TEXT)
 
 
 def _retire_local_turn_marker(slot: _ChatSlot, generation: int) -> bool:
