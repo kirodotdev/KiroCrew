@@ -981,6 +981,24 @@ def narrowed_spec(spec: Any, selection: tuple[str, ...] | None, bare: bool = Fal
     return out
 
 
+def without_withheld_elements(
+    elements: list[dict[str, Any]], agent: str | None, session_key: str
+) -> list[dict[str, Any]]:
+    """A session's pooled stubs less each server its selection does not keep. Blocking.
+
+    A list no selection narrows is returned as is, and so is one whose selection cannot
+    be read: the projection that follows refuses that start.
+    """
+    try:
+        selection, bare = session_scope(session_key)
+    except SelectionUnreadable:
+        return elements
+    if selection is None:
+        return elements
+    withheld = _withheld((str(e.get("name") or "") for e in elements), selection, agent or "", bare)
+    return [e for e in elements if e.get("name") not in withheld]
+
+
 def without_selection_withheld(
     withheld: Iterable[tuple[Any, Any]], scope: tuple[tuple[str, ...] | None, bool], agent: str
 ) -> tuple[tuple[Any, Any], ...]:

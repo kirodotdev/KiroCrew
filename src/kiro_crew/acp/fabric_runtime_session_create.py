@@ -14,6 +14,7 @@ from kiro_crew.call_origin import stamp_session_origin
 from kiro_crew.mcp_gateway.crew_placement import crew_spec_side_of, drop_crew_spec_side
 from kiro_crew.member_mate_tools import without_idle_mate_elements
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.worker_mcp_selection import without_withheld_elements
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -32,12 +33,14 @@ async def placed_pooled_servers(
     the projection then leaves to the spec. The stubs carry the start's priority and the
     conductor origin (``call_origin``).
 
-    On KAS the stub of ``kirocrew-mate`` goes too where no tool of it answers the session
-    (``session_uses_mate_tools``). The projection withdraws it by the same rule, but only
+    On KAS two kinds of stub go too: ``kirocrew-mate`` where no tool of it answers the
+    session (``session_uses_mate_tools``), and each server a worker's ``mcp_servers``
+    selection does not keep. The projection withdraws both by the same rules, but only
     after the grant went out, and gatewayd starts each server a grant names.
     """
     if runtime.acp_backend == ACP_BACKEND_KAS:
         pooled = without_idle_mate_elements(pooled, agent, session_key)
+        pooled = await asyncio.to_thread(without_withheld_elements, pooled, agent, session_key)
     spec_side = await asyncio.to_thread(crew_spec_side_of, runtime)
     pooled = drop_crew_spec_side(pooled, spec_side)
     pooled = await stamp_session_origin(pooled, agent, start_priority, session_key)
