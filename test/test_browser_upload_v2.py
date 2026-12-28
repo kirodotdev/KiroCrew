@@ -178,6 +178,33 @@ def test_a_glob_sends_its_matching_files(fake: FakeBrowser, audits: list, tmp_pa
     assert [f["file"] for f in out["files"]] == ["a.png", "notes.txt"] and out["skipped"] == 1
 
 
+def test_a_glob_matches_upper_case_suffixes_on_windows(
+    fake: FakeBrowser, audits: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = tmp_path / "work"
+    top.mkdir()
+    (top / "IMG_0001.PNG").write_bytes(b"aaa")
+    monkeypatch.setattr(upload.os.path, "normcase", str.lower)
+    monkeypatch.setattr(upload, "folder_folds_case", lambda folder: True)
+    groups, skipped = upload.expand([str(top / "*.png")])
+    assert [(g.name, g.folder) for g in groups] == [("IMG_0001.PNG", False)] and skipped == 0
+
+
+def test_a_glob_keeps_letter_case_in_a_case_sensitive_folder(
+    fake: FakeBrowser, audits: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    top = tmp_path / "work"
+    top.mkdir()
+    (top / "public.txt").write_bytes(b"aaa")
+    (top / "private.TXT").write_bytes(b"aaa")
+    asked: list[str] = []
+    monkeypatch.setattr(upload.os.path, "normcase", str.lower)
+    monkeypatch.setattr(upload, "folder_folds_case", lambda folder: asked.append(folder) or False)
+    groups, skipped = upload.expand([str(top / "*.txt")])
+    assert [(g.name, g.folder) for g in groups] == [("public.txt", False)] and skipped == 0
+    assert asked == [str(top)]
+
+
 def test_a_glob_under_home_is_expanded(
     fake: FakeBrowser, audits: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

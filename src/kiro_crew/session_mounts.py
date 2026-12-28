@@ -42,6 +42,10 @@ from kiro_crew import platform_compat
 #: answered with (``crew_api_idempotency``), so a retry never makes a second
 #: conversation. ``crew-public`` spec ``ConversationWorkspace``.
 MAX_PATH_CHARS: Final = 1024
+_NOT_NORMAL_PATH: Final = (
+    "must be an absolute path in its normal form (for example no . or .., no redundant "
+    "separator, no trailing separator except at a filesystem root, and backslashes on Windows)"
+)
 
 
 class WorkspaceRefused(ValueError):
@@ -90,7 +94,7 @@ def _pinned_directory(path: object, what: str) -> tuple[str, int, int]:
     if len(path) > MAX_PATH_CHARS:
         raise _refuse("invalid_request", f"{what} is longer than {MAX_PATH_CHARS} characters")
     if not os.path.isabs(path) or os.path.normpath(path) != path:
-        raise _refuse("invalid_request", f"{what} must be an absolute path written without . or ..")
+        raise _refuse("invalid_request", f"{what} {_NOT_NORMAL_PATH}")
     try:
         info = os.lstat(path)
         real = os.path.realpath(path)
@@ -119,7 +123,7 @@ def _written_path(path: object, what: str) -> str:
     if not isinstance(path, str) or not path or "\x00" in path:
         raise _refuse("invalid_request", f"{what} must be a non-empty path")
     if not os.path.isabs(path) or os.path.normpath(path) != path:
-        raise _refuse("invalid_request", f"{what} must be an absolute path written without . or ..")
+        raise _refuse("invalid_request", f"{what} {_NOT_NORMAL_PATH}")
     return path
 
 

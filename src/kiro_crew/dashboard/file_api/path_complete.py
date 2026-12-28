@@ -34,8 +34,11 @@ def _completion_segments(root: str, rel: str) -> list[str] | None:
 
     ``None`` means it does not name anything under the root: an absolute,
     drive-absolute or UNC-shaped prefix, or a ``..`` run that ends up outside it.
-    This is the WHOLE containment decision and it touches no filesystem, which is
+    This is the WHOLE containment decision and it resolves nothing, which is
     what lets everything below refuse to resolve a caller-supplied string at all.
+    It reads a folder above the root only for a segment typed in another letter
+    case than the root's: unless that folder's own flag says it ignores case, the
+    segment must match the root's spelling exactly.
 
     The walk starts from the root's OWN segments rather than from empty, so a
     ``..`` run is judged on where it ends rather than refused for existing: going
@@ -71,8 +74,13 @@ def _completion_segments(root: str, rel: str) -> list[str] | None:
         if platform_compat.IS_WINDOWS and raw.rstrip(". ") != raw:
             return None
         walked.append(raw)
-    if walked[: len(base)] != base:
+    if [os.path.normcase(p) for p in walked[: len(base)]] != [os.path.normcase(p) for p in base]:
         return None
+    above = root
+    for typed, own in reversed(list(zip(walked, base))):
+        above = os.path.dirname(above)
+        if typed != own and not platform_compat.folder_folds_case(above):
+            return None
     return walked[len(base) :]
 
 

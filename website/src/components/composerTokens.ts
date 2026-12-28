@@ -56,7 +56,7 @@ export function matchSkillToken(before: string): string | null {
  * The path-completion token ending at the caret, used to REPLACE it on select.
  * Group 1 is the word-boundary prefix, as `replaceTokenAtCaret` requires.
  */
-export const PATH_TOKEN_RE = /(^|[\s])\.{1,2}\/\S*$/
+export const PATH_TOKEN_RE = /(^|[\s])\.{1,2}[\\/]\S*$/
 
 /**
  * Relative-path (path picker) token at the caret, or null.
@@ -72,7 +72,7 @@ export const PATH_TOKEN_RE = /(^|[\s])\.{1,2}\/\S*$/
  * them (see `api_file_search` in `dashboard/file_api/search.py`).
  */
 export function matchPathToken(before: string): string | null {
-  const m = before.match(/(^|[\s])((?:\.\/|(?:\.\.\/)+)\S*)$/)
+  const m = before.match(/(^|[\s])((?:\.[\\/]|(?:\.\.[\\/])+)\S*)$/)
   return m ? m[2] : null
 }
 
@@ -87,7 +87,7 @@ export function matchPathToken(before: string): string | null {
  * `matchPathToken`), so `dir` is never empty.
  */
 export function splitPathToken(token: string): { dir: string; partial: string } {
-  const cut = token.lastIndexOf('/')
+  const cut = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'))
   return { dir: token.slice(0, cut + 1), partial: token.slice(cut + 1) }
 }
 

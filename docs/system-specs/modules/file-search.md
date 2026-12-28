@@ -114,7 +114,7 @@ Response:
 
 ### `GET /api/path-complete`
 
-One directory level of a project, for the composer's `./` / `../` completion
+One directory level of a project, for the composer's `./` / `../` completion (`.\` / `..\` too)
 (`FilePickerMenu` in `pathMode`). Same row shape as `/api/file-search`, so the
 picker renders both unchanged.
 
@@ -174,7 +174,9 @@ removing the resolve.
 So containment is decided LEXICALLY by `_completion_segments`, which walks the
 typed prefix from the project root's own segments — an absolute, drive-absolute or
 UNC-shaped `dir` (`hooks.is_unc_shape`), or a `..` run that ends up elsewhere,
-names nothing under the root — and the directory is then reached by
+names nothing under the root (the walk is compared with the root's segments through
+`os.path.normcase`, so on Windows a run back into the root in another letter case
+still lands in it, unless the folder holding a segment typed in another case is marked case-sensitive or its flag can't be read, through `platform_compat.folder_folds_case`) — and the directory is then reached by
 `_open_completion_dir`, which opens ONE COMPONENT AT A TIME and refuses to follow a
 link at any of them (`O_DIRECTORY | O_NOFOLLOW` relative to the parent descriptor
 on POSIX, which is atomic; `platform_compat.pin_directory` per component on

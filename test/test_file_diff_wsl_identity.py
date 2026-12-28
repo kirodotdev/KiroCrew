@@ -49,6 +49,32 @@ def test_a_wsl_name_that_differs_by_case_is_another_file(drives, target):
     assert not same(r"w:\home\u\readme.md")
 
 
+def test_a_verbatim_only_wsl_name_keeps_the_wsl_rules():
+    same = routes._same_file(r"\\?\UNC\wsl$\Ubuntu\home\u\README.")
+
+    assert same(r"\\?\UNC\wsl.localhost\Ubuntu\home\u\README.")
+    assert not same(r"\\?\UNC\wsl$\Ubuntu\home\u\readme.")
+    assert not same(r"\\wsl$\Ubuntu\home\u\README.")
+
+
+def test_a_verbatim_only_name_on_a_wsl_drive_keeps_the_wsl_rules(drives):
+    drives["W:"] = r"\\wsl$\Ubuntu"
+    same = routes._same_file(r"\\?\W:\home\u\README.")
+
+    assert same(r"\\?\UNC\wsl.localhost\Ubuntu\home\u\README.")
+    assert not same(r"\\?\W:\home\u\readme.")
+    assert not same(r"W:\home\u\README.")
+
+
+def test_a_verbatim_only_name_on_an_ordinary_mapped_drive(drives):
+    drives["Y:"] = r"\\fs\Team\sub"
+    same = routes._same_file(r"\\?\Y:\proj\README.md.")
+
+    assert same(r"\\?\Y:\PROJ\README.md.")
+    assert same(r"\\?\UNC\fs\Team\sub\proj\README.md.")
+    assert not same(r"Y:\proj\README.md.")
+
+
 def test_another_distro_is_another_file():
     assert not routes._same_file(r"\\wsl$\Ubuntu\home\u\A.md")(r"\\wsl$\Debian\home\u\A.md")
 

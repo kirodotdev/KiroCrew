@@ -72,7 +72,7 @@ import shutil
 import stat
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -84,7 +84,7 @@ from kiro_crew.browser_harness import pointer_ops, upload_copy
 from kiro_crew.browser_harness.daemon_line import expression_fits
 from kiro_crew.browser_harness.frames import FrameOps, split_frame_ref
 from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, not_copied_hint
-from kiro_crew.platform_compat import lstat_is_name_surrogate
+from kiro_crew.platform_compat import folder_folds_case, lstat_is_name_surrogate
 
 logger = logging.getLogger(__name__)
 
@@ -379,6 +379,10 @@ class _Walk:
             raise _PathRefused("path_unreadable", f"{folder} could not be read") from None
         return sorted(names)
 
+    def _matcher(self, folder: str) -> tuple[Iterator[str], Callable[[str, str], bool]]:
+        match = fnmatch.fnmatch if folder_folds_case(folder) else fnmatch.fnmatchcase
+        return iter(self._listing(folder)), match
+
     def collect(
         self, folder: str, rel: str, segments: list[str] | None, out: list[tuple[str, str]]
     ) -> None:
@@ -387,14 +391,14 @@ class _Walk:
         Depth-first in name order, on a stack of its own rather than Python's, at most
         :data:`UPLOAD_MAX_DEPTH` folders deep.
         """
-        stack = [(folder, rel, segments, iter(self._listing(folder)))]
+        stack = [(folder, rel, segments, *self._matcher(folder))]
         while stack:
-            here, here_rel, here_segments, names = stack[-1]
+            here, here_rel, here_segments, names, match = stack[-1]
             name = next(names, None)
             if name is None:
                 stack.pop()
                 continue
-            if here_segments is not None and not fnmatch.fnmatchcase(name, here_segments[0]):
+            if here_segments is not None and not match(name, here_segments[0]):
                 continue
             full = os.path.join(here, name)
             try:
@@ -416,7 +420,7 @@ class _Walk:
                         )
                     rest = None if here_segments is None else here_segments[1:]
                     sub_rel = os.path.join(here_rel, name)
-                    stack.append((full, sub_rel, rest, iter(self._listing(full))))
+                    stack.append((full, sub_rel, rest, *self._matcher(full)))
                 else:
                     self.skipped += 1  # a folder a glob's last part matched
             elif not stat.S_ISREG(mode):

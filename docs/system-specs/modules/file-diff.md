@@ -37,7 +37,10 @@ the file browser's spelling of that drive's files, so both routes admit it in th
 drive's spelling (`_drive_spelling`, read off the loop), as the viewer's file routes
 do, and judge and open `Y:\proj\x`; a share no drive is mapped to stays refused. The session snapshot lookup matches a
 changed file by Windows identity (`_same_file`: a drive letter replaced by its mapped
-share, case folded, `\\?\UNC\` folded), so the newest recorded change wins whichever
+share, case folded, `\\?\UNC\` folded, a `\\?\` before a drive letter stripped; a
+`\\?\` path whose plain spelling names another file (`names_a_verbatim_only_file`)
+kept apart from that spelling), so
+the newest recorded change wins whichever
 spelling recorded it. For a WSL distro, `\\wsl$` and `\\wsl.localhost` count as one host
 and every name below the distro must match in case (`chat_folders_paths._comparable`).
 A stalled resolver answers 503 `path_probe_busy`, a real
