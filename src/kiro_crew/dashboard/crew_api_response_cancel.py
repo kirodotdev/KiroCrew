@@ -94,6 +94,8 @@ async def _cancel(request: web.Request) -> web.Response:
         state = request.app["state"]
         slot = running["slot"]
         stream = running["stream"]
+        # After a turn of the request was refused admission, what runs on its session is
+        # a queued message, which this caller did not send: nothing is left to stop.
         await stop_turn_refusing_its_approvals(
             state,
             request,
@@ -101,6 +103,7 @@ async def _cancel(request: web.Request) -> web.Response:
             functools.partial(stop_slot_turn, state, slot, source="crew_api", escalate=False),
             # The turn's conversation stream is told of each prompt in that same step.
             refused=stream.ended_by_cancel if stream is not None else None,
+            still=lambda: slot._request_unstarted_row is None,
         )
         # ``wait`` leaves the turn's own future alone when the time is up or this
         # request is cancelled.
