@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pytest
 from file_grep_helpers import _rg_spawn
+from test_file_grep import _grep, _write_docx
 
 from kiro_crew.dashboard.handlers import files as f
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestPreviewShowsTheMatch:
@@ -96,3 +99,61 @@ class TestPreviewShowsTheMatch:
     def test_a_row_built_without_a_query_keeps_the_head_of_the_line(self):
         assert f._grep_hit("/r/min.js", 2, self.LONG)["preview"] == self.LONG[:400]
         assert f._grep_rg_hit_of(self._rg_record(self.LONG))["preview"] == self.LONG[:400]
+
+
+class TestLongLinesComeLast:
+    """A long line's row is slow to redact, so the route reads it after every other row."""
+
+    LONG = "x" * 100_000 + " needleword " + "y" * 100_000
+
+    @staticmethod
+    def _spawn(monkeypatch, root: Path, names: list[str], **more) -> None:
+        """ripgrep's records in this order: a ``.js`` file holds the long line."""
+        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)  # a busy host
+        lines = []
+        for name in names:
+            line = TestLongLinesComeLast.LONG if name.endswith(".js") else "needleword"
+            data = {"path": {"text": str(root / name)}, "lines": {"text": line}, "line_number": 1}
+            lines.append(json.dumps({"type": "match", "data": data}) + "\n")
+        _rg_spawn(monkeypatch, lines=lines, **more)
+
+    @staticmethod
+    def _names(payload: dict) -> list[str]:
+        return [Path(row["file"]).name for row in payload["results"]]
+
+    @pytest.mark.asyncio
+    async def test_a_line_of_200_kb_is_listed_after_the_documents(self, tmp_path, monkeypatch):
+        _write_docx(tmp_path / "spec.docx", ["the needleword decision"])
+        self._spawn(monkeypatch, tmp_path, ["long.js", "a.py"])
+        payload = await _grep(tmp_path, "needleword")
+        assert self._names(payload) == ["a.py", "spec.docx", "long.js"]
+        assert payload["results"][-1]["preview"] == "…" + self.LONG[99_921 : 99_921 + 399]
+        assert payload["truncated"] is False
+
+    @pytest.mark.asyncio
+    async def test_long_lines_that_use_up_the_time_cost_no_other_row(self, tmp_path, monkeypatch):
+        """Each long row that is read moves the search's own clock to the deadline."""
+        _write_docx(tmp_path / "spec.docx", ["the needleword decision"])
+        self._spawn(monkeypatch, tmp_path, ["0.js", "1.js", "a.py"])
+        clock, read = ManualClock(), f._grep_rg_hit_of
+
+        def _read(record_line, query=""):
+            if len(record_line) > 100_000:
+                clock.advance(f._GREP_TIME_BUDGET_SECS)
+            return read(record_line, query)
+
+        clock.install(monkeypatch, f)
+        monkeypatch.setattr(f, "_grep_rg_hit_of", _read)
+        payload = await _grep(tmp_path, "needleword")
+        assert self._names(payload) == ["a.py", "spec.docx", "0.js"]
+        assert payload["truncated"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", [2, -9])
+    async def test_an_error_exit_keeps_the_long_row_and_says_short(
+        self, tmp_path, monkeypatch, code
+    ):
+        self._spawn(monkeypatch, tmp_path, ["long.js", "a.py"], returncode=code)
+        payload = await _grep(tmp_path, "needleword")
+        assert self._names(payload) == ["a.py", "long.js"]
+        assert payload["truncated"] is True

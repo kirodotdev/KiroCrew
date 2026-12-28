@@ -5,6 +5,7 @@
  * it once per render, after the optimistic overlay it reads and before its own
  * kirocrewConfig read.
  */
+import { useRef } from 'react'
 import { useQuery, useMutation, type QueryClient } from '@tanstack/react-query'
 import type { DashboardConfig, MemoryMode } from '../chat/ChatSettings'
 import { api, type FeatureVideoStatus } from '../../api/client'
@@ -16,9 +17,14 @@ import type { useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 import {
   FEATURE_VIDEO_POLL_MS, DEFAULT_MEMORY_MODE_PATH,
 } from './chatPanelOptions'
-import { saveFailureText } from '../../api/apiError'
+import { apiErrorCode, saveFailureText } from '../../api/apiError'
+import type { SessionFavorite } from '../../lib/sessionFavoritesWire'
 
 type OptimisticOverlay = ReturnType<typeof useOptimisticConfigPaths>
+
+/** Tries a favorites write makes before a save that keeps losing to others fails. */
+const FAVORITES_SAVE_ATTEMPTS = 3
+const isFavoritesConflict = (err: unknown) => apiErrorCode(err) === 'session_favorites_changed'
 
 export function useChatPanelDashboard({
   qc, setPathSaveError, clearOwnPathError, overlay,
@@ -28,6 +34,11 @@ export function useChatPanelDashboard({
   clearOwnPathError: (path: string) => void
   overlay: OptimisticOverlay
 }) {
+  // Each favorites write, keyed by its patch: the list it was built on, whether
+  // the editor that started it is still on screen to report its own failure (per
+  // save, not one shared flag: an editor mounted after the save began never
+  // heard of it), and whether a conflict is retried rather than reported.
+  const favoriteSaves = useRef(new WeakMap<object, { base: SessionFavorite[], shown: () => boolean, retries: boolean }>())
   // ── Dashboard config (server-side) ──
   const dashQ = useQuery<DashboardConfig>({
     queryKey: ['dashboardConfig'],
@@ -149,13 +160,55 @@ export function useChatPanelDashboard({
   // keeps a slow earlier save from clobbering a newer one's display or cache write.
   const dashMut = useMutation(overlay.mutationOpts<Partial<DashboardConfig>>({
     queryKey: ['dashboardConfig'],
-    mutationFn: (patch: Partial<DashboardConfig>) => api.updateDashboardConfig(patch),
+    // A favorites write names the list it was built on, so the server refuses it
+    // if another save changed the list since (`session_favorites_changed`).
+    mutationFn: (patch: Partial<DashboardConfig>) => {
+      const favorites = favoriteSaves.current.get(patch)
+      return api.updateDashboardConfig(favorites ? { ...patch, session_favorites_base: favorites.base } : patch)
+    },
     path: () => 'dashboardConfig',
     displayValue: patch => ({ ...dashCfg, ...patch }),
     applyToCache: (cached, patch) => ({ ...(cached as DashboardConfig), ...patch }),
-    onFailure: (err: unknown) => setPathSaveError('dashboardConfig', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
+    onFailure: (err: unknown, patch) => {
+      // The favorites editor that made this save says why under its list; the
+      // page banner would report the same failure a second time. Once that
+      // editor is gone, the banner is the only place left to say it.
+      const favorites = favoriteSaves.current.get(patch)
+      if (favorites && (favorites.shown() || (favorites.retries && isFavoritesConflict(err)))) return
+      setPathSaveError('dashboardConfig', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')))
+    },
     onSupersede: clearOwnPathError,
   }))
+  // The favorites editor writes the whole list, so each change is applied to
+  // the list as saved now: `['dashboardConfig']` never goes stale on its own,
+  // and a list rebuilt from this tab's copy would drop a favorite another tab
+  // saved since. A failed read is reported where a failed write would be.
+  // The read goes around the shared query, not through it: a failed fetch on
+  // `['dashboardConfig']` would put the whole page in its load-error state.
+  // The write lands only while that list is still the saved one; when another
+  // save got in between, the change is applied again to the list it left.
+  // *shown* answers whether the editor that asked is still on screen.
+  const saveFavorites = async (change: (saved: SessionFavorite[]) => SessionFavorite[], shown: () => boolean) => {
+    for (let attempt = 1; ; attempt++) {
+      let saved: DashboardConfig
+      try {
+        saved = await fetchDashboardConfig()
+        qc.setQueryData(['dashboardConfig'], saved)
+      } catch (err) {
+        if (!shown()) setPathSaveError('dashboardConfig', saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')))
+        throw err
+      }
+      const base = saved.session_favorites ?? []
+      const patch: Partial<DashboardConfig> = { session_favorites: change([...base]) }
+      const retries = attempt < FAVORITES_SAVE_ATTEMPTS
+      favoriteSaves.current.set(patch, { base, shown, retries })
+      try {
+        return await dashMut.mutateAsync(patch)
+      } catch (err) {
+        if (!(retries && isFavoritesConflict(err))) throw err
+      }
+    }
+  }
   const defaultModeMut = useMutation(overlay.mutationOpts<MemoryMode>({
     queryKey: ['dashboardConfig'],
     mutationFn: (value: MemoryMode) => serializeDefaultMemoryModeUpdate(
@@ -173,6 +226,6 @@ export function useChatPanelDashboard({
   }))
   return {
     dashQ, dashCfg, shownDefaultMemoryMode, tipsQ, tipsMut, tipsConfigOff, shownOptedOut, fvQ,
-    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut,
+    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut, saveFavorites,
   }
 }

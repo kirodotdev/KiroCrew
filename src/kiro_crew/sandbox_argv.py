@@ -554,6 +554,16 @@ def _live_plan_host(
         broken_names=broken_hook_names,
         refuse_hard_links=True,
     )
+    # The configured hooks folder's own files get the same hard-link check. Its links are
+    # not followed, so nothing is sealed or checked through them.
+    _linked_kiro_hook_files(
+        [folder for folder in configured_hooks if os.path.realpath(folder) not in hook_roots],
+        _resolution_entries,
+        replaceable,
+        is_scanned=None,
+        refuse_hard_links=True,
+        through_links=False,
+    )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
     # sealed after every mount in the plan is known.
@@ -1371,6 +1381,11 @@ def namespace_argv(
     child bind-mounts empty dirs over credential paths before exec.
     The child retains the real UID/GID.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])
@@ -1674,6 +1689,11 @@ def sandbox_exec_argv(
     Returns (new_argv, tmp_profile_path).  Caller should delete the
     profile file after the child exits.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])

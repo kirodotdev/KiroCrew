@@ -66,6 +66,7 @@ from kiro_crew.dashboard.crew_api_grant_requests import (
     _json_body,
 )
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+from kiro_crew.dashboard.local_authorization_damaged import GrantDamaged
 from kiro_crew.dashboard.origin import (
     is_direct_local_request,
     is_entry_request,
@@ -185,6 +186,8 @@ async def renew_grant(request: web.Request) -> web.Response:
         )
     except entry.TermsRefused as exc:
         return _error(400, "invalid_request", str(exc))
+    except GrantDamaged as exc:
+        return _error(503, "instance_unavailable", str(exc))
     except Exception:
         # The record cannot be read or written, or the audit row failed.
         return _error(*_UNAVAILABLE)
