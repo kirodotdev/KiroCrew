@@ -171,16 +171,53 @@ async def test_after_its_task_only_its_creator_can_reach_it_and_only_to_close_it
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing", ["bind_item", "message"])
-async def test_the_route_opens_nothing_without_an_item_and_a_task(tmp_path, turns, missing):
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"bind_item": None}, "message and bind_item are required"),
+        ({"bind_item": ""}, "message and bind_item are required"),
+        ({"message": None}, "message and bind_item are required"),
+        ({"crew": "remote"}, "not with crew"),
+        ({"work_item": "it_0000abcd"}, "not with crew"),
+    ],
+    ids=["no-item", "empty-item", "no-task", "crew", "placed"],
+)
+async def test_the_route_opens_nothing_it_cannot_bind_and_start_here(
+    tmp_path, turns, monkeypatch, change, error
+):
+    remote = AsyncMock(return_value=web.json_response({}))
+    monkeypatch.setattr(sc_routes.crew_routes, "handle_crew_call", remote)
     state = _make_state(tmp_path)
     conductor = state.get_or_create_slot("chat-1")
-    body = {"message": "Judge it.", "bind_item": "it_0000abcd"}
-    del body[missing]
+    body = {"message": "Judge it.", "bind_item": "it_0000abcd", **change}
+    body = {k: v for k, v in body.items() if v is not None}
     handler = _HANDLERS[_TEMPORARY]
     status, reply = await _post(handler, state, _key(conductor), body, _TEMPORARY)
-    assert (status, reply["error"]) == (400, "message and bind_item are required")
+    assert status == 400 and error in reply["error"]
     assert list(state._slots) == [conductor.key] and turns == []
+    remote.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_tab_reopened_under_its_key_during_the_bind_never_gets_the_task(
+    tmp_path, turns, monkeypatch
+):
+    real = routes._work_ledger_record
+
+    async def _swap(request, bind=None):
+        reply = await real(request, bind)
+        if bind is not None:
+            state = request.app["state"]
+            old = state._slots.pop(bind["worker_session_key"])
+            state.get_or_create_slot(old.key, memory_mode="temporary")
+        return reply
+
+    monkeypatch.setattr(routes, "_work_ledger_record", _swap)
+
+    _state, _conductor, out = await _dispatch(tmp_path)
+
+    assert "step=seed outcome=refused code=ephemeral_target" in out, out
+    assert turns == []
 
 
 @pytest.mark.asyncio
@@ -281,8 +318,53 @@ def test_no_answer_from_the_route_never_opens_a_worker_with_memory(
     )
     assert f"outcome={outcome}" in out and says in out
     assert not dash.sent("POST /api/session-control/create")
-    closes = [r for r in dash.sent("POST /api/work-ledger/record") if r.body["action"] == "close"]
-    assert bool(closes) is item_closed
+    assert bool(_item_closes(dash)) is item_closed
+
+
+def _item_closes(dash) -> list[Any]:
+    return [r for r in dash.sent("POST /api/work-ledger/record") if r.body["action"] == "close"]
+
+
+def test_a_resend_that_ran_twice_never_closes_the_first_workers_item():
+    replies = iter(
+        [
+            {"error": "timed out", "transport_error": True},
+            {"target": "chat-2", "delivery_error": {"error": "bound", "code": "already_bound"}},
+        ]
+    )
+    out, dash = _call(
+        "work_dispatch",
+        dict(_ARGS),
+        {
+            "GET /api/chat/slots": [{"key": "chat-1-100", "title": "Conductor"}],
+            "POST /api/work-ledger/record": _ITEM,
+            f"POST {_TEMPORARY}": lambda _req: next(replies),
+            "POST /api/session-control/close": {"ok": True},
+        },
+    )
+    assert "outcome=outcome_unknown code=already_bound" in out and "left open" in out, out
+    assert "not sent" not in out
+    assert [r.body["target"] for r in dash.sent("POST /api/session-control/close")] == ["chat-2"]
+    assert _item_closes(dash) == []
+
+
+def test_a_lost_folder_lookup_closes_the_item_because_no_worker_was_asked_for():
+    lost = {"error": "timed out", "transport_error": True}
+    out, dash = _call(
+        "work_dispatch",
+        dict(_ARGS, folder="Reviews/New"),
+        {
+            "GET /api/chat/slots": [{"key": "chat-1-100", "title": "Conductor"}],
+            "GET /api/chat/folders": [],
+            "POST /api/work-ledger/record": _ITEM,
+            f"POST {_TEMPORARY}": lost,
+            "POST /api/session-control/create": lost,
+            "POST /api/chat/folders": lost,
+        },
+    )
+    assert "step=session_create outcome=outcome_unknown" in out and "left open" not in out, out
+    assert [r for r in dash.sent(f"POST {_TEMPORARY}") if not r.body.get("dry_run")] == []
+    assert len(_item_closes(dash)) == 1
 
 
 @pytest.mark.parametrize("mode", ["incognito", "persistent", "", None])

@@ -374,6 +374,7 @@ async def _deliver_first_message(
     a temporary one. *bind_item* is bound to the session first.
     """
     target = str(created.get("target") or "")
+    newborn = state.get_slot(target) if bind_item is not None else None
     try:
         if bind_item is not None:
             bind = {"action": "bind", "item_id": bind_item, "worker_session_key": target}
@@ -388,7 +389,7 @@ async def _deliver_first_message(
             caller_fenced=_carried_fence(request),
             via="session_create",
             sender_clean=_carried_clean(request),
-            newborn=state.get_slot(target) if bind_item is not None else None,
+            newborn=newborn,
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -513,11 +514,12 @@ async def _create(request: web.Request) -> web.Response:
                     status=403,
                     code=harness_preview.PREVIEW_OFF_CODE,
                 )
-        if body.get("backend") and (crew_routes.has_crew(body) or "work_item" in body):
+        may_leave = crew_routes.has_crew(body) or "work_item" in body
+        if may_leave and (temporary or body.get("backend")):
             # A remote crew starts its sessions on its own gateway's harnesses,
             # which this gateway cannot check; refused rather than dropped.
             raise sc.SessionControlError(
-                "backend is taken only for a session on this gateway, not with crew",
+                "backend and create/temporary are for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
@@ -575,7 +577,7 @@ async def _create(request: web.Request) -> web.Response:
         bind_item = body.get("bind_item") if temporary else None
         if temporary:
             # work_dispatch's own approval covers this message.
-            if first_message is None or not isinstance(bind_item, str):
+            if first_message is None or not isinstance(bind_item, str) or not bind_item:
                 raise sc.SessionControlError(
                     "message and bind_item are required", code="invalid_field_type"
                 )

@@ -1196,10 +1196,10 @@ A temporary session cannot be addressed, so it gets its task at birth or never.
 the record route's own `bind`, and only then starts it on `message` through
 `send_to_target`. That send passes the created slot object as `newborn`, which is what
 `authorize_target` exempts from `ephemeral_target`; no later request holds it. The path
-is separate so that a gateway older than the MCP server answers 404 and opens nothing. A
-failed bind or start comes back as `delivery_error`, and the tool closes the session and
-the item. When every reply is lost, the item stays open, because the worker may be
-running on it. A gateway restart ends a temporary worker; close its item and dispatch
+is separate so that a gateway older than the MCP server answers 404 and opens nothing. It
+refuses `crew` and `work_item`. A failed bind or start comes back as `delivery_error`, and
+the tool closes the session and the item. When every reply is lost, or a resend ran as a
+second create, the item stays open, because the first worker may be running on it. A gateway restart ends a temporary worker; close its item and dispatch
 again.
 
 Three rules follow the worker for life, each read from its own `memory_mode`:

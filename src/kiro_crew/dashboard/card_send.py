@@ -137,6 +137,7 @@ _DELEGATION_ROUTES: frozenset[tuple[str | None, ...]] = frozenset(
                 "handoff",
             )
         ),
+        ("session-control", "create", "temporary"),
         ("workflows", "run"),
         ("workflows", "run_intent"),
         ("workflows", "definitions", None, "run"),

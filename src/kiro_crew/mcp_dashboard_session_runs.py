@@ -255,7 +255,8 @@ class _Created(NamedTuple):
     and ``walk_refused`` is the last refusal a request of the walk raised (the
     create's dry run or a folder write; ``None`` when none raised one). A walk that
     stopped never sent the create, so no session can exist then, but a folder
-    write whose reply was lost may have made a folder.
+    write whose reply was lost may have made a folder. ``maybe_double``: the create
+    was resent and ran as new work, so the lost first post may have made one too.
     """
 
     resp: dict[str, Any] | None
@@ -264,6 +265,7 @@ class _Created(NamedTuple):
     error: str
     refused: DashboardError | None
     walk_refused: DashboardError | None = None
+    maybe_double: bool = False
 
 
 class _RefusalCodes:
@@ -421,7 +423,9 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
     if fld_id and str(created.resp.get("folder_id") or "") != fld_id:
         # The route filed it elsewhere (a Bot's home) or nowhere: name no folder.
         folder_label = ""
-    return _Created(created.resp, folder_label, made_note, "", None)
+    return _Created(
+        created.resp, folder_label, made_note, "", None, maybe_double=created.resent_unprotected
+    )
 
 
 def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
@@ -1669,14 +1673,14 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     created_notes = (
         [opened.made_note.strip()] if opened.resp is not None and opened.made_note else []
     )
+    left = "The item was left open: a worker may be running on it. Read your board first."
     if not target:
         outcome, code = ("outcome_unknown", "") if opened.resp is not None else ("refused", "")
         stopped = opened.refused or opened.walk_refused
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
-        if temporary and outcome == "outcome_unknown":
-            left = "The item was left open: a worker may be running on it. Read your board first."
+        if temporary and outcome == "outcome_unknown" and opened.walk_refused is None:
             tail = [left, *created_notes]
             return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
         cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "")
@@ -1687,10 +1691,13 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     if temporary:
         failed = created.get("delivery_error")
         if failed:
-            cleanup = _dispatch_cleanup(ctx, "seed", item_id, target)
-            tail = [not_sent, *created_notes, *cleanup]
+            # The lost first post may have started a worker that holds the item.
+            double = opened.maybe_double
+            cleanup = _dispatch_cleanup(ctx, "seed", "" if double else item_id, target)
+            tail = [left if double else not_sent, *created_notes, *cleanup]
             code, error = str(failed.get("code") or ""), failed.get("error")
-            return _dispatch_failed("seed", "refused", code, error, (item_id, target), tail)
+            outcome = "outcome_unknown" if double else "refused"
+            return _dispatch_failed("seed", outcome, code, error, (item_id, target), tail)
         started = (created.get("delivery") or {}).get("started")
         delivery = "started a turn" if started else "queued"
         caps = _worker_capabilities_line(created)
