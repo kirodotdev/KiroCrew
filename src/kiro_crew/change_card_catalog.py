@@ -327,23 +327,7 @@ def _build_undo(
                 ),
                 "",
             )
-        plan = []
-        offer = _goal_heartbeat_offer(p, before)
-        if offer is not None and offer["checked"] and applied_steps > 1:
-            # The card turned the Heartbeat on too: off again first, while the
-            # goal it needs is still there, and only if it still reads on.
-            plan.append(
-                step(
-                    "PUT",
-                    _check_ins_path(str(slug)),
-                    {
-                        "member": p["member"],
-                        _goals.CADENCE_HEARTBEAT: False,
-                        "expected": {_goals.CADENCE_HEARTBEAT: True},
-                    },
-                )
-            )
-        plan.append(
+        plan = [
             step(
                 "PUT",
                 _goal_path(str(slug)),
@@ -355,7 +339,23 @@ def _build_undo(
                     "expected": p["long_term"],
                 },
             )
-        )
+        ]
+        offer = _goal_heartbeat_offer(p, before)
+        if offer is not None and offer["checked"] and applied_steps > 1:
+            # The card turned the Heartbeat on too: off again after the goal, the one
+            # step an edit can refuse, so a refused Undo leaves both as they were. A
+            # Heartbeat already off (the last goal's removal turns it off) is done.
+            plan.append(
+                step(
+                    "PUT",
+                    _check_ins_path(str(slug)),
+                    {
+                        "member": p["member"],
+                        _goals.CADENCE_HEARTBEAT: False,
+                        "expected": {_goals.CADENCE_HEARTBEAT: True},
+                    },
+                )
+            )
         return plan, None
     if kind == KIND_CREWMATE_KEY_RESULTS:
         slug = before.get("slug")
@@ -925,6 +925,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DASHBOARD_LIST_SETTINGS,
         DASHBOARD_SETTINGS,
         GOAL_HEARTBEAT_FIELD,
+        HEARTBEAT_UNTOUCHED_KEY,
         IMPORT_STEP_CREATE,
         LIST_SETTING_WORDING,
         PATH_FILL_VALUE,
@@ -965,6 +966,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_fills,
         _workflow_save_body,
         build_preview,
+        heartbeat_untouched,
         import_files_path,
         is_path_fill,
         legacy_create_apply,

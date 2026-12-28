@@ -162,11 +162,15 @@ def _holds_unattended(grant_id: str) -> bool:
     judge, and this module approves nothing for that grant anyway."""
     from kiro_crew.apps.crew_api_grant import UNATTENDED_ENTITLEMENT
     from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard import local_authorization_damaged as damaged
 
     try:
         store = la.gateway_local_authorization()
         with la._LOCK:
-            grant = store._load()["grants"].get(grant_id) or {}
+            state = store._load()
+        if grant_id in damaged.set_apart_in(state, "grants"):
+            return True
+        grant = state["grants"].get(grant_id) or {}
         return UNATTENDED_ENTITLEMENT in la._entitlements(grant.get("entitlements"))
     except Exception:  # noqa: BLE001 - refuse what cannot be judged
         return True

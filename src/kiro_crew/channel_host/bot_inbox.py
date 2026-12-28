@@ -23,9 +23,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.channel_host.wake_batch import NoQuietTime
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
-from kiro_crew.scheduling.wake_batch import NoQuietTime
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.scheduling.chat_wakes import ChatWakes
@@ -131,7 +131,7 @@ class _Thread:
 
 class BotInbox(NoQuietTime):
     """The Bot reader kind: what differs for a Bot's inbox. The chat wakes' one store, find,
-    watch and idle path reads it (``ChatWakes.add_reader``); this decides, checks the first
+    watch and idle path reads it (``WakeReceiver.add_reader``); this decides, checks the first
     row, drops a gone Bot's rows and starts the turn. It owns each Bot reader's
     ``wake_batch.Batcher``: no schedule sends to a Bot, so every quiet-time answer is
     ``NoQuietTime``'s."""
@@ -146,7 +146,7 @@ class BotInbox(NoQuietTime):
     def _join_now(self) -> ChatWakes | None:
         wakes = self._wakes()
         if wakes is not None and self._joined is not wakes:
-            wakes.add_reader(PREFIX, self)
+            wakes.reader.add_reader(PREFIX, self)
             self._joined = wakes
         return wakes
 
@@ -169,7 +169,7 @@ class BotInbox(NoQuietTime):
             await asyncio.gather(self._join, return_exceptions=True)
         joined, self._joined = self._joined, None
         if joined is not None:
-            await joined.remove_reader(PREFIX)
+            await joined.reader.remove_reader(PREFIX)
 
     async def send(self, address: str, event: dict[str, Any]) -> None:
         """Store *event* for the Bot *address* through the chat wakes' send. Raises
@@ -197,8 +197,7 @@ class BotInbox(NoQuietTime):
         """Read the Bot inbox *key*, at the store's *address* (``ReaderKind``), until
         nothing waits in it."""
         from kiro_crew import members
-        from kiro_crew.channel_host import inbox_worker
-        from kiro_crew.scheduling import wake_batch
+        from kiro_crew.channel_host import inbox_worker, wake_batch
 
         thread = _Thread(key)
         batcher = wake_batch.Batcher(self, thread, is_for=thread.is_for)  # type: ignore[arg-type]
@@ -356,9 +355,8 @@ class BotInbox(NoQuietTime):
         """Start one turn with *message* in the Bot's own thread, or say why it waits. An
         event this gateway did not sign for this very address is dropped: nothing reaches a
         Bot that its own thread did not ask for."""
-        from kiro_crew.channel_host import inbox_worker, wake_rights
-        from kiro_crew.scheduling import wake_batch
-        from kiro_crew.scheduling.chat_wakes import wake_line
+        from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+        from kiro_crew.channel_host.wake_receiver import wake_line
 
         event = message.event
         signed = await asyncio.to_thread(wake_rights.event_follows, thread.inbox, event)

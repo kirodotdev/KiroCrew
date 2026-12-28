@@ -331,6 +331,13 @@ async def build_app(port: int, owner_id: str) -> web.Application:
     app.router.add_get("/assets/{tail:.+}", facade._dist_file_handler(dist_dir, "assets"))
     app.router.add_get("/fonts/{tail:.+}", facade._dist_file_handler(dist_dir, "fonts"))
 
+    # The token check above counts an app token's repeated scope refusals; its cleanup
+    # writes what it still counts, as the dashboard's does. First, so a later cleanup
+    # that raises cannot skip it.
+    from kiro_crew.dashboard import app_token_denials
+
+    app_token_denials.install(app)
+
     async def _close_kas(app_: web.Application) -> None:
         service = app_.get("kas_login_service")
         if service is not None:
