@@ -51,7 +51,9 @@ class WakeNotes:
             try:
                 await asyncio.to_thread(_save, dict(self._told))
             except OSError:
-                logger.warning("chat wakes: could not save %s; a restart may repeat a note", FILE_NAME)
+                logger.warning(
+                    "chat wakes: could not save %s; a restart may repeat a note", FILE_NAME
+                )
 
 
 def _note(state: Any, chat: Conversation, due: float, said: str) -> dict[str, Any] | None:
