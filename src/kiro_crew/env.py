@@ -16,7 +16,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, Iterator, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -953,26 +953,22 @@ def git_build_info() -> tuple[str, str]:
     proj = os.environ.get("KIROCREW_PROJECT_DIR", "")
     if not proj or not (Path(proj) / ".git").exists():
         return ("", "")
-
-    def _run(*args: str) -> str:
-        try:
-            result = subprocess.run(
-                ["git", *args],
-                cwd=proj,
-                capture_output=True,
-                timeout=5,
-                **UTF8_TEXT,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        if result.returncode != 0:
-            return ""
-        return result.stdout.strip()
-
-    return (
-        _run("rev-parse", "--abbrev-ref", "HEAD"),
-        _run("rev-parse", "--short", "HEAD"),
-    )
+    try:
+        # One child for both: ``--short`` takes one revision, so the hash comes whole.
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+            cwd=proj,
+            capture_output=True,
+            timeout=5,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ("", "")
+    lines = result.stdout.split()
+    if result.returncode != 0 or len(lines) != 2:
+        return ("", "")
+    commit, branch = lines
+    return (branch, commit[:12])
 
 
 def _own_kirocrew_dirs() -> list[str]:
@@ -1568,42 +1564,48 @@ def fit_child_path(path: str, inherited: str) -> str:
 
 
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
-    """Merge mise's resolved environment into *env* (defaults to ``os.environ``).
+    """Set :func:`mise_env_changes` in *env* (``os.environ`` by default); return the names set."""
+    target = os.environ if env is None else env
+    changes = mise_env_changes(target)
+    target.update(changes)
+    return sorted(changes)
 
-    Run once at gateway start so every spawned subprocess (MCP servers, script
-    crons, kiro-cli) inherits the user's mise toolchain as a shell would. Without
-    it a Node MCP server runs on system ``/usr/bin/node`` (v18 on AL2), fails
-    "version 20 or higher is required" on stderr, and shows only as "MCP server
-    disconnected during 'initialize' call".
 
-    Best-effort: returns ``[]`` when mise is absent, ``KIROCREW_NO_MISE`` is set,
-    or invoking/parsing fails; the gateway always starts. Returns the sorted
-    names of vars added or changed, for logging. ``mise env --json`` emits only
-    mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
+def mise_env_changes(env: Mapping[str, str]) -> dict[str, str]:
+    """What mise's resolved environment adds to or changes in *env*, which is not touched.
+
+    The gateway sets it once at start (``cli_server._gateway``) so every spawned
+    subprocess (MCP servers, script crons, kiro-cli) inherits the user's mise
+    toolchain as a shell would. Without it a Node MCP server runs on system
+    ``/usr/bin/node`` (v18 on AL2), fails "version 20 or higher is required" on
+    stderr, and shows only as "MCP server disconnected during 'initialize' call".
+    Best-effort: ``{}`` when mise is absent, ``KIROCREW_NO_MISE`` is set, or
+    invoking/parsing fails; the gateway always starts. ``mise env --json`` emits only
+    mise-managed vars, so the answer is bounded; it runs from ``$HOME`` so the
     user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
     First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
     ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
-    target = os.environ if env is None else env
-    if target.get("KIROCREW_NO_MISE"):
+    if env.get("KIROCREW_NO_MISE"):
         logger.debug("mise activation skipped: KIROCREW_NO_MISE set")
-        return []
+        return {}
     mise = _mise_bin()
     if not mise:
-        return []
-    pinned = _pin_mise_dirs(target, str(Path.home()))
+        return {}
+    asked = dict(env)
+    changes = {name: asked[name] for name in _pin_mise_dirs(asked, str(Path.home()))}
     try:
         proc = subprocess.run(
             [mise, "env", "--json"],
             capture_output=True,
             **UTF8_TEXT,
             timeout=10,
-            env=dict(target),
+            env=asked,
             cwd=str(Path.home()),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("mise activation skipped: %s", type(exc).__name__)
-        return pinned
+        return changes
     if proc.returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
@@ -1615,22 +1617,19 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
             proc.returncode,
             redact_log_via_context(proc.stderr.strip())[-200:],
         )
-        return pinned
+        return changes
     try:
         resolved = json.loads(proc.stdout)
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
-        return pinned
-    if not isinstance(resolved, dict):
-        return pinned
-    changed = list(pinned)
-    for key, value in resolved.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        if target.get(key) != value:
-            target[key] = value
-            changed.append(key)
-    return sorted(changed)
+        return changes
+    if isinstance(resolved, dict):
+        changes.update(
+            (key, value)
+            for key, value in resolved.items()
+            if isinstance(key, str) and isinstance(value, str) and asked.get(key) != value
+        )
+    return changes
 
 
 def resolve_krb5_ccname(env: dict[str, str]) -> None:

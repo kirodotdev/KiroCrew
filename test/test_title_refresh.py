@@ -957,7 +957,6 @@ class TestRehydratedMarkRebase:
             all_messages=log.read_messages_chained("dashboard:chat1"),
             window_limit=None,
             disk_meta_observed=False,
-            broadcast_rows=False,
             mint_missing_mids=True,
         )
         state.end_slot_construction(slot.key)

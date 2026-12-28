@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # A script cron bound to a Bot, checked by the handler itself
+    # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
+    ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
     # Any program holding a webhook connection's token, checked by the handler itself
     # (handlers/webhook_connections.py). Outside callers build on it.
     ("POST", "/api/hooks/send"): RouteAccess("hooks.send", PREVIEW),
@@ -681,6 +684,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),
+    # The owner or a Shared Crew teammate (dashboard/short_list.py); an app token and every
+    # internal-auth caller get 404. Every open session as a short row.
+    ("GET", "/api/chat/short-list"): RouteAccess("chat.short_list.read", UNSTABLE),
     # Machine owner only (dashboard/handlers/bots_missing.py); 403 for anyone else, a
     # request the instance pane relays included. Putting back also brings back old keys.
     ("GET", "/api/security/bots-missing"): RouteAccess("security.bots_missing.read", UNSTABLE),

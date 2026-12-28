@@ -31,7 +31,7 @@ from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
-from kiro_crew.dashboard.handlers.source_providers import (
+from kiro_crew.dashboard.owner_identity import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )

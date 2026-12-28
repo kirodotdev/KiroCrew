@@ -18,6 +18,8 @@ from kiro_crew import __version__ as _local_version
 from kiro_crew import shutdown_event
 from kiro_crew.constants import crew_log_enabled
 from kiro_crew.dashboard import guide_tab as _guide_tab
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard import quiet_queue as _quiet_queue
 from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
@@ -745,6 +747,8 @@ async def _serve_ws(
     remember_socket_credential(ws, request, ws_app)
     log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
+    if ws["_is_dashboard_user"] is True:
+        _quiet_queue.note_client(state)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
     # auth middleware published it. Frames never name a principal.
     from kiro_crew.shared_crew.identity import actor_of
@@ -777,6 +781,10 @@ async def _serve_ws(
     ws[_ws_hub.SLOT_DIFF_WS_FLAG] = bool(ws[SLOT_PATCH_WS_FLAG]) and (
         _ws_hub.SLOT_DIFF_CAPABILITY in declared_caps
     )
+    # ``slot_diff.2`` beside that: rows added at the end and envelope fields gone, too.
+    ws[_ws_hub.SLOT_DIFF_ADDED_WS_FLAG] = bool(ws[_ws_hub.SLOT_DIFF_WS_FLAG]) and (
+        _ws_hub.SLOT_DIFF_ADDED_CAPABILITY in declared_caps
+    )
     # ``fold_delta.1``: send this tab only the boards it watches (dashboard users only).
     state.set_fold_delta_capable(ws, _ws_hub.FOLD_DELTA_CAPABILITY in declared_caps)
     # ``fold_delta.2`` beside it: this tab applies ``slot_fold`` deltas for ``work``.
@@ -805,6 +813,7 @@ async def _serve_ws(
     # name outside them is not kept. A dashboard user's replay follows the slots
     # it names instead, and on the owner's socket the slots it focuses.
     _app_replay_slots: list[str] = []
+    members_baseline: "asyncio.Task[None] | None" = None
     try:
         is_dashboard_user = ws.get("_is_dashboard_user", False)
         # Shared with the connects and slot-list GETs of a reconnect storm (see
@@ -924,10 +933,12 @@ async def _serve_ws(
         if ws.get(_ws_hub.FOLD_DELTA_WS_FLAG, False):
             hello = {"type": _ws_hub.FOLD_HELLO_FRAME, "data": _ws_hub.fold_hello_payload(ws)}
             await ws.send_str(json.dumps(hello))
-        # One-shot per-member event-log baseline, to THIS socket only, right
-        # after the connect snapshot and before any later broadcast can reach
-        # it -- so the client's held member_projection frames can be pruned
-        # against a lastSeqs baseline it received first. Owner surface only:
+        # One-shot per-member event-log baseline, to THIS socket only, after the
+        # connect snapshot -- so the client's held member_projection frames can be
+        # pruned against a lastSeqs baseline it received first. It reads the end of
+        # every Bot's log, which can take seconds, so it runs beside the frames below
+        # and beside what the tab sends; the socket is marked first, so the hub holds
+        # its member_projection frames until the baseline is out. Owner surface only:
         # app tokens and non-owner dashboard sessions never receive
         # member_projection / members_subscribed (the hub's per-socket gate refuses
         # them), so the baseline goes to the owner's socket alone.
@@ -935,12 +946,10 @@ async def _serve_ws(
             # A direct send, so the grant is recorded here: the hub's per-socket
             # gate, which audits broadcast frames, never sees it.
             _audit_grant_quietly(_grant_auditee(ws, ws_app), "members_subscribed")
-            # Isolated: a failure to send this baseline must not take the
-            # provider refresh scheduling below down with it.
-            try:
-                await state.send_members_subscribed(ws)
-            except Exception:
-                logger.debug("members_subscribed baseline not sent", exc_info=True)
+            ws[_ws_hub.MEMBERS_BASELINE_PENDING_WS_KEY] = set()
+            members_baseline = asyncio.create_task(state.send_members_subscribed(ws))
+            # Isolated: a failure here must not take the provider refresh
+            # scheduling below down with it.
             try:
                 await _send_browser_live_snapshot(ws, owner_reader=owner_reader)
             except Exception:
@@ -1215,6 +1224,36 @@ async def _serve_ws(
     # Tracked per connection so a focus change (or blur/disconnect) cancels
     # only this socket's speculation, never another window's.
     _focus_task: "asyncio.Task | None" = None
+    # The saved tab whose focus waits for the startup restore to build it.
+    _owed_focus = ""
+
+    def _replay_viewed(slot_key: object) -> None:
+        """Replay a viewed slot's finished runs, the first time this subscription sees it."""
+        if (
+            owner_request
+            and _replay_queue is not None
+            and isinstance(slot_key, str)
+            and crew_log_enabled()
+        ):
+            _replay_queue.request(requested_slots([slot_key]) or [])
+
+    def _arm_owed_focus(slot_key: object) -> None:
+        """Handle this focus once more when the restore has built the tab it names."""
+        nonlocal _owed_focus
+        if slot_key == _owed_focus or not isinstance(slot_key, str):
+            return
+
+        def _tab_is_back() -> None:
+            nonlocal _focus_task
+            # Still the tab this socket shows, and the socket is still open.
+            if state._foreground_slots.get(id(ws)) == slot_key:
+                _focus_task = _handle_slot_focused(state, slot_key, _focus_task, owner=True)
+                _replay_viewed(slot_key)
+                read_skills_ahead(state, slot_key)
+
+        if owed_tabs.when_built(state, slot_key, _tab_is_back):
+            _owed_focus = slot_key
+
     # This socket's durable subagent replays, one at a time (created on the first
     # ``subscribe_subagents``).
     _replay_queue: SubagentReplayQueue | None = None
@@ -1805,16 +1844,7 @@ async def _serve_ws(
                         _focus_task = _handle_slot_focused(
                             state, data.get("slot"), _focus_task, owner=owner_request
                         )
-                        # The focused slot is a viewed slot: replay its finished
-                        # runs the first time this subscription sees it.
-                        _focused = data.get("slot")
-                        if (
-                            owner_request
-                            and _replay_queue is not None
-                            and isinstance(_focused, str)
-                            and crew_log_enabled()
-                        ):
-                            _replay_queue.request(requested_slots([_focused]) or [])
+                        _replay_viewed(data.get("slot"))
                         if owner_request:
                             # The warm brief reads the registry's PREVIOUS row, so
                             # it must run before retention applies this frame.
@@ -1825,6 +1855,7 @@ async def _serve_ws(
                                 announce=data.get("announce") is True,
                             )
                             note_foreground(state, id(ws), data.get("slot"))
+                            _arm_owed_focus(data.get("slot"))
                             # A due re-walk of the slot's skill scope starts now,
                             # not beside its first prompt build.
                             read_skills_ahead(state, data.get("slot"))
@@ -1866,6 +1897,8 @@ async def _serve_ws(
     except (asyncio.CancelledError, Exception) as exc:
         note_exception(ws, exc)
     finally:
+        if members_baseline is not None:
+            members_baseline.cancel()
         status_task.cancel()
         if check_task is not None:
             check_task.cancel()

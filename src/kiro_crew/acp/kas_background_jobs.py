@@ -376,6 +376,11 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
+        if _queued_note(update):
+            # Kiro Crew's note on a job it stops (``dashboard.background_stop_notices``)
+            # starts no turn, so another job's wake may still come next.
+            notified = True
+            return False
         read = _read_notice(update)
         if read is not None:
             held_job_notices.note_read(session_id, read)
@@ -457,6 +462,18 @@ def _check_in_job(notify_id: Any) -> str | None:
     if not infix or not (count.isascii() and count.isdigit()):
         return None
     return bt.plain_id(job)
+
+
+def _queued_note(update: dict[str, Any]) -> bool:
+    """Whether a ``steering_queued`` frame says KAS queued a system notification."""
+    from kiro_crew.acp import kas_wire
+
+    if update.get("sessionUpdate") != "session_info_update":
+        return False
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_QUEUED:
+        return False
+    return str(kiro.get("messageId") or "").startswith(bt.NOTE_ID_PREFIX)
 
 
 def _read_notice(update: dict[str, Any]) -> str | None:

@@ -347,6 +347,8 @@
     "backend": {
       "restart_exhausted_message_one": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_message_other": "{{app}} art arda {{count}} kez yeniden başlatılamadı ve birkaç dakikada bir yeniden denenecek. Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
+      "server_down": "Sunucu çalışmıyor",
+      "server_down_retry": "Şimdi yeniden denemek için {{app}} uygulamasını devre dışı bırakıp yeniden etkinleştirin.",
       "restart_exhausted_title": "{{app}} yeniden başlatılamıyor"
     },
     "builtinAppRoute": {
@@ -1415,7 +1417,7 @@
       "yolo_unlocked_deny_rules": "Bir komutu hâlâ yalnızca iki şey durdurur: açtığınız “YOLO'da bile sorar” işaretli kurallar ve kesin sınırlar (/ veya ana klasörünüzü silmek ve {{productName}} öz koruması).",
       "gateway_yolo_locked": "YOLO tüm ağ geçidi için açık. Burada mod seçmek için Ayarlar'dan kapatın.",
       "open_settings": "Ayarları aç",
-      "chats_loading": "Sohbetler hâlâ yükleniyor. Biraz sonra modu yeniden seçin.",
+      "chats_loading": "Sohbetler hâlâ yükleniyor. Biraz sonra yeniden deneyin.",
       "chat_yolo_failed": "YOLO bu sohbette açılamadı. Tekrar deneyin.",
       "mode_not_saved": "Mod kaydedilemedi, bu yüzden değişmedi. Tekrar deneyin.",
       "pick_superseded": "Bu sohbetteki daha yeni bir mod seçimi bunun yerini aldı.",
@@ -7277,6 +7279,7 @@
       "discard_and_close_terminals_title": "Düzenlemeler atılıp terminaller kapatılsın mı?",
       "fixed_views_stay_open": "Değişiklikler, Yapıtlar ve Dosyalar görünümleri açık kalır",
       "last_copy_files_lost": "Bu dosyalar diskte yok; kapatırsanız kalan tek kopyaları da atılır.",
+      "unsaved_comments_lost": "Bu dosyalarda kaydedilmemiş yorumlar var; kapatmak bu yorumları siler.",
       "unread_files_error": "Bu dosyalar diskten okunamadı, bu nedenle tek kopya açık sekmelerinde olabilir.",
       "unsaved_files_lost": "Bu dosyalardaki kaydedilmemiş düzenlemeler kaybolacak."
     },
@@ -8499,6 +8502,8 @@
       "duplicate_guided_reason": "Bu oturum çoğaltılamadı. {{reason}}",
       "duplicate_not_found": "Bu oturum çoğaltılamadı. Artık açık değil. Sayfayı yeniden yükleyin veya oturumu Geçmiş'ten yeniden açıp tekrar deneyin.",
       "duplicate_unreachable": "Bu oturum çoğaltılamadı. {{productName}} ile bağlantı kurulamadı. Bağlantınızı kontrol edip yeniden deneyin.",
+      "pin_failed": "Bu oturum sabitlenemedi",
+      "unpin_failed": "Bu oturumun sabitlemesi kaldırılamadı",
       "reload_failed": "Oturum yeniden yüklenemedi. Ajan bir turun ortasında olabilir veya ağ geçidine ulaşılamıyor olabilir; oturum boştayken yeniden deneyin.",
       "reload_failed_subagents": "Alt ajanlar hâlâ bu oturum üzerinde çalışıyor. Bitirdiklerinde yeniden deneyin."
     },
@@ -18054,6 +18059,7 @@
         "update_check_commands_unsupported": "Bu kurulumun güncelleme komutları Windows'ta çalışmaz. Kurulumu yapan araçla güncelleyin.",
         "update_error_gateway_still_running": "{{productName}} uygulamasının daha önce başlattığı arka plan ağ geçidi, bu güncellemenin değiştireceği dosyaları hâlâ kullanıyor. Güncellemeyi yüklemek için {{productName}} uygulamasından çıkın, aşağıdaki komutu Terminal'de çalıştırın, ardından {{productName}} uygulamasını yeniden açın. Komut yalnızca o arka plan ağ geçidini durdurur; sohbetleriniz ve ayarlarınız korunur.",
         "update_error_install_unknown": "Güncelleme yüklenirken bir sorun oluştu.",
+        "update_error_disk_space": "Güncelleme için diskte yaklaşık 2 GB boş alan gerekir. Yer açın, sonra yeniden deneyin.",
         "update_error_integrity": "İndirilen dosya bütünlük denetimini geçemedi ve silindi.",
         "update_error_misconfigured": "Bu derleme güncellemeleri denetleyemiyor. Düzeltmek için yeniden yükleyin.",
         "update_error_no_release": "Bu kanal için henüz bir güncelleme yayımlanmadı.",
@@ -21347,6 +21353,7 @@
         "unavailable_codex_voice": "Bu Codex sürümü veya hesabı sesi başlatamıyor. Codex'i güncelleyin ve ses kullanılabilirliğini denetleyin.",
         "unavailable_disabled": "Konuşmadan metne özelliği kapalı. Yukarıdan açın.",
         "unavailable_extra_missing": "Ses paketleri ağ geçidinin Python ortamında yüklü değil.",
+        "unavailable_custom_model": "Kendi konuşma modeli dosyanız kullanılamadı. Dosyayı kontrol edin veya Ayarlar → Ses bölümünde başka bir dosya seçin.",
         "unavailable_import_failed": "Konuşma tanıyıcı yüklü, ancak bu makinede başlatılamadı.",
         "unavailable_load_crashed": "Konuşma modelini yüklemeye yönelik son deneme {{productName}} uygulamasını çökertti; bu nedenle ses paketleri yeniden yüklenene kadar model bir daha yüklenmez. Ses paketlerini yeniden yükleyin veya aşağıdaki Sağlayıcı menüsünden başka bir sağlayıcıyı ya da Kapalı seçeneğini seçin.",
         "unavailable_model_missing": "Konuşma modeli henüz bu makinede değil. Aşağıdan indirin.",

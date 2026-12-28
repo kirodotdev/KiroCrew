@@ -533,6 +533,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Servidor detenido",
+      "server_down_retry": "Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
       "restart_exhausted_title": "{{app}} no consigue reiniciarse",
       "restart_exhausted_message_one": "{{app}} no ha conseguido reiniciarse {{count}} vez seguida y seguirá intentándolo cada pocos minutos. Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
       "restart_exhausted_message_many": "{{app}} no ha conseguido reiniciarse {{count}} veces seguidas y seguirá intentándolo cada pocos minutos. Para reintentar ahora, desactiva {{app}} y vuelve a activarla.",
@@ -1815,7 +1817,7 @@
       "trust_default_tip_title": "¿Hacer de Confianza el modo predeterminado?",
       "gateway_yolo_locked": "YOLO está activado para todo el gateway. Desactívalo en Ajustes para elegir un modo aquí.",
       "open_settings": "Abrir Ajustes",
-      "chats_loading": "Los chats aún se están cargando. Vuelve a elegir el modo en un momento.",
+      "chats_loading": "Los chats aún se están cargando. Vuelve a intentarlo en un momento.",
       "chat_yolo_failed": "No se pudo activar YOLO en este chat. Inténtalo de nuevo.",
       "mode_not_saved": "No se pudo guardar el modo, así que no cambió. Inténtalo de nuevo.",
       "pick_superseded": "Una elección de modo más reciente en este chat reemplazó a esta.",
@@ -2349,6 +2351,7 @@
       "discard_and_close_terminals_title": "¿Descartar los cambios y cerrar los terminales?",
       "fixed_views_stay_open": "Las vistas Cambios, Artefactos y Archivos siguen abiertas",
       "last_copy_files_lost": "Estos archivos no están en el disco; cerrarlos descarta su única copia restante.",
+      "unsaved_comments_lost": "Estos archivos tienen comentarios sin guardar; al cerrarlos se descartan esos comentarios.",
       "unread_files_error": "No se pudieron leer estos archivos del disco, así que sus pestañas abiertas pueden tener la única copia.",
       "unsaved_files_lost": "Estos archivos tienen cambios sin guardar que se perderán."
     },
@@ -8459,6 +8462,8 @@
         "reason_jobs_many": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Mientras el chat esté cerrado, sus resultados llegan como notificaciones, hasta que lo vuelvas a abrir.",
         "reason_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Mientras el chat esté cerrado, sus resultados llegan como notificaciones, hasta que lo vuelvas a abrir."
       },
+      "pin_failed": "No se pudo fijar esta sesión",
+      "unpin_failed": "No se pudo dejar de fijar esta sesión",
       "reload_failed": "No se pudo recargar la sesión. Puede que el agente esté respondiendo o que el gateway no esté accesible; inténtalo de nuevo cuando la sesión esté inactiva.",
       "duplicate_unreachable": "No se pudo duplicar esta sesión. No se pudo contactar con {{productName}}. Comprueba tu conexión e inténtalo de nuevo.",
       "reload_failed_subagents": "Los subagentes siguen trabajando en esta sesión. Inténtalo de nuevo cuando terminen.",
@@ -16800,6 +16805,7 @@
         "update_check_image_release_notes": "Notas de la versión",
         "update_error_install_unknown": "Algo salió mal al instalar la actualización.",
         "update_error_gateway_still_running": "La puerta de enlace en segundo plano que {{productName}} inició antes todavía usa los archivos que reemplaza esta actualización. Para instalar la actualización, cierra {{productName}}, ejecuta el comando de abajo en Terminal y vuelve a abrir {{productName}}. El comando solo detiene esa puerta de enlace en segundo plano; tus chats y tu configuración se conservan.",
+        "update_error_disk_space": "La actualización necesita unos 2 GB de espacio libre en disco. Libera espacio y vuelve a intentarlo.",
         "update_error_integrity": "La descarga no pasó la comprobación de integridad y se descartó.",
         "update_error_misconfigured": "Esta compilación no puede buscar actualizaciones. Reinstálala para solucionarlo.",
         "update_error_no_release": "Todavía no se ha publicado ninguna actualización para este canal.",
@@ -19710,6 +19716,7 @@
         "unavailable_provider_off": "La voz está activada, pero el proveedor está en Desactivado, así que nada está escuchando. Elige otro proveedor en el menú Proveedor de abajo.",
         "unavailable_extra_missing": "Los paquetes de voz no están instalados en el entorno de Python del gateway.",
         "unavailable_no_wheel": "No hay un reconocedor de voz precompilado para este equipo. Elige \"Transcribe (AWS)\" como proveedor (tu audio va a AWS y se factura a tu cuenta de AWS) o desactiva la voz. ¿Instalaste {{productName}} con pip en lugar de la app de escritorio? Puedes, en cambio, instalar un compilador de C++ y CMake, y luego reinstalar los paquetes de voz.",
+        "unavailable_custom_model": "No se pudo usar tu propio archivo de modelo de voz. Revísalo o elige otro en Ajustes → Voz.",
         "unavailable_import_failed": "El reconocedor de voz está instalado, pero no se pudo cargar en este equipo.",
         "unavailable_unsupported_cpu": "El reconocedor de voz no puede ejecutarse en el procesador de este equipo, así que no se carga. Elige \"Transcribe (AWS)\" en el menú Proveedor de abajo (tu audio va a AWS y se factura a tu cuenta de AWS) o apaga \"Activado\" arriba. ¿Instalaste {{productName}} con pip en lugar de la app de escritorio? Puedes, en cambio, recompilar el reconocedor desde el código fuente en esta máquina.",
         "unavailable_load_crashed": "El último intento de cargar el modelo de voz hizo fallar {{productName}}, así que no se vuelve a cargar hasta que reinstales los paquetes de voz. Reinstala los paquetes de voz o elige otro proveedor o Desactivado en el menú Proveedor de abajo.",

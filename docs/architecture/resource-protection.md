@@ -172,6 +172,12 @@ caller can then still signal the group by its id after the command was reaped
 ([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md)). It is the only
 process the shim leaves running, and it is forked twice, so it is never the command's child.
 
+`--start-fd=` (`popen_limited(start_fd=...)`, passed by the app backend spawn only) makes the
+shim wait on a pipe before anything else and run the command only once the caller has
+written a byte to it. End of file, the caller's death included, ends the shim without
+running it, so a child nobody has on record is never left behind
+([app-kit-platform](../system-specs/modules/app-kit-platform.md)).
+
 ### Defaults: one safe blanket limit, three opt-in knobs
 
 - **`RLIMIT_NOFILE = 1024` (default-on)**, max open file descriptors. It is
@@ -475,6 +481,17 @@ ceiling against its own level's usage, since a pod puts its agents' `MemoryMax` 
 and an operator may cap `kirocrew.slice`; any other unwrapped spawn enters none of them, and
 the shared slice alone is read for it. With no slice in view, or a slice
 outside the mount being walked, every level counts as before.
+
+**On macOS the advice follows the kernel's pressure level.** Available memory reads low on a
+small Mac that is not short of memory, so `resource_status_advice.advised_level` takes the
+level the dashboard's memory pill shows (`resource_status_memory_pill.memory_pill`): NORMAL
+and WARN advise nothing, CRITICAL advises the lighter path, and the posture decides only when
+the level cannot be read. The `[RESOURCES]` line, the `resource_status` tool's guidance and
+the tight, critical and recovery bell notes read it (`bell_posture` for the notes, where a
+tier whose GB line is 0 stays off), and name the level with no GB figure. At WARN the
+`[RESOURCES]` line says only that new subagents may queue. Advice only: `posture`, admission,
+the spawn floor, the memory guard's trigger and sampling cadence, the pre-warm trim and the
+conductor wake (`combined_posture`) keep the figure.
 
 The tight and critical bell notes also carry one **Reduce memory use** button while a
 sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names

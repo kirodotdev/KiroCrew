@@ -8,6 +8,7 @@ tells a slow but live first boot apart from a dead gateway.
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import shutil
 import subprocess
@@ -1644,25 +1645,27 @@ class TestWaitHealthyRequiresTheCredential:
         The supersede check needs a starting gateway to mint a new credential, not reuse
         the one on disk. The mint lives in the dashboard, so this pins it at the source.
         """
-        server = (
-            Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard" / "server.py"
-        )
-        # The credential helpers live in the server_runtime owners it composes.
-        owners = sorted((server.parent / "server_runtime").glob("[!_]*.py"))
-        assert owners, "expected the server_runtime owners beside server.py"
-        text = server.read_text(encoding="utf-8")
-        text += "".join(path.read_text(encoding="utf-8") for path in owners)
-        mints = [
-            line.strip()
-            for line in text.splitlines()
-            if line.strip().startswith("_internal_secret =")
-        ]
-        assert mints, "no internal-secret mint found in the dashboard server"
-        for mint in mints:
-            assert mint == "_internal_secret = os.urandom(16).hex()", (
+        dashboard = Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "dashboard"
+        fresh = "os.urandom(16).hex()"
+        sources = {
+            # A staged start minted it with its listener, and the server takes that one over.
+            "server.py": ([dashboard / "server.py"], {fresh, "listener.secret"}),
+            "first_stage.py": ([dashboard / "first_stage.py"], {fresh}),
+            # The credential helpers live in the server_runtime owners the server composes.
+            "server_runtime": (sorted((dashboard / "server_runtime").glob("[!_]*.py")), {fresh}),
+        }
+        for source, (paths, allowed) in sources.items():
+            mints = {
+                ast.unparse(node.value)
+                for path in paths
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(node, ast.Assign)
+                and ast.unparse(node.targets[0]) in ("_internal_secret", "self.secret")
+            }
+            assert fresh in mints and mints <= allowed, (
                 "every gateway entrypoint must mint a FRESH internal-API credential; "
                 "pod up's supersede check reads a reused or derived one as the "
-                f"predecessor's and waits out its whole budget -- found: {mint}"
+                f"predecessor's and waits out its whole budget -- {source} has: {mints}"
             )
 
     def test_readiness_reads_the_same_files_the_mint_does(self) -> None:

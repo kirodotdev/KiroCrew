@@ -821,7 +821,12 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     By default (no limit), reads the full chained history from disk across
     gateway restarts. Pagination params are retained for backwards compatibility.
     """
-    state: DashboardState = request.app["state"]
+    return await _slot_detail(request, request.app["state"])
+
+
+async def _slot_detail(request: web.Request, state: DashboardState) -> web.Response:
+    """:func:`api_chat_slot_detail` on *state*. ``first_stage_chat`` calls it too, while the
+    application that serves *request* has not got its state yet."""
     name = request.match_info["slot"]
     slot = state._slots.get(name)
     if not slot:

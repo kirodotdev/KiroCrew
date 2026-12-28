@@ -29,6 +29,7 @@ from kiro_crew.execution_context import (
     bind_session_execution,
     member_config_for_id,
     read_session_execution,
+    read_session_execution_from,
     resolve_member_execution,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -74,8 +75,16 @@ def _revision(execution: ExecutionContext | None) -> str:
     )
 
 
-def session_agent_selection_name(session_key: str) -> str | None:
-    execution = read_session_execution(session_key)
+def session_agent_selection_name(
+    session_key: str, *, line: dict[str, Any] | None = None
+) -> str | None:
+    """The agent the session's execution record names. *line* is its metadata line, for a
+    caller that has just read it."""
+    execution = (
+        read_session_execution(session_key)
+        if line is None
+        else read_session_execution_from(session_key, line)
+    )
     return (execution.selection_name or execution.template_id) if execution else None
 
 

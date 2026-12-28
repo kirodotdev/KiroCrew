@@ -146,10 +146,10 @@ class _FakeLog:
         self._sessions_raise = sessions_raise
         self._unreadable = unreadable or set()
 
-    def list_sessions(self) -> list[Any]:
+    def list_sessions(self, *, keys: Any = None) -> list[Any]:
         if self._sessions_raise:
             raise RuntimeError("history dir corrupt")
-        return self._sessions
+        return [s for s in self._sessions if keys is None or s["key"] in keys]
 
     list_sessions_indexed = list_sessions
 

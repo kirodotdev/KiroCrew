@@ -533,6 +533,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Server non attivo",
+      "server_down_retry": "Per riprovare subito, disattiva {{app}} e riattivala.",
       "restart_exhausted_title": "{{app}} non riesce a riavviarsi",
       "restart_exhausted_message_one": "{{app}} non è riuscita a riavviarsi {{count}} volta di seguito e continuerà a riprovare ogni pochi minuti. Per riprovare subito, disattiva {{app}} e riattivala.",
       "restart_exhausted_message_many": "{{app}} non è riuscita a riavviarsi {{count}} volte di seguito e continuerà a riprovare ogni pochi minuti. Per riprovare subito, disattiva {{app}} e riattivala.",
@@ -1815,7 +1817,7 @@
       "trust_default_tip_title": "Rendere Fiducia la modalità predefinita?",
       "gateway_yolo_locked": "YOLO è attivo per l’intero gateway. Disattivalo nelle Impostazioni per scegliere una modalità qui.",
       "open_settings": "Apri Impostazioni",
-      "chats_loading": "Le chat si stanno ancora caricando. Scegli di nuovo la modalità tra un attimo.",
+      "chats_loading": "Le chat si stanno ancora caricando. Riprova tra un attimo.",
       "chat_yolo_failed": "Impossibile attivare YOLO in questa chat. Riprova.",
       "mode_not_saved": "Non è stato possibile salvare la modalità, quindi non è cambiata. Riprova.",
       "pick_superseded": "Una scelta di modalità più recente in questa chat ha sostituito questa.",
@@ -2349,6 +2351,7 @@
       "discard_and_close_terminals_title": "Scartare le modifiche e chiudere i terminali?",
       "fixed_views_stay_open": "Le viste Modifiche, Artefatti e File restano aperte",
       "last_copy_files_lost": "Questi file non sono su disco; chiuderli elimina la loro unica copia rimasta.",
+      "unsaved_comments_lost": "Questi file hanno commenti non salvati; chiuderli scarta quei commenti.",
       "unread_files_error": "Impossibile leggere questi file dal disco: le schede aperte potrebbero contenerne l’unica copia.",
       "unsaved_files_lost": "Questi file contengono modifiche non salvate che andranno perse."
     },
@@ -8459,6 +8462,8 @@
         "reason_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri.",
         "reason_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Mentre la chat è chiusa, i risultati arrivano come notifiche, finché non la riapri."
       },
+      "pin_failed": "Impossibile fissare questa sessione",
+      "unpin_failed": "Impossibile togliere questa sessione da quelle fissate",
       "reload_failed": "Ricarica della sessione non riuscita. L'agente potrebbe essere impegnato in un turno o il gateway non raggiungibile; riprova quando la sessione è inattiva.",
       "duplicate_unreachable": "Impossibile duplicare questa sessione. {{productName}} non è raggiungibile. Controlla la connessione e riprova.",
       "reload_failed_subagents": "I sub-agenti stanno ancora lavorando su questa sessione. Riprova quando avranno finito.",
@@ -16800,6 +16805,7 @@
         "update_check_image_release_notes": "Note di rilascio",
         "update_error_install_unknown": "Si è verificato un errore durante l'installazione dell'aggiornamento.",
         "update_error_gateway_still_running": "Il gateway in background che {{productName}} ha avviato in precedenza sta ancora usando i file che questo aggiornamento sostituisce. Per installare l'aggiornamento, chiudi {{productName}}, esegui il comando qui sotto nel Terminale, quindi riapri {{productName}}. Il comando arresta solo quel gateway in background; le tue chat e impostazioni vengono conservate.",
+        "update_error_disk_space": "L'aggiornamento richiede circa 2 GB di spazio libero su disco. Libera spazio, poi riprova.",
         "update_error_integrity": "Il download non ha superato il controllo di integrità ed è stato scartato.",
         "update_error_misconfigured": "Questa build non può controllare gli aggiornamenti. Reinstalla per risolvere.",
         "update_error_no_release": "Non è ancora stato pubblicato alcun aggiornamento per questo canale.",
@@ -19710,6 +19716,7 @@
         "unavailable_provider_off": "La voce è attiva, ma il provider è impostato su Disattivato, quindi nulla è in ascolto. Scegli un altro provider dal menu Provider qui sotto.",
         "unavailable_extra_missing": "I pacchetti vocali non sono installati nell’ambiente Python del gateway.",
         "unavailable_no_wheel": "Per questo computer non esiste un riconoscitore vocale precompilato. Scegli \"Transcribe (AWS)\" come provider (il tuo audio va ad AWS ed è addebitato sul tuo account AWS) oppure disattiva la voce. Hai installato {{productName}} con pip invece che come app desktop? Puoi invece installare un compilatore C++ e CMake, poi reinstallare i pacchetti vocali.",
+        "unavailable_custom_model": "Non è stato possibile usare il tuo file di modello vocale. Controllalo o scegline un altro in Impostazioni → Voce.",
         "unavailable_import_failed": "Il riconoscitore vocale è installato, ma non è stato possibile caricarlo su questa macchina.",
         "unavailable_unsupported_cpu": "Il riconoscitore vocale non può funzionare sul processore di questo computer, quindi non viene caricato. Scegli \"Transcribe (AWS)\" nel menu Provider qui sotto (il tuo audio va ad AWS ed è addebitato sul tuo account AWS) oppure disattiva \"Attivato\" qui sopra. Hai installato {{productName}} con pip invece che come app desktop? Puoi invece ricompilare il riconoscitore dal codice sorgente su questa macchina.",
         "unavailable_load_crashed": "L’ultimo tentativo di caricare il modello vocale ha fatto arrestare {{productName}}, quindi non viene ricaricato finché non reinstalli i pacchetti voce. Reinstalla i pacchetti voce oppure scegli un altro provider o Disattivato dal menu Provider qui sotto.",

@@ -6765,7 +6765,9 @@ provider: it runs at `_prompt_depth` 1 to keep recovery inside the watch's one
 turn, but no outer frame ends it (`_TurnExit.monitor_wake`). When the slot's `_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
-(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by
+(`mate_welcome.dispatch_hidden_turn`, `human_seen=False`). A thread that is still coming
+back after a restart gets the report once it is there; the record on disk has it from the
+turn's end, so a stop before that loses nothing. The turn is built by
 `report_prompt`: the `[Worker report]` envelope, the worker's title and key, and
 its reply scrubbed (`member_goals.scrub_text`), capped at 4,000 characters (held
 cut, with its cut flag) and fenced between `<<<worker reply` / `>>>end of worker
@@ -6930,11 +6932,13 @@ when that attempt failed, leaving the report held for the writer retry.
 The file holds at most 8 MiB. A report admitted as durable is never evicted to
 make room for another report. A report that does not fit stays in memory, so a
 restart before it is delivered can lose it, as it did before persistence.
-Deleting a Bot does not remove its kept reports. They are keyed by the thread key,
-which carries the private memory store every create allocates afresh, so a Bot
-re-made under a deleted Bot's slug has another thread and is never given them; they
-stay in the file under its size cap. A re-create that adopts the deleted Bot's kept
-store (`adopt_memory_store`) takes its thread, and so its kept reports, with it.
+Kept reports are keyed by the thread key, which carries the private memory store every
+create allocates afresh, so a Bot re-made under a deleted Bot's slug has another thread
+and is never given them. A re-create that adopts the deleted Bot's kept store
+(`adopt_memory_store`) takes its thread, and with it the reports the delete did not
+drop (below). A delete made from the CLI while a gateway runs drops nothing that
+gateway holds, so a re-create that adopts the store before that gateway restarts is
+given them.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.
 At start the writer merges the kept reports back before its first write. For the same worker, the newer in-memory reply, cut flag and unusable-server
@@ -7781,6 +7785,14 @@ left as it is, with one WARNING, until it is fixed or removed
 (`LedgerUnreadable`): read as empty it would move a rolled-back Bot again
 and the next write would drop the thread passes it still owes. Nothing is deleted: setting `kiro_agent` back rolls the Bot's
 new chats back; threads already moved stay on the conductor.
+
+**A start with nothing to move is cheap.** The pass runs before the chats come back, so
+its scan reads the user-level agents folder once whatever the number of Bots
+(`agent.claimed_agent_names`; a name no spec claims is shadowed by none, and one that is
+claimed still gets the full lookup), and asks whether a synced row was ever chatted with
+before it looks up that row's spec. The scan, and only the scan, runs inside
+`build_reuse.one_build`: a move grants tools by governance answers it must read fresh.
+The channel transcript pass before it tests each file's name before its link status.
 
 **Its pre-upgrade threads move with it**
 (`mate_config_migration.repoint_moved_threads`, after the repoints and on every

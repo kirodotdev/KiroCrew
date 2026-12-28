@@ -111,7 +111,7 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -452,19 +452,37 @@ class InstanceLog(EventLog):
         their readers. Call it after the change it reports was written. Raises
         ``ValueError`` for a key that names no stream, before anything is written, and
         nothing else: an event that cannot be written leaves its stream broken."""
+        self.announce_all([(kind, data)], conversation, keys, response)
+
+    def announce_all(
+        self,
+        events: Sequence[tuple[str, dict[str, Any]]],
+        conversation: str | None,
+        keys: tuple[str, ...] = (OWNER_STREAM,),
+        response: str | None = None,
+    ) -> None:
+        """:meth:`announce` for the *events*, ``(kind, data)`` each, of one change: they
+        go to each stream in this order, in one write with one sync, and its readers are
+        woken once. A write that fails leaves the stream broken, as one event's does."""
         for key in keys:
             _key(key)
-        event = {
-            "event_id": "evt_" + uuid.uuid4().hex,
-            "type": kind,
-            "conversation": conversation,
-            "response": response,
-            "created_at": int(self.clock()),
-            "data": data,
-        }
+        now = int(self.clock())
+        lines = [
+            {
+                "event_id": "evt_" + uuid.uuid4().hex,
+                "type": kind,
+                "conversation": conversation,
+                "response": response,
+                "created_at": now,
+                "data": data,
+            }
+            for kind, data in events
+        ]
+        if not lines:
+            return
         with RETENTION_LOCK:
             for key in keys:
-                self._put(key, event)
+                self._put(key, *lines)
         for key in keys:
             self._wake(key)
 
@@ -497,7 +515,7 @@ class InstanceLog(EventLog):
                     )
 
 
-_gateway: InstanceLog | None = None
+_gateways: dict[Path, InstanceLog] = {}
 _gateway_lock = threading.Lock()
 
 
@@ -506,13 +524,14 @@ def gateway_instance_log() -> InstanceLog:
     reader in the process shares its markers, its file ends and its waiting requests."""
     from kiro_crew import member_records
 
-    global _gateway
     directory = member_records.records_dir(EVENTS_KIND) / DIRECTORY
     with _gateway_lock:
-        if _gateway is None or _gateway.directory != directory:
-            # A test that moves the data home gets the new home's streams.
-            _gateway = InstanceLog(directory=directory)
-        return _gateway
+        # Kept by directory: a job still running for another data home must not replace
+        # this home's object, because two objects for one home take back each other's markers.
+        log = _gateways.get(directory)
+        if log is None:
+            log = _gateways[directory] = InstanceLog(directory=directory)
+        return log
 
 
 __all__ = [

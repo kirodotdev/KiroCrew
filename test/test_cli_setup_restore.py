@@ -100,6 +100,14 @@ def test_actual_setup_dispatch_picks_before_setup_writes(setup, monkeypatch, cap
         monkeypatch.setattr(
             cli, writer, lambda *args: pytest.fail("entered the normal setup prologue")
         )
+    # The lookup the prologue itself makes, which reads a saved path in the home.
+    from kiro_crew import cli_prologue
+
+    monkeypatch.setattr(
+        cli_prologue,
+        "_detect_project_dir",
+        lambda *args: pytest.fail("entered the normal setup prologue"),
+    )
     cli.main()
     shown = capsys.readouterr().out
     assert "2. Workstation" in shown and "Restored 7 memory records" in shown

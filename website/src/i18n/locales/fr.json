@@ -533,6 +533,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Serveur arrêté",
+      "server_down_retry": "Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_title": "{{app}} n’arrive pas à redémarrer",
       "restart_exhausted_message_one": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_message_many": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
@@ -1815,7 +1817,7 @@
       "trust_default_tip_title": "Faire de Confiance le mode par défaut ?",
       "gateway_yolo_locked": "YOLO est activé pour toute la passerelle. Désactive-le dans les Réglages pour choisir un mode ici.",
       "open_settings": "Ouvrir les Réglages",
-      "chats_loading": "Les discussions sont encore en cours de chargement. Choisis à nouveau le mode dans un instant.",
+      "chats_loading": "Les discussions sont encore en cours de chargement. Réessaie dans un instant.",
       "chat_yolo_failed": "Impossible d’activer YOLO dans cette discussion. Réessaie.",
       "mode_not_saved": "Le mode n'a pas pu être enregistré, il n'a donc pas changé. Réessaie.",
       "pick_superseded": "Un choix de mode plus récent dans cette discussion a remplacé celui-ci.",
@@ -2349,6 +2351,7 @@
       "discard_and_close_terminals_title": "Ignorer les modifications et fermer les terminaux ?",
       "fixed_views_stay_open": "Les vues Modifications, Artefacts et Fichiers restent ouvertes",
       "last_copy_files_lost": "Ces fichiers ne sont pas sur le disque ; les fermer supprime leur seule copie restante.",
+      "unsaved_comments_lost": "Ces fichiers ont des commentaires non enregistrés ; les fermer supprime ces commentaires.",
       "unread_files_error": "Impossible de lire ces fichiers sur le disque ; leurs onglets ouverts contiennent peut-être la seule copie.",
       "unsaved_files_lost": "Ces fichiers contiennent des modifications non enregistrées qui seront perdues."
     },
@@ -8459,6 +8462,8 @@
         "reason_jobs_many": "Les tâches planifiées {{jobs}} envoient leurs résultats dans ce chat. Tant que le chat est fermé, leurs résultats arrivent en notifications, jusqu’à ce que tu le rouvres.",
         "reason_jobs_other": "Les tâches planifiées {{jobs}} envoient leurs résultats dans ce chat. Tant que le chat est fermé, leurs résultats arrivent en notifications, jusqu’à ce que tu le rouvres."
       },
+      "pin_failed": "Impossible d’épingler cette session",
+      "unpin_failed": "Impossible de désépingler cette session",
       "reload_failed": "Échec du rechargement de la session. L'agent est peut-être en train de répondre ou la passerelle est injoignable ; réessayez quand la session est inactive.",
       "duplicate_unreachable": "Impossible de dupliquer cette session. {{productName}} est injoignable. Vérifie ta connexion et réessaie.",
       "reload_failed_subagents": "Des sous-agents travaillent encore sur cette session. Réessayez quand ils auront terminé.",
@@ -16800,6 +16805,7 @@
         "update_check_image_release_notes": "Notes de version",
         "update_error_install_unknown": "Une erreur s'est produite lors de l'installation de la mise à jour.",
         "update_error_gateway_still_running": "La passerelle en arrière-plan que {{productName}} a lancée plus tôt utilise encore les fichiers que cette mise à jour remplace. Pour installer la mise à jour, quitte {{productName}}, exécute la commande ci-dessous dans le Terminal, puis rouvre {{productName}}. La commande arrête uniquement cette passerelle en arrière-plan ; tes discussions et tes paramètres sont conservés.",
+        "update_error_disk_space": "La mise à jour a besoin d'environ 2 Go d'espace disque libre. Libère de l'espace, puis réessaie.",
         "update_error_integrity": "Le téléchargement a échoué au contrôle d'intégrité et a été supprimé.",
         "update_error_misconfigured": "Cette version ne peut pas rechercher de mises à jour. Réinstallez pour corriger le problème.",
         "update_error_no_release": "Aucune mise à jour n'a encore été publiée pour ce canal.",
@@ -19710,6 +19716,7 @@
         "unavailable_provider_off": "La voix est activée, mais le fournisseur est réglé sur Désactivé, donc rien n’écoute. Choisis un autre fournisseur dans le menu Fournisseur ci-dessous.",
         "unavailable_extra_missing": "Les paquets vocaux ne sont pas installés dans l’environnement Python du gateway.",
         "unavailable_no_wheel": "Aucun moteur de reconnaissance vocale précompilé n’existe pour cet ordinateur. Choisis « Transcribe (AWS) » comme fournisseur (ton audio part vers AWS et est facturé sur ton compte AWS), ou désactive la voix. Tu as installé {{productName}} avec pip plutôt qu’avec l’app de bureau ? Tu peux plutôt installer un compilateur C++ et CMake, puis réinstaller les paquets vocaux.",
+        "unavailable_custom_model": "Ton propre fichier de modèle vocal n’a pas pu être utilisé. Vérifie-le ou choisis-en un autre dans Paramètres → Voix.",
         "unavailable_import_failed": "Le moteur de reconnaissance vocale est installé mais n’a pas pu être chargé sur cette machine.",
         "unavailable_unsupported_cpu": "La reconnaissance vocale ne peut pas tourner sur le processeur de cet ordinateur, elle n’est donc pas chargée. Choisis « Transcribe (AWS) » dans le menu Fournisseur ci-dessous (ton audio part vers AWS et est facturé sur ton compte AWS), ou désactive « Activé » ci-dessus. Tu as installé {{productName}} avec pip plutôt qu’avec l’app de bureau ? Tu peux plutôt recompiler la reconnaissance vocale depuis les sources sur cette machine.",
         "unavailable_load_crashed": "La dernière tentative de chargement du modèle vocal a fait planter {{productName}}, il n’est donc plus chargé tant que les paquets vocaux ne sont pas réinstallés. Réinstalle les paquets vocaux, ou choisis un autre fournisseur ou Désactivé dans le menu Fournisseur ci-dessous.",
