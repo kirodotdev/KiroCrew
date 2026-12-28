@@ -57,6 +57,8 @@ STORE_DIRNAME = "scheduling-store"
 _KEY_PREFIX = "wakes:"
 #: A chat with no transcript this long after its wake-up was due is a deleted one.
 _GONE_SECS = 86400
+#: The longest file name, in bytes, that the usual file systems take.
+_FILE_NAME_MAX = 255
 #: The longest sleep of a reader before it looks at its inbox again.
 _LOOK_SECS = 30.0
 #: How long before the run's deadline a fire stops waiting, so it ends on its own terms.
@@ -991,9 +993,23 @@ def _when_of(job: CronJob, said: str) -> str:
     return said
 
 
+def _older_names(history: str) -> tuple[str, ...]:
+    """The file names an older build may have saved the dashboard chat *history* under, with
+    ``dashboard_`` once or twice more. Its tab opens from such a file, so *born* can be the
+    time of that one while the file named *history* is missing or began later. No folder
+    scan: only these names are looked at. A name too long for a file is left out, as asking
+    for it raises."""
+    prefix = "dashboard_"
+    if not history.startswith(prefix):
+        return ()
+    names = (prefix + history, prefix * 2 + history)
+    return tuple(name for name in names if len(f"{name}.jsonl".encode()) <= _FILE_NAME_MAX)
+
+
 def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
     """Whether *chat*, with an event *late* seconds past its time, never comes back: another
-    conversation has its transcript's name, or that was deleted. Blocking."""
+    conversation has its transcript's name, or that was deleted. A transcript that cannot be
+    read, under any name the chat may have, is a no. Blocking."""
     from kiro_crew.history_files import transcript_lock_stems
 
     log = state.conversation_log
@@ -1001,11 +1017,16 @@ def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
         return False
     # A Slack thread may be saved under its older name.
     names = transcript_lock_stems(chat.history)
-    read = [log.get_metadata_status(name) for name in names]
-    found = [meta.get("created_at") for meta, _ in read]
-    if chat.born in found or not all(readable for _, readable in read):
-        return False
-    return any(found) or (late >= _GONE_SECS and all(_was_deleted(state, name) for name in names))
+    began: dict[str, Any] = {}
+    for name in (*names, *_older_names(chat.history)):
+        meta, readable = log.get_metadata_status(name)
+        if not readable or meta.get("created_at") == chat.born:
+            return False
+        began[name] = meta.get("created_at")
+    # Another chat's file under an older name says nothing about this one, either way.
+    return any(began[name] for name in names) or (
+        late >= _GONE_SECS and all(_was_deleted(state, name) for name in names)
+    )
 
 
 def _is_trashed(chat: Conversation) -> bool:
@@ -1023,8 +1044,9 @@ def _is_trashed(chat: Conversation) -> bool:
         return False
     except OSError:
         return True
+    stems = (*transcript_lock_stems(chat.history), *_older_names(chat.history))
     for batch in batches:
-        for stem in transcript_lock_stems(chat.history):
+        for stem in stems:
             try:
                 (batch / STAGE_CREW_LEAF / f"{stem}.jsonl").stat()
             except (FileNotFoundError, NotADirectoryError):
