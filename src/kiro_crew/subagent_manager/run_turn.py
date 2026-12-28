@@ -482,6 +482,7 @@ async def _run_inner_impl(
     # Text streamed since the run's last tool call: the final segment the
     # leaked-tool-call check reads at the end (see ``leaked_tool_call``).
     _final_segment = ""
+    _parts = _rts.Parts()
     # Where the prompt in flight began streaming into ``result_text``.
     _prompt_text_start = 0
     turns = 0
@@ -883,6 +884,7 @@ async def _run_inner_impl(
                 _wake_now, _read_wake = _read_wake, False
                 _own_calls.clear()
                 if _wake_now:
+                    _parts.end = len(result_text)
                     _source = client.stream_unsolicited(prompt_timeout)
                 elif prompt_timeout is None:
                     _source = client.stream(_prompt)
@@ -1036,8 +1038,7 @@ async def _run_inner_impl(
                     )
                     msg = _next
                     continue
-                # Preserve this turn's billing before recovery can cancel
-                # or begin another attempt with a fresh usage baseline.
+                # Billed before recovery can cancel or begin another attempt with a fresh baseline.
                 usage.settle(_withheld)
                 # Written before the wait, which a stop can cut.
                 _persist_usage_row(_withheld)
@@ -1367,6 +1368,7 @@ async def _run_inner_impl(
             await _send_thinking(_thinking.release_at_boundary())
         if event.kind != EVENT_TEXT_CHUNK and _rts.shows_something(event):
             await _send_text(_text.release_at_boundary())
+            _parts.note(event, result_text)
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
             # backend answers the first turn, and a KAS start that went on
@@ -1395,8 +1397,8 @@ async def _run_inner_impl(
                         logger.debug(
                             "Failed to persist refined model for %s", info.id, exc_info=True
                         )
-            _chunk = _rts.apart(result_text, _final_segment, event.text)
-            result_text += _chunk
+            _gap = _parts.gap(result_text, event.text, _text)
+            result_text += (_chunk := _gap + event.text)
             _final_segment += event.text
             if event.text.strip():
                 _refused_text = ""  # a model answered after a refusal hop
@@ -1405,10 +1407,8 @@ async def _run_inner_impl(
                 # copy left when the file cannot be written.
                 _attempt_has_text = True
                 info.streaming_text = ""
-            # The live partial takes what the text stream sends of the chunk
-            # before the file is started off the loop, so a Stop landing in
-            # that wait still delivers that text.
-            await _send_text(_text.feed(_chunk) + _text.release_sentence_end())
+            # Before the file starts off the loop: a Stop in that wait still delivers this text.
+            await _send_text(_gap + _text.feed(event.text) + _text.release_sentence_end())
             if _result_file_started:
                 # A refused append starts the file over on the next
                 # chunk, so a lost chunk leaves no hole mid-file either.

@@ -637,6 +637,8 @@ def test_partial_assistant_and_finished_tools_are_flagged_after_restart(tmp_path
         ([("tool", "read complete")], True),
         ([], False),
         ([("notice", "retrying")], False),
+        ([("assistant", "Compacted", {"kind": "compaction"})], False),
+        ([("tool", "read complete"), ("inject", "a note")], True),
     ],
 )
 def test_the_restart_row_points_at_output_only_when_there_is_some(tmp_path, rows, output):
@@ -645,8 +647,8 @@ def test_the_restart_row_points_at_output_only_when_there_is_some(tmp_path, rows
     slot.append("user", "hello", "msg msg-u")
     slot.append("assistant", "an earlier answer", "msg msg-a")
     slot.append("user", "inspect the page", "msg msg-u")
-    for role, content in rows:
-        slot.append(role, content, "msg msg-a")
+    for role, content, *meta in rows:
+        slot.append(role, content, "msg msg-a", meta=meta[0] if meta else None)
     slot._turn_in_flight_generation = 11
     assert _save_slot_to_history(state, slot, force=True)
     del state._slots["chat-1"]

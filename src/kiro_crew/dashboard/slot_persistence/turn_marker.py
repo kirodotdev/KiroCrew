@@ -26,6 +26,7 @@ from kiro_crew.dashboard.chat_delivery import (
     normalize_send_id,
 )
 from kiro_crew.dashboard.state import (
+    _is_turn_inject,
     is_model_unavailable_row,
     is_stop_event_row,
     is_turn_interrupted,
@@ -320,9 +321,13 @@ def _latest_turn_left_output(messages: list[dict]) -> bool:
     """Whether the newest turn has reply text or a tool call in the chat to review."""
     for message in reversed(messages):
         role = message.get("role")
-        if role == "tool" or (role == "assistant" and message.get("content")):
+        meta = message.get("meta")
+        kind = meta.get("kind") if isinstance(meta, dict) else None
+        # A compaction's notice is an assistant row too.
+        reply = role == "assistant" and message.get("content") and kind != "compaction"
+        if role == "tool" or reply:
             return True
-        if role in ("user", "nudge", "subagent", "inject"):
+        if role in ("user", "nudge", "subagent") or (role == "inject" and _is_turn_inject(meta)):
             return False
     return False
 

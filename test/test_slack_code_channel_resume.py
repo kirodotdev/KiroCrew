@@ -1339,6 +1339,7 @@ def test_a_resumed_conductor_turn_keeps_channel_authority(world, monkeypatch):
     (report,) = _restart(world)
     assert sorted(report.resumed) == sorted([world.slot.key, worker.key])
     (entry,) = world.slot._queue
+    assert entry["content"].startswith("[Continue — automatic]")
     assert entry.get("_directive_channel_origin") is True
     (worker_entry,) = worker._queue
     assert worker_entry.get("_directive_channel_origin") is not True
@@ -1355,6 +1356,7 @@ def test_a_pressed_resume_keeps_the_conductors_channel_authority(world, monkeypa
     asyncio.run(resume.handle_resume_click(None, _click(OWNER, ts, button)))
     (entry,) = world.slot._queue
     assert entry.get("_directive_channel_origin") is True
+    assert entry["content"].startswith("[Continue — requested by the user]")
 
 
 @pytest.mark.parametrize("who", ["conductor", "worker"])

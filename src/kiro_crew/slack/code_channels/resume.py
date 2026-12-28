@@ -637,6 +637,7 @@ async def _continue(
             via="code_channel_resume",
             require_interrupted=True,
             allow_restored_queue=allow_restored_queue,
+            person_asked=allow_restored_queue,
             prepare_dispatch=_governance,
             dispatch_guard=_session_map_untaken,
             before_dispatch=_recheck,

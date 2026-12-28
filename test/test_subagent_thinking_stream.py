@@ -172,6 +172,42 @@ async def test_a_managed_runs_text_cut_inside_a_link_reaches_its_card_hidden(cut
         assert all(value[i : i + 12] not in sent for i in range(len(value) - 11))
 
 
+_CALL = LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Read file")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "between", "second", "result"),
+    [
+        ("It runs.", [_CALL], "It ended.", "It runs.\n\nIt ended."),
+        ("It runs. ", [_CALL], "It ended.", "It runs. It ended."),
+        (
+            "It runs.",
+            [
+                LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", tool_call_id="c1"),
+                _CALL,
+            ],
+            "It ended.",
+            "It runs.It ended.",
+        ),
+        (_REPLY[: len(_REPLY) // 2], [_CALL], _REPLY[len(_REPLY) // 2 :], redact(_REPLY)),
+    ],
+    ids=["own-call", "own-space", "child-call", "inside-a-value"],
+)
+async def test_only_the_runs_own_call_sets_two_parts_apart(first, between, second, result) -> None:
+    # The last case: no blank line may hide a value from the redaction of the whole reply.
+    info, frames = await _run_managed(
+        [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=first),
+            *between,
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text=second),
+        ]
+    )
+
+    sent = "".join(extra["text"] for etype, extra in frames if etype == "subagent_chunk")
+    assert info.result == sent == info.streaming_text == result
+
+
 @pytest.mark.parametrize("query", [{}, {"offset": "1", "limit": "1"}])
 def test_the_status_read_carries_a_live_runs_thinking(query: dict) -> None:
     info = SubagentInfo(id="a1", task="t", streaming_text="l0\nl1\nl2")

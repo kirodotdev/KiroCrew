@@ -83,16 +83,38 @@ async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]
         runs(False)
 
 
-def apart(so_far: str, segment: str, text: str) -> str:
-    """*text*, the next chunk of a reply, with a blank line in front when it opens a new part.
+class Parts:
+    """Where a part of a run's reply ended, so that the next one starts after a blank line.
 
-    A tool call, or a turn that a background job's end started, ends a part: *segment*
-    holds nothing then, while *so_far* holds the parts before it. Without the blank line
-    a report reads "rerunning.Both jobs ended".
+    The run's own tool call, or a turn that a job's end starts, ends a part. A child's
+    call does not: it can land between two chunks of one value.
     """
-    if not text or segment or not so_far or so_far[-1].isspace() or text[0].isspace():
-        return text
-    return "\n\n" + text
+
+    end = -1  # the length the reply had there
+    _child_call = ""  # a child's call, whose own frame names no child
+
+    def note(self, event: Any, so_far: str) -> None:
+        """End the part *so_far* at the run's own tool call or approval request."""
+        from kiro_crew.llm_helpers import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL
+
+        if event.sub_session_id:
+            self._child_call = event.tool_call_id or ""
+        own = not (event.sub_session_id or event.native_child_call)
+        own = own and not (self._child_call and event.tool_call_id == self._child_call)
+        if own and event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
+            self.end = len(so_far)
+
+    def gap(self, so_far: str, text: str, redactor: Any) -> str:
+        """The blank line to put before *text*, or ``""``.
+
+        ``""`` too while *redactor* holds a value that *text* may go on with: a break in
+        the saved reply would hide that value from the redaction of the whole.
+        """
+        if self.end != len(so_far) or redactor.held or redactor.discarding:
+            return ""
+        if not so_far or not text or so_far[-1].isspace() or text[0].isspace():
+            return ""
+        return "\n\n"
 
 
 def shows_something(event: Any) -> bool:
