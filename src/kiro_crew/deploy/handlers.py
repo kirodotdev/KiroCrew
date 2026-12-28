@@ -1501,6 +1501,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.deploy.handlers_sites import (  # noqa: F401
         _SITE_ID_MAX,
+        _deploy_site_id,
         _record_base_stack_host,
         _resolve_site_id,
         _safe_site_id,

@@ -203,6 +203,39 @@ async def _resolve_site_id(raw: str, profile: str, region: str) -> str:
     return candidates[0]
 
 
+async def _deploy_site_id(raw: str, artifact_slug: str, profile: str, region: str) -> str:
+    """The site id a deploy of *artifact_slug* writes to.
+
+    That is ``_safe_site_id(raw)``, unless no site carries it and the site tagged
+    with the id cut to 64 characters is this artifact's own: its distribution id
+    equals the one the artifact recorded at its last deploy. Then the deploy
+    updates that site in place. A cut id alone cannot tell two long artifacts
+    apart, so a site the artifact never recorded is never reused.
+    """
+    candidates = _site_id_candidates(raw)
+    site_id = candidates[0] if candidates else ""
+    if len(candidates) < 2 or not artifact_slug:
+        return site_id
+    if await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region):
+        return site_id
+    cut = candidates[1]
+    site = await asyncio.to_thread(engine.find_site_by_tag, cut, profile, region)
+    if not site:
+        return site_id
+
+    def _recorded_distribution() -> str:
+        try:
+            art = get_default_store().get(artifact_slug)
+        except ArtifactNotFoundError:  # the deploy's own lookup answers 404 below
+            return ""
+        meta = getattr(art, "webapp_metadata", None)
+        target = getattr(meta, "deploy_target", None)
+        return str(getattr(target, "distribution_id", "") or "")
+
+    recorded = await asyncio.to_thread(_recorded_distribution)
+    return cut if recorded and site.get("distribution_id", "") == recorded else site_id
+
+
 # --- testable core (no aiohttp Request) ------------------------------------
 
 
@@ -271,6 +304,9 @@ async def _do_deploy(
                 return 400, {"error": "provide exactly one of artifact_slug or local_dir"}
             if not _HAS_ARTIFACTS:
                 return 500, {"error": "artifact store unavailable"}
+            site_id = await _deploy_site_id(
+                str(params.get("site_id", "")), artifact_slug, profile, region
+            )
 
             def _resolve_webapp(slug: str) -> tuple[Path | None, str]:
                 """Blocking helper: generation + webapp root in one thread hop."""

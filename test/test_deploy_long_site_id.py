@@ -148,3 +148,42 @@ async def test_recall_of_an_ordinary_id_does_one_lookup(monkeypatch):
     status, payload = await handlers._do_recall({"site_id": "launch-notes"})
     assert status == 200 and payload["site_id"] == "launch-notes"
     assert looked_up == ["launch-notes"]
+
+
+def _store_with(dist_id: str):
+    target = SimpleNamespace(distribution_id=dist_id)
+    art = SimpleNamespace(webapp_metadata=SimpleNamespace(deploy_target=target))
+    return lambda: SimpleNamespace(get=lambda slug: art)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recorded,hashed_site,expected",
+    [
+        ("D1", None, "cut"),  # the artifact's own cut-id site is updated in place
+        ("D9", None, "hashed"),  # another artifact's cut-id site is never reused
+        ("", None, "hashed"),  # no recorded deploy: the owner cannot be told
+        ("D1", {"distribution_id": "D2"}, "hashed"),  # the hashed site wins
+    ],
+)
+async def test_deploy_reuses_a_cut_id_site_only_when_the_artifact_recorded_it(
+    recorded, hashed_site, expected, monkeypatch
+):
+    hashed = handlers._safe_site_id(_LONG_SLUG_A)
+    cut = _LONG_SLUG_A[:64]
+    sites = {hashed: hashed_site, cut: {"distribution_id": "D1", "bucket": "b1"}}
+    monkeypatch.setattr(engine, "find_site_by_tag", lambda site_id, *a, **kw: sites.get(site_id))
+    monkeypatch.setattr(handlers, "get_default_store", _store_with(recorded))
+    got = await handlers._deploy_site_id(_LONG_SLUG_A, _LONG_SLUG_A, "p", "us-west-2")
+    assert got == {"cut": cut, "hashed": hashed}[expected]
+
+
+@pytest.mark.asyncio
+async def test_deploy_of_an_ordinary_id_does_no_lookup(monkeypatch):
+    def _no_lookup(*a, **kw):
+        raise AssertionError("an ordinary id needs no site lookup")
+
+    monkeypatch.setattr(engine, "find_site_by_tag", _no_lookup)
+    assert (
+        await handlers._deploy_site_id("launch-notes", "launch-notes", "p", "r") == "launch-notes"
+    )
