@@ -9,11 +9,13 @@ line from the script against it.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -48,13 +50,17 @@ def _guard_pattern() -> str:
     return match.group(1)
 
 
-@pytest.fixture(params=["kirocrew gateway", "-m kiro_crew gateway"])
-def stand_in_gateway(request):
+#: One stand-in command line per alternative of the guard's pattern.
+PHRASES = ("kirocrew gateway", "-m kiro_crew gateway")
+
+
+@contextlib.contextmanager
+def _stand_in_gateway(phrase: str) -> Iterator[int]:
     tag = f"guard-test-{uuid.uuid4().hex}"
     # The phrase rides as a trailing argument: an `exec -a` argv[0] is lost when
     # `sleep` is a shebang script (coreutils-single), but argv tails are kept.
     proc = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(120)", f"{request.param} {tag}"],
+        [sys.executable, "-c", "import time; time.sleep(120)", f"{phrase} {tag}"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -72,28 +78,32 @@ def stand_in_gateway(request):
         terminate_and_reap_sync(proc, grace=default_timeout())
 
 
-def test_guard_pattern_finds_a_running_gateway(stand_in_gateway: int) -> None:
-    result = subprocess.run(
-        ["pgrep", "-f", _guard_pattern()],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=default_timeout(),
-    )
-    assert str(stand_in_gateway) in result.stdout.split(), result
+@pytest.mark.parametrize("phrase", PHRASES)
+def test_guard_pattern_finds_a_running_gateway(phrase: str) -> None:
+    with _stand_in_gateway(phrase) as pid:
+        result = subprocess.run(
+            ["pgrep", "-f", _guard_pattern()],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    assert str(pid) in result.stdout.split(), result
 
 
-def test_guard_block_stops_the_script(stand_in_gateway: int, tmp_path: Path) -> None:
+@pytest.mark.parametrize("phrase", PHRASES)
+def test_guard_block_stops_the_script(phrase: str, tmp_path: Path) -> None:
     # Run from a file: a `bash -c` command line would itself hold the phrase.
     script = tmp_path / "guard.sh"
     script.write_text(
         f"{_guard_line()}\n    echo FIRED\n    exit 0\nfi\necho SILENT\n", encoding="utf-8"
     )
-    result = subprocess.run(
-        ["bash", str(script)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=default_timeout(),
-    )
+    with _stand_in_gateway(phrase):
+        result = subprocess.run(
+            ["bash", str(script)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
     assert result.stdout.strip() == "FIRED", result
