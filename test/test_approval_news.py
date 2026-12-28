@@ -263,6 +263,18 @@ async def test_a_conductor_hears_that_its_workers_card_ended_without_a_yes(
 
 
 @pytest.mark.asyncio
+async def test_a_record_that_fails_leaves_the_conductors_row(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _conducted(monkeypatch, "chat-1", "chat-c")
+    monkeypatch.setattr(approval_news, "_save", MagicMock(side_effect=OSError("disk full")))
+    worker, conductor = _ChatSlot("chat-1"), _ChatSlot("chat-c")
+    _open_card(worker)
+    await approval_news.record_stop(_state(home, worker, conductor), restart=True)
+    assert len(_notices(conductor)) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_chats_note_is_kept_without_its_call(home: Path) -> None:
     """The build before that note would show the call to a linked channel's turn."""
     slot = _ChatSlot("chat-1")

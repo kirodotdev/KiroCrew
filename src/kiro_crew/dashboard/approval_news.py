@@ -274,9 +274,11 @@ async def record_stop(state: Any, *, restart: bool, woken: Collection[str] = ())
         rows: list[tuple[Any, str]] = []
         items = _close_cards(state, frozenset(woken), rows)
         items += _untold(state)
-        await asyncio.wait_for(asyncio.to_thread(_save, items, restart), timeout=2.0)
-        if rows:
-            await asyncio.wait_for(_write_conductor_rows(state, rows), timeout=2.0)
+        try:
+            await asyncio.wait_for(asyncio.to_thread(_save, items, restart), timeout=2.0)
+        finally:
+            if rows:  # Also when the record failed: the rows are then all that tells.
+                await asyncio.wait_for(_write_conductor_rows(state, rows), timeout=2.0)
     except Exception:  # noqa: BLE001 -- on a stop path: the rows still tell the person
         logger.warning("closed approval cards: the stop was not fully recorded", exc_info=True)
 
