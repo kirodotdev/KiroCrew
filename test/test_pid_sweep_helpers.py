@@ -897,6 +897,62 @@ class TestPidAgeSeconds:
         assert age is None
 
     @_linux_only
+    def test_real_proc_without_uptime_is_dated_on_the_boot_clock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A procfs with no ``uptime`` (``subset=pid``) still yields an age.
+
+        An unknown age reads as too young, so without one the orphan sweep
+        would reap nothing.
+        """
+        from kiro_crew.session_pid import _pid_age_seconds, _pid_in_spawn_grace
+
+        real_read_text = Path.read_text
+
+        def read_text_without_uptime(self: Path, *args: object, **kwargs: object) -> str:
+            if str(self) == "/proc/uptime":
+                raise FileNotFoundError(2, "No such file or directory", str(self))
+            return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "read_text", read_text_without_uptime)
+        stat = platform_compat.read_proc_stat(os.getpid())
+        assert stat is not None and stat.start_ticks is not None
+        monkeypatch.setattr(
+            "kiro_crew.platform_compat_runtime.boottime_now",
+            lambda: stat.start_ticks / os.sysconf("SC_CLK_TCK") + 500.0,
+        )
+
+        age = _pid_age_seconds(os.getpid())
+
+        assert age is not None
+        assert abs(age - 500.0) < 1.0
+        assert _pid_in_spawn_grace(os.getpid()) is False
+
+    @_linux_only
+    def test_unknown_age_logs_one_warning(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An age that cannot be dated logs one WARNING, not one per pid per pass."""
+        import threading
+
+        from kiro_crew import session_pid_tracking
+        from kiro_crew.session_pid import _pid_age_seconds
+
+        monkeypatch.setattr(session_pid_tracking, "_pid_age_unknown_warned", threading.Event())
+        monkeypatch.setattr("kiro_crew.platform_compat_runtime.boottime_now", lambda: None)
+
+        with caplog.at_level("WARNING", logger="kiro_crew.session_pid"):
+            assert _pid_age_seconds(os.getpid()) is None
+            assert _pid_age_seconds(os.getpid()) is None
+
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.session_pid" and "pid age unknown" in r.getMessage()
+        ]
+        assert len(warnings) == 1
+
+    @_linux_only
     def test_comm_with_spaces_and_parens(self, tmp_path: Path) -> None:
         """comm field '(Web Content (Manager))' with spaces+parens parses correctly."""
         from kiro_crew.session_pid import _pid_age_seconds

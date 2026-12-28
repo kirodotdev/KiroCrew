@@ -65,8 +65,10 @@ def _pid_age_seconds(pid: int, proc_root: str = "/proc") -> float | None:
     """Return the process age in seconds, or None if it cannot be determined.
 
     On Linux, reads /proc/<pid>/stat field 22 (starttime in clock ticks since
-    boot) through ``platform_compat.read_proc_stat`` and dates it against
-    ``<proc_root>/uptime`` with ``platform_compat.process_age_secs``.
+    boot) through ``platform_compat.read_proc_stat`` and dates it with
+    ``platform_compat.process_age_secs``: against ``CLOCK_BOOTTIME`` for the
+    real ``/proc``, which may have no ``uptime`` file (``subset=pid``), and
+    against ``<proc_root>/uptime`` for a fixture tree.
 
     On macOS (and other POSIX without /proc): derived from
     ``platform_compat.get_process_start_id``, whose darwin value is the process
@@ -107,11 +109,44 @@ def _pid_age_seconds(pid: int, proc_root: str = "/proc") -> float | None:
     stat = platform_compat.read_proc_stat(pid, proc_root=Path(proc_root))
     if stat is None or stat.start_ticks is None:
         return None
-    try:
-        uptime = float(Path(f"{proc_root}/uptime").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
-    return platform_compat.process_age_secs(stat.start_ticks, now=uptime)
+    if proc_root == _DEFAULT_PROC_ROOT:
+        # The real /proc is dated on CLOCK_BOOTTIME, not /proc/uptime: a procfs
+        # mounted with subset=pid has no uptime file, and an unreadable age
+        # reads as too young to reap.
+        age = platform_compat.process_age_secs(stat.start_ticks)
+    else:
+        try:
+            uptime = float(Path(f"{proc_root}/uptime").read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            uptime = None
+        age = (
+            None
+            if uptime is None
+            else platform_compat.process_age_secs(stat.start_ticks, now=uptime)
+        )
+    if age is None:
+        _warn_pid_age_unknown_once()
+    return age
+
+
+_DEFAULT_PROC_ROOT = "/proc"
+_pid_age_unknown_warned = threading.Event()
+
+
+def _warn_pid_age_unknown_once() -> None:
+    """Log once per process that a live pid's age is unknown.
+
+    Callers read an unknown age as "too young", so while it lasts the orphan
+    sweep reaps nothing; one WARNING makes that state visible without a line
+    per pid per pass.
+    """
+    if _pid_age_unknown_warned.is_set():
+        return
+    _pid_age_unknown_warned.set()
+    logger.warning(
+        "pid age unknown: the start time could not be dated against the boot clock;"
+        " the orphan sweep treats such pids as too young and does not reap them"
+    )
 
 
 def _pid_in_spawn_grace(pid: int) -> bool:

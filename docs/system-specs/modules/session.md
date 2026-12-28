@@ -7673,6 +7673,13 @@ session, a kernel thread's session 0 included, counts as ended), the parent edge
 process table, the ages (`_pid_age_seconds`, `_linux_pid_age`) and the RSS reads
 the recycle ceilings judge by.
 
+On the real `/proc`, `_pid_age_seconds` dates a pid's `starttime` against
+`platform_compat.boottime_now()` (`CLOCK_BOOTTIME`), never `/proc/uptime`: a
+procfs mounted with `subset=pid` has no `uptime` file, and an age that cannot be
+read counts as too young, so the sweeps would reap nothing. Only a fixture
+`proc_root` is dated against its own `uptime`. When an age still cannot be read,
+one WARNING per process names it.
+
 The two PID tracking files hold ASCII only, so a byte in one that is not UTF-8
 is damage. Every read of them, `runtime_reconcile`'s row capture and retraction
 included, goes through `_read_pid_file_text`, which decodes with
