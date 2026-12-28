@@ -317,6 +317,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _artifact,
         _client_port,
         _create_cron_folder,
+        _dial_host,
+        _gateway_base,
         _gateway_send,
         _internal_secret,
         _peer_refusal,

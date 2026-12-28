@@ -839,9 +839,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _api_base,
         _api_port,
         _api_unix_socket,
+        _dial_host,
         _invalidate_api_base,
         _resolve_api_port,
         _socket_path_for,
+        _tcp_base,
         _verb_headers,
         session_identity_headers,
     )

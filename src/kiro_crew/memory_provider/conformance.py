@@ -396,12 +396,12 @@ def _main(argv: list[str] | None = None) -> int:
 def _ask_gateway(provider_id: str, port: int | None) -> dict[str, Any]:
     import urllib.request
 
-    from kiro_crew.cli_commands_gateway_api import _client_port, _internal_secret
+    from kiro_crew.cli_commands_gateway_api import _client_port, _gateway_base, _internal_secret
     from kiro_crew.loopback_http import gateway_socket_kwargs, loopback_urlopen
 
     resolved = _client_port(port)
     request = urllib.request.Request(
-        f"http://127.0.0.1:{resolved}/api/memory/provider/conformance",
+        f"{_gateway_base(resolved)}/api/memory/provider/conformance",
         data=json.dumps({"provider": provider_id}).encode("utf-8"),
         headers={
             "Content-Type": "application/json",

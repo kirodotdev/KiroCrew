@@ -779,7 +779,9 @@ async def api_webhook_test(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         port = 0
     port = port or request.url.port or 6776
-    url = f"http://127.0.0.1:{port}/api/hooks/agent"
+    from kiro_crew.loopback_http import gateway_dial_host
+
+    url = f"http://{gateway_dial_host(port)}:{port}/api/hooks/agent"
     payload = {
         "message": message,
         "sessionKey": session_key,

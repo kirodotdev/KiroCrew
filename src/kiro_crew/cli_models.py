@@ -31,6 +31,7 @@ import urllib.request
 
 from kiro_crew.cli_commands_gateway_api import (
     _client_port,
+    _gateway_base,
     _gateway_send,
     _internal_secret,
     _peer_refusal,
@@ -115,7 +116,7 @@ def _marked_cold(payload: object) -> bool:
 def _fetch(port: int) -> tuple[object | None, str]:
     """GET ``/api/models`` from the gateway: ``(payload, "")`` or ``(None, error)``."""
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/models",
+        f"{_gateway_base(port)}/api/models",
         headers={"X-Internal-Secret": _internal_secret(port)},
     )
     try:

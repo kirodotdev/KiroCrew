@@ -225,12 +225,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # this user's run-marker), so the claim, the socket and the run-marker
         # check below all name the gateway that holds the grant.
         port, _source = resolve_client_port_src(None)
-        # Pin the IPv4 loopback literal, never the name ``localhost``: the gateway
-        # listens on 127.0.0.1, but ``localhost`` can resolve to ``::1`` first,
+        # Pin a loopback literal (``gateway_dial_host``), never the name
+        # ``localhost``: that name can resolve to the family the gateway does not hold,
         # where another local account could bind the same port and receive the
         # X-Internal-Secret + session key this request carries. A literal address
         # cannot be redirected by a hosts-file or resolver entry.
-        api_base = f"http://127.0.0.1:{port}"
+        from kiro_crew.loopback_http import gateway_dial_host
+
+        api_base = f"http://{gateway_dial_host(port)}:{port}"
         secret = ""
         try:
             secret = read_local_secret(port)

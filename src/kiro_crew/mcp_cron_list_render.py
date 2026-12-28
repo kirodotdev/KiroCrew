@@ -234,7 +234,10 @@ def _fetch_history_stats(
         port = resolve_serving_port()
     except Exception as exc:  # pragma: no cover - resolver is defensive already
         return {}, f"cannot resolve the gateway port ({type(exc).__name__})"
-    secret = read_local_secret(port, dial_host="127.0.0.1")
+    from kiro_crew.loopback_http import gateway_dial_host
+
+    dial_host = gateway_dial_host(port)
+    secret = read_local_secret(port, dial_host=dial_host)
     if not secret:
         return {}, "no gateway credential on this host, so run history cannot be read"
 
@@ -246,7 +249,7 @@ def _fetch_history_stats(
     for jid in job_ids:
         if time.time() - started > _JSON_HISTORY_BUDGET_SECS:
             return stats, "the run-history fetch ran out of time before every job was read"
-        url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
+        url = f"http://{dial_host}:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
             with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS, **over) as resp:

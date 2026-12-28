@@ -704,17 +704,20 @@ def _resolve_tool_policy(
     _source = ""
     try:
         port, _source = resolve_client_port_src(None)
-        api_base = f"http://127.0.0.1:{port}"
+        from kiro_crew.loopback_http import gateway_dial_host
+
+        dial_host = gateway_dial_host(port)
+        api_base = f"http://{dial_host}:{port}"
 
         # Credential for the port this function DIALS (parsed just above), not for
         # whichever gateway an ambient lookup would name -- those can differ on a
-        # multi-gateway host, which is the desync being closed. The v4 loopback
+        # multi-gateway host, which is the desync being closed. The loopback
         # LITERAL (matching the dial) reaches one family, so a single-family
         # gateway (v4-only or a wildcard/container bind) still authenticates; the
         # ambiguous ``localhost`` would demand both families and 403 such a gateway.
         secret = ""
         try:
-            secret = read_local_secret(port, dial_host="127.0.0.1")
+            secret = read_local_secret(port, dial_host=dial_host)
         except Exception:
             pass
 
