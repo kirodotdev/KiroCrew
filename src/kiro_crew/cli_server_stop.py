@@ -29,10 +29,11 @@ from typing import NoReturn
 
 from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
     _recorded_gateway_pid,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.gateway_lock import LockHolder, LockProbeError, lock_holder
@@ -85,11 +86,11 @@ def _request_gateway_shutdown(port: int, *, expect_pid: int | None = None) -> bo
     (:func:`_owner_verified_secret_urlopen`), so the request ends only the
     gateway a caller checked.
     """
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         return False
     request = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}/api/shutdown",
+        f"http://{loopback_url_host(port)}:{port}/api/shutdown",
         method="POST",
         headers={"X-Local-Secret": secret, "Content-Type": "application/json"},
         data=b"{}",
@@ -148,11 +149,11 @@ def _refuse_if_held_off(port: int) -> None:
     wedged gateway that does not answer is still stopped, and the refusal names the
     command that stops it anyway, for work that does not finish.
     """
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         return
     request = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle",
+        f"http://{loopback_url_host(port)}:{port}/api/restart/when-idle",
         method="POST",
         headers={"X-Internal-Secret": secret, "Content-Type": "application/json"},
         data=b"{}",

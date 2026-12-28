@@ -1719,6 +1719,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

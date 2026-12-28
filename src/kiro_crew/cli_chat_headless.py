@@ -422,14 +422,14 @@ class GatewayClient:
     def base(self) -> str:
         from kiro_crew import cli_server_peer as peer
 
-        return f"http://{peer._CLI_LOOPBACK}:{self.port}"
+        return f"http://{peer.loopback_url_host(self.port)}:{self.port}"
 
     def sign_in(self) -> None:
         """Mint a one-minute owner link token and trade it for the session cookie."""
         from kiro_crew import cli_server_peer as peer
         from kiro_crew.config.loader import read_local_secret
 
-        secret = read_local_secret(self.port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(self.port, dial_host=peer.loopback_dial_host(self.port))
         if not secret:
             raise NoGateway(f"no gateway secret for port {self.port}")
         try:
