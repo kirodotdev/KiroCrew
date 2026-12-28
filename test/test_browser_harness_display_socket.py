@@ -58,3 +58,13 @@ def test_a_launch_drops_the_stale_name_for_the_session_one(_probes) -> None:
     _probes[1].update({"DISPLAY": ":1"})
     got = desktop_session.with_session({"DISPLAY": ":0", "HOME": "/h"})
     assert got["DISPLAY"] == ":1"
+
+
+def test_a_directory_at_the_wayland_path_is_no_display(tmp_path) -> None:
+    assert discover._has_display("linux", {"WAYLAND_DISPLAY": str(tmp_path)}) is False
+
+
+def test_a_stale_x_name_takes_its_cookie_with_it(_probes) -> None:
+    _probes[1].update({"DISPLAY": ":1", "XAUTHORITY": "/new"})
+    got = desktop_session.with_session({"DISPLAY": ":0", "XAUTHORITY": "/old"})
+    assert (got["DISPLAY"], got["XAUTHORITY"]) == (":1", "/new")

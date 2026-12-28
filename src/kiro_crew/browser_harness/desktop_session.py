@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import stat
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -51,6 +52,13 @@ def names_display(env: Mapping[str, str]) -> bool:
     return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
 
 
+def _is_socket(path: str) -> bool:
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def live_display_names(env: Mapping[str, str]) -> dict[str, str]:
     """*env* without a local display name whose socket is gone, so a stale name is no display.
 
@@ -64,9 +72,10 @@ def live_display_names(env: Mapping[str, str]) -> dict[str, str]:
     number = platform_compat._x11_display_number(x)
     if number is not None and not platform_compat._x11_display_is_live(number):
         del out["DISPLAY"]
+        out.pop("XAUTHORITY", None)  # the cookie of the login that has ended
     wayland = env.get("WAYLAND_DISPLAY", "").strip()
     if os.path.isabs(wayland):
-        stale = not os.path.exists(wayland)
+        stale = not _is_socket(wayland)
     else:
         stale = platform_compat._is_wayland_socket_name(wayland) and (
             not platform_compat._wayland_display_is_live(wayland)
@@ -120,12 +129,13 @@ async def outgrown(sup: HarnessSupervisor, handle: HarnessHandle | None) -> bool
         # the request asking now is not counted, one still starting its worker is.
         return bool(held or sup._owner_locks) or relay.opening()
 
-    if names_display(live_display_names(env)) or (
-        handle and (not handle.choice.headless or in_use(handle))
-    ):
+    if handle and (not handle.choice.headless or in_use(handle)):
         return False
 
     def windowed_now() -> bool:
+        # The stat of a named socket can block, so it runs here, off the event loop.
+        if names_display(live_display_names(env)):
+            return False
         if not names_display(with_session(env, recheck_absent=True)) or handle is None:
             return False
         choice = sup._choose(install.install_state(sup.home))
