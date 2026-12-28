@@ -6,11 +6,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addInboxDismissed, addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
+import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { dispatchLiveNotification } from './notificationEvent'
 import { ringNote } from './smartSound'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
+import { hostDndQuietsNote } from './hostDnd'
 import {
   fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentComputerUse, sseSubagentToolResult, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
@@ -508,7 +511,8 @@ export function useWebSocket() {
             // moving along its lifecycle at no higher priority. A no_sound note
             // keeps every other surface and only plays no sound. With "Silence chats opened by Bots and scheduled jobs"
             // on, a note a worker chat published plays none either.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
+            // Nor does a routine note in a crew pane while the hub's Do Not Disturb is on.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound && !hostDndQuietsNote(n)
               && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
               ringNote(n)
             }
@@ -553,6 +557,14 @@ export function useWebSocket() {
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
             dispatch(refetchFullRing())
+            break
+          case 'notification_feedback':
+            // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
+            dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_bot_rules':
+            // A learned rule was made, replaced or undone; the frame is empty.
+            refreshDashboardReads(queryClient, NOTIFICATION_BOT_RULES_KEY)
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))

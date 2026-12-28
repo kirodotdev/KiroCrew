@@ -350,6 +350,7 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/relay-viewer/crews"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        ("POST", "/api/relay-viewer/redact"),
         # Re-sends a Tailscale invite, a sibling of the invite mint above.
         ("POST", "/api/shared-crew/tailscale/invites/{invite_id}/resend"),
         # The invite list, which carries each pending invite's own join link.
@@ -403,7 +404,8 @@ _RELAYED_WRITE_SCOPES = (
 #: environment and its setup file, importing a session from a file, moving a
 #: chat's workspace or project root (the agent sandbox's scope), turning approvals
 #: off for a chat or for every session, ending YOLO for every session, registering a
-#: push endpoint the remote then posts to, and restarting the remote's sessions.
+#: push endpoint the remote then posts to, teaching or undoing a rule for a Bot's
+#: notes (it outlives the capability), and restarting the remote's sessions.
 _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/chat/slots/{slot}/environment"),
@@ -419,6 +421,8 @@ _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/yolo-scope"),
         ("POST", "/api/chat/yolo-migration-notice/dismiss"),
         ("POST", "/api/notifications/push/subscribe"),
+        ("POST", "/api/notifications/feedback"),
+        ("DELETE", "/api/notifications/bot-rules"),
         # Binding a chat to a Slack or other channel: the remote mirrors the chat
         # there until someone unlinks it, long after the capability lapsed.
         ("POST", "/api/chat/slots/{slot}/slack-link"),
@@ -599,14 +603,51 @@ def _loose_pattern(canonical: str) -> re.Pattern[str]:
     return re.compile(rf"\A{body}\Z", re.IGNORECASE)
 
 
-def _loose_patterns(
-    routes: frozenset[tuple[str, str]],
-) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    return tuple((method, _loose_pattern(canonical)) for method, canonical in sorted(routes))
+#: Listed routes whose ``{token}`` the router lets span segments (``{name:.+}``). Every
+#: other token on the lists is one segment; ``test_pane_route_class`` pins both to the
+#: live router.
+_SPANNING_TOKEN_ROUTES = frozenset({"/api/skills/{name}/-/file"})
 
+
+def _routed_pattern(canonical: str) -> re.Pattern[str]:
+    """*canonical* as the pod's router matches it: case kept, each ``{token}`` one
+    segment (any run of characters for a route in :data:`_SPANNING_TOKEN_ROUTES`)."""
+    token = ".+" if canonical in _SPANNING_TOKEN_ROUTES else "[^{}/]+"
+    literals = re.split(r"\{[^{}]*\}", canonical)
+    return re.compile(r"\A" + token.join(re.escape(part) for part in literals) + r"\Z")
+
+
+_Patterns = tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...]
+
+
+def _loose_patterns(routes: frozenset[tuple[str, str]]) -> _Patterns:
+    return tuple(
+        (method, _loose_pattern(canonical), _routed_pattern(canonical))
+        for method, canonical in sorted(routes)
+    )
+
+
+#: Reads an app's pod call (``ctx.pods.api``, ``ctx.hosts.pod_api``) is refused beside the
+#: owner-only ones, each with the words its refusal says. A pod runs as its owner, so the
+#: first two answer for the folders of the computer it runs on, not for the pod's own
+#: data; the rest hand back the audit rows and whole exports of the pod's memory, chats,
+#: knowledge and prompts. Unlike :data:`OWNER_ONLY_READS` they need not be pane reads.
+APP_REFUSED_READS: dict[tuple[str, str], str] = {
+    ("GET", "/api/browse-files"): "a listing of files on the pod's computer",
+    ("GET", "/api/file-search"): "a search of file names on the pod's computer",
+    ("GET", "/api/sel/events"): "the security audit log",
+    ("GET", "/api/memory/history"): "the memory history",
+    ("GET", "/api/chat/slots/{slot}/export"): "a chat's export",
+    ("GET", "/api/knowledge/export"): "the knowledge export",
+    ("GET", "/api/telemetry/prompt-as-sent"): "a prompt as it was sent",
+}
 
 _LISTED_PATTERNS = _loose_patterns(_DENY_LISTED)
 _OWNER_ONLY_READ_PATTERNS = _loose_patterns(OWNER_ONLY_READS)
+_APP_REFUSED_READ_PATTERNS = _loose_patterns(frozenset(APP_REFUSED_READS))
+_APP_REFUSED_READ_WORDS = tuple(
+    (kind, _loose_patterns(frozenset({route}))) for route, kind in APP_REFUSED_READS.items()
+)
 
 
 def _path_forms(path: str) -> set[str]:
@@ -621,13 +662,26 @@ def _path_forms(path: str) -> set[str]:
     return forms
 
 
-def _may_reach(patterns: tuple[tuple[str, re.Pattern[str]], ...], method: str, path: str) -> bool:
+def _as_routed(path: str) -> str:
+    """*path* as the pod's router reads it: query and fragment dropped, percent-decoded
+    once except an encoded slash or percent sign, no dot segment resolved, no slash
+    merged, a backslash kept."""
+    bare = path.split("#", 1)[0].split("?", 1)[0]
+    return unquote(re.sub(r"%(?=2[Ff]|25)", "%25", bare))
+
+
+def _may_reach(patterns: _Patterns, method: str, path: str) -> bool:
     verb = method.upper()
     lookup = "GET" if verb == "HEAD" else verb
     forms = _path_forms(path)
+    # The forms resolve dot segments, which the pod's router does not: a ``{token}``
+    # that is itself ``.`` or ``..`` is one segment to it, so the path is also matched
+    # the way the router matches it.
+    routed = _as_routed(path)
     return any(
-        listed in (lookup, "*") and any(pattern.match(form) for form in forms)
-        for listed, pattern in patterns
+        listed in (lookup, "*")
+        and (any(loose.match(form) for form in forms) or strict.match(routed) is not None)
+        for listed, loose, strict in patterns
     )
 
 
@@ -701,7 +755,23 @@ def pod_write_route(method: str, path: str) -> tuple[str, str] | None:
     return None
 
 
+def app_refused_read(method: str, path: str) -> str:
+    """The words of :data:`APP_REFUSED_READS` for the read ``method path`` may reach,
+    matched as :func:`is_credential_route` matches, erring toward yes; ``""`` for none.
+
+    Also ``""`` for a path the listed set or :data:`OWNER_ONLY_READS` refuses: that
+    refusal says what it said before these reads were named.
+    """
+    if _may_reach(_LISTED_PATTERNS + _OWNER_ONLY_READ_PATTERNS, method, path):
+        return ""
+    for kind, patterns in _APP_REFUSED_READ_WORDS:
+        if _may_reach(patterns, method, path):
+            return kind
+    return ""
+
+
 def is_owner_only_read(method: str, path: str) -> bool:
-    """Whether ``method path`` may reach a read in :data:`OWNER_ONLY_READS`, matched as
-    :func:`is_credential_route` matches, erring toward yes."""
-    return _may_reach(_OWNER_ONLY_READ_PATTERNS, method, path)
+    """Whether ``method path`` may reach a read in :data:`OWNER_ONLY_READS` or in
+    :data:`APP_REFUSED_READS`, matched as :func:`is_credential_route` matches, erring
+    toward yes."""
+    return _may_reach(_OWNER_ONLY_READ_PATTERNS + _APP_REFUSED_READ_PATTERNS, method, path)

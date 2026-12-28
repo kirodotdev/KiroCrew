@@ -1192,6 +1192,36 @@ def given_here(request, monkeypatch):
   not a re-export"). A module that copied the flag at import keeps its own value.
 - When Windows or Linux also changes the list, set those values too.
 
+### A test of a platform-branched path pins the branch
+
+The section above covers lists. The same holds for behaviour. When the code a
+test drives reads `IS_MACOS`, `IS_LINUX` or `IS_WINDOWS`, a test that leaves the
+value to the host checks one branch per host.
+
+A change that adds such a branch, or a new condition inside one, can break a test
+it never edits, on one platform only. So in the same pull request:
+
+- Find the tests that reach the branch (`git grep` the function and its callers).
+- Set the platform value in each, once for each branch with a different result.
+- Give the fake every field the new condition reads.
+- If the macOS or Windows branch still depends on the host, get a result on that
+  platform for your head before the merge:
+  - Windows: `ci.yml` does not listen for `labeled`. On a fork pull request, add
+    `ci:windows` and then push.
+  - macOS: `ci:macos` works only on a pull request that targets `main`. For any
+    other base, run `platform-tests.yml` against the head.
+  - `PR Readiness` does not wait for the macOS run. Leave auto-merge off until
+    that run passes.
+
+MEASURED: #60835 made macOS match a process group only to a job whose call KAS
+had named (`background_job_relief.job_start` needs `tool_call_id`). An existing
+test in `test/test_kas_background_jobs.py` gave its jobs none and read the
+platform from the host. The macOS shards were skipped on that pull request. After
+the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
+was red on macOS shard 12 of unrelated pull requests (#61051).
+
+AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -1661,6 +1691,36 @@ handle._mcp_report = McpSessionReport()
   only its `_handle()` switched to the factory, 10 of 10 passed, with or without the
   factory's `settle_kas_model_select` stub: the real runtime alone is enough. On a
   branch where #38761's file still used `__new__`, the guard failed and named it.
+
+### A test double takes the signature of what it replaces
+
+A hand-written stand-in copies the parameter list the real function has when the test is
+written. When the function gains a parameter, the product passes it and the stand-in
+raises `TypeError`. Raised in a worker thread or a background task, that error does not
+reach the test's own call, so the test times out instead of naming it.
+
+```python
+pending_ids = rig.source._events.pending_ids
+
+# WRONG: accepts fewer arguments than the product passes
+def looked() -> list[str]:
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
+    return pending_ids()
+
+# RIGHT: a wrapper forwards whatever it is called with, so a new parameter reaches the
+# real function
+def looked(*args: Any, **kwargs: Any) -> list[str]:
+    loop.call_soon_threadsafe(armed.set)  # called from a worker thread
+    return pending_ids(*args, **kwargs)
+```
+
+- **A stand-in that wraps the real function forwards `*args, **kwargs`.**
+- **A stand-in that replaces it declares the same parameters**, names and keyword-only
+  markers included, or is built with `mock.create_autospec(real)`, which refuses a call
+  the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
+  call, so it cannot show that the product calls the function wrongly.
+- **When a change adds a parameter, grep `test/` for the function's name** and update
+  the stand-ins in the same change.
 
 ### Channel wire fakes: borrow the library's read side, do not model it
 
@@ -3378,7 +3438,8 @@ tests; the classes below are what the rest was made of.
   (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
   only the caller's wait, and the startup stream sweep of one
   test's app, run late on that pool, read the next test's grant record, so a credential
-  that test never stored read as revoked.
+  that test never stored read as revoked. The product side of this class is a line of
+  the `recurring-defect-patterns` rule in `AUTOSDE.yaml`.
   Pinning the home was not enough there: the late sweep, on the earlier test's home,
   rebound the process-wide `gateway_instance_log()` away from the next test's, so that
   test's route built a fresh log beside the one it held (#60843). So the teardown floor
@@ -3734,7 +3795,10 @@ about the code. Each is a hermeticity gap, and each has one fix:
 - **"A port nothing listens on" is a property of the host.** Endpoint agents on managed
   machines intercept loopback connects and answer every port with HTTP 200 (a SOAP envelope
   from `127.0.0.1:1`), so a test that provoked `transfer_unreachable` by POSTing to port 1
-  got a delivered bundle instead. Model the connect failure at the client seam.
+  got a delivered bundle instead. The OS differs too: Linux refuses a connect to a port
+  that is bound but not listening, and macOS does not, so `test_browser_lost_reply` read
+  a lost answer there. A port freed first can go to another worker's server. Model the
+  connect failure at the client seam.
 - **Real symlinks and long paths are capabilities, not platforms.** An unelevated Windows
   shell cannot create a symlink (WinError 1314); a stock one refuses a path past 260
   characters. Tests whose contract IS the link go in `test/requires-real-symlinks.txt`
@@ -5051,6 +5115,33 @@ For state published on the way to a broadcast, the frame arriving on the owner's
 the barrier — the demux snapshots before it broadcasts, so the frame proves the snapshot
 ran.
 
+**A fake clock awaits the work, it does not poll for it.** A fake `sleep` often holds
+fake time still until background work is done. Written as
+`while busy(): await asyncio.sleep(0)`, the loop thread never rests while that work runs
+on `asyncio.to_thread`: the worker thread contends for the GIL at every step, and a
+coverage tracer makes every turn of the loop dearer. Measured on the flood test in
+`test_events_resource_source.py` under coverage on Python 3.12.16: the polling loop takes
+274 s, past `--timeout`; awaiting the drainer tasks takes 3.75 s. `sleep(0)` yields one
+turn; it is not a way to wait.
+
+```python
+# WRONG: spins the loop thread for as long as the worker thread needs
+async def sleep(self, secs: float) -> None:
+    while self.busy():
+        await asyncio.sleep(0)
+    self.now += secs
+
+# RIGHT: busy() returns the pending tasks, and the loop idles until they finish
+async def sleep(self, secs: float) -> None:
+    while tasks := self.busy():
+        await asyncio.wait(tasks)
+    self.now += secs
+    await asyncio.sleep(0)
+```
+
+Where there is no task to hold, await an `asyncio.Event` the work sets (from a thread,
+through `loop.call_soon_threadsafe`).
+
 **A scripted stream that ends at once races any task its events start.** The stream
 loop schedules a held peer steer's boundary flush as a TASK on a tool result
 (`deferred_steer.schedule_flush`), and that task hops to threads to warm the gate
@@ -6209,6 +6300,11 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
 
+- **The error names `route.fetch` and no value.** `Target page, context or browser has been
+  closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.
+  Here the spec is at fault. Drop its handlers in `afterEach` with
+  `page.unrouteAll({ behavior: 'ignoreErrors' })`.
+
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
 be red under load: the form-switch miss was 0 of 30 idle and 10 of 30 with most cores busy.
@@ -6757,6 +6853,13 @@ Two more, from a 5x full-suite run whose per-test probe recorded wall time and R
      first caller of any cache), give it an explicit `pytest.mark.timeout` of at
      least eight times its cost. Five times its cost timed out on a loaded host.
 
+  A scan passes 30 s on a loaded runner while taking well under 30 s alone, so
+  judge by the call time in CI's `linux-pytest-progress` artifacts: a source scan
+  over 30 s there takes step 1 or step 2. Pausing the tracer is no substitute:
+  `source_corpus.untraced()` saves time only under the C tracer (a push or a
+  merge-queue run). Pull-request shards measure with `sysmon`, which
+  `sys.settrace(None)` does not stop, so there the group's budget is the margin.
+
   `test/test_tree_scan_budget.py` pins the hook. The hook reads the closest
   `xdist_group`, so a `tree_scan` group on one test gives that test alone the
   default. Nothing finds scans or measures cost, so the eight-times rule in step 3 is
@@ -6888,6 +6991,21 @@ scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
 every measured file by the rule a targets list gets (below), with the Linux
 weights standing in until that lane measures its own. Release keeps pure hash
 ownership.
+
+**The pins balance the fleet; the job cap covers the slower runners.** The
+refresh plans only from fleet runs, and a file's cost on another runner type is
+not a fixed multiple of its fleet cost: on a fork pull request's
+`kirocrew-windows-4-core` runner (four workers) `test/test_lesson_turn_injection.py`
+took about 417 worker-seconds where its fleet time predicts about 73 (#60202).
+So one pin file cannot fit both: pins planned from the fork runner's times leave
+the heaviest fleet shard at 1.27 times the mean, and a refresh planned from the
+fleet moved the fork runner's slowest shard from 3 to 4 and 5 instead of
+shortening it. A job's `timeout-minutes` is therefore picked per runner, with
+the `startsWith(needs.changes.outputs.<runner>, 'codebuild-') && <fleet> ||
+<hosted>` form both backend jobs use. The Windows shards take 25-32 minutes on
+CodeBuild and 45-60 on the fork runner, slowest on an AMD EPYC 7763 host, so
+they get 60 there and 70 off the fleet. Size the hosted value from the fork runs'
+own shard times, never from the fleet's.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole

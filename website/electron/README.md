@@ -147,7 +147,8 @@ in the facade" column, and a responsibility no owner names gets a new file under
 
 A window or global shortcut an app needs is declared in its manifest `desktop`
 block and served by `app-window-host.js` (rules in `app-window-host-rules.js`,
-the page bridge in `app-window-preload.js`, the one-avatar-across-displays drag
+the page bridge in `app-window-preload.js`, the dashboard pages a window may
+open in `app-window-route.js`, the one-avatar-across-displays drag
 hand-off in `app-window-span.js`, placement beside an anchor in
 `app-window-placement.js`); main.js composes it next to the companion surfaces,
 with `dashboard-session.js` raising the dashboard on a session for a page that
@@ -771,7 +772,7 @@ left as the user set it.
   (`withoutAppImageMount` in `gateway-env.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
-  accepts exactly seven shapes, refusing everything else with a logged reason:
+  accepts exactly eight shapes, refusing everything else with a logged reason:
   `kirocrew://` (bring the window forward), `kirocrew://chat?sid=<slot key>`
   (open that session; what `kirocrew open` builds),
   `kirocrew://chat?crew=<crew id>&sid=<slot key>` (open that session on a
@@ -785,7 +786,14 @@ left as the user set it.
   roster `name`, its config key, is `<name>` when one is given), and the Ask
   app's `kirocrew://ask` and `kirocrew://ask/quit` (see
   [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
-  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  the quit's, and never reach the dashboard, and
+  `kirocrew://connect/<provider>?n=<nonce>` (open the dashboard's
+  `/connect/<provider>` page, which an edition draws for that provider through
+  `registerConnectRenderer`; the provider is kebab case of at most 64
+  characters and the query must be exactly `?n=` with 16 to 128 of
+  `A-Z a-z 0-9 _ -`, so an encoded, repeated or extra value refuses the link;
+  the nonce is a one-time id, not a credential, and the page acts only on the
+  user's click). The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the
@@ -802,7 +810,8 @@ left as the user set it.
   `deep-link-handler.js` holds a link until the dashboard document reports
   `navigate-ready`, and `main.js` sends it through the same `navigate` IPC as
   the native menu's Settings and About. In the launch log a refused link
-  writes its reason and a held link writes a line each time it is held; a
+  writes its reason and a held link writes a line naming the route kind each
+  time it is held; a
   link the window takes, at once or after a hold, then writes
   `deep link: applied route kind=<kind>` (the route's first segment such as
   `chat` or `apps`, or `bare` for a link that only raised the window; never a

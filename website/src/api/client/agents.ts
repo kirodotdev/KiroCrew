@@ -86,6 +86,26 @@ export interface BotChannelConnection {
   denied?: boolean
   /** The host does not run this entry as it is now. */
   restart_needed: boolean
+  /** Why the host held this entry back: its chat app's preview is off, or the
+   *  built-in WeCom or another Bot's entry uses the same WeCom AI bot. '' when not. */
+  held?: '' | 'preview_off' | 'builtin_same_bot' | 'same_bot_twice'
+  /** WeCom: another connection took the bot over, so this one stopped until a restart. */
+  taken_over?: boolean
+  /** WeCom: WeCom refused the saved Bot ID or Secret; a save with the right ones fixes it. */
+  credentials_rejected?: boolean
+  /** WeCom: the server has failed to reach WeCom for about a minute and keeps trying. */
+  unreachable?: boolean
+  /** WeCom: started, and WeCom has not answered its first sign-in yet. */
+  connecting?: boolean
+  /** WeCom: an inbox this connection kept cannot be read; it tries again. */
+  inbox_unreadable?: boolean
+  /** WeCom: its Bot ID was changed outside the Bots page; it needs a new connection. */
+  bot_id_changed?: boolean
+  /** WeCom: the last senders (at most 5) its server refused and the list still lacks,
+   *  each with when it last wrote (epoch seconds), so an owner finds their own id. */
+  refused_senders?: { id: string; at: number }[]
+  /** On a `same_bot_twice` hold: the name of the Bot that already uses this Bot ID. */
+  held_by?: string
   /** The other Bots on this chat app's one connection; absent when the Bot has its own. */
   shared_with?: string[]
   /** On a shared connection: the Bot that takes direct messages, '' when none does. */
@@ -99,6 +119,8 @@ export interface BotChannelConnection {
   refused_conversation?: string
   has_bot_token?: boolean
   has_app_token?: boolean
+  has_bot_id?: boolean
+  has_secret?: boolean
   /** A Bots-page entry the host does not start on Socket Mode: no tokens and no credentials file. */
   needs_tokens?: boolean
   /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
@@ -137,7 +159,15 @@ export interface BotChannelSave {
   member: string
   create: boolean
   tokens: Record<string, string>
-  allow_senders: string[]
+  /** Left out on an edit, the stored list is kept. */
+  allow_senders?: string[]
+  /** Ids the gateway appends to the stored list under its config lock. */
+  add_senders?: string[]
+  /** Ids the gateway takes out of the stored list under its config lock. */
+  remove_senders?: string[]
+  /** On an edit, the connection the dialog or row was read from: a save made after
+   *  another tab replaced it (a new Bot ID) is refused, never applied to the new one. */
+  entry?: string
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
   /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
@@ -503,6 +533,15 @@ export interface DashboardRefreshState {
   recording?: boolean
   /** True while the Bot is paused: its own schedule skips every run. */
   paused?: boolean
+  /** The page's summaries, each with whether the owner turned it on, whether today's
+   *  policy refuses it (then it does not run, whatever `on` says), and the sources and
+   *  prompt the yes is to (scrubbed). Absent from an older gateway. */
+  summaries?: { name: string; label: string; digest: string; on: boolean; refused?: boolean; from: string[]; prompt: string }[]
+  /** The most model calls an hour the page's summaries make together once on. */
+  summary_calls_an_hour?: number
+  /** True when the list of turned-on summaries cannot be read: neither on nor off, so
+   *  the bar shows its read error where the summaries go. */
+  summaries_unreadable?: boolean
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.
@@ -624,6 +663,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         crew_mode_agent?: string
         /** Every conductor template; a normal chat's picker leaves these out. */
         conductor_agents?: string[]
+        /** The owner's or a teammate's read of a chat only: that chat's agent, its kind and its
+         *  project as its slot held them when these rows were listed ('' none). */
+        session_source?: { agent?: string; agent_kind?: string; project?: string }
       }>,
     /** `extra` carries per-request headers (a guided create's `X-Guide-*`);
      *  it rides THIS request only, never the shared transport. */
@@ -783,6 +825,11 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     memberDashboardRefresh: (slug: string, member: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/dashboard/refresh?member=' + encodeURIComponent(member), {})
         .then(j) as Promise<DashboardRefreshState & { started: number }>,
+    /** The owner's yes to one of the page's summaries (or, with `on` false, its withdrawal), as the page in force defines it. */
+    // The digest alone names the summary: its name is shown scrubbed.
+    memberDashboardSummaryOn: (slug: string, member: string, digest: string, on = true) =>
+      post('/api/members/' + encodeURIComponent(slug) + '/dashboard/summaries/on?member=' + encodeURIComponent(member), { digest, on })
+        .then(j) as Promise<{ ok: boolean }>,
     // The crewmate's self-maintained briefing markdown. Read-only from the UI
     // (no editor: the file is agent-written and edited where the crewmate keeps
     // it). `member` is the exact crew name (slugs are lossy).
@@ -833,8 +880,10 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       ).then(j) as Promise<BotChannelsRead>,
     saveBotChannel: (slug: string, kind: string, body: BotChannelSave) =>
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
-    removeBotChannel: (slug: string, kind: string, member: string) =>
-      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // *entry* is the connection the dialog was opened on: a remove made after another
+    // tab replaced it is refused instead of removing the new one.
+    removeBotChannel: (slug: string, kind: string, member: string, entry = '') =>
+      del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member) + (entry ? '&entry=' + encodeURIComponent(entry) : '')).then(j) as Promise<BotChannelsRead>,
     // Restarts one connection's server from its saved entry; no other server restarts.
     restartBotChannel: (slug: string, member: string, server: string) =>
       post('/api/members/' + encodeURIComponent(slug) + '/channels/restart', { member, server }).then(j) as Promise<BotChannelsRead>,

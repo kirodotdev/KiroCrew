@@ -366,15 +366,16 @@ class _PendingWindow:
     ``messages`` (or by ``state.load_window_off_loop``, which does :meth:`read`
     on a worker thread first). Holds the ``metadata_codec.apply`` result so the load
     settles the turn marker, held notes and title mark exactly as an eager
-    restore does, only later.
+    restore does, only later. ``after_load``, when set, runs once the rows are in.
     """
 
-    __slots__ = ("_applied", "_history_key", "_state")
+    __slots__ = ("_applied", "_history_key", "_state", "after_load")
 
     def __init__(self, state: DashboardState, history_key: str, applied: Any) -> None:
         self._state = state
         self._history_key = history_key
         self._applied = applied
+        self.after_load: Callable[[_ChatSlot], object] | None = None
 
     def read(self, slot: _ChatSlot) -> tuple[list[dict] | Any, list[set[str]]]:
         """Every disk read the load needs. BLOCKING; touches no slot state.
@@ -407,6 +408,8 @@ class _PendingWindow:
         if was_dirty:
             slot._dirty = True
         _reconcile_mcp_app_claims(slot, claims)
+        if self.after_load is not None:
+            self.after_load(slot)
 
 
 def _load_rehydrated_window(

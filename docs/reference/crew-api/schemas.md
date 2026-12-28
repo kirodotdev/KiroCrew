@@ -244,6 +244,12 @@ One roster row. The fields are the ones GET /api/members returns today; the Owne
 | `has_dm_message` | boolean | no |  |
 | `projections` | object | no |  |
 
+## BotWaitingFor
+
+What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.
+
+Type: string: `none`, `approval`, `question`, `workers`, `timer`, `rate_limit`, `retry`, `engine`.
+
 ## BotWake
 
 | Field | Type | Required | Description |
@@ -605,6 +611,25 @@ Type: `mentions`, `all`.
 | `member` | string | yes |  |
 | `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
+## ChatCancel
+
+A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.cancel` | yes |  |
+| `chat` | string | yes | The chat whose turn was stopped. |
+| `response_id` | string | yes | The turn that was stopped. |
+| `status` | string | yes | An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended. |
+
+## ChatCancelRequest
+
+The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `response_id` | string | yes | The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream. |
+
 ## ChatClosed
 
 What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
@@ -905,12 +930,21 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 | `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` | yes |  |
 | `expires_in_days` | integer (1 to 90) | no | Left out, 30. |
 
-## CreateResponseRequest
+## CreateResponseCrew
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `max_credits` | number | no | A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`. |
+
+## CreateResponseRequest
+
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `crew` | [CreateResponseCrew](schemas.md#createresponsecrew) | no |  |
 | `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may. |
 | `input` | string or array of [InputItem](schemas.md#inputitem) | yes |  |
 | `instructions` | string | no | Appended after the agent's own prompt; cannot replace it. |
@@ -1288,9 +1322,9 @@ The one place an inbound webhook sends to.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
 
-Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
+Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
 ## InputContentPart
 
@@ -1742,6 +1776,18 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `dropped_characters` | array of string | no |  |
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
+
+## OwnerBotHealth
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.health` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `status` | `idle`, `running`, `unknown` | yes | running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. |
+| `engine` | `running`, `stopped`, `starting`, `not_started`, `unknown` | yes | The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. |
+| `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
+| `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
+| `turn` | object or null | yes | null when no turn runs. |
 
 ## OwnerBotRegister
 

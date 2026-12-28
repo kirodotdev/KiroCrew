@@ -564,13 +564,16 @@ def _resource_rows(
     service_running: bool = True,
     wakes_per_day: int | None = None,
     remote_raw: bytes = b"",
+    dormant: Mapping[tuple[str, str], str] | None = None,
 ) -> list[AutomationRow]:
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
     service; the configured switch alone is not read, since a change to it takes
     effect only when the gateway restarts. *wakes_per_day*: the running service's
-    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does."""
+    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does.
+    *dormant*: the running service's reasons for records it keeps unstarted, by
+    (session, server); the store does not hold them."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord, merge_records
 
@@ -584,6 +587,8 @@ def _resource_rows(
 
     records = merge_records(parsed(raw), parsed(remote_raw) if remote_raw else [])
     rows = []
+    for record in records:
+        record.dormant_reason = (dormant or {}).get(record.key, record.dormant_reason)
     for sub in rows_for(records, wakes_per_day):
         if not service_running:
             state = _NOT_RUNNING.format(service="Resource subscriptions")
@@ -677,6 +682,7 @@ def collect(
     heartbeat_running: bool = True,
     subscriptions_running: bool = True,
     subscriptions_wakes_per_day: int | None = None,
+    subscriptions_dormant: Mapping[tuple[str, str], str] | None = None,
     bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
@@ -688,7 +694,8 @@ def collect(
     *subscriptions_running* say the gateway runs that service: a saved row of a
     service that is not running is listed, as not running. *autonudge_loaded* is
     what :func:`_loop_rows` takes as *loaded*. *subscriptions_wakes_per_day* is
-    the running service's daily wake limit, as :func:`_resource_rows` takes it.
+    the running service's daily wake limit, *subscriptions_dormant* its unstarted
+    records' reasons, as :func:`_resource_rows` takes them.
     The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
@@ -706,6 +713,7 @@ def collect(
             subscriptions_running,
             subscriptions_wakes_per_day,
             remote_raw=_remote_store_raw(home),
+            dormant=subscriptions_dormant,
         ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]

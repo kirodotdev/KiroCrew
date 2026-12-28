@@ -513,9 +513,18 @@ def shared_server(
     Which agents name the process as an app's is asked per call (:func:`_is_apps_server`).
     """
     from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.bootstrap import compose_policy_context_unbooted
+    from kiro_crew.platform.context import scoped_context
 
     entry = {"command": command, "args": list(args), "env": env}
-    return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
+    # The one caller is gatewayd, which runs no boot: on an edition profile
+    # ``current_context()`` refuses there. Compose the policy slots boot would install
+    # and apply them to this call only (``None``: the process's own context answers).
+    policy = compose_policy_context_unbooted()
+    if policy is None:
+        return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
+    with scoped_context(policy):
+        return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
 
 
 def _judged_items(

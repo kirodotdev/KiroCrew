@@ -51,6 +51,10 @@ from kiro_crew.constants import (
     _in_open_fence,
     _is_string_tag_line,
 )
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED,
+    GATEWAY_NOTICE_CHAT_NOT_SAVED,
+)
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
     is_file_changes_row,
@@ -360,6 +364,15 @@ def is_posted_note_row(row: Any) -> bool:
 #: A ``cls`` class list splits on ASCII whitespace only, as the DOM's does.
 _CLASS_LIST_SPLIT_RE = re.compile(r"[\t\n\f\r ]+")
 
+_NOT_SAVED_NOTICES = (GATEWAY_NOTICE_CHAT_NOT_SAVED, GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED)
+
+
+def _nobody_wrote(role: object, meta: object) -> bool:
+    """A row an open or a boot added by itself: neither activity nor unread."""
+    return is_restart_notice(role, meta) or (
+        isinstance(meta, dict) and meta.get("notice") in _NOT_SAVED_NOTICES
+    )
+
 
 def summarize_rows(
     rows: Sequence[Any],
@@ -397,7 +410,7 @@ def summarize_rows(
             message.get("ts", "")
             for message in reversed(rows)
             if message.get("role") not in transient_roles
-            and not is_restart_notice(message.get("role"), message.get("meta"))
+            and not _nobody_wrote(message.get("role"), message.get("meta"))
         ),
         "",
     )
@@ -436,10 +449,11 @@ def summarize_rows(
             continue
         role = message.get("role")
         msg_meta = message.get("meta") or {}
-        # A boot's row about the chat's Trust: nobody wrote in the chat, so it is
-        # neither activity nor unread, and no other field reads a system row.
+        # A boot's row about the chat's Trust, or the line that says the chat is not
+        # saved: nobody wrote in the chat, so it is neither activity nor unread, and
+        # no other field reads such a row.
         # ``last_ts`` above still counts it, so the unread watermark covers it.
-        if is_restart_notice(role, msg_meta):
+        if _nobody_wrote(role, msg_meta):
             continue
         notice = is_system_notice(role, msg_meta)
         if role == "nudge" and not found_conv and not notice:

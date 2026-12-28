@@ -307,6 +307,85 @@ def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
 
 
 @_PINNED_WALK
+def test_app_snapshot_omits_session_favorites_from_both_config_files(
+    granted, homes, monkeypatch
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    config = {
+        "dashboard": {
+            "theme_color": "emerald",
+            "session_favorites": [{"label": "Content-Length: review", "model": "m-small"}],
+        },
+        "note": SECRET,
+    }
+    leaves = ("config.json", "config.local.json")
+    for leaf in leaves:
+        (data / leaf).write_text(json.dumps(config), encoding="utf-8-sig")
+
+    files = _members(_sdk(homes).snapshot()["path"])
+    for leaf in leaves:
+        exported = next(raw for name, raw in files.items() if name.endswith("/" + leaf))
+        assert json.loads(exported)["dashboard"] == {"theme_color": "emerald"}
+        assert SECRET.encode() not in exported
+        assert json.loads((data / leaf).read_bytes()) == config
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("marker", ["Content-Length: review", "startxref"])
+@pytest.mark.parametrize(
+    "kept, dropped", [("config.json", "config.local.json"), ("config.local.json", "config.json")]
+)
+def test_app_snapshot_keeps_extent_text_when_only_favorites_are_removed(
+    granted, homes, monkeypatch, marker, kept, dropped
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    dashboard = {"user_role_other": marker, "session_favorites": [{"model": "m-small"}]}
+    (data / kept).write_text(json.dumps({"dashboard": dashboard}), encoding="utf-8")
+    with_secret = {"dashboard": dashboard, "note": SECRET}
+    (data / dropped).write_text(json.dumps(with_secret), encoding="utf-8")
+
+    files = {Path(name).name: raw for name, raw in _members(_sdk(homes).snapshot()["path"]).items()}
+    assert json.loads(files[kept]) == {"dashboard": {"user_role_other": marker}}
+    assert json.loads(files["MANIFEST.json"])["redaction"]["replacements"][kept] == 1
+    assert dropped not in files
+    assert all(SECRET.encode() not in raw for raw in files.values())
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize(
+    "source",
+    [
+        '{"dashboard":{"session_favorites":[{"label":"discarded","model":"m-small"}]},'
+        '"dashboard":{"theme_color":"blue"}}',
+        '{"dashboard":{"theme_color":"discarded","theme_color":"blue"}}',
+    ],
+    ids=["repeated-dashboard", "repeated-nested-key"],
+)
+def test_app_snapshot_keeps_effective_config_with_duplicate_keys(
+    granted, homes, monkeypatch, source
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    (data / "config.json").write_text(source, encoding="utf-8")
+    untouched = b'\xef\xbb\xbf{\r\n  "dashboard" : { "theme_color" : "green" }\r\n}\r\n'
+    (data / "config.local.json").write_bytes(untouched)
+
+    files = {Path(name).name: raw for name, raw in _members(_sdk(homes).snapshot()["path"]).items()}
+    assert json.loads(files["config.json"]) == {"dashboard": {"theme_color": "blue"}}
+    assert b"discarded" not in files["config.json"]
+    assert b"session_favorites" not in files["config.json"]
+    assert files["config.local.json"] == untouched
+
+
+@_PINNED_WALK
 def test_a_snapshot_export_carries_no_apps_data_folder(granted, rows, homes, monkeypatch) -> None:
     """No app's data folder rides in an app's snapshot, so a second export still works."""
     from kiro_crew import snapshot
@@ -375,6 +454,9 @@ def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path)
     os.link(outside, sessions / "hard.txt")
     (sessions / "dirlink").symlink_to(tmp_path, target_is_directory=True)
     (homes["cli"] / "x.json").write_text(f'{{"t": "{SECRET}"}}')
+    # What this gateway is running now is no part of a copy, nor counted as left out.
+    (sessions / ".turn-state").mkdir()
+    (sessions / ".turn-state" / "a.json").write_text("{}")
 
     result = _sdk(homes).sessions()
     members = _members(result["path"])

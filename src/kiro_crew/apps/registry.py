@@ -52,7 +52,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -206,7 +206,11 @@ async def _run_app_build(
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
-        npm = shutil.which("npm")
+        # On WSL the appended Windows PATH would run Windows node.exe outside the sandbox.
+        build_env["PATH"] = env_wsl.path_without_windows_drives(build_env.get("PATH", ""))
+        npm = await asyncio.to_thread(
+            shutil.which, "npm", path=env_wsl.path_without_windows_drives()
+        )
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the

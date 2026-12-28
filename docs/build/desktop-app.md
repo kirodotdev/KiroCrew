@@ -1721,7 +1721,8 @@ in-tree notes record that ordering from real windows: `.host-drag-strip`
 elements rendered after a remote pane's iframe re-add drag where the iframe's
 blanket `no-drag` took it away (`InstancesViewport`), and a full-width `drag`
 block following a `no-drag` button swallowed that button's lower half in the
-companion panel (`PanelCard`). Chromium contracts none of this, which is why the
+Crew Companion's old in-tree panel card (removed in #60619; the panel now ships
+from the app's own repository). Chromium contracts none of this, which is why the
 check below is manual.
 
 **The exemption list is document-wide on purpose.** `app-region` is resolved

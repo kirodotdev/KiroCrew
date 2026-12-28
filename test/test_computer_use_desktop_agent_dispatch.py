@@ -55,6 +55,8 @@ from kiro_crew.computer_use.types import (
     OBS_SUPPRESSED_DESKTOP_NOTE,
     OBS_SUPPRESSED_NOTE,
     STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
+    ComputerUseError,
+    DriverResult,
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
 from kiro_crew.dashboard.handlers.computer_use import KeystoneFieldRefused, keystone_patch
@@ -117,6 +119,7 @@ def fake(keystone, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
     backend = cu_backend.get_shared_backend()
     assert isinstance(backend, FakeComputerUseBackend)
     backend.shots = shots  # type: ignore[attr-defined]
+    monkeypatch.setattr(backend, "frontmost", lambda _app: True)
     try:
         yield backend
     finally:
@@ -565,6 +568,110 @@ def test_a_desktop_pointer_click_is_refused_while_another_sessions_is_in_flight(
     assert not other.is_alive()
     assert REFUSAL_POINTER_BUSY in text
     assert len(_calls(fake, "click")) == 1 and other_out
+
+
+# ── a real click on an app behind another one ──
+
+POINT = {"x": 300, "y": 200}
+NOT_WITH_THE_MOUSE = "the real mouse was not used"
+
+
+def _click(key: str = DESK, app: "dict[str, str]" = FILES, **args: Any) -> str:
+    body = {**app, **POINT, **args}
+    return tools.dispatch_tool("computer_click", body, session_key=key, attested=True)
+
+
+@pytest.fixture
+def behind(fake, held, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A running ask of the desktop chat, with every app behind another one."""
+    monkeypatch.setattr(fake, "frontmost", lambda _app: False)
+    _get_state(DESK)
+    held.start_run(DESK)
+    return fake
+
+
+@pytest.mark.parametrize("front", [False, None])
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_real_click_on_an_app_behind_waits_for_a_sky_click(
+    behind, monkeypatch: pytest.MonkeyPatch, front: "bool | None", count: int
+) -> None:
+    monkeypatch.setattr(behind, "frontmost", lambda _app: front)
+    text = _click(click_method="global", click_count=count)
+    assert NOT_WITH_THE_MOUSE in text and "sky_click" in text
+    assert text.startswith("Error: This app is not in front") is (front is False)
+    assert ("Could not tell whether this app is in front" in text) is (front is None)
+    assert _calls(behind, "click") == []
+    _click(click_method="sky_click")
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global", click_count=count)
+    assert len(_calls(behind, "click")) == 2
+
+
+def test_a_sky_click_the_driver_refuses_counts_as_tried(
+    behind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = DriverResult(ok=False, text="no such click on this system")
+    with monkeypatch.context() as patch:
+        patch.setattr(behind, "click", lambda *_args, **_kwargs: refused)
+        assert refused.text in _click(click_method="sky_click")
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+
+
+def test_a_sky_click_that_never_reached_the_driver_does_not_count(
+    behind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def moved(*_args: Any, **_kwargs: Any) -> None:
+        raise ComputerUseError("the window moved")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cu_service.ComputerUseService, "check_point_frame", moved)
+        assert "the window moved" in _click(click_method="sky_click")
+    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+def test_a_triple_sky_click_does_not_count(behind, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver refuses it before anything is posted, so nothing was tried."""
+    refused = DriverResult(ok=False, text="two clicks at most")
+    with monkeypatch.context() as patch:
+        patch.setattr(behind, "click", lambda *_args, **_kwargs: refused)
+        assert refused.text in _click(click_method="sky_click", click_count=3)
+    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+def test_a_sky_click_counts_for_its_own_window_only(behind) -> None:
+    login = {"app": "Fake Login"}
+    tools.dispatch_tool("computer_get_state", login, session_key=DESK, attested=True)
+    _click(click_method="sky_click")
+    assert NOT_WITH_THE_MOUSE in _click(app=login, click_method="global")
+
+
+@pytest.mark.parametrize("method", ["auto", "app_post"])
+def test_another_background_click_does_not_open_the_real_one(behind, method: str) -> None:
+    _click(click_method=method)
+    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+def test_a_resume_keeps_what_was_tried_and_the_next_ask_starts_empty(behind, held) -> None:
+    _click(click_method="sky_click")
+    held.pause()
+    held.resume()
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+    held.start_run(DESK)
+    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
+@pytest.mark.parametrize("args", [{"mouse_button": "right"}, {"click_count": 3}])
+def test_a_real_click_that_sky_click_has_no_form_of_is_not_asked(behind, args: Any) -> None:
+    assert NOT_WITH_THE_MOUSE not in _click(click_method="global", **args)
+    assert len(_calls(behind, "click")) == 1
+
+
+def test_a_real_drag_and_another_chats_real_click_are_not_asked(behind) -> None:
+    drag = {"from_x": 300, "from_y": 200, "to_x": 320, "to_y": 220, "click_method": "global"}
+    tools.dispatch_tool("computer_drag", {**FILES, **drag}, session_key=DESK, attested=True)
+    assert len(_calls(behind, "drag")) == 1
+    _get_state(OTHER)
+    _click(OTHER, click_method="global")
+    assert len(_calls(behind, "click")) == 1
 
 
 # ── no run going ──

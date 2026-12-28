@@ -114,6 +114,7 @@ def _snapshot(live: dict[str, Any]) -> dict:
         subscriptions_wakes_per_day=getattr(
             resource_subscriptions._service(), "wakes_per_day", None
         ),
+        subscriptions_dormant=getattr(resource_subscriptions._service(), "dormant_reasons", dict)(),
         bot_names=_bot_names(),
         **live,
     )

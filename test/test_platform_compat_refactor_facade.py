@@ -43,6 +43,7 @@ from kiro_crew import (
     platform_compat_ports,
     platform_compat_proctable,
     platform_compat_runtime,
+    platform_compat_swap,
     platform_compat_trust,
     platform_compat_winproc,
     platform_compat_wintree,
@@ -72,6 +73,7 @@ _CARVED: dict[str, ModuleType] = {
         platform_compat_winproc,
         platform_compat_wintree,
         platform_compat_kill,
+        platform_compat_swap,
         platform_compat_metrics,
     )
 }
@@ -142,7 +144,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.platform_compat_proctable": tuple("""
         _DARWIN_PROC_PIDVNODEPATHINFO _DARWIN_VNODE_INFO_SIZE _DARWIN_MAXPATHLEN
         _DARWIN_VNODE_INFO_PATH_SIZE _DARWIN_PROC_VNODEPATHINFO_SIZE _DARWIN_PROC_PIDTBSDINFO
-        _DARWIN_PROC_BSDINFO_SIZE _DARWIN_PBI_PPID_OFFSET _DARWIN_PBI_START_TVSEC_OFFSET
+        _DARWIN_PROC_BSDINFO_SIZE _DARWIN_PBI_PPID_OFFSET _DARWIN_PBI_PGID_OFFSET
+        _DARWIN_PBI_START_TVSEC_OFFSET
         _DARWIN_PBI_START_TVUSEC_OFFSET ProcessStartIdentity _DARWIN_PROC_PIDTASKINFO
         _DARWIN_PROC_TASKINFO_SIZE _DARWIN_PTI_TOTAL_USER_OFFSET _DARWIN_PTI_TOTAL_SYSTEM_OFFSET
         _DARWIN_RUSAGE_INFO_V2 _DARWIN_RUSAGE_INFO_V2_SIZE _DARWIN_RI_PHYS_FOOTPRINT_OFFSET
@@ -252,7 +255,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES
-        _windows_system_dirs _FOLDERID_DOCUMENTS _POWERSHELL_USER_PROFILES windows_documents_dir
+        _windows_system_dirs _FOLDERID_DOCUMENTS _FOLDERID_DESKTOP _FOLDERID_DOWNLOADS _KF_FLAG_DONT_VERIFY
+        _POWERSHELL_USER_PROFILES
+        windows_documents_dir windows_known_folder
         windows_powershell_profile_paths windows_powershell_env _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
         _WINDOWS_GIT_DIRS trusted_git_bin trusted_system_bin _trusted_bin_search
         trusted_system_bin_quiet _LOCAL_SYSTEM_BIN_DIR POSIX_DEFAULT_BIN_DIRS _UNTRUSTED_AWS_BIN_LOGGED
@@ -367,6 +372,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK
         start_in_tree_job _close_tree_job _end_tree_job
         """.split()),
+    "kiro_crew.platform_compat_swap": tuple("""
+        MACOS_SWAP_GROWTH_MARGIN_BYTES _SWAP_USAGE_SYSCTL _SWAPFILE_PREFIX_SYSCTL
+        _DEFAULT_SWAP_DIR _SWAPFILE_PREFIX_MAX _XswUsage _swap_dir macos_swap_headroom_bytes
+        """.split()),
     "kiro_crew.platform_compat_metrics": tuple("""
         _MACH_TASK_BASIC_INFO _MachTimeValue _MachTaskBasicInfo _MACH_TASK_BASIC_INFO_COUNT
         _scale_ru_maxrss _ru_maxrss_bytes _LINUX_STATUS_PATH _LINUX_PEAK_RSS_FIELD
@@ -387,7 +396,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         proc_handle_count_for_pid _windows_memory_counters_of windows_held_bytes_for_pid
         proc_rss_tree_mb_for_pid proc_cpu_seconds _prev_win_sys_cpu _memory_status system_memory
         system_commit system_cpu_percent _MIB_BYTES _NATURAL_T _HOST_VM_INFO64 _VMStatistics64
-        _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics _macos_available_mib
+        _EXTERNAL_PAGE_COUNT_ELEMENTS macos_vm_statistics macos_available_pages _macos_available_mib
         _CORE_FOUNDATION_PATH _CF_NUMBER_SINT64 macos_volume_available_bytes
         _linux_available_mib host_total_mib _darwin_memsize_bytes host_available_mib MEMORY_PRESSURE_NORMAL
         _LINUX_MEMORY_PSI_PATH linux_memory_psi_full_avg10
@@ -496,12 +505,17 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.platform_compat_wintree",
         }
     ),
+    "kiro_crew.platform_compat_swap": frozenset(
+        {"kiro_crew.platform_compat_native", "kiro_crew.platform_compat_proctable"}
+    ),
     "kiro_crew.platform_compat_metrics": frozenset(
         {
             "kiro_crew.platform_compat_identity",
             "kiro_crew.platform_compat_liveness",
             "kiro_crew.platform_compat_native",
             "kiro_crew.platform_compat_proctable",
+            # _macos_available_mib counts the anonymous pages swap can still take.
+            "kiro_crew.platform_compat_swap",
             "kiro_crew.platform_compat_winproc",
         }
     ),

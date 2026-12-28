@@ -1740,7 +1740,7 @@ async def test_a_grant_whose_wait_is_cancelled_after_the_write_keeps_its_audit(
     audits: list[str] = []
     monkeypatch.setattr(loader, "config_path", lambda: path)
     monkeypatch.setattr(
-        always_allow_tool, "_audit", lambda _r, _op, outcome, **_k: audits.append(outcome)
+        always_allow_tool, "audit", lambda _r, _op, outcome, **_k: audits.append(outcome)
     )
 
     async def cancelled() -> None:

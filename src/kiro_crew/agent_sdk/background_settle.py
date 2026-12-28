@@ -46,6 +46,22 @@ MAX_RUN_WAKES = 60
 #: The stop reason a cron run's wake turn holds until its own completion replaces it.
 WAKE_UNFINISHED = "error: a background job's turn did not finish"
 
+#: How long to wait after a job's turn failed before the prompt that goes on from it: KAS
+#: hands back what the turn did not read (``steering_cleared``) just after the turn's end,
+#: and the prompt carries it (``held_job_notices.carry_owed``).
+FAILED_WAKE_SETTLE_SECS = 2.0
+#: What goes on from a turn a job's end started that failed. The notice that opened the
+#: turn is in the session's history, so the prompt names no job.
+FAILED_WAKE_PROMPT = (
+    "[Background job turn failed]\n"
+    "Kiro Crew started this turn, not the user. A turn that began for a background job "
+    "failed before you finished it, for example on a rate limit or a lost connection. Read "
+    "each job notification in this conversation that you have not acted on yet, tell the "
+    "result of each job that ended and go on with the task. Do not start a job again that ended or "
+    "still runs, and do not repeat a step you finished. If nothing is left to do, say so in "
+    "one line."
+)
+
 _LOCK = threading.Lock()
 #: Session keys whose run reads its own jobs, with how many runs admitted each.
 _ADMITTED: dict[str, int] = {}
@@ -267,19 +283,19 @@ def begin_wake(session_key: str, provider: Any) -> None:
     """The run starts reading a turn its jobs started: the oldest queued wake is it.
 
     Taken off the session's record as a dashboard chat's wake turn takes it
-    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; the job
-    whose end started it is accounted for.
+    (``chat_runner._note_kas_wake``), so the next one keeps its own origin; each job
+    whose end it tells of is accounted for.
     """
     session_id = bt.provider_session(provider)[0]
     if not session_id:
         return
     bt.STORE.take_wake(session_id)
-    task_id = bt.STORE.wake_task_id(session_id)
-    task = bt.STORE.get(session_id, task_id) if task_id else None
     # A turn for a job still running (a check-in) is not its end: that stays to read.
-    if task_id and not (task is not None and task.live):
-        with _LOCK:
-            _SEEN.setdefault(session_key, set()).add(task_id)
+    running = {t.id for t in bt.STORE.tasks(session_id) if t.live}
+    with _LOCK:
+        _SEEN.setdefault(session_key, set()).update(
+            i for i in bt.STORE.wake_ended_ids(session_id) if i not in running
+        )
 
 
 def _all_ended_seen(session_key: str, session_id: str) -> None:
@@ -663,6 +679,8 @@ __all__ = [
     "awake",
     "awake_bounded",
     "DEADLINE",
+    "FAILED_WAKE_PROMPT",
+    "FAILED_WAKE_SETTLE_SECS",
     "IDLE",
     "MAX_RUN_WAKES",
     "WAKE",

@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useGuardedLeave, useMayLeaveForNavigation } from '../NavigationLeaveGuard'
 import { useAppDispatch, useAppStore } from '../../store'
 import { resumeFromHistory, switchSlot } from '../../store/chatSlice'
-import { setPendingPaneSlot } from '../../store/instancesSlice'
+import { relayPaneOpened, setPendingPaneSlot } from '../../store/instancesSlice'
 import { useQuery } from '@tanstack/react-query'
 import { api, type InstanceView } from '../../api/client'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
@@ -40,9 +40,11 @@ export function useInboxLeaves(closePanel: () => void) {
     /** "Ask the agent" on an error goes to a chat by itself; the sheet must not stay over it. */
     onHandoff: closePanel,
     /** Another crew's chat, in that crew's own window; its window alone for a wait that
-     *  names no chat. This page stays as it is behind it, so no draft is at risk. */
+     *  names no chat, or for a relay Crew, whose page takes no chat from here. This page stays as it is behind it, so no draft is at risk. */
     onOpenCrewChat: (crewId: string, slot: string) => {
       closePanel()
+      const relay = store.getState().instances?.relayTabs?.find(t => t.id === crewId)
+      if (relay) { dispatch(relayPaneOpened(relay)); return }
       const warm = store.getState().instances?.warm?.[crewId]
       const reloads = selectInstance(crewId)
       if (slot) dispatch(setPendingPaneSlot({ id: crewId, key: slot, staleToken: reloads && warm ? warm.token : undefined }))

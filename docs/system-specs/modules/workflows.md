@@ -1527,8 +1527,10 @@ saved workflow only when the owner allowed it for apps. The record then holds
 saved Python workflow. `WorkflowService.start_definition(..., apps_only=True)`, the Crew API's start, judges it
 on the same read that supplies the source, so an edit
 between the check and the start cannot run. The grant, its scope and its entitlement are
-judged again just before the start and just after it. An app that lost any of them before
-the start is refused as its next one would be. When it lost them while the run started, the
+judged again before the start, right before the run starts (last in `before_start`, after the
+admission and the key's write) and just after it. An app that lost any of them before
+the run starts is refused as its next start would be: no run starts, the admitted slot is
+given back and the key keeps nothing. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
 its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
 disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
@@ -1663,8 +1665,15 @@ or parent. Completion delivery checks the original run record and ordinary
 recipient permissions.
 
 Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
-saved-definition provenance in every compact and full snapshot. `paused` is an
-active, durable workflow status. A restored paused host run, or a host run
+saved-definition provenance in every compact and full snapshot. A host run's
+`name` follows its driver: when the record, the project and the newest written runs file
+disagree, each TaskRunner rebind and terminal publication writes a checkpoint, then
+renames the record to the name that file holds (a later snapshot landing sends it round
+again, at most three times; a cancel waits for the terminal one), and
+`RunRegistry.persist_async(run_id, name=...)` updates the live record only after its snapshot write lands;
+every later snapshot carries that committed name. A spec-stem placeholder and a Projects
+rename both reach the record; the `run_started` event keeps the first name. `paused` is
+an active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
 sequence number and reopens the same identity when TaskRunner resumes it. One that
 ends without resuming (a plan cancelled while it waits for approval) rebuilds it the

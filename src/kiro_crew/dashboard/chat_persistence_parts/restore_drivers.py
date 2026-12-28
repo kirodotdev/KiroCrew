@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _sanitize_open_slot_key,
         _sync_dashboard_slots,
         _transcripts_may_be_remote_only,
+        _unsaved_notice,
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
@@ -361,11 +362,13 @@ def _open_slot_restore_plan(
     if looped is not None:
         # A chat a restart record names is built like a looped one: the resume
         # acts only on built tabs, so one left in History would never resume. So is
-        # one the last stop left an interrupted job's turn to.
+        # one the last stop left a turn to: an interrupted job's, or one about an approval
+        # card it closed.
+        from kiro_crew.dashboard.approval_news import owed_worker_names
         from kiro_crew.dashboard.interrupted_job_turns import pending_wake_names
         from kiro_crew.dashboard.restart_resume import recorded_slot_names
 
-        looped = looped | recorded_slot_names() | pending_wake_names()
+        looped = looped | recorded_slot_names() | pending_wake_names() | owed_worker_names()
     return sorted(keys, key=_order), looped
 
 
@@ -1182,9 +1185,22 @@ def _restore_recent_sessions_steps(
         if slot_name is None or slot_name in state._slots:
             continue
         try:
-            meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
-                conv_log, key, s, folders_only=folders_only, cutoff=cutoff
-            )
+            try:
+                meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
+                    conv_log, key, s, folders_only=folders_only, cutoff=cutoff
+                )
+            except Exception as error:
+                # Named at the default level: the person sees a chat missing, and only the
+                # log says which file. No path, no error text: either may quote a row.
+                from kiro_crew.history import transcript_stem
+
+                logger.warning(
+                    "The start goes on without saved chat %s: its file %s could not be read (%s)",
+                    slot_name,
+                    f"{transcript_stem(key)}.jsonl",
+                    type(error).__name__,
+                )
+                raise
             if meta is None or messages is None:
                 continue
             _apply_recent_session(
@@ -1352,7 +1368,8 @@ async def _recent_by_name(
 ) -> dict[str, dict]:
     """The rows of *sessions* the recent-session restore builds (``recent_candidates``), in
     order, by the name of their slot. None of a chat the open-tab restore still reads, nor of
-    one that gave it no answer: that one is told and kept already."""
+    one that gave it no answer: that one is told and kept already. Of two such rows that
+    open as one slot, the one whose file the slot saves to wins."""
     candidates = await run.files.read(
         recent_candidates,
         run.conv_log,
@@ -1361,11 +1378,16 @@ async def _recent_by_name(
         cutoff=cutoff,
         skip=frozenset(run.files.unanswered | run.files.beside | run.being_deleted),
     )
+    from kiro_crew.history import transcript_stem
+
     found: dict[str, dict] = {}
     for candidate in candidates:
-        name = _recent_session_slot_name(candidate.get("key", ""))
-        if name is not None:
-            found.setdefault(name, candidate)
+        key = candidate.get("key", "")
+        name = _recent_session_slot_name(key)
+        if name is None:
+            continue
+        if name not in found or transcript_stem(slot_transcript_key(name)) == transcript_stem(key):
+            found[name] = candidate
     return found
 
 
@@ -1457,23 +1479,41 @@ async def _build_recent_session(
     """
     state, conv_log, reads, files = run.state, run.conv_log, run.reads, run.files
     key = session.get("key", "")
-    meta, messages, _member_id, agent, effort_marker, tail = await files.read(
-        _prefetch_recent_session,
-        conv_log,
-        key,
-        session,
-        folders_only=folders_only,
-        cutoff=cutoff,
-        # A tab a loop drives keeps its window (the next fire reads it),
-        # and so does every tab while which ones a loop drives is unknown.
-        row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
-        reads=reads,
-    )
-    if meta is None or (messages is None and tail is None):
-        return False
-    first_row_at = (
-        await files.read(first_row_time, conv_log, key, meta) if not meta.get("created_at") else ""
-    )
+    try:
+        meta, messages, _member_id, agent, effort_marker, tail = await files.read(
+            _prefetch_recent_session,
+            conv_log,
+            key,
+            session,
+            folders_only=folders_only,
+            cutoff=cutoff,
+            # A tab a loop drives keeps its window (the next fire reads it),
+            # and so does every tab while which ones a loop drives is unknown.
+            row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
+            reads=reads,
+        )
+        if meta is None or (messages is None and tail is None):
+            return False
+        first_row_at = (
+            await files.read(first_row_time, conv_log, key, meta)
+            if not meta.get("created_at")
+            else ""
+        )
+    except (NoAnswer, FolderNotAnswering):
+        raise  # a file that does not answer is named by ``_note_unread``
+    except Exception as error:
+        # As in the inline driver: named at the default level, with no path and no error text.
+        # Once a start: one the open-tab pass could not read is told of already.
+        if slot_name not in run.dropped:
+            from kiro_crew.history import transcript_stem
+
+            logger.warning(
+                "The start goes on without saved chat %s: its file %s could not be read (%s)",
+                slot_name,
+                f"{transcript_stem(key)}.jsonl",
+                type(error).__name__,
+            )
+        raise
     # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
     # seconds stale, so ask both again on the loop before mutating:
     #
@@ -1524,4 +1564,5 @@ async def _build_recent_session(
             pending_backfills=run.pending_backfills,
             lazy_tail=tail,
         )
+    await _unsaved_notice.note(state, state._slots.get(slot_name), key, read=files.read)
     return slot_name in state._slots

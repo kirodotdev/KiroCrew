@@ -11,11 +11,13 @@ live carrier, which is the path that rewrites the metadata line.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import execution_context as execution
+from kiro_crew import history_turn_state
 from kiro_crew.config.sections import MemoryStoreConfig
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_listing_index import SessionListingIndex
@@ -93,6 +95,24 @@ def test_rollback_restores_the_lines_own_binding(legacy_store, line):
     after = ConversationLog().get_metadata(key)
     assert after == before
     assert execution.read_session_execution(key) is None
+
+
+def test_rollback_does_not_copy_a_running_turn_onto_the_line(legacy_store):
+    key = "dashboard_unbound_line"
+    log = ConversationLog()
+    log.update_metadata(key, {"agent": "kirocrew"})
+    path = log._path(key)
+    state = history_turn_state.state_file(path.parent, path.stem)
+    state.parent.mkdir()
+    born = log.get_metadata(key)["created_at"]
+    state.write_text(json.dumps({"v": 1, "created_at": born, "turn": {"generation": 4}}))
+    assert log.get_metadata(key)["turn_in_flight_generation"] == 4
+
+    restore_agent_selection(key, _publish(key))
+
+    line = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert execution.EXECUTION_CONTEXT_KEY not in line
+    assert not [name for name in line if name.startswith("turn_in_flight")]
 
 
 def test_rollback_of_a_line_with_no_binding_leaves_none(legacy_store):
