@@ -21204,6 +21204,7 @@
       "in_connections_other": "<names/> 在<connectionsLink>“连接”</connectionsLink>页面。",
       "staged_other": "{{count}} 项更改尚未应用",
       "saved_not_in_chats": "已保存。新聊天会使用它，已打开的聊天可能需要重启才能用上。",
+      "change_restarts_chats": "添加、移除、打开或关闭服务器可能会重启已打开的聊天。正在回复的聊天会在回复结束后重启，但它正在对共享服务器进行的调用可能会失败。",
       "later": "稍后",
       "restart_hint": "自己改了配置文件？重启已打开的聊天即可生效。",
       "remove_title": "要移除 {{name}} 吗？",

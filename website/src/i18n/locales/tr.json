@@ -22455,6 +22455,7 @@
       "staged_one": "{{count}} değişiklik henüz uygulanmadı",
       "staged_other": "{{count}} değişiklik henüz uygulanmadı",
       "saved_not_in_chats": "Kaydedildi. Yeni sohbetlerde var. Açık bir sohbetin alması için yeniden başlatmak gerekebilir.",
+      "change_restarts_chats": "Bir sunucuyu eklediğinizde, kaldırdığınızda, açtığınızda veya kapattığınızda açık sohbetleriniz yeniden başlatılabilir. Yanıt veren bir sohbet, yanıtı bitince yeniden başlatılır, ancak paylaşılan sunuculara yaptığı sürmekte olan çağrılar başarısız olabilir.",
       "later": "Sonra",
       "restart_hint": "Bir yapılandırma dosyasını kendiniz mi değiştirdiniz? Açık sohbetleri yeniden başlatın.",
       "remove_title": "{{name}} kaldırılsın mı?",

@@ -21204,6 +21204,7 @@
       "in_connections_other": "<names/>은(는) <connectionsLink>연결</connectionsLink>에 있습니다.",
       "staged_other": "적용 안 된 변경 {{count}}개",
       "saved_not_in_chats": "저장했습니다. 새 채팅에는 바로 적용됩니다. 열린 채팅은 다시 시작해야 적용될 수 있습니다.",
+      "change_restarts_chats": "서버를 추가하거나 제거하거나 켜거나 끄면 열린 채팅이 다시 시작될 수 있습니다. 응답 중인 채팅은 응답이 끝나면 다시 시작되지만, 공유 서버에 대해 실행 중인 호출은 실패할 수 있습니다.",
       "later": "나중에",
       "restart_hint": "설정 파일을 직접 변경했나요? 적용하려면 열린 채팅을 다시 시작하세요.",
       "remove_title": "{{name}}을(를) 제거하시겠습니까?",

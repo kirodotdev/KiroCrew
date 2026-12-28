@@ -22228,6 +22228,7 @@
       "staged_many": "{{count}} modifiche non ancora applicate",
       "staged_other": "{{count}} modifiche non ancora applicate",
       "saved_not_in_chats": "Salvato. Le nuove chat ce l’hanno. Una chat aperta potrebbe aver bisogno di un riavvio.",
+      "change_restarts_chats": "Se aggiungi, rimuovi, attivi o disattivi un server, le tue chat aperte possono riavviarsi. Una chat che sta rispondendo si riavvia quando finisce la risposta, ma le sue chiamate in corso ai server condivisi possono non riuscire.",
       "later": "Più tardi",
       "restart_hint": "Hai modificato tu un file di config? Riavvia le chat aperte per usarlo.",
       "remove_title": "Rimuovere {{name}}?",
