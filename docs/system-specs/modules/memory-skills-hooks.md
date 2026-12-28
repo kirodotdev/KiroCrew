@@ -7542,8 +7542,10 @@ page switch instead of drawing its own control.
 While it is on, the agent prompt's capability list carries one `pinned_memory` line
 (`{{PINNED_MEMORY_BLOCK}}` in `config/prompt.md`, resolved by
 `context_assembly/agent_spec._resolve_prompt_templates` through
-`sections.resolve_pinned_memory`, for `dashboard:` chats only), and a bot's member
-section one sentence (`conductor.pinned_memory_item`). Both ride the agent prompt and
+`sections.resolve_pinned_memory`), and a bot's member section one sentence
+(`conductor.pinned_memory_item`). Both are for a chat that may pin only
+(`pinned_memory.is_told`): a channel's session, a scheduled run and a turn an app woke
+get neither. Both ride the agent prompt and
 member section, so every harness gets them on the one path those take: at session start
 and after each compaction. A chat whose prompt was built before the switch went on, or
 by an earlier gateway process, gets the line once on its next turn instead
