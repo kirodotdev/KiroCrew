@@ -43,6 +43,7 @@ describe('HTML in a typed message', () => {
     const box = show('<!-- note --><b>name</b>')
     expect(box).toHaveTextContent('<b>name</b>')
     expect(box).not.toHaveTextContent('note')
+    expect(show('<div title="<!--">kept</div>')).toHaveTextContent('<div title="<!--">kept</div>')
   })
 
   it('keeps a protocol tag that a person wrote about', () => {

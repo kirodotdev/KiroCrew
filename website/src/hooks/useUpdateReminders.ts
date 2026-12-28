@@ -59,6 +59,9 @@ export function useUpdateRemindersShown(opts: { enabled?: boolean } = {}): boole
   return useUpdateReminders(opts).on || required
 }
 
+/** The live states whose `version` is an update on offer. */
+const OFFER_STATES = new Set<UpdateState['state']>(['found', 'available', 'downloading', 'downloaded', 'installing'])
+
 /**
  * Whether the desktop app's last install did not land and nothing newer has
  * come since. Two sources, both cache-only and filled by
@@ -72,6 +75,8 @@ export function useFailedInstall(): boolean {
     queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity,
   })
   if (live?.state === 'error' && live.phase === 'install') return true
-  // Another version on offer: nobody tried that one yet.
-  return !!failed && !(live?.version && live.version !== failed)
+  // Another version on offer: nobody tried that one yet. Other states carry the
+  // running version, which says nothing about an offer.
+  const offered = live && OFFER_STATES.has(live.state) ? live.version : undefined
+  return !!failed && !(offered && offered !== failed)
 }

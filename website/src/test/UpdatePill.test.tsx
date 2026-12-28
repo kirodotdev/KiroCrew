@@ -63,6 +63,13 @@ describe('UpdatePill', () => {
     expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
   })
 
+  it.each(['checking', 'not-available'] as const)('a check that offers nothing keeps the failure (%s)', async state => {
+    // These states carry the running version.
+    const { queryClient } = await mount({ state: { state, version: '1.0.0' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
+  })
+
   it('an install undone without a restart shows too', async () => {
     await mount({ state: { state: 'error', phase: 'install', message: 'rejected' } })
     await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
