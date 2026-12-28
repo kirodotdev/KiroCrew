@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "6840cad3275c"
+MAIN_BASE = "a103e9c50494"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -802,7 +802,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_fork", "fork_slot"),
         ("kiro_crew.dashboard.chat_persistence_parts.restore_drivers", "_restore_open_slots_steps"),
         ("kiro_crew.dashboard.chat_persistence_parts.restore_drivers", "restore_open_slots_async"),
+        ("kiro_crew.dashboard.chat_turn.turn_reply_seams", "_item_hears_error"),
         ("kiro_crew.dashboard.chat_turn.turn_reply_seams", "_notify_turn_died"),
+        ("kiro_crew.dashboard.chat_turn.turn_reply_seams", "_person_wait_over"),
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher.bind"),
         ("kiro_crew.dashboard.handlers.crew_log", "CrewLogPublisher.on_crew_work"),
         ("kiro_crew.dashboard.handlers.session_control", "_create"),
