@@ -323,7 +323,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         await kill_and_reap(proc)
         raise
     if proc.returncode == 255:
-        return False, stderr_b.decode("utf-8", "replace")
+        return False, stderr_b.joined().decode("utf-8", "replace")
     return proc.returncode == 0, ""
 
 
@@ -351,7 +351,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         raise
     if proc.returncode != 0:
         return None
-    return stdout_b.decode("utf-8", "replace")
+    return stdout_b.joined().decode("utf-8", "replace")
 
 
 async def diagnose_instance(
