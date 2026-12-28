@@ -14,8 +14,10 @@ import asyncio
 import json
 import os
 import secrets
+import shlex
 import signal
 import sys
+import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -58,7 +60,9 @@ time.sleep(600)
 # A job that moves itself to a process group of its own inside the command's
 # session, as ``timeout`` does, written out so no host tool decides it.
 _JOB = "import os, time\n" "os.setpgid(0, 0)\n" "while True:\n" "    time.sleep(0.05)\n"
-_GROUP_JOB = f"{sys.executable} -c '{_JOB}' & wait"
+_GROUP_JOB = shlex.join([sys.executable, "-c", _JOB]) + " & wait"
+#: Names a test's processes for its own reaping, apart from the token the vouch reads.
+_REAP_ENV = "KIROCREW_TEST_TOOL_COMMANDS_REAP"
 _ENGINE = """
 import subprocess, sys, time
 server = subprocess.Popen([sys.executable, "-c", {server!r}],
@@ -126,13 +130,16 @@ def _reap_instance(instance: str) -> None:
     Reaches a detached shell loop whose pid the test never learned (a handshake that
     failed half way), so no process of the test outlives it.
     """
-    needle = f"{KIROCREW_SPAWN_INSTANCE_ENV}={instance}".encode()
+    needles = {
+        f"{KIROCREW_SPAWN_INSTANCE_ENV}={instance}".encode(),
+        f"{_REAP_ENV}={instance}".encode(),
+    }
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
             with open(f"/proc/{entry}/environ", "rb") as fh:
-                if needle not in fh.read().split(b"\x00"):
+                if needles.isdisjoint(fh.read().split(b"\x00")):
                     continue
             os.kill(int(entry), signal.SIGKILL)
         except (FileNotFoundError, ProcessLookupError, PermissionError):
@@ -323,7 +330,9 @@ async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
     """A job started with a clean environment carries no token: it is left, not ended."""
     instance = secrets.token_hex(8)
     rt, _, _ = _make_runtime()
-    command = f"env -i {_GROUP_JOB}"
+    # The clean environment drops the spawn token; the reap marker stays so the
+    # test can still find the job if the handshake fails.
+    command = f"env -i {_REAP_ENV}={instance} {_GROUP_JOB}"
     proc, cmd, runner = await _start_engine(tmp_path, instance, command)
     reader = None
     try:
@@ -341,6 +350,23 @@ async def test_a_member_the_vouch_cannot_reach_is_reported_left(tmp_path):
         _reap_instance(instance)
         _reap_session(cmd)
         await finished(proc.wait(), "the engine reap")
+
+
+@pytest.mark.asyncio
+async def test_a_frame_during_the_last_capture_restarts_the_scan(monkeypatch):
+    """The command such a frame announces may start after that capture's read."""
+    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))  # flake-ok: no wait bound
+    runtime = types.SimpleNamespace()
+    captures: list[int] = []
+
+    async def capture(rt) -> None:
+        captures.append(len(captures))
+        if len(captures) == 2:  # the last capture of the first pass
+            tool_commands._wake_event(rt).set()
+
+    monkeypatch.setattr(tool_commands, "_capture", capture)
+    await finished(tool_commands._scan(runtime), "the scan")
+    assert len(captures) == 4
 
 
 def test_only_tool_call_updates_start_a_scan():

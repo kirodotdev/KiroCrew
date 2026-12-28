@@ -251,6 +251,8 @@ async def _scan(runtime: AcpRuntime) -> None:
                     restart = True
                     break
                 await _capture(runtime)
+            # A frame that arrived during the last capture is read too.
+            restart = restart or _wake_event(runtime).is_set()
     except asyncio.CancelledError:
         raise
     except Exception:
