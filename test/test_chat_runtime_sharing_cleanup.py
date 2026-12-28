@@ -487,9 +487,9 @@ class TestReviewFindingsOnTheSharedPath:
         import kiro_crew.providers.acp_runtime_start as start_mod
 
         src = inspect.getsource(start_mod)
-        create = src.index("handle = await runtime.create_session(")
+        create = src.index("create = runtime.create_session(")
         assert "crew_agent=self._crew_agent," in src[create : src.index(")", create + 40) + 400]
-        load = src.index("handle = await self._load_session_with_retry(")
+        load = src.index("load = self._load_session_with_retry(")
         assert "crew_agent=self._crew_agent," in src[load : load + 700]
         retry = inspect.getsource(start_mod._load_session_with_retry)
         assert "crew_agent=crew_agent," in retry

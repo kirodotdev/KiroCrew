@@ -5152,7 +5152,8 @@ keeps the dispatcher's state and live config, the inbound front door (`handle_me
 admission, governance, activation, resume routing, the command ladder, the busy check,
 rotation and the turn-path privacy apply), `/stop`, `/title`, the restriction predicates,
 the conversation-identity helpers (route, session key, `_rotated_session_key`, agent,
-origin mirror) and `_user_safe_failure_reason`. Repository guards read those constructs
+origin mirror) and `_user_safe_failure_reason` (a host that can start no agent gets the
+fixed `host_sandbox_refusal.CHANNEL_TEXT` there). Repository guards read those constructs
 in this file by path: the single rotation site, `/title`'s write, `/stop`'s owner, the
 admission order and the "Telegram failure reason" redaction sink. The turn engine
 `handle_message` hands an admitted message to is `dispatch/turn_engine.py`, and the

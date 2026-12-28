@@ -123,17 +123,36 @@ def file_lock(
     required: bool = False,
     wait: bool = True,
     timeout: float | None = None,
+    win_offset: int = 0,
 ) -> AbstractContextManager[None]:
-    """An advisory lock on the open descriptor *fd* for the duration of a ``with`` block.
+    """A lock on the open descriptor *fd* for the duration of a ``with`` block.
 
-    ``flock`` on POSIX and ``msvcrt.locking`` on Windows (a shared request takes
-    an exclusive lock there). It fails closed: when the lock cannot be taken within
-    *timeout* (the gateway's ceiling when ``None``), it raises instead of entering
-    the block unlocked, and on the event-loop thread a contended lock is refused at
-    once, so call it from a worker thread when it must wait.
+    ``flock`` on POSIX, advisory and on the whole file, and ``msvcrt.locking`` on
+    Windows (a shared request takes an exclusive lock there). It fails closed: when
+    the lock cannot be taken within *timeout* (the gateway's ceiling when ``None``),
+    it raises instead of entering the block unlocked, and on the event-loop thread a
+    contended lock is refused at once, so call it from a worker thread when it must
+    wait.
+
+    On Windows the lock is MANDATORY on one byte, *win_offset* (byte 0 by default):
+    while it is held no other handle, in this process or another, can read or write
+    that byte. Windows checks a read against the range it asks for, not the bytes
+    that exist, so a reader's buffer past the end of the file meets the lock too. So
+    lock a dedicated lock file (:func:`open_lock_file`), or, to lock a data file
+    itself, pass a *win_offset* far past any byte the file will ever hold and any
+    range a reader will ask for, as the gateway's own log appends do with
+    ``1 << 30``. Every holder of one file must pass the same offset. The Windows
+    lock moves *fd*'s file position to that byte when it is taken and released, so
+    seek before you read or write through *fd*, inside the block or after it. POSIX
+    ignores *win_offset*. It is level 126.
     """
     lock: AbstractContextManager[None] = platform_compat.file_lock(
-        fd, exclusive=exclusive, required=required, wait=wait, timeout=timeout
+        fd,
+        exclusive=exclusive,
+        required=required,
+        wait=wait,
+        timeout=timeout,
+        win_offset=win_offset,
     )
     return lock
 

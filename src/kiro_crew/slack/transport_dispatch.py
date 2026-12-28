@@ -31,6 +31,7 @@ from kiro_crew.dashboard.chat_utils import (
     mint_options_token,
     remember_slack_options,
 )
+from kiro_crew.dashboard.host_sandbox_refusal import channel_text
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
@@ -185,8 +186,12 @@ def _transport_error_text(exc: BaseException) -> str:
     message can still quote a host path or a credential from the backend, so it
     goes through the same redaction and length cap as the ``UnknownMemoryStore``
     refusal. Every other failure, including an unclassified ``AcpError``, keeps
-    the generic retry text, because its message is internal detail.
+    the generic retry text, because its message is internal detail. A host that
+    can start no agent gets its fixed text (``channel_text``).
     """
+    host_text = channel_text(exc)
+    if host_text is not None:
+        return host_text
     if isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout)):
         return _redacted_error_detail(exc)
     if is_user_worded_failure(exc):

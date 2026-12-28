@@ -4814,7 +4814,22 @@ second start met the same: the read is the engine's own `GetProfile` call, made 
 process, and in one session on a Mac 3 new chats got no answer to it while the next start
 did. The turn's session claim (`turn_admission._claim_session`) runs once more before
 anything was sent, unless a Stop was pressed or the process serves another session
-(`new_start_reads_again`): that process stays, and would not read again. If the host names a required
+(`new_start_reads_again`): that process stays, and would not read again.
+
+Where all of the engine's first calls hang, the start does not wait them out
+(`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
+`initialize`, waits for the call that names the signed-in user; it timed out in each of the
+3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (3s) while the first
+session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
+ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
+as a resume. A process whose end is not confirmed gets no second one beside it here: the
+claim's second start above takes over. That
+second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
+a slow line still starts: at most those 3s and one process start later. The gateway log
+names the reason at info. A process shared with other chats, a remote session, a start still in
+the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
+
+If the host names a required
 server before then (a re-read turned MCP back on), the ordinary wait continues
 and a server that connects still starts the session. The failed start evicts
 the session, and the next start re-reads governance. With registry mode on, the
