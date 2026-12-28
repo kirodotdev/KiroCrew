@@ -22,6 +22,7 @@ import { actAs } from './desktopAgentActs'
 import { OrbButton, SurfaceGhost, type GhostLife } from './DesktopAgentGhost'
 import { PauseControl, StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
+import { ContextChips } from './DesktopAgentContextChips'
 import { HideTipContext, HideTipLine, useHideTip } from './DesktopAgentHide'
 import { KeptRow, VoiceBar } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
@@ -37,6 +38,12 @@ import { useAttention } from './useAttention'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
+
+/** How long the panel is closed with no words before what "this" was is dropped. */
+export const FORGET_AFTER_MS = 5_000
+/** How long an open panel keeps it: less than the gateway does (`CONTEXT_MAX_AGE_SECS`), so a
+ *  chip never names what is gone. */
+const KEEP_CONTEXT_MS = 540_000
 
 /** Status keys that say the agent cannot run here at all. */
 const UNAVAILABLE_KEYS = new Set(['desktopAgent.panel.computer_use_off', 'desktopAgent.panel.status_unavailable'])
@@ -182,7 +189,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // The run's own failure decides how it ended. A capture's (the voice's error,
   // the listening that stopped) shows with it, and leaves a run that answered
   // done.
-  const failure = panel.error || stateFailed || panel.chatFailure || unconfirmed || ''
+  const helpersLost = panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed') : ''
+  const failure = panel.error || helpersLost || stateFailed || panel.chatFailure || unconfirmed || ''
   const alert = failure || panel.voiceError || panel.listeningEnded || ''
   // A finished run reads the way its face reads it: the status line and the
   // opened island's row say how it ended, and the ghost takes that pose.
@@ -209,13 +217,33 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // With no run, a face with only an empty field to show is no more than the icon.
   const empty = !panel.text && !listening && !panel.speaking && !warning && !noticeShows && !approvalNotice
   // A summons for a microphone that cannot be had is answered with the step that
-  // says so, which can come after the app was asked.
-  const voiceNeeds = !live && (panel.micBlocked || panel.voiceOff !== '')
+  // says so, which can come after the app was asked. A run that ends meanwhile holds
+  // nothing: nobody asked for the panel then, and its ending would count as seen.
+  const needsStep = panel.micBlocked || panel.voiceOff !== ''
+  const voiceNeeds = !live && needsStep
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live, hovers: pinned })
   const { attended, hold } = attention
-  const [neededStep, setNeededStep] = useState(voiceNeeds)
-  if (neededStep !== voiceNeeds) {
-    setNeededStep(voiceNeeds)
+  // What a summon found selected or open waits for words only while the panel is open for
+  // them. It has a moment, which a start of listening takes too.
+  const { context, forgetContext, refreshContext } = panel
+  const read = context?.read
+  const closed = !attended && !listening && !panel.speaking && !panel.sendsHeard && !panel.text
+  useEffect(() => {
+    if (!read || !closed) return
+    const timer = setTimeout(forgetContext, FORGET_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [closed, read, forgetContext])
+  useEffect(() => {
+    if (!read) return
+    const timer = setTimeout(forgetContext, KEEP_CONTEXT_MS)
+    return () => clearTimeout(timer)
+  }, [read, forgetContext])
+  // Pointing at the icon while it listens shows what goes with the next words, as it is now.
+  const pointedAt = attended && listening && !live
+  useEffect(() => { if (pointedAt) refreshContext() }, [pointedAt, refreshContext])
+  const [neededStep, setNeededStep] = useState(needsStep)
+  if (neededStep !== needsStep) {
+    setNeededStep(needsStep)
     if (voiceNeeds) hold()
   }
 
@@ -411,7 +439,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           (`panel.text`), and the hand-off would load the chat page over this
           window and its Stop. */}
       <div className={`${notesWidth} flex shrink-0 flex-col gap-1 pr-3.5 pb-2.25 pl-11 text-[12px] leading-4 empty:hidden`} data-testid="desktop-agent-notes">
-        <ErrorNotice variant="inline" message={panel.error} testId="desktop-agent-error" />
+        {/* These faces show the field, or are open: only the run's one row asks to open it. */}
+        <ErrorNotice variant="inline" message={panel.error || (panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed_open') : '')} testId="desktop-agent-error" />
         <ErrorNotice variant="inline" message={stateFailed || null} testId="desktop-agent-state-error" />
         <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
         <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
@@ -474,9 +503,10 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <IslandHead panel={panel} view={view} slot={slotHolds} status={ran ? i18nT(markWordKey(mood, false, ran)) : status} said={!listening} stopping={stopping} control={pauseControl} orbRef={orbRef} />
         {/* Until the new request's own rows come, the feed is the run's before. */}
         {!view.stale && feed.steps.length > 0 && <StepList feed={feed} live={live} run={panel.run} still={still} />}
-        {!view.stale && feed.reply && <Reply feed={feed} slot={slot} />}
+        {/* A reply that says its helpers are at it is no longer so once nobody can tell. */}
+        {!view.stale && feed.reply && !panel.helpersLost && <Reply feed={feed} slot={slot} />}
         {extras}
-        <div className="border-t border-border"><FieldRow panel={panel} foot fieldRef={carryField} /></div>
+        <div className="border-t border-border"><FieldRow panel={panel} foot fieldRef={carryField} /><ContextChips panel={panel} seen={inView && view.shown} foot /></div>
       </div>
     )
   } else {
@@ -499,6 +529,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         data-testid="desktop-agent-island"
       >
         <FieldRow panel={panel} failed={voiceFailedFace} fieldRef={carryField} orbRef={orbRef} atLeast={grantsShow ? FIELD_FACE_GRANTS : 0} />
+        <ContextChips panel={panel} seen={inView && view.shown} />
         {kept && <KeptRow panel={panel} />}
         {extras}
         <HideTipLine panel={panel} />

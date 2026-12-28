@@ -1,8 +1,13 @@
-"""A fast desktop run in the desktop chat: who may start one, its rows, and what follows.
+"""What starts with the words of the desktop panel's ask: their run, and maybe a fast one.
 
-``_run_chat`` calls :func:`take` once per turn, before it claims an agent session. For
-every turn but the one the person's own ask from the desktop panel starts, and whenever
-fast runs are off, it answers ``False`` after a few reads of memory. Otherwise
+``_run_chat`` calls :func:`begin` once per turn, before it reads the message as a command,
+and :func:`take` before it claims an agent session. For every turn but the one the words of
+the panel's ask start, both answer ``False`` after a few reads of memory. Those words start
+the desktop agent's run, with their own turn, so nothing has to be held or taken back between
+the ask and them. Where no run starts any more, because the person pressed Stop meanwhile,
+the turn ends with a line that says so: no command and no agent gets them.
+
+A fast run may then do the request, where fast runs are on:
 ``computer_use.desktop_agent.loop`` runs the request, and:
 
 * its steps are the chat's ordinary tool rows, so the panel, the chat page and History show
@@ -24,7 +29,12 @@ import asyncio
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any, Mapping
+
+from aiohttp import web
+
+from kiro_crew.computer_use.desktop_agent.identity import DESKTOP_AGENT_ORIGIN
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +45,44 @@ CONTEXT_SOURCE = "desktop run"
 #: How many runs the agent is told of at once, the newest ones.
 MAX_KEPT = 5
 SERVER = "kirocrew-computer"
+#: How the panel's send ids start. A restart and the row keep a message's id, so its words are
+#: known as the panel's also where their ask is gone.
+REQUEST_ID_PREFIX = "desktop-"
+#: The refusal of the panel's words that would have to wait (:func:`refused`).
+ERR_NOT_TAKEN = "desktop_agent_not_taken"
+NOT_TAKEN = "This chat cannot take a request right now."
+
+
+@dataclass(frozen=True)
+class Ask:
+    """The panel's newest ask of one chat, kept on the chat (``_ChatSlot._desktop_ask``) until
+    the turn of its own words takes it, once. A newer ask replaces it. In memory only."""
+
+    #: The ``DesktopAgent`` that starts the run.
+    agent: Any
+    #: The id the panel sends the words under (``meta.sendId``).
+    send_id: str
+    #: The hold's counts of stops and pauses as the ask arrived: one since then wins.
+    seen: "tuple[int, int]"
+    #: When, on the gateway loop's clock. The time a fast run may take counts from here.
+    at: float
+    #: The app the person had in front (a ``FrontApp``, and once their turn starts what may be
+    #: said of it, a ``PromptFront``). It says what the words are about, and
+    #: decides nothing: each call checks its target as it is then.
+    front: Any = None
+    #: A fast run may do it: the person said or typed the words, and did not click an answer.
+    fast: bool = True
+
+
+def _asked(turn: Any) -> "Ask | None":
+    """The ask that *turn*'s words are of, off its chat. Another message, or one that is not
+    the owner's own, leaves it there."""
+    ask = turn.slot._desktop_ask
+    owners = turn._directive_owner_origin is True and turn._directive_user_origin is True
+    if ask is None or not owners or ask.send_id != _send_id(turn._current_replay_message):
+        return None
+    turn.slot._desktop_ask = None
+    return ask
 
 
 def _person_asked(turn: Any) -> bool:
@@ -45,7 +93,6 @@ def _person_asked(turn: Any) -> bool:
         and turn._from_composer is True
         and turn._message_is_typed is True
         and turn._prompt_depth == 0
-        and not turn.is_slash
         and not turn._attachments
         and not turn._turn_actor
         and not turn._synthetic_payload
@@ -59,20 +106,79 @@ def _person_asked(turn: Any) -> bool:
     )
 
 
-def _send_id(turn: Any) -> str:
-    """The id the sender gave the message *turn* answers, or ``""``."""
-    row = turn._current_replay_message
+def _send_id(row: Any) -> str:
+    """The id the sender gave the message *row*, or ``""``."""
     meta = row.get("meta") if isinstance(row, dict) else None
     return str(meta.get("sendId") or "") if isinstance(meta, dict) else ""
 
 
+def is_request(slot: Any, row: Any) -> bool:
+    """Whether *row* is a request of the desktop panel in its chat *slot*: it starts a run now,
+    or goes back to the panel, and never waits in the chat. Guidance for a turn that runs is
+    none: it is a steer as from any composer."""
+    ours = getattr(slot, "_origin", "") == DESKTOP_AGENT_ORIGIN
+    return ours and _send_id(row).startswith(REQUEST_ID_PREFIX)
+
+
+def _is_new_request(turn: Any) -> bool:
+    """Whether *turn* is the first of the panel's words: no Regenerate and no retry of them, also
+    after a sign-in, and not the turn that a saved prompt they name runs inside theirs."""
+    from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
+
+    again = turn.regenerate_hint or turn._synthetic_recovery_turn or turn._synthetic_payload
+    again = again or any(entry.get(PUT_BACK_KEY) for entry in turn._queued_entries)
+    first = not again and turn._prompt_depth == 0
+    return first and is_request(turn.slot, turn._current_replay_message)
+
+
+def refused(slot: Any) -> web.Response:
+    """The answer to the panel's words where the chat would keep them for later: nothing of
+    them is kept. ``why`` names what the person can end, ``""`` for anything else."""
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard.chat_utils_injected_rows import signout_held
+    from kiro_crew.dashboard.queue_edit_hold import edit_hold_blocks_user_turn
+
+    why = ""
+    if slot._desktop_stopping:
+        why = "stopping"
+    elif edit_hold_blocks_user_turn(slot):
+        why = "editor"
+    elif crew_pause.holds_slot(slot):
+        why = "paused"
+    elif signout_held(slot):
+        why = "sign_in"
+    return web.json_response({"error": NOT_TAKEN, "code": ERR_NOT_TAKEN, "why": why}, status=409)
+
+
+async def begin(turn: Any) -> bool:
+    """Start the run of *turn*'s request. ``True`` when it is one whose run did not start:
+    the turn is over with a line that says so. So does a request whose ask is gone, replaced
+    by a newer one or lost with a restart. Raises only on cancellation."""
+    ask = _asked(turn)
+    if ask is None and not _is_new_request(turn):
+        return False
+    if ask is not None:
+        # From here on the ask names its app as judged now, for the prompt and a fast run.
+        ask = await ask.agent.judged(ask)
+    run = ask and await ask.agent.begin(turn.slot, ask)
+    if run is not None:
+        turn._desktop_began = (ask, run)
+        return False
+    from kiro_crew.dashboard import desktop_replies
+
+    _reply(turn, await desktop_replies.not_begun(turn), "not-done")
+    return True
+
+
 async def take(turn: Any) -> bool:
-    """Run *turn*'s request as a fast desktop run. ``True`` when that ended the turn.
+    """Do *turn*'s request as a fast run, where one may. ``True`` when that ended the turn.
 
     Raises only on cancellation.
     """
+    if turn._desktop_began is None:
+        return False
     try:
-        outcome = await _run(turn)
+        outcome = await _run(turn, *turn._desktop_began)
         return False if outcome is None else await _settle(turn, outcome)
     except asyncio.CancelledError:
         _request_is_over(turn.slot)
@@ -83,20 +189,24 @@ async def take(turn: Any) -> bool:
         return False
 
 
-async def _run(turn: Any) -> Any:
-    from kiro_crew.dashboard.state import SlotOrigin
+def _reply(turn: Any, words: str, ending: str = "") -> None:
+    from kiro_crew.dashboard import chat_runner
 
-    if getattr(turn.slot, "_origin", "") != SlotOrigin.DESKTOP_AGENT:
-        return None
-    from kiro_crew.computer_use.desktop_agent import addressed, ask, decide, loop, moves
+    # Read by name: the runner composes it from its owner at import.
+    marks = {"ending": ending} if ending else {}
+    getattr(chat_runner, "_append_local_reply")(turn.slot, words, marks)
+
+
+async def _run(turn: Any, ask: Ask, began: Any) -> Any:
+    from kiro_crew.computer_use.desktop_agent import addressed, decide, loop, moves
     from kiro_crew.computer_use.live_source import driving
 
     # Before anything reads the words: a run is for a short request.
     if len(turn.message) > moves.MAX_REQUEST_CHARS:
         return None
-    asked = ask.take(_send_id(turn))
-    if asked is None or asked.held.session_key != turn.session_key or not _person_asked(turn):
+    if turn.is_slash or not ask.fast or not _person_asked(turn):
         return None
+    front = ask.front.target
     from kiro_crew.decisions import gate
 
     caps = gate.capabilities()
@@ -104,7 +214,7 @@ async def _run(turn: Any) -> Any:
         return None
     env = _Env(turn, caps.latency_ms)
     try:
-        async with asyncio.timeout_at(asked.at + env.start_s):
+        async with asyncio.timeout_at(ask.at + env.start_s):
             if not await asyncio.to_thread(_may_run, turn.session_key, decide.POINT):
                 return None
     except asyncio.TimeoutError:
@@ -112,7 +222,7 @@ async def _run(turn: Any) -> Any:
     # The run's calls are a turn of their own: a late one of an earlier run belongs to that.
     env.turn = driving().turn_began(turn.session_key)
     try:
-        outcome = await loop.run(turn.message, asked.front, env, began=asked.held, at=asked.at)
+        outcome = await loop.run(turn.message, front, env, began=began, at=ask.at)
     finally:
         driving().turn_ended(turn.session_key, turn=env.turn, final=True)
     # One line per run: no word of the request or of the window.
@@ -148,7 +258,7 @@ async def warm(session_key: str) -> None:
 
 async def _settle(turn: Any, outcome: Any) -> bool:
     from kiro_crew.computer_use.desktop_agent import loop
-    from kiro_crew.dashboard import chat_runner, desktop_replies
+    from kiro_crew.dashboard import desktop_replies
 
     goes_on = outcome.kind == loop.HANDOVER
     if outcome.kind == loop.UNFIT or goes_on and not (outcome.done or outcome.maybe):
@@ -163,18 +273,15 @@ async def _settle(turn: Any, outcome: Any) -> bool:
     if words:
         # How the panel shows the end, where it is not "done".
         ending = {loop.NEEDS_YOU: "needs-you", loop.HANDOVER: "not-done"}.get(outcome.kind)
-        marks = {"ending": ending} if ending else {}
-        # Read by name: the runner composes it from its owner at import.
-        getattr(chat_runner, "_append_local_reply")(turn.slot, words, marks)
+        _reply(turn, words, ending or "")
     return True
 
 
 def _request_is_over(slot: Any) -> None:
     """Drop the entry the panel's ask queued: no later message is that request."""
-    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import CONTEXT_SOURCE as SOURCE
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import drop_request
 
-    queue = slot._pending_context
-    queue[:] = [entry for entry in queue if entry.get("source") != SOURCE]
+    drop_request(slot)
 
 
 def summary(request: str, outcome: Any) -> str:
@@ -332,4 +439,15 @@ class _Env:
             _keep(self._slot, self._message, outcome)
 
 
-__all__ = ["DESKTOP_RUN_PREFIX", "delivered", "summary", "take", "tell", "warm"]
+__all__ = [
+    "Ask",
+    "DESKTOP_RUN_PREFIX",
+    "begin",
+    "delivered",
+    "is_request",
+    "refused",
+    "summary",
+    "take",
+    "tell",
+    "warm",
+]

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import owner_only_files, platform_compat
+from kiro_crew import history_patience, owner_only_files, platform_compat  # noqa: F401
 
 # ``replace_with_retry`` is facade surface with no reader here: its inventory,
 # test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
@@ -77,6 +77,7 @@ from kiro_crew.history_rewrite import (
     rewrite_metadata_line,
     rewrite_transcript,
 )
+from kiro_crew.history_tab_chains import TabChainReads  # noqa: F401 - facade surface
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -647,8 +648,8 @@ class SessionMetadataProjection:
         window this closes, so the caller cannot do it for itself beforehand.
         ``after_commit_under_lock`` runs after the atomic metadata rewrite but
         before that lock is released. It is for an in-process witness whose
-        ordering against readers must match the line commit; it must not perform
-        I/O or mutate event-loop-affine state.
+        ordering against readers must match the line commit; it must not mutate
+        event-loop-affine state, nor do I/O beyond the small turn state file.
 
         Off by default, per caller rather than for everyone, because creating the
         line is the documented behaviour some callers depend on:

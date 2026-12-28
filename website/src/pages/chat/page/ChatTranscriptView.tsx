@@ -18,6 +18,7 @@ import TranscriptScrollShell from '../TranscriptScrollShell'
 import TurnNavigationMinimap from '../TurnNavigationMinimap'
 import WelcomeView from '../../../components/WelcomeView'
 import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
+import { useFirstChatShown } from '../../../lib/firstScreen'
 import { ChatProjectDirCtx, ChatRunsHereCtx } from '../../../components/markdown/contexts'
 import { useChatRunsHere } from '../../../components/sessionEnvironmentHooks'
 import CrewModeWelcome from '../../../components/CrewModeWelcome'
@@ -156,6 +157,8 @@ export default function ChatTranscriptView({
   // the choice of start screen, Crew Mode page or transcript, so it outlives each.
   const [moreIdeasOpenIn, setMoreIdeasOpenIn] = useState<readonly string[]>([])
   useMarkTranscriptShown(activeSlot, !slotLoading && !virt.restoreGate && !isWelcomeState && renderedDisplayItems.length > 0, () => scrollerRef.current)
+  // An empty chat counts: its welcome is what the person was waiting for.
+  useFirstChatShown(!!activeSlot && !slotLoading && !virt.restoreGate)
   // Exploratory tips beside "Thinking…" (ThinkingTip.tsx): the dashboard chat
   // on a desktop or a phone. Embedded and popped-out chats, crew worker chats
   // (no ghost loader) and temporary sessions show none.

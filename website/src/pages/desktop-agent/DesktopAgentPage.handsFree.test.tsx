@@ -349,12 +349,14 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
-  it('the voice failed because its provider has no sign-in: the provider\'s words are the line, and Open settings stands in Retry\'s place', async () => {
+  it.each([
+    ['its provider has no sign-in', 'stt_provider_unavailable', 'Not signed in to Acme. Sign in with your Acme account to use it.'],
+    ['the own model file is unusable', 'stt_custom_model_unusable', 'Your own speech model file could not be used.'],
+  ])('the voice failed because %s: the words sent are the line, and Open settings stands in Retry\'s place', async (_why, code, reason) => {
     await openSession()
-    const reason = 'Not signed in to Acme. Sign in with your Acme account to use it.'
     act(() => {
       fx.voiceError = reason
-      fx.voiceErrorCode = 'stt_provider_unavailable'
+      fx.voiceErrorCode = code
       fx.setRecording?.(false)
     })
     const face = await screen.findByTestId('desktop-agent-voice-failed')
@@ -675,7 +677,7 @@ describe('desktop agent panel: the hands-free session', () => {
     if (wait === 'ask') {
       vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => {
         calls.push('ask')
-        answer = () => resolve({ ok: true, slot: SLOT, session_key: 'session-1' })
+        answer = () => resolve({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 })
       }))
     }
     say('Kiro, open Calculator')
@@ -701,13 +703,13 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
-  it.each(sessionEnds)('%s while an utterance\'s ask is out sends nothing, releases the hold ask set going, and puts the words back', async (_end, end) => {
+  it.each(sessionEnds)('%s while an utterance\'s ask is out sends nothing, has no run to stop, and puts the words back', async (_end, end) => {
     const { answer } = await requestWaitingOn('ask')
     await end()
     await act(async () => { answer() })
-    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
-    expect(fx.sendTurn).not.toHaveBeenCalled()
     await waitFor(() => expect(field().value).toBe('open Calculator'))
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    expect(fx.sendTurn).not.toHaveBeenCalled()
   })
 
   it('a Stop and then a screen lock while an utterance\'s ask is out send one stop, not two', async () => {
@@ -726,7 +728,7 @@ describe('desktop agent panel: the hands-free session', () => {
     say('Kiro, open Calculator')
     await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
     await act(async () => { fireEvent.click(screen.getByTestId('desktop-agent-stop')) })
-    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1' }) })
+    await act(async () => { answerAsk({ ok: true, slot: SLOT, session_key: 'session-1', stops: 0 }) })
     expect(fx.sendTurn).not.toHaveBeenCalled()
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(field().value).toBe('open Calculator'))

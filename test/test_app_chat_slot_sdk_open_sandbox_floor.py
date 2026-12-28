@@ -1,4 +1,4 @@
-"""App Kit seam 122: gateway-owned floors and the live launch's measured tier."""
+"""App Kit seam 127: gateway-owned floors and the live launch's measured tier."""
 
 from __future__ import annotations
 

@@ -557,7 +557,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       confirm({ slot_key: 'slot-reassigned', slug: 'oncall', member: 'oncall', created: false })
     })
     expect(await within(reconnected).findByTestId('team-inbox-card')).toHaveTextContent('New slot: ship?')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('slot-reassigned', expect.anything()))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('slot-reassigned', expect.anything(), undefined, expect.any(AbortSignal)))
     // The old slot was never read again -- not while waiting, not after.
     expect(oldKeyReads()).toBe(readsBefore)
   })

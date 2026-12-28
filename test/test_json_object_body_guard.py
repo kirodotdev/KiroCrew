@@ -618,6 +618,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_chat_send.py::_send": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # one ``ref``, a string of at most 64 characters
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # one response id; the bound is the message route's
+    "crew_api_chat_cancel.py::_cancel": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
@@ -629,6 +631,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a name, one address, a key of at most 4096 characters and one switch
+    "handlers/mcp_sources.py::api_mcp_source_add": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/mcp_sources.py::api_mcp_source_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A server name and one client secret of at most 4096 characters, JSON-escaped.
     "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),

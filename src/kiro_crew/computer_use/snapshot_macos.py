@@ -48,14 +48,22 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi, render, session_macos, stuck_windows, walk_stop
+from kiro_crew.computer_use import (
+    item_list_macos,
+    macos_ffi,
+    other_space_macos,
+    session_macos,
+    stuck_windows,
+    walk_stop,
+)
 from kiro_crew.computer_use.types import (
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
     AX_DESCRIPTION,
+    AX_DOCUMENT,
     AX_ENABLED,
     AX_EXPANDED,
     AX_FOCUSED_UI_ELEMENT,
@@ -63,10 +71,12 @@ from kiro_crew.computer_use.types import (
     AX_ROWS,
     AX_SELECTED,
     AX_SELECTED_TEXT,
+    AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
     AX_TITLE,
     AX_VALUE,
     AX_VISIBLE_CHILDREN,
+    AX_WINDOW,
     AX_WINDOWS,
     ELIDABLE_ROLES,
     MAX_TREE_DEPTH_LIMIT,
@@ -79,6 +89,7 @@ from kiro_crew.computer_use.types import (
     AppRef,
     ComputerUseError,
     ElementRec,
+    ListRows,
     Snapshot,
     SnapshotRequest,
 )
@@ -105,6 +116,10 @@ AX_SELF_REFERENCE_ONLY = 1
 # report CoreGraphics ids and none of them is the one the window list named. Positive
 # for the same reason as :data:`AX_SELF_REFERENCE_ONLY`.
 AX_WINDOW_NOT_LISTED = 2
+# The same for a window whose title, read right before its walk, is a refused one.
+AX_WINDOW_REFUSED = 3
+# The same for one whose title could not be read, so that nobody knows.
+AX_WINDOW_UNCONFIRMED = 4
 # U+2026, the character CoreGraphics uses when it elides a long window title.
 TITLE_ELLIPSIS = "…"
 # Shortest title prefix trusted to identify a window. Below this a match is more
@@ -141,6 +156,12 @@ AX_ENHANCED_USER_INTERFACE = "AXEnhancedUserInterface"
 # The role of a page's root. A browser window walked without one shows only the
 # browser's own UI.
 AX_WEB_AREA = "AXWebArea"
+# The page's address, on that root.
+AX_URL = "AXURL"
+# Browsers whose windows have no ``AXDocument`` and whose web area names the page. Measured
+# on Safari. Its selection answers to text markers alone, which also read a password
+# field, so it is never asked for.
+PAGE_ADDRESS_BUNDLE_IDS = frozenset({"com.apple.Safari", "com.apple.SafariTechnologyPreview"})
 # Bundle ids that get the browser opt-in: Google Chrome's channels and Chromium,
 # which all build that file. It is a screen-reader-level switch, so other Chromium
 # browsers stay off the list until someone checks that they handle it the same way.
@@ -151,6 +172,15 @@ CHROMIUM_BROWSER_BUNDLE_IDS = frozenset(
         "com.google.Chrome.dev",
         "com.google.Chrome.canary",
         "org.chromium.Chromium",
+    }
+)
+#: Every browser this package knows by name, whichever of them gets the opt-in.
+BROWSER_BUNDLE_IDS = CHROMIUM_BROWSER_BUNDLE_IDS | frozenset(
+    {
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "com.microsoft.edgemac",
+        "org.mozilla.firefox",
     }
 )
 # Chrome turns page content on only once the attribute has held still for two
@@ -209,6 +239,12 @@ _VALUE_ATTRIBUTES: tuple[str, ...] = (AX_VALUE, AX_DESCRIPTION)
 # The attribute naming a control's label element: the static text a form lays out
 # beside a field that has no title of its own (``Name:`` before a text field).
 AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
+#: The grey text an empty field shows, which often is all that names it.
+AX_PLACEHOLDER = "AXPlaceholderValue"
+#: A field's tooltip, a web page's ``title`` too where a label names the field.
+AX_HELP = "AXHelp"
+#: The ``id`` a web page gives the field, such as ``user-password``.
+AX_DOM_IDENTIFIER = "AXDOMIdentifier"
 # The controls a form labels that way. Only these read it, and only when their own
 # title is empty, so a walk pays the read per untitled control, not per node.
 LABELLED_ROLES: frozenset[str] = frozenset(
@@ -261,6 +297,9 @@ class WalkStats:
     # entries were still on the stack: each is a branch of the tree never read.
     stop: str = ""
     pending: int = 0
+    # The rows that were read of a list of which no others were, and how many others.
+    rows: "ListRows | None" = None
+    rows_unread: int = 0
 
 
 def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
@@ -300,16 +339,19 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     ``AXUIElementCopyAttributeValue`` are both Create-Rule calls, and skipping the
     releases measured at ~400KB of permanent growth per walk.
     """
+    # A fresh read decides anew which rows of a list it reads.
+    req = replace(req, rows=None)
+    shown = other_space_macos.is_shown(app.window_id, app.pid)
     with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
             raise _no_connection(app)
 
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
-        selected_text = ""
+        selected_text = selected_from = ""
         # Read ONCE per snapshot, then passed DOWN into the walk. Both answer a
         # question that has one answer for the whole tree, so reading either
         # per-node would add an AX round-trip to every one of up to ~1,400 nodes.
@@ -318,7 +360,9 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
             bounds = _window_bounds(window)
             try:
                 if window is not None:
-                    elements, stats, _ = _walk(window, req, window_bounds=bounds, focused=focused)
+                    elements, stats, _ = _walk(
+                        window, req, window_bounds=bounds, focused=focused, app=app.bundle_id
+                    )
 
                 if _needs_manual_accessibility(app, window, err, stats):
                     # Zero for the error trigger, so any window its wait finds is growth
@@ -354,9 +398,22 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                 if window is None:
                     raise _no_window(app, err)
 
-                selected_text = _selected_text(focused, text_limit=req.text_limit)
+                # It can have come to show another tab while it was walked.
+                err = _title_error(window)
+                if err != macos_ffi.AX_ERR_SUCCESS:
+                    raise _no_window(app, err)
 
-                return Snapshot(
+                # Of the whole app, so it can be the selection of a window that is off limits.
+                if focused is not None and other_space_macos.owner_may_be_read(focused, app):
+                    selected_text = _selected_text(focused)
+                    # The focused element may lie past the walk's budget, so its text is
+                    # read here.
+                    around = _text_around(focused, selected_text)
+                    selected_text, selected_from = (
+                        ("", "") if around is None else (selected_text, around)
+                    )
+
+                snap = Snapshot(
                     app=app,
                     elements=elements,
                     window_title=macos_ffi.ax_str(window, AX_TITLE),
@@ -378,21 +435,51 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     has_secure=any(rec.secure for rec in elements) or stats.saw_secure,
                     window_bounds=bounds,
                     selected_text=selected_text,
+                    web_page=_holds_page(app, stats),
+                    selected_from=selected_from,
+                    rows=stats.rows,
+                    rows_unread=stats.rows_unread,
                 )
+                return other_space_macos.placed(snap, shown)
             finally:
                 macos_ffi.release_all([window] if window is not None else [])
 
 
+def _holds_page(app: AppRef, stats: WalkStats) -> bool:
+    """Does *app*'s window show a web page? A browser or an Electron app does without a page
+    root in the walk too, since its tree can lack the page that its window shows."""
+    known = stats.saw_web_area or app.bundle_id in BROWSER_BUNDLE_IDS
+    return known or _may_be_electron(app.pid)
+
+
+def _title_error(window: object) -> int:
+    """Why *window* may not be read, by its title now, or ``AX_ERR_SUCCESS``."""
+    may = other_space_macos.may_drive(window)
+    if may:
+        return macos_ffi.AX_ERR_SUCCESS
+    return AX_WINDOW_UNCONFIRMED if may is None else AX_WINDOW_REFUSED
+
+
+def _permitted(window: object) -> "tuple[object | None, int]":
+    """:func:`_frontmost_window`'s answer for the window it chose, by its title now."""
+    err = _title_error(window)
+    if err != macos_ffi.AX_ERR_SUCCESS:
+        macos_ffi.release_all([window])
+        return None, err
+    return window, err
+
+
 def _frontmost_window(
-    app_elem: object, *, window_id: int = 0, window_title: str = ""
+    app_elem: object, *, window_id: int = 0, window_title: str = "", exact: bool = False
 ) -> "tuple[object | None, int]":
     """``(window_element_or_None, ax_error)`` for the window we mean to observe.
 
     ``ax_error`` is :data:`AX_SELF_REFERENCE_ONLY` when ``AXWindows`` listed only
     the application element itself, so callers can tell that apart from an app
-    with no windows (an empty list, ``AX_ERR_SUCCESS``), and
+    with no windows (an empty list, ``AX_ERR_SUCCESS``),
     :data:`AX_WINDOW_NOT_LISTED` when the window ids correlate and none is
-    *window_id*.
+    *window_id*, and :data:`AX_WINDOW_REFUSED` or :data:`AX_WINDOW_UNCONFIRMED` when the
+    title of the chosen window is refused now or cannot be read (:func:`_permitted`). Every walk starts here, so none reads such a window.
 
     The returned window is a **+1 reference the caller must release**
     (:func:`macos_ffi.ax_retained_elements` retains, because the AX children of a
@@ -409,6 +496,9 @@ def _frontmost_window(
 
     Selection order:
 
+    0. a *window_id* that ``AXWindows`` does not hold, when the app's focused or main
+       window has it. Many apps list only the windows of the current Space and still
+       answer those two with one elsewhere (``other_space_macos.by_attribute``);
     1. the AX window whose ``_AXUIElementGetWindow`` id equals *window_id* — the
        authoritative correlation, since the window id is what the capture uses.
        When a listed window reports an id and none equals *window_id*, NOTHING is
@@ -426,6 +516,8 @@ def _frontmost_window(
        ``'All on My Mac – 6 notes'``. An equality test would never match either;
     3. the window the app itself marks ``AXMain``;
     4. ``AXWindows[0]``, as a last resort.
+
+    With *exact*, for a call that names one window of several, only the id counts.
     """
     listed = macos_ffi.ax_retained_elements(
         app_elem, WINDOW_ATTRIBUTE, limit=MAX_WINDOWS_TO_INSPECT
@@ -435,6 +527,17 @@ def _frontmost_window(
     # would otherwise walk the whole app as one. Drop it before any selection rule
     # sees it.
     windows = _drop_self_references(app_elem, listed)
+    if window_id > 0 and window_id not in [macos_ffi.ax_window_id(w) for w in windows]:
+        with other_space_macos.by_attribute(app_elem, (window_id,)) as (window, _id):
+            if window is not None:
+                macos_ffi.release_all(windows)
+                return _permitted(macos_ffi.retain(window))
+        if other_space_macos.is_elsewhere(window_id):
+            # Nothing below may stand in for it: that would be a window the person sees. An
+            # app that did not answer keeps its error, which says what helps.
+            macos_ffi.release_all(windows)
+            _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
+            return None, err if err != macos_ffi.AX_ERR_SUCCESS else AX_WINDOW_NOT_LISTED
     if listed and not windows:
         return None, AX_SELF_REFERENCE_ONLY
     if not windows:
@@ -444,12 +547,16 @@ def _frontmost_window(
         _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
         return None, err
 
-    chosen = _select_window(windows, window_id, window_title)
+    try:
+        chosen = _select_window(windows, window_id, window_title, exact)
+    except macos_ffi.TextTooLong:
+        macos_ffi.release_all(windows)
+        return None, AX_WINDOW_UNCONFIRMED
     # Release every window we did NOT choose: each came back +1.
     macos_ffi.release_all([w for w in windows if w is not chosen])
     if chosen is None:
         return None, AX_WINDOW_NOT_LISTED
-    return chosen, macos_ffi.AX_ERR_SUCCESS
+    return _permitted(chosen)
 
 
 def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
@@ -480,9 +587,16 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
             found = [(macos_ffi.ax_window_id(w), macos_ffi.ax_str(w, AX_TITLE)) for w in windows]
         finally:
             macos_ffi.release_all(windows)
+        if app.window_id not in [wid for wid, _title in found]:
+            # Off the screen an app may leave out a window that is still open.
+            with other_space_macos.by_attribute(app_elem, (app.window_id,)) as (window, wid):
+                if wid:
+                    found.append((wid, macos_ffi.ax_str(window, AX_TITLE)))
+                elif other_space_macos.is_elsewhere(app.window_id):
+                    return None  # open there, and another window has the focus now
         if listed and not windows:
             return None
-        if not windows:
+        if not found:
             # ``ax_retained_elements`` answers [] for an AX error too; only a clean
             # read is an app with no window.
             _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
@@ -490,26 +604,29 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
                 return None
         if macos_ffi.ax_read_timed_out() or len(listed) >= MAX_WINDOWS_TO_INSPECT:
             return None
-        if not windows:
+        if not found:
             return ()
     titles = {wid: title for wid, title in found if wid > 0}
     if not titles:
         return None
-    on_screen = [info.window_id for info in macos_ffi.window_list() if info.window_id in titles]
+    on_screen = [w.window_id for w in macos_ffi.window_list() if w.window_id in titles]
     if app.window_id in titles and app.window_id not in on_screen:
         on_screen.append(app.window_id)
+    # The names of windows are ``window_name_macos.with_windows``'s to give.
     return tuple(
-        replace(app, window_id=wid, window_title=titles[wid]) for wid in dict.fromkeys(on_screen)
+        replace(app, window_id=wid, window_title=titles[wid], named="") for wid in on_screen
     )
 
 
-def _select_window(windows: list, window_id: int, window_title: str) -> "object | None":
+def _select_window(
+    windows: list, window_id: int, window_title: str, exact: bool
+) -> "object | None":
     """Pick the window matching *window_id* / *window_title*, or ``None``; see the caller."""
     if window_id > 0:
         ids = [macos_ffi.ax_window_id(window) for window in windows]
         if window_id in ids:
             return windows[ids.index(window_id)]
-        if any(ids):
+        if exact or any(ids):
             return None
     stem = _title_stem(window_title)
     if stem:
@@ -645,7 +762,7 @@ def _focused_element(app_elem: object) -> Iterator[object]:
         macos_ffi.release_all([ref] if ref is not None else [])
 
 
-def _selected_text(focused: object, *, text_limit: int) -> str:
+def _selected_text(focused: object) -> str:
     """The operator's current text selection inside *focused*, or ``""``.
 
     Worth one AX read per snapshot because it is the difference between "there is a
@@ -661,17 +778,186 @@ def _selected_text(focused: object, *, text_limit: int) -> str:
     ordinary search box, and refusing the whole window's selection for that would
     withhold a value that is not sensitive.
 
-    Clipped through the same ``text_limit`` as every other string, and flattened,
-    for the tree-forging reason documented on ``render._clip``: a selection is
-    arbitrary user content and may contain newlines.
+    Whole, as the app gave it: the renderer takes every credential out of it, clips it at
+    ``text_limit`` and puts it on one line, as it does every other text. An element whose
+    role does not read, which can be a secure one, gives nothing.
     """
     if not focused:
         return ""
     role = macos_ffi.ax_str(focused, AX_ROLE)
     subrole = macos_ffi.ax_str(focused, AX_SUBROLE)
-    if _is_secure(role, subrole):
+    if not role or _is_secure(role, subrole):
         return ""
-    return render._clip(macos_ffi.ax_str(focused, AX_SELECTED_TEXT), text_limit)
+    return macos_ffi.ax_str(focused, AX_SELECTED_TEXT)
+
+
+def _text_around(focused: object, selected: str) -> "str | None":
+    """The text of *focused* that *selected* lies in, or ``None`` when it is a field's that
+    could not be read, so its part is not shown. A web page has none: its rows can tell."""
+    around = macos_ffi.ax_str(focused, AX_VALUE) if selected else ""
+    if around or not selected:
+        return around
+    unread = macos_ffi.ax_read_timed_out() or macos_ffi.ax_str(focused, AX_ROLE) in LABELLED_ROLES
+    return None if unread else ""
+
+
+#: The longest selection a desktop request reads. The app hands a selection over whole, so a
+#: longer one, a whole log say, is not asked for where the app tells its length.
+MAX_SELECTION_UNITS = 50_000
+#: The longest text around a selection it reads. A selection in a longer one stays out.
+MAX_AROUND_UNITS = 200_000
+#: The longest of every other text it reads: titles, labels, a document, an address.
+MAX_NAME_UNITS = 4_096
+
+
+def _names_of(focused: object) -> str:
+    """What names the field *focused*, one line each: its title or the label beside it, its
+    description, its tooltip, its placeholder and its id on a page. ``""`` for a page, whose title names no field.
+    """
+    role = macos_ffi.ax_str(focused, AX_ROLE)
+    if role == AX_WEB_AREA:
+        return ""
+    beside = macos_ffi.ax_label_text(focused, AX_TITLE_UI_ELEMENT) if role in LABELLED_ROLES else ""
+    names = (AX_TITLE, AX_DESCRIPTION, AX_HELP, AX_PLACEHOLDER, AX_DOM_IDENTIFIER)
+    texts = [macos_ffi.ax_str(focused, name) for name in names]
+    return "\n".join(text for text in (beside, *texts) if text)
+
+
+class FrontText(NamedTuple):
+    """What a desktop request reads of the front window, each as the app gives it."""
+
+    #: ``None`` for one that is too long, or lies in too long a text.
+    selection: "str | None" = ""
+    #: The text the selection lies in, and what names its field.
+    around: str = ""
+    names: str = ""
+    document: str = ""
+    #: ``None`` for one that is refused, or not known.
+    title: "str | None" = ""
+
+
+def selection_and_document(app: AppRef) -> FrontText:
+    """What "this" can mean in *app*: its selected text, the text that lies in, what names that
+    field, and its window's ``AXDocument``, or in Safari, whose windows have none, the page's
+    address. Then the title that window is judged by (:func:`other_space_macos.title_now`),
+    read last.
+
+    Every text is read in a :class:`macos_ffi.TextLimit`. With a title that is refused, or not
+    known by now, nothing is given and it is ``None``, and with a label or the
+    text around that is too long no selection. No tree is walked, nothing is written, and the
+    first read that times out ends the rest (:func:`macos_ffi.ax_read_scope`).
+    """
+    with (
+        macos_ffi.TextLimit(MAX_NAME_UNITS),
+        macos_ffi.ax_read_scope(),
+        macos_ffi.ax_application(app.pid) as app_elem,
+    ):
+        if not app_elem:
+            return FrontText()
+        window, err = _frontmost_window(
+            app_elem, window_id=app.window_id, window_title=app.window_title
+        )
+        if window is None:
+            # A title that is refused or not known by now is no missing one.
+            unknown = err in (AX_WINDOW_REFUSED, AX_WINDOW_UNCONFIRMED)
+            return FrontText(title=None if unknown else "")
+        try:
+            selection: "str | None" = ""
+            around: "str | None" = ""
+            names = ""
+            page: "str | None" = ""
+            safari = app.bundle_id in PAGE_ADDRESS_BUNDLE_IDS
+            document = _document(window)
+            browser = app.bundle_id in BROWSER_BUNDLE_IDS or document.startswith("http")
+            with _focused_element(app_elem) as focused:
+                inside = bool(focused) and _is_in_window(focused, window)
+                if inside and browser:
+                    page = _page_address(focused)
+                # Outside a page the focus is the address field, which selects its own text.
+                if inside and (page is not None or not browser):
+                    selection = _bounded_selection(focused)
+                    try:
+                        with macos_ffi.TextLimit(MAX_AROUND_UNITS):
+                            around = _text_around(focused, selection or "")
+                        names = _names_of(focused) if selection else ""
+                    except macos_ffi.TextTooLong:
+                        selection = None
+                title = other_space_macos.title_now(window)
+                if title is None:
+                    return FrontText(title=None)
+                # It can have gone to another tab or file during the reads.
+                if _document(window) != document or (page and _page_address(focused) != page):
+                    return FrontText(title=title)
+            if around is None or (selection and macos_ffi.ax_read_timed_out()):
+                selection = around = ""  # what stands around it, or names its field, is not known
+            document = document or (page if safari and page else "")
+            return FrontText(selection, around, names, document, title)
+        except macos_ffi.TextTooLong:
+            return FrontText()
+        finally:
+            macos_ffi.release_all([window])
+
+
+def _document(window: object) -> str:
+    """*window*'s ``AXDocument``, or ``""`` for none and for one too long to go along."""
+    try:
+        return macos_ffi.ax_str(window, AX_DOCUMENT)
+    except macos_ffi.TextTooLong:
+        return ""
+
+
+def _bounded_selection(focused: object) -> "str | None":
+    """:func:`_selected_text`, or ``None`` when it is longer than :data:`MAX_SELECTION_UNITS`."""
+    units = macos_ffi.ax_range_length(focused, AX_SELECTED_TEXT_RANGE) or 0
+    if units > MAX_SELECTION_UNITS:
+        return None
+    try:
+        with macos_ffi.TextLimit(MAX_SELECTION_UNITS):
+            return _selected_text(focused)
+    except macos_ffi.TextTooLong:
+        return None
+
+
+def _is_in_window(focused: object, window: object) -> bool:
+    """Whether *focused* is in *window*: the person can have gone to another window of the
+    app since the summon found this one. By the window it names, else by its ancestors."""
+    with macos_ffi.ax_owned_attr(focused, AX_WINDOW) as (owner, err):
+        if err == macos_ffi.AX_ERR_SUCCESS:
+            return macos_ffi.same_element(owner, window)
+    owned: list = []
+    try:
+        while len(owned) < MAX_TREE_DEPTH_LIMIT:
+            above = macos_ffi.ax_parent(owned[-1] if owned else focused)
+            if not above:
+                return False
+            owned.append(above)
+            if macos_ffi.same_element(above, window):
+                return True
+        return False
+    finally:
+        macos_ffi.release_all(owned)
+
+
+def _page_address(focused: object) -> "str | None":
+    """The address of the page *focused* is in: the ``AXURL`` of its outermost web area,
+    past those of frames, ``""`` when that one names none, or ``None`` while the focus is
+    outside a page. No text is read."""
+    address: "str | None" = None
+    owned: list = []
+    current: object = focused
+    try:
+        while current and len(owned) < MAX_TREE_DEPTH_LIMIT:
+            if macos_ffi.ax_str(current, AX_ROLE) == AX_WEB_AREA:
+                try:
+                    address = macos_ffi.ax_url(current, AX_URL)
+                except macos_ffi.TextTooLong:
+                    address = ""
+            current = macos_ffi.ax_parent(current)
+            if current:
+                owned.append(current)
+        return address
+    finally:
+        macos_ffi.release_all(owned)
 
 
 def _needs_manual_accessibility(
@@ -703,9 +989,9 @@ def _needs_manual_accessibility(
     if macos_ffi.ax_read_timed_out():
         return False
     if window is None:
-        if err in (AX_SELF_REFERENCE_ONLY, AX_WINDOW_NOT_LISTED):
-            # A malformed AX server, or a window AX does not list: not an Electron
-            # app, so the opt-in cannot fix it.
+        if err > macos_ffi.AX_ERR_SUCCESS:
+            # A malformed AX server, a window AX does not list, or a refused one: the
+            # opt-in cannot fix it.
             return False
         return err == macos_ffi.AX_ERR_CANNOT_COMPLETE or err != macos_ffi.AX_ERR_SUCCESS
     return (
@@ -797,11 +1083,15 @@ def _retry_with_manual_accessibility(
     while True:
         time.sleep(macos_ffi.ELECTRON_OPT_IN_POLL_SECS)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is not None:
             elements, stats, _ = _walk(
-                window, req, window_bounds=_window_bounds(window), focused=focused
+                window,
+                req,
+                window_bounds=_window_bounds(window),
+                focused=focused,
+                app=app.bundle_id,
             )
             saw_secure = saw_secure or stats.saw_secure
             if stats.visited >= ELECTRON_STUB_NODE_THRESHOLD:
@@ -885,11 +1175,15 @@ def _expose_chromium_web_content(
     latest: "tuple[object, tuple[ElementRec, ...], WalkStats] | None" = None
     while True:
         window, _ = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is not None:
             elements, stats, _ = _walk(
-                window, req, window_bounds=_window_bounds(window), focused=focused
+                window,
+                req,
+                window_bounds=_window_bounds(window),
+                focused=focused,
+                app=app.bundle_id,
             )
             saw_secure = saw_secure or stats.saw_secure
             if latest is not None:
@@ -910,6 +1204,7 @@ def _walk(
     keep_index: "int | None" = None,
     window_bounds: "tuple[float, float, float, float] | None" = None,
     focused: object = None,
+    app: str = "",
 ) -> "tuple[tuple[ElementRec, ...], WalkStats, object | None]":
     """Flatten a window's accessibility subtree into indexed records.
 
@@ -1097,6 +1392,8 @@ def _walk(
         for position in range(len(children) - 1, -1, -1):
             stack.append((children[position], depth, True, run, position))
 
+    items = item_list_macos.ItemList(app, req.rows)
+
     # (element, depth, owned, run, position): ``owned`` is False only for the caller's
     # root, and ``run`` is the sibling group the element is child ``position`` of when
     # the walk holds rows for it.
@@ -1180,7 +1477,11 @@ def _walk(
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
 
-                children = read_children(element, role)
+                children = None
+                if role in ROW_BEARING_ROLES:
+                    children = items.in_view(element, role, f"{subrole}|{title}")
+                if children is None:
+                    children = read_children(element, role)
                 if _is_elidable(role, title, value, actions, children):
                     # Elided: children inherit the parent's depth so the visible
                     # tree does not gain a level of indentation for a node nobody
@@ -1246,6 +1547,9 @@ def _walk(
             finally:
                 if release_me:
                     macos_ffi.release_all([element])
+    except item_list_macos.ListChanged:
+        # An index from before names nothing here, as when no element is at it.
+        truncated = True
     finally:
         # Whatever a break or an exception left behind.
         macos_ffi.release_all(_drain(stack))
@@ -1254,13 +1558,17 @@ def _walk(
         tuple(records),
         WalkStats(
             visited=visited,
-            truncated=truncated,
+            truncated=truncated or bool(items.unread),
             depth_truncated=depth_truncated,
             saw_secure=saw_secure,
             time_truncated=time_truncated,
             saw_web_area=saw_web_area,
-            stop=walk_stop.reason(full=full, timed_out=time_truncated, capped=capped),
+            stop=walk_stop.reason(
+                full=full, timed_out=time_truncated, capped=capped, rows=bool(items.unread)
+            ),
             pending=pending,
+            rows=items.rows,
+            rows_unread=items.unread,
         ),
         kept,
     )
@@ -1309,6 +1617,24 @@ def _no_connection(app: AppRef) -> ComputerUseError:
     )
 
 
+#: A window that came to show something else, for one a tab, after the call named it.
+ERR_WINDOW_NOW_REFUSED = (
+    "the window of '{app}' now has a title that computer use may not drive, so it was not read. "
+    "Ask the user to show another tab or document in it"
+)
+ERR_WINDOW_UNCONFIRMED = (
+    "the title of the '{app}' window could not be read, so it is not known whether computer use "
+    "may read it, and it was not read. Try again once the app is idle"
+)
+#: An app that hands out no window of its own while it is on another Space.
+ERR_OTHER_SPACE_UNREADABLE = (
+    "'{app}' is open on another desktop, and it gives its window there to nobody, so it can "
+    "be neither read nor driven from here. Nothing was done, and nothing on the desktop the "
+    "user has now was touched. Ask the user to switch to '{app}' or to move its window to "
+    "this desktop"
+)
+
+
 def _no_window(app: AppRef, err: int) -> ComputerUseError:
     """The refusal for a window that could not be read, by why (*err*).
 
@@ -1322,8 +1648,14 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             f"{macos_ffi.AX_MESSAGING_TIMEOUT_SECS:g} seconds, so no window could be "
             "read. Read it again once the app is idle"
         )
+    if err == AX_WINDOW_REFUSED:
+        return ComputerUseError(ERR_WINDOW_NOW_REFUSED.format(app=app.name))
+    if err == AX_WINDOW_UNCONFIRMED:
+        return ComputerUseError(ERR_WINDOW_UNCONFIRMED.format(app=app.name))
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
+        if app.other_space:
+            return ComputerUseError(ERR_OTHER_SPACE_UNREADABLE.format(app=app.name))
         return ComputerUseError(
             f"the window computer use resolved for '{app.name}' (pid "
             f"{app.pid}) is not among the windows accessibility lists for "
@@ -1411,7 +1743,7 @@ def resolve_element(
         if not app_elem:
             raise _no_connection(app)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is None:
             raise _no_window(app, err)
@@ -1637,4 +1969,5 @@ __all__ = [
     "build_snapshot",
     "refresh_fingerprints",
     "resolve_element",
+    "selection_and_document",
 ]

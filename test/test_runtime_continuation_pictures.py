@@ -814,6 +814,8 @@ SITES = {
     ],
     "dashboard/chat_turn/turn_ending.py": ["_turn_ending_chain -> build_infra_retry_prompt"],
     "dashboard/chat_turn/acp_recovery.py": [
+        # Fixed wording after an oversized conversation was made smaller.
+        "_on_acp_context_overflow -> marker POSTTOKEN_RECOVERY_PREFIX",
         "_on_acp_retryable -> build_recovery_requeue",
         "_on_acp_session_not_found -> build_recovery_requeue",
         "_on_process_died -> build_recovery_requeue",
@@ -855,6 +857,9 @@ SITES = {
     "dashboard/chat_turn/approval_defer.py": [
         "_pass_on_answer -> steer_notice_into_refused_turn",
     ],
+    # The turn, started or queued as injected text, and the notes, which join the next
+    # prompt's own injected lines.
+    "dashboard/approval_news.py": ["<module> -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX"],
     # The text of both: the turn above, and a sub-agent run's next prompt.
     "dashboard/deferred_approvals.py": [
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",

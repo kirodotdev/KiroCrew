@@ -30,6 +30,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _req,
     _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 
 # The fake-framework harness is shared with ``test_computer_use_ffi`` rather than
@@ -241,6 +242,7 @@ class TestTheKeyboardBorrowsTheKeyWindow:
         assert sent == ["borrow", "focus", "key", "give back"]
 
 
+@pytest.mark.usefixtures("keys")
 class TestKeyboardRefusesOnAFailedFocus:
     """A failed focus must not fall through to blind input.
 

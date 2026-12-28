@@ -38,6 +38,9 @@ import threading
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
 
@@ -362,21 +365,26 @@ _override_home_pin: tuple[str, Path | None] | None = None
 _pinned_homes: dict[int, Path] = {}
 
 
-def run_with_data_home(home: Path, target: Callable[..., object], *args: object) -> None:
-    """Call ``target(*args)`` with the data home resolved to *home* on this thread.
+def run_with_data_home(home: Path, target: Callable[..., _T], *args: object) -> _T:
+    """Call ``target(*args)`` with the data home resolved to *home* on this thread; its result.
 
     The entry of a worker thread whose dispatcher resolved the home while its own
     ``KIROCREW_HOME`` was in force: until *target* returns, :func:`config_dir`,
     :func:`data_home` and :func:`peek_data_home` answer *home* on this thread
     without reading the variable, which a test can clear in between
-    (``patch.dict``'s exit, an empty pin). Other threads are unaffected.
+    (``patch.dict``'s exit, an empty pin). Other threads are unaffected. A pin already
+    on this thread is back in force once *target* returns.
     """
     ident = threading.get_ident()
+    outer = _pinned_homes.get(ident)
     _pinned_homes[ident] = home
     try:
-        target(*args)
+        return target(*args)
     finally:
-        del _pinned_homes[ident]
+        if outer is None:
+            del _pinned_homes[ident]
+        else:
+            _pinned_homes[ident] = outer
 
 
 def _valid_override_home() -> Path | None:

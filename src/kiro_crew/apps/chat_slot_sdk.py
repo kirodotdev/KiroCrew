@@ -406,7 +406,7 @@ class ChatSlotSDK:
         (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
         generation and whether the runtime wrote it, the backend's verdict on the model,
         and whether a retry carrying a turn's consumption callbacks is queued, never the
-        entry or a callback. Seam level 122 adds ``sandbox_level``, the live process's
+        entry or a callback. Seam level 127 adds ``sandbox_level``, the live process's
         wrap-reported tier: ``"off"`` for an off exit, ``""`` when not running or the
         wrap reports no tier (including a native Windows credential-mask launch).
         See ``chat_sandbox_floor.slot_sandbox_status``. Answers without blocking.
@@ -478,7 +478,10 @@ class ChatSlotSDK:
         returned; :meth:`send` refuses one that has not. A legacy key
         (:meth:`is_legacy_key`, seam level 24) opens only a slot this app already
         holds, live or saved under its name; with neither it raises
-        :class:`ChatSlotRefused` and creates nothing.
+        :class:`ChatSlotRefused` and creates nothing. Right after a gateway restart a
+        saved chat of this app's may still be coming back: the call waits for it, and
+        raises ``owed_tabs.ChatStillLoading`` (a ``ValueError``) when it takes too long,
+        so the caller asks again.
 
         *hidden* creates the slot under this app's own mode, which keeps it out of
         the session lists (``apps/hidden_sessions.py``), the mode
@@ -519,7 +522,7 @@ class ChatSlotSDK:
         can only be tightened afterwards, never loosened, so the app's pick cannot
         reopen what the Gateway has already closed.
 
-        *sandbox* (seam level 122) sets a new chat's immutable floor before
+        *sandbox* (seam level 127) sets a new chat's immutable floor before
         publishing its slot. It accepts ``auto``, ``standard``, ``cc``, ``strict``
         or ``off``; a new floor cannot be looser than the gateway's request.
         A live slot, saved app metadata (even without messages), or saved floor
@@ -574,6 +577,8 @@ class ChatSlotSDK:
                 raise ChatSlotRefused(
                     f"{key!r} is a legacy key: it opens only a slot this app already holds"
                 )
+            # Its saved chat may be on its way back after a restart: the restore builds it.
+            await _host("kiro_crew.dashboard.owed_tabs", "until_not_owed")(state, key)
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):

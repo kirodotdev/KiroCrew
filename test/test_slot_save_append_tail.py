@@ -12,16 +12,18 @@ These tests drive the real save, ``_save_slot_to_history``, against a real file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from test_transcript_file_change_bound import KEY, _make_state, _write
 
 from kiro_crew import atomic_write as atomic_write_module
-from kiro_crew.dashboard import chat_persistence, display_verdicts
+from kiro_crew.dashboard import chat_persistence, display_verdicts, row_digests
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.slot_persistence import transcript_merge
 from kiro_crew.history import ConversationLog
@@ -355,3 +357,28 @@ def test_a_torn_tail_is_skipped_on_load_and_repaired_by_the_next_save(
     assert all(json.loads(ln) for ln in lines)
     assert b"cut sho" not in path.read_bytes()
     assert [json.loads(ln).get("meta", {}).get("mid") for ln in lines[-2:]] == ["m-9000", "m-9001"]
+
+
+def test_a_long_rows_digest_keeps_the_gil(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``hashlib`` lets go of the GIL for more than 2047 bytes at once. A save digests its
+    window under the transcript lock, and would wait for the GIL again after each long row."""
+    sizes: list[int] = []
+
+    class Spy:
+        def __init__(self, data: bytes = b"", *, digest_size: int) -> None:
+            self._real = hashlib.blake2b(digest_size=digest_size)
+            self.update(data)
+
+        def update(self, data: bytes) -> None:
+            sizes.append(len(data))
+            self._real.update(data)
+
+        def digest(self) -> bytes:
+            return self._real.digest()
+
+    monkeypatch.setattr(row_digests, "hashlib", SimpleNamespace(blake2b=Spy))
+    row = {"role": "tool", "content": "a line\n" * 2000}
+    edited = {**row, "content": row["content"][:-1] + "."}
+
+    assert row_digests.row_digest(row) != row_digests.row_digest(edited), "the end counts too"
+    assert max(sizes) <= 2047

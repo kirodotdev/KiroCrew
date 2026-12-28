@@ -118,6 +118,10 @@ LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
 #: first one's private stand-in stage while its masks were being placed.
 _LAUNCH_ATTEMPTS = 2
 
+#: How many times a file the gateway saves is sealed at most: again only when the name's
+#: file was replaced during the try.
+_SEAL_ATTEMPTS = 3
+
 
 class _StageRemoved(Exception):
     """A mount failed because the host removed the private stand-in stage mid-setup.
@@ -365,8 +369,10 @@ def enter_namespaces(launch, c2p_w, p2c_r):
         sys.exit(f"sandbox: unshare(NEWUSER) failed: errno {ctypes.get_errno()}")
     os.write(c2p_w, b"x")  # tell the parent
     os.close(c2p_w)
-    os.read(p2c_r, 1)  # wait for the maps
+    maps_written = os.read(p2c_r, 1)  # wait for the maps
     os.close(p2c_r)
+    if not maps_written:
+        sys.exit(1)  # the parent stopped before the maps and has printed why
 
     # Non-dumpable BEFORE the mount namespace exists, not just around the unreadable
     # mask's stage: a same-uid process that opened /proc/<pid>/root after
@@ -900,14 +906,16 @@ def main(plan, libc=None, argv=None):
             # Parent: write the identity uid/gid map.
             os.close(c2p_w)
             os.close(p2c_r)
-            os.read(c2p_r, 1)  # wait for the child to unshare(NEWUSER)
-            with open(f"/proc/{pid}/setgroups", "w") as f:
-                f.write("deny")
-            with open(f"/proc/{pid}/uid_map", "w") as f:
-                f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
-            with open(f"/proc/{pid}/gid_map", "w") as f:
-                f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
-            os.write(p2c_w, b"x")  # signal the child to proceed
+            # Empty when the child stopped before unshare(NEWUSER): it has printed why and
+            # has no namespace of its own to map, so only its exit status is left to pass on.
+            if os.read(c2p_r, 1):
+                with open(f"/proc/{pid}/setgroups", "w") as f:
+                    f.write("deny")
+                with open(f"/proc/{pid}/uid_map", "w") as f:
+                    f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
+                with open(f"/proc/{pid}/gid_map", "w") as f:
+                    f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
+                os.write(p2c_w, b"x")  # signal the child to proceed
             os.close(c2p_r)
             os.close(p2c_w)
             _, status = os.waitpid(pid, 0)
@@ -1000,6 +1008,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _mount_ids_at,
     _mount_points_below,
     _mount_private_tmpfs,
+    _name_reaches,
     _open_unreadable_stand_in,
     _pin_below_mask,
     _pin_over_themselves,
@@ -1010,6 +1019,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _record_sealed_source,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
+    _seal_once,
     _seal_path,
     _sealed_mounts_under,
     _ssh_include_matches,

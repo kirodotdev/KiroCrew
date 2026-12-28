@@ -32,8 +32,13 @@ from kiro_crew.agent import (
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
     _kirocrew_entry_is_muted,
+    _scope_has_entry,
 )
-from kiro_crew.dashboard.handlers.mcp_config_files import _config_entry_for, _global_mcp_json
+from kiro_crew.dashboard.handlers.mcp_config_files import (
+    _config_entry_for,
+    _extra_mcp_scopes,
+    _global_mcp_json,
+)
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
@@ -254,6 +259,54 @@ async def _app_owned_apply_refusal(changes: Iterable[Any]) -> web.Response | Non
     return None
 
 
+async def _shared_token_refusal(changes: Iterable[Any]) -> web.Response | None:
+    """The 409 for sharing a server whose token only Kiro Crew can read, else ``None``.
+
+    Its entry holds a reference to the vault. Another program would send that text as
+    the token, so its copy could never sign in. A change for a server the shared file
+    already holds adds nothing and is taken.
+    """
+    from kiro_crew.connections.access_token import uses_access_token
+
+    def shared() -> str | None:
+        files = {"kiroGlobal": _global_mcp_json()}
+        files.update({f"{scope.id}Global": scope.global_json for scope in _extra_mcp_scopes()})
+        for change in changes:
+            if not isinstance(change, dict) or change.get("uninstall"):
+                continue
+            name = str(change.get("name", "")).strip()
+            wanted = [path for key, path in files.items() if change.get(key)]
+            if not wanted or not uses_access_token(name, _get_kirocrew_entry(name)):
+                continue
+            if not all(_scope_has_entry(name, path) for path in wanted):
+                return name
+        return None
+
+    name = await asyncio.to_thread(shared)
+    if name is None:
+        return None
+    return web.json_response(
+        {
+            "error": (
+                f"{name!r} is signed in with an access token that only Kiro Crew can use, so "
+                f"it cannot be shared; add it in the other program and sign in there"
+            ),
+            "code": "mcp_server_token_not_shared",
+        },
+        status=409,
+    )
+
+
+async def _apply_refusal(
+    changes: list[Any], lock: Callable[[], AbstractAsyncContextManager[Any]]
+) -> web.Response | None:
+    """The answer for an apply batch refused as a whole before its first write."""
+    refused = await _builtin_apply_refusal(changes, lock)
+    if refused is None:
+        refused = await _app_owned_apply_refusal(changes)
+    return refused if refused is not None else await _shared_token_refusal(changes)
+
+
 async def _toggle_all_skip(enabled: bool) -> Callable[[str], bool]:
     """Which raw keys a toggle-all leaves alone.
 
@@ -273,7 +326,7 @@ async def _builtin_apply_refusal(
 
     Taken for the whole request before the apply's Phase 1, which uninstalls companion
     packages ahead of every scope write. The off test is the one Phase 2 applies (an
-    absent ``kirocrew`` means on), and it counts only a change that turns the server
+    absent ``kirocrew`` turns nothing off), and it counts only a change that turns the server
     off: the table sends a row's current presence with every edit, so a built-in the
     store already mutes keeps its tool and Globals edits. That store read is taken only
     for a built-in name, under *lock*, the MCP config file lock the caller holds for its
@@ -364,6 +417,23 @@ def _page_withholds_grant(
         and not mcp_entry_installs_server(crew_entry)
     )
     return placeholder, False
+
+
+async def _rebuild_for_ask_lists(names: Iterable[str]) -> None:
+    """Rebuild the agent specs when a server just switched on has tools set to Ask.
+
+    Its other tools are granted by name, and switching it off dropped those grants. Only
+    the rebuild knows them (``mcp_sources.sync_shared_server_refs``). Run it with no
+    config lock held; a failed one is logged, and those tools ask until the next.
+    """
+    from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
+    from kiro_crew.mcp_provenance import ask_tools
+
+    def _rebuild() -> None:
+        if any(ask_tools(_get_kirocrew_entry(name)) is not None for name in names):
+            rebuild_agent_spec("MCP server switched on")
+
+    await asyncio.to_thread(_rebuild)
 
 
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:

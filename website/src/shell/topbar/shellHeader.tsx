@@ -739,13 +739,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             // popover's metrics control its own ref (metricsSegment).
             const readouts = (withReadings: boolean, inFold: boolean): ReactNode[] => {
               const out: ReactNode[] = []
-              // Resource pressure indicator — always visible when tight/critical
-              if (sysMetrics?.posture && sysMetrics.posture !== 'ample' && sysMetrics.posture !== 'unknown') {
+              // Memory pill — always visible while the gateway asks for one
+              if (sysMetrics?.memoryPill) {
                 out.push(
                   <ResourcePostureChip
                     key="resource-health"
-                    posture={sysMetrics.posture}
-                    availableGb={sysMetrics.availableGb}
+                    pill={sysMetrics.memoryPill}
                     subagentCap={sysMetrics.subagentCap}
                     seg={seg}
                   />

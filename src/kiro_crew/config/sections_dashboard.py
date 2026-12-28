@@ -77,6 +77,7 @@ LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
 
 FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
+    "wecom_v2": ("mcp_events",),
 }
 
 #: Feature previews that read as on while the config does not name them. A person's
@@ -85,16 +86,16 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
 #: on by the owner's decision in docs/decisions (an App that declares no
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
-#: ``bot_messaging`` is on by the owner's ruling: Kiro bot messaging is a built-in
-#: feature, the gateway's own chat server between the owner and their Bots.
-FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("bot_messaging", "installed_app_crew_api")
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
-#: and ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer.
+#: ``ask_kiro_crew``, whose desktop app holds a global shortcut on this answer, and
+#: ``bot_messaging``, whose built-in chat server must respect an unread opt-out.
 FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG: tuple[str, ...] = (
     *FEATURE_PREVIEW_DEFAULT_ON,
     "ask_kiro_crew",
+    "bot_messaging",
 )
 
 
@@ -205,6 +206,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
     "visual_refresh",
+    # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
+    # channel servers (channel_servers.servers) at gateway start only while it and
+    # mcp_events are on.
+    "wecom_v2",
     # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
     # dashboard_save (schema, tool and save route) and the guide agents read.
     "widgets",
@@ -502,8 +507,8 @@ class DashboardConfig:
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
-            "bot_messaging and installed_app_crew_api, which read as on until set "
-            "false. The dashboard reads a change on its next read; a preview the "
+            "installed_app_crew_api, which reads as on until set false. "
+            "The dashboard reads a change on its next read; a preview the "
             "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
             "channel_servers) starts or stops only after a gateway restart.",
             properties={
@@ -771,8 +776,8 @@ class DashboardConfig:
             "Cautious Boot After Crash",
             "When the gateway starts and finds a recent loop-stall crash dump "
             "(under 30 minutes old) from the previous instance, stagger the "
-            "startup burst — MCP servers, cron scheduler, app backends, "
-            "session restores — with short pauses instead of launching "
+            "startup burst (MCP servers, cron scheduler, app backends) "
+            "with short pauses instead of launching "
             "everything at once, so a host still under memory pressure is "
             "not pushed straight back into the same collapse.",
             restart=True,
@@ -1542,6 +1547,14 @@ class DashboardConfig:
             "top bar. Off hides all three; Settings > About still shows that an update "
             "exists and every update action. An update the install requires (it is "
             "below the minimum version) is shown either way.",
+        ),
+    )
+    note_feedback: bool = field(
+        default=False,
+        metadata=_meta(
+            "Learn when to ping from my answers",
+            "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers "
+            "in a row of one kind make a rule for that Bot's later notes from that source.",
         ),
     )
     translucent_panels: str = field(

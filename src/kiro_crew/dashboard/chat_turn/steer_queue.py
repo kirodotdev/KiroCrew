@@ -4,6 +4,7 @@ steer arm (``_on_steer_consumed``)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_delivery import (
@@ -838,7 +839,9 @@ def _drop_stale_admissions(
     decision cannot go stale before the surviving entry becomes a turn. A drop
     is never silent: the queue card is retracted, a visible notice naming the
     changed constraint lands in the transcript, and the drop is written to the
-    SEL.
+    SEL. For an entry with a Shared Crew work record, that waits until the queue is
+    saved without it (`queue_removal`), so a crash cannot bring back a message
+    already announced as dropped; the entry itself is off the queue when this returns.
 
     A CROSS-SESSION delivery is reported in both directions. The entry carries
     the sending session as a slot key plus that slot's tab identity
@@ -854,8 +857,8 @@ def _drop_stale_admissions(
     if not slot._queue:
         return
     # circular import: session_control imports this package's modules at module level.
-    from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard import session_control as _sc
+    from kiro_crew.dashboard.queue_removal import save_removal, when_removal_known
 
     now = _sc.containment_snapshot(state, slot, on_probe_failure=True)
     _mirror_unverified = bool(now.get("mirror_unverified"))
@@ -891,21 +894,59 @@ def _drop_stale_admissions(
             doomed.append((q, changed))
     for q, changed in doomed:
         slot.queue_remove_by_id(q["id"])
-        # The broadcast is unconditional: the frontend's queue card was created
-        # by the producer's queue_push, not by a transcript placeholder row, so
-        # gating retraction on the (rare) placeholder existing would leave a
-        # card on screen for a message the server discarded. The placeholder
-        # removal is the separate, best-effort half.
         _remove_queued_by_id(slot.messages, q["id"])
-        state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": q["id"]})
-        _change = _sc.describe_containment_change(changed, mirror_unverified=_mirror_unverified)
-        # Another session's message, or a channel conversation's, has a sender
-        # who is told on its own transcript or in its channel (below), so the
-        # notice here offers no resend step; a message typed in this chat keeps it.
-        _from_session = (
-            _sc.send_origin_slot(q.get("meta")) not in ("", slot.key)
-            or _sc.channel_recipient_of(q.get("meta")) is not None
+        removal = save_removal(state, slot, [q])
+        # Announced once the save is known, which is now when none is needed.
+        when_removal_known(
+            removal,
+            partial(
+                _publish_admission_drop,
+                state,
+                slot,
+                q,
+                changed,
+                mirror_unverified=_mirror_unverified,
+                waited=removal is not None,
+            ),
         )
+
+
+def _publish_admission_drop(
+    state: DashboardState,
+    slot: _ChatSlot,
+    q: dict,
+    changed: list[str],
+    saved: bool,
+    *,
+    mirror_unverified: bool,
+    waited: bool,
+) -> None:
+    """Announce that :func:`_drop_stale_admissions` dropped *q*, already off the queue.
+
+    *saved* is False when a crash can still bring the entry back, and the chat is
+    told so. *waited* says this runs after the sweep returned: the chat may have
+    closed or been replaced by then, and such a chat gets no row.
+    """
+    # circular import: session_control imports this package's modules at module level.
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard import session_control as _sc
+    from kiro_crew.dashboard.chat_slack import slot_is_live
+    from kiro_crew.dashboard.queue_removal import tell_unsaved_removal
+
+    # The broadcast is unconditional: the frontend's queue card was created
+    # by the producer's queue_push, not by a transcript placeholder row, so
+    # gating retraction on the (rare) placeholder existing would leave a
+    # card on screen for a message the server discarded.
+    state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": q["id"]})
+    _change = _sc.describe_containment_change(changed, mirror_unverified=mirror_unverified)
+    # Another session's message, or a channel conversation's, has a sender
+    # who is told on its own transcript or in its channel (below), so the
+    # notice here offers no resend step; a message typed in this chat keeps it.
+    _from_session = (
+        _sc.send_origin_slot(q.get("meta")) not in ("", slot.key)
+        or _sc.channel_recipient_of(q.get("meta")) is not None
+    )
+    if not waited or slot_is_live(state, slot):
         slot.append(
             "notice",
             f"⚠️ Queued message dropped: {_change} after it was queued, so the "
@@ -917,58 +958,60 @@ def _drop_stale_admissions(
                 **({"from_session": 1} if _from_session else {}),
             ),
         )
-        # A cross-session delivery has a SENDER waiting on it, and the notice
-        # above is on the target's transcript, which that sender does not read.
-        # It was told at admission that the message was queued, so without this
-        # the one outcome it most needs — the message will never run — is the one
-        # it is never told. Read off the entry's own stamp, which is empty for a
-        # human-typed entry and for an entry restored after a restart: the
-        # restore path strips the stamp deliberately, because it names a write
-        # target and the metadata line is editable, so a delivery that outlives a
-        # restart is dropped without a report rather than reported to whoever an
-        # edited stamp named.
-        #
-        # The stamp's TAB identity rides along so the notice can only reach the
-        # slot object that sent the message. Named slot keys are reused, and the
-        # notifier refuses a key whose current occupant is a different tab.
-        _meta = q.get("meta")
-        _origin = _sc.send_origin_slot(_meta)
-        _sc.notify_send_origin_dropped(
-            state,
-            origin=_origin,
-            origin_tab=_sc.send_origin_tab(_meta),
-            target_slot=slot,
-            text=q.get("content") or "",
-            constraints=changed,
-            mirror_unverified=_mirror_unverified,
-        )
-        # A message a CHANNEL conversation queued here (a resumed dashboard
-        # session's Discord DM) has the same reader problem one step further
-        # out: it was told "queued" in the channel and reads neither this
-        # transcript nor the SEL. Same stamp discipline -- read off the entry,
-        # stripped on restore -- and the notice re-runs the outbound recipient
-        # check before anything is sent.
-        _sc.notify_channel_recipient_dropped(
-            state,
-            entry_meta=_meta,
-            target_slot=slot,
-            text=q.get("content") or "",
-            constraints=changed,
-            mirror_unverified=_mirror_unverified,
-        )
-        _sc.audit_queued_drop(slot, q["id"], changed, origin=_origin)
-        _log = logger.warning if _mirror_unverified and "mirrored" in changed else logger.info
-        _log(
-            "Dropped queued entry %s for slot %s at drain re-validation " "(newly held: %s%s)",
-            q["id"],
-            slot.key,
-            ",".join(changed),
-            (
-                "; mirror probe FAILED — refusal is fail-closed, not an observed link"
-                if _mirror_unverified and "mirrored" in changed
-                else ""
-            ),
-        )
+    if not saved:
+        tell_unsaved_removal(state, slot)
+    # A cross-session delivery has a SENDER waiting on it, and the notice
+    # above is on the target's transcript, which that sender does not read.
+    # It was told at admission that the message was queued, so without this
+    # the one outcome it most needs — the message will never run — is the one
+    # it is never told. Read off the entry's own stamp, which is empty for a
+    # human-typed entry and for an entry restored after a restart: the
+    # restore path strips the stamp deliberately, because it names a write
+    # target and the metadata line is editable, so a delivery that outlives a
+    # restart is dropped without a report rather than reported to whoever an
+    # edited stamp named.
+    #
+    # The stamp's TAB identity rides along so the notice can only reach the
+    # slot object that sent the message. Named slot keys are reused, and the
+    # notifier refuses a key whose current occupant is a different tab.
+    _meta = q.get("meta")
+    _origin = _sc.send_origin_slot(_meta)
+    _sc.notify_send_origin_dropped(
+        state,
+        origin=_origin,
+        origin_tab=_sc.send_origin_tab(_meta),
+        target_slot=slot,
+        text=q.get("content") or "",
+        constraints=changed,
+        mirror_unverified=mirror_unverified,
+    )
+    # A message a CHANNEL conversation queued here (a resumed dashboard
+    # session's Discord DM) has the same reader problem one step further
+    # out: it was told "queued" in the channel and reads neither this
+    # transcript nor the SEL. Same stamp discipline -- read off the entry,
+    # stripped on restore -- and the notice re-runs the outbound recipient
+    # check before anything is sent.
+    _sc.notify_channel_recipient_dropped(
+        state,
+        entry_meta=_meta,
+        target_slot=slot,
+        text=q.get("content") or "",
+        constraints=changed,
+        mirror_unverified=mirror_unverified,
+    )
+    _sc.audit_queued_drop(slot, q["id"], changed, origin=_origin)
+    _log = logger.warning if mirror_unverified and "mirrored" in changed else logger.info
+    _log(
+        "Dropped queued entry %s for slot %s at drain re-validation " "(newly held: %s%s)",
+        q["id"],
+        slot.key,
+        ",".join(changed),
+        (
+            "; mirror probe FAILED — refusal is fail-closed, not an observed link"
+            if mirror_unverified and "mirrored" in changed
+            else ""
+        ),
+    )
 
 
 def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
@@ -1095,10 +1138,14 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
-    if _consumed:
-        # The text so far answers the message before the steer. _on_text_chunk cuts
-        # it off at the next text, when the steer's own row is normally written. Text
-        # held after a quiet end is old too: it is replayed right after this.
+    if event.job_notice and turn._terminal_directive_applied:
+        turn._held_after_job_notice = []
+    if _consumed or (event.text and not event.runtime_global):
+        # The text so far answers what came before the steer, whoever sent it: a person,
+        # a hook's note, a job's notice. _on_text_chunk cuts it off at the next text,
+        # when a person's steer normally has its own row. Text held after a quiet end is
+        # old too: it is replayed right after this. An echo that names no steer (no
+        # text) or no session cuts nothing.
         turn._steer_break_owed = len(turn._echo_held) + len(turn._held_after_terminal)
     turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)

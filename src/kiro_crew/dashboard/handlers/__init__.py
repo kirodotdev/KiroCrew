@@ -136,6 +136,10 @@ from kiro_crew.dashboard.handlers.connections import (  # noqa: E402, F401
     api_connections_test,
     api_mcp_oauth_relay,
 )
+from kiro_crew.dashboard.handlers.connections_access_token import (  # noqa: E402, F401
+    api_connections_access_token_delete,
+    api_connections_access_token_post,
+)
 from kiro_crew.dashboard.handlers.connections_app_manifest import (  # noqa: E402, F401
     api_connections_app_manifests,
 )
@@ -399,11 +403,14 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_ack,
     api_notification_agent_dismiss,
     api_notification_agent_push,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
     api_notification_inbox_dismiss,
     api_notification_unack,
     api_notifications,

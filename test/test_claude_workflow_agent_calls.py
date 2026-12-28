@@ -361,9 +361,10 @@ def test_the_background_readers_listing_counts_every_subagent(tmp_path, monkeypa
     subagents = tmp_path / "s" / "subagents"
     names = ["agent-1", "workflows/wf_1/agent-2", "workflows/wf_1/log", "agent-3"]
     paths = [subagents / f"{name}.jsonl" for name in names]
+    # In 2023, two seconds apart: FAT stores two-second stamps and no date before 1980.
     for age, path in enumerate(paths):
         _append(path, _result_row())
-        os.utime(path, (1_000.0 + age, 1_000.0 + age))
+        os.utime(path, (1_700_000_000.0 + 2 * age, 1_700_000_000.0 + 2 * age))
 
     listed = [path for _mtime, path, _size in cbc.newest_transcripts(tmp_path / "s")]
 

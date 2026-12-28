@@ -40,18 +40,33 @@ const lastCall = () => {
   return { url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined }
 }
 
+describe('api.forgetDesktopAgentContext', () => {
+  it('names the context alone, on the summon route', async () => {
+    fetchMock.mockResolvedValue(res(200, { front_app: null }))
+    await api.forgetDesktopAgentContext(7)
+    expect(lastCall()).toMatchObject({ method: 'POST', body: { forget: 7 } })
+    expect(lastCall().url).toContain('/api/computer-use/desktop-agent/summon')
+  })
+})
+
 describe('api.askDesktopAgent', () => {
+  it('names what the panel showed of the front app, and never its name', async () => {
+    fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
+    await api.askDesktopAgent(false, 'send-1', undefined, { id: 'c1', selection: false, document: 'budget.xlsx', read: 1 })
+    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1', clicked: false, context: { id: 'c1', selection: false, document: true } })
+  })
+
   it('posts the new flag and answers the slot', async () => {
     fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
-    await expect(api.askDesktopAgent(true, 'send-1')).resolves.toEqual({ ok: true, slot: 'desktop-1', session_key: 'session-1' })
-    expect(lastCall()).toMatchObject({ method: 'POST', body: { new: true, send_id: 'send-1' } })
+    await expect(api.askDesktopAgent(true, 'send-1')).resolves.toEqual({ ok: true, slot: 'desktop-1', session_key: 'session-1', stops: 0 })
+    expect(lastCall()).toMatchObject({ method: 'POST', body: { new: true, send_id: 'send-1', clicked: false } })
     expect(lastCall().url).toContain('/api/computer-use/desktop-agent/ask')
   })
 
   it('answers a 409 with its error code', async () => {
     fetchMock.mockResolvedValue(res(409, { error: 'desktop_agent_busy' }))
     await expect(api.askDesktopAgent(false, 'send-1')).resolves.toEqual({ ok: false, error: 'desktop_agent_busy' })
-    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1' })
+    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1', clicked: false })
   })
 
   it('answers a 409 without a readable code as a bare refusal', async () => {
@@ -59,10 +74,10 @@ describe('api.askDesktopAgent', () => {
     await expect(api.askDesktopAgent(false, 'send-1')).resolves.toEqual({ ok: false, error: '' })
   })
 
-  it('names no message for words the person did not say', async () => {
+  it('says so of words the person clicked', async () => {
     fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
-    await api.askDesktopAgent(false)
-    expect(lastCall().body).toEqual({ new: false })
+    await api.askDesktopAgent(false, 'send-1', true)
+    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1', clicked: true })
   })
 
   it('answers a reply without a slot as a refusal', async () => {

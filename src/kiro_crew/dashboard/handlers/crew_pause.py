@@ -386,7 +386,7 @@ _SETTLE_TRIES = 25
 _SETTLE_STEP_SECS = 0.2
 
 
-def _rearm_withheld_synthesis(state: Any, slot: Any) -> None:
+def rearm_withheld_synthesis(state: Any, slot: Any) -> None:
     """Re-ask a sub-agent synthesis the pause withheld, for an idle session.
 
     While paused the synthesis stays armed, and the recheck that found it held
@@ -450,7 +450,7 @@ async def _hand_back(
             # The restored card was stale and is gone: the stopped turn is
             # still owed, so Continue it (or stay paused when that is refused).
         if not stopped:
-            _rearm_withheld_synthesis(state, slot)
+            rearm_withheld_synthesis(state, slot)
             return "idle"
         await chat_handlers.continue_slot_turn(
             state, slot, directive_user_origin=True, allow_restored_queue=True

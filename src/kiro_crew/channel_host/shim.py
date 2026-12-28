@@ -65,7 +65,7 @@ STOP_PAGES_MAX = 20
 #: The heartbeat a push stream asks for; three missed ones end the stream as dead.
 HEARTBEAT_MS = 15_000
 #: What a server says in a stream frame's or a poll result's ``_meta``
-#: (``kirocrew_channel_kit.events``, ``kirocrew_channel_slack.events``). Believed only
+#: (``kirocrew_channel_kit.events``, ``kirocrew_channel_kit.inbox_events``). Believed only
 #: under the MAC, and only while the start that made it runs (:meth:`EventsShim._stream`).
 NONCE_META = "io.kirocrew/nonce"
 MAC_META = "io.kirocrew/mac"
@@ -339,6 +339,8 @@ class EventsShim:
             event["data"]["workspace"] = workspace
             # Asked when the message is taken (``boot.proven_listed``).
             event["vouched"] = vouched if is_live else None
+            # The page's own origin proof, live or read back alike (``boot.heard``).
+            event["page_vouched"] = vouched or None
             if event["eventId"] in self._seen:
                 # Taken before (a Stop answered while a message was held, say): saved,
                 # so a later open does not bring it again to a shim that forgot it.

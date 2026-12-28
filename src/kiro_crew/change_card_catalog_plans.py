@@ -696,11 +696,10 @@ def build_preview(
                     "per_day": _goals.wakes_per_day(every, offer["hours"]),
                 }
             )
-            goal_body["heartbeat_offer"] = (
-                _goals.HEARTBEAT_OFFER_ACCEPTED
-                if offer["checked"]
-                else _goals.HEARTBEAT_OFFER_DECLINED
-            )
+            if offer["checked"]:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_ACCEPTED
+            elif context.get(HEARTBEAT_UNTOUCHED_KEY) is not True:
+                goal_body["heartbeat_offer"] = _goals.HEARTBEAT_OFFER_DECLINED
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         out["apply"] = [step("PUT", _goal_path(str(snapshot["slug"])), goal_body)]
         if offer is not None and offer["checked"]:
@@ -1245,7 +1244,8 @@ def _template_server_preview(
     origin = p["origin"]
     registry = origin.get("source") == "registry"
     where = (
-        f"from the MCP registry ({origin.get('registry_id')}), new to this machine"
+        f"from {origin.get('registry_name') or 'the MCP registry'} "
+        f"({origin.get('registry_id')}), new to this machine"
         if registry
         else "already installed on this machine"
     )
@@ -1655,6 +1655,20 @@ def _create_schedule_index(evidence: list[dict[str, Any]]) -> int:
 
 #: The ``field`` of a ``crewmate.goal`` card's Heartbeat checkbox row.
 GOAL_HEARTBEAT_FIELD = "heartbeat_offer"
+#: The private context mark of a goal card whose Heartbeat checkbox the gateway unticked
+#: and nobody has touched since: applying it answers nothing about the Heartbeat.
+HEARTBEAT_UNTOUCHED_KEY = "heartbeat_untouched"
+
+
+def heartbeat_untouched(rec: dict[str, Any], params: dict[str, Any]) -> bool:
+    """Whether card *rec*, previewed again with *params*, keeps the mark.
+
+    A preview that flips the checkbox is the person's own answer and ends it for good,
+    so a box they tick and untick again is a no.
+    """
+    return (rec.get("context") or {}).get(HEARTBEAT_UNTOUCHED_KEY) is True and params.get(
+        "heartbeat"
+    ) is False
 
 
 def _goal_heartbeat_offer(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:

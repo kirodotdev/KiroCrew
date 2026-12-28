@@ -17,6 +17,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -43,7 +44,7 @@ _UNCLEAR = (
     "The store gave no clear answer ({}), so this may have worked. In a minute, list the "
     "schedules, and call again only if it is still needed."
 )
-_TIMES = ("at", "in_seconds", "cron")
+_TIMES = ("at", "in_seconds", "cron", "idle_seconds")
 
 
 def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
@@ -52,11 +53,18 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
 
     given = [name for name in _TIMES if body.get(name) is not None]
     if len(given) != 1:
-        return "Give one of at, in_seconds or cron."
+        return "Give one of at, in_seconds, cron or idle_seconds."
     zone = body.get("timezone")
     if zone is not None and not isinstance(zone, str):
         return "timezone must be an IANA name such as Europe/Berlin."
     kind = given[0]
+    if kind == "idle_seconds":
+        from kiro_crew.scheduling import idle
+
+        quiet = body["idle_seconds"]
+        if type(quiet) is not int or not idle.SOONEST_SECS <= quiet <= idle.LATEST_SECS:
+            return f"idle_seconds must be a whole number from {idle.SOONEST_SECS} to 86400."
+        return {"every_secs": quiet}
     if kind == "cron":
         expr = body["cron"]
         if not isinstance(expr, str) or not expr.strip():
@@ -132,7 +140,11 @@ async def _answer(
         rows = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."
     if op == "cancel":
-        if chat is not None and await wakes.cancel(chat, str(body.get("id") or "")):
+        job_id = str(body.get("id") or "")
+        quiet = wakes.idle_every(job_id) is not None
+        if chat is not None and await wakes.cancel(chat, job_id):
+            if quiet:
+                return "Cancelled. A wake-up it already sent is dropped."
             return "Cancelled. A wake-up it already sent still comes once."
         return "No such schedule wakes this chat."
     return "op must be schedule, list or cancel."
@@ -148,26 +160,40 @@ async def _conversation(state: Any, slot: Any, op: object) -> Conversation | Non
     return conversation_of(slot)
 
 
-def _calling_slot(state: Any, session_key: str) -> Any:
-    """The tab whose running turn is the caller's. None with no such turn, and with two:
-    tabs can share a session, and neither may lend the other its rights."""
+def _running_slots(state: Any, session_key: str) -> list[Any]:
+    """The tabs that run a turn on *session_key* now: tabs can share a session."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    running = [
+    return [
         slot
         for slot in list(state._slots.values())
         if slot.turn_running and effective_session_key(slot) == session_key
     ]
+
+
+def _calling_slot(state: Any, session_key: str) -> Any:
+    """The tab whose running turn is the caller's. None with no such turn, and with two:
+    tabs can share a session, and neither may lend the other its rights."""
+    running = _running_slots(state, session_key)
     return running[0] if len(running) == 1 else None
 
 
-async def _is_its_call(state: Any, session_key: str, tool: str, args: dict[str, Any]) -> bool:
+async def _is_its_call(
+    state: Any,
+    session_key: str,
+    tool: str,
+    args: dict[str, Any],
+    alive: Callable[[], bool] = lambda: True,
+) -> bool:
     """Whether the running turn itself made this call: a late one of the turn before it
     comes with the same session. The harness's frame of the call may be read a moment
-    after the call is here."""
+    after the call is here. *alive* is asked before each look: once it says no, the frame
+    a later look would find is not this turn's."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
+        if not alive():
+            return False
         if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)

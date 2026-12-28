@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.constants import MAX_SHORT_STRING
-from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION
+from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION, LESSON_NEGATIVE_INSTRUCTION
 from kiro_crew.validation_parts.core_agent_schemas import LEARN_ADD_SCHEMA, LEARN_UPDATE_SCHEMA
 from kiro_crew.validation_parts.input_bounds import (
     LESSON_LIST_LIMIT,
@@ -99,7 +99,7 @@ def schemas() -> list[dict[str, Any]]:
                 "parameter: pass repo_scope to restrict a lesson to one codebase. "
                 "A refused, deduped or unchanged result means nothing was written: "
                 "never tell the user the lesson was saved. Give the rule (what to "
-                "do); negative (what not to do) is optional."
+                "do); negative (the thing to avoid) is optional."
             ),
             "inputSchema": {
                 "type": "object",
@@ -110,7 +110,7 @@ def schemas() -> list[dict[str, Any]]:
                         "description": (
                             f"The lesson to remember. HARD LIMIT {_rule_max} "
                             "characters — longer rules are REJECTED (not truncated), "
-                            "so keep it concise. Put 'what not to do' in the separate "
+                            "so keep it concise. Put the thing to avoid in the separate "
                             "'negative' field rather than inlining a long '-- NOT: ...' "
                             "clause here, and split unrelated corrections into multiple "
                             "learn_add calls instead of one oversized rule."
@@ -125,8 +125,8 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": _neg_max,
                         "description": (
-                            f"What NOT to do (optional). HARD LIMIT {_neg_max} "
-                            "characters — rejected if exceeded."
+                            f"{LESSON_NEGATIVE_INSTRUCTION} HARD LIMIT "
+                            f"{_neg_max} characters — rejected if exceeded."
                         ),
                     },
                     "repo_scope": {

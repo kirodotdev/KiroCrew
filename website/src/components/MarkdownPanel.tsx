@@ -1,4 +1,4 @@
-import { composerDraftStoreFor, hasComposerDraft } from '../utils/composerDraftStore'
+import { composerDraftStoreFor, hasComposerDraft, type ComposerDraftSnapshot } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
@@ -22,7 +22,7 @@ import { findBestOccurrence, findLooseSpan, indexPage, rangesForSpan, unselectab
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
 import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
 import { downloadFileName } from '../utils/fileReadUrl'
-import { dropDeliveredComments, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
+import { commentsSaveFailed, dropDeliveredComments, forgetCommentsSaveFailure, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
 import { copyToClipboard } from '../utils/clipboard'
 import { anchorFromRange } from '../utils/selectionAnchor'
 import { isEditableTarget } from '../utils/editableTarget'
@@ -97,7 +97,9 @@ interface Props {
    *  travels the same way, for the same read. */
   onDiskContent?: (c: string, binary?: boolean, partial?: PartialCause | false) => void
   onSave: (filePath: string, content: string) => Promise<void>
-  onClose: () => void
+  /** `commentAsked` is true when the close guard already asked about, and the
+   *  user confirmed discarding, a comment, so a host need not ask again. */
+  onClose: (commentAsked: boolean) => void | boolean | Promise<void | boolean>
   liveWatch?: boolean
   /** Hands the comment batch to chat. Returning (or resolving) `false`, or
    *  throwing, means the send was refused and the batch stays pending; any
@@ -245,6 +247,14 @@ export interface MarkdownPanelHandle {
    *  disk first, the way the close does, so a file deleted under a live stream
    *  is found before the buffer -- then its only copy -- is replaced. */
   requestNavigate: (nav: (stillClean: () => boolean) => void) => void
+  /** Whether this panel holds comments nothing else has: a comment draft (the
+   *  open box's, or one stored for this file by a teardown), or added comments
+   *  a full localStorage refused to store. For a host that
+   *  closes the tab without `requestClose` (a batch close asks once for many). */
+  hasUnsavedComments: () => boolean
+  /** Drop what `hasUnsavedComments` reports, after the host's own confirmation:
+   *  every saved draft and the refused-save record. */
+  discardComments: () => void
 }
 
 export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPanel({ filePath, content, binary, partial, placeholder, onContentChange, onDiskContent, onSave, onClose, liveWatch, onSubmitComments, connected = true, connecting = false, onRefresh, reserveWidth, initialDiffMode, readOnly = false, onDiffModeChange, embedded, active = true, savedBaseline, revealLine, onRevealConsumed, browserRail, railOpen, onRailToggle, scrollMemoryKey, commentDraftKey, onFolderOpen, onFileOpen, onPopout, onLastCopyChange, commentStatus }: Props, ref) {
@@ -679,18 +689,41 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // The image box being commented on (see `useImageBoxComments`), declared
   // here because the draft guards discard it.
   const imageBox = useImageBoxDraft(filePath, readOnly, commentsKey)
-  const { hasText: hasImageDraftText, discard: discardImageDraft } = imageBox
+  const { hasText: hasImageDraftText, hasKeptText: hasKeptImageDraftText, discard: discardImageDraft } = imageBox
   const hasCommentDraft = useCallback(() => composerDraftRef.current || hasImageDraftText(), [hasImageDraftText])
   const handleComposerDraftChange = useCallback((hasDraft: boolean, passage: { anchor: string; start: number } | null) => {
     composerDraftRef.current = hasDraft
     composerDraftPassageRef.current = hasDraft ? passage : null
   }, [])
-  const clearActiveDraftSlot = useCallback(() => {
+  const clearActiveDraftSlot = useCallback((clearTextDraft = true) => {
     const p = composerDraftPassageRef.current
-    if (p) composerDraftStore.clear(p.anchor, p.start)
+    if (clearTextDraft && p) composerDraftStore.clear(p.anchor, p.start)
+    composerDraftRef.current = false
     composerDraftPassageRef.current = null
     if (hasImageDraftText()) discardImageDraft()
   }, [composerDraftStore, hasImageDraftText, discardImageDraft])
+  // What closing the tab leaves behind: the open box's draft, and any text
+  // draft a teardown (a chat switch) stored for this file with no box open,
+  // which comes back the next time its passage is selected; a draft a post in
+  // flight holds is that flight's to settle. (A stored image
+  // box comes back on mount and guards a close through
+  // `hasKeptImageDraftText`, placed or not.) A
+  // read-only panel shares the store with the file's own tab and leaves it to
+  // that tab.
+  const snapshotCloseDrafts = useCallback(
+    (): ComposerDraftSnapshot => readOnly ? {} : composerDraftStore.snapshotUnheld(),
+    [readOnly, composerDraftStore],
+  )
+  const batchCloseDraftSnapshotRef = useRef<ComposerDraftSnapshot>({})
+  const discardCloseDrafts = useCallback((snapshot: ComposerDraftSnapshot) => {
+    if (!readOnly) composerDraftStore.clearAll(snapshot)
+    // The snapshot clears text conditionally. This still resets the open-box
+    // bookkeeping. An image box the close asked about goes too, placed or not,
+    // so a confirmed discard does not come back on reopen. One it did not ask
+    // about (drawn here, its image edited away) stays stored, as on main.
+    clearActiveDraftSlot(false)
+    if (hasKeptImageDraftText()) discardImageDraft()
+  }, [clearActiveDraftSlot, hasKeptImageDraftText, discardImageDraft, readOnly, composerDraftStore])
   /** Run `proceed` unless an unsaved comment draft would be lost, in which case
    *  ask first — in the draft's own words, since "unsaved changes" would read as
    *  file edits at risk. */
@@ -853,6 +886,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     if (editing) { pendingAnchorRef.current = null; clearHighlightMarks(); window.getSelection()?.removeAllRanges() }
   }, [editing, clearHighlightMarks])
 
+  const savedKeysRef = useRef(new Set<string>())
   // Centralize persistence: fires on any comments mutation (add / remove /
   // submit-clear) and after the entry sync-reset above. Keeping it in one
   // place avoids duplicate writes from StrictMode double-invoked updaters and
@@ -861,8 +895,14 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // A read-only panel (wtdiff) owns no drafts, so it never writes to the
     // per-path store (#9695) — otherwise it would clobber the file tab's.
     if (readOnly) return
+    savedKeysRef.current.add(commentsKey)
     persistFileComments(draftsRef.current, commentsKey, comments)
   }, [comments, commentsKey, readOnly])
+
+  // Comments a refused write left in this panel's memory go with it when it
+  // unmounts (chat switch, panel collapse), so nothing is left for a reload to
+  // warn about.
+  useEffect(() => () => { for (const key of savedKeysRef.current) forgetCommentsSaveFailure(key) }, [])
 
   // ── Inline comment anchor highlights (CSS Custom Highlight API) ─────────
   // The markdown preview is react-markdown-reconciled, so we must NOT inject
@@ -1230,23 +1270,32 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.close_unverified_button'),
       }))) return
     } else if (dirtyNow) {
-      // An open comment draft is unsaved work too: closing discards it. The
-      // prompt names what is at risk — file edits take precedence when both are.
+      // File edits take precedence when both kinds of work are at risk. The
+      // comment gets its own prompt below because this one does not name it.
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_changes'),
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
-    } else if (hasCommentDraft()) {
+    }
+    const closeDraftSnapshot = snapshotCloseDrafts()
+    const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0
+    // Added comments are safe to close over only once stored: a full
+    // localStorage leaves them in this panel alone.
+    const commentAsked = commentDraftAtStake || (!readOnly && commentsSaveFailed(commentsKey))
+    if (commentAsked) {
       if (!(await ask({
         title: i18nT('components.markdownPanel.discard_unsaved_comment'),
         confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
         // A host close can land while the panel is full screen.
         layer: 'top',
       }))) return
-      clearActiveDraftSlot()
     }
-    onClose()
-  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, clearActiveDraftSlot, partialCopyRef, hasCommentDraft])
+    // A host such as the file pop-out can still decline its own final close.
+    // Do not clear drafts until that callback confirms the document is gone.
+    if ((await onClose(commentAsked)) === false) return
+    discardCloseDrafts(closeDraftSnapshot)
+    if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+  }, [lastCopy, liveWatch, filePath, adoptDisk, bufferIsLastCopy, downloadLastCopy, onClose, confirm, discardCloseDrafts, partialCopyRef, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, readOnly, commentsKey])
   // Mirrors `lastCopy` for the navigate predicate below, which the host asks
   // after its own await.
   const lastCopyRef = useRef(lastCopy)
@@ -1276,13 +1325,16 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     // re-asks it after its file read: the user can start typing during the read,
     // so an answer computed here would already be stale.
     let unsure = false
-    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current) {
+    // Added comments a full localStorage did not store live only in this
+    // panel, so a re-target would drop them like an open draft.
+    const commentsUnsaved = () => !readOnly && commentsSaveFailed(commentsKey)
+    if (liveWatch && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current) {
       const verdict = await adoptDisk({ quietFailure: true })
       unsure = verdict !== 'ok' && verdict !== 'missing'
       if (verdict === 'missing' && bufferIsLastCopy()) unsure = true
     }
-    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !lastCopyRef.current)
-  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft])
+    nav(() => !unsure && !dirtyRef.current && !hasCommentDraft() && !commentsUnsaved() && !lastCopyRef.current)
+  }, [liveWatch, adoptDisk, bufferIsLastCopy, hasCommentDraft, readOnly, commentsKey])
 
   // Expose the guarded close so an external control (e.g. the Files-tab inline
   // preview's "Back to files" bar) routes through the same dirty confirmation
@@ -1292,7 +1344,20 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // received the promise could `act()` on it un-awaited and wedge React's act
   // scope in tests — the close outcome is observable via onClose only. The
   // same for `requestNavigate`: its outcome is the `nav` call.
-  useImperativeHandle(ref, () => ({ requestClose: (opts) => { void guardedClose(opts?.beforePrompt) }, requestNavigate: (nav) => { void guardedNavigate(nav) } }), [guardedClose, guardedNavigate])
+  useImperativeHandle(ref, () => ({
+    requestClose: (opts) => { void guardedClose(opts?.beforePrompt) },
+    requestNavigate: (nav) => { void guardedNavigate(nav) },
+    hasUnsavedComments: () => {
+      const snapshot = snapshotCloseDrafts()
+      batchCloseDraftSnapshotRef.current = snapshot
+      return hasCommentDraft() || hasKeptImageDraftText() || Object.keys(snapshot).length > 0 || (!readOnly && commentsSaveFailed(commentsKey))
+    },
+    discardComments: () => {
+      discardCloseDrafts(batchCloseDraftSnapshotRef.current)
+      batchCloseDraftSnapshotRef.current = {}
+      if (!readOnly) forgetCommentsSaveFailure(commentsKey)
+    },
+  }), [guardedClose, guardedNavigate, snapshotCloseDrafts, hasCommentDraft, hasKeptImageDraftText, discardCloseDrafts, readOnly, commentsKey])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

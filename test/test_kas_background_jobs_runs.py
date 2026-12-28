@@ -127,7 +127,7 @@ def test_a_run_that_reads_its_jobs_gets_them_with_long_calls_moved(preview, key)
 
 
 def test_a_run_gets_no_jobs_where_kiro_crews_own_job_limits_do_not_watch(preview, monkeypatch):
-    # A gateway with no dashboard installs no job cap, memory relief or Trust stop.
+    # A gateway with no dashboard installs no run-time limit, memory relief or Trust stop.
     monkeypatch.setattr(bt.STORE, "watched", lambda: False)
     settle.admit("cron:nightly")
     try:
@@ -1019,18 +1019,29 @@ async def test_a_job_a_report_turn_starts_after_the_run_ended_is_stopped_and_nam
     assert await settle.stop_after_run(run, "the next") == "the next"
 
 
+def test_one_turn_that_tells_of_two_jobs_leaves_neither_to_wait_for(run):
+    settle.admit("cron:nightly")
+    try:
+        settle.track("cron:nightly", run)
+        for job in (JOB, "job-2"):
+            bt.STORE.upsert(SID, bt.BACKEND_KAS, job, status=bt.STATUS_COMPLETED)
+            bt.STORE.note_wake_notification(SID, job)
+        assert bt.STORE.note_wake_start(SID, object()) is True
+        settle.begin_wake("cron:nightly", run)
+        assert settle._unread_end("cron:nightly", SID) is False
+    finally:
+        settle.release("cron:nightly")
+
+
 def test_a_check_in_turn_for_a_running_job_leaves_its_end_to_read(run):
     # KAS checks in on a running job: that turn is not the job's outcome.
     settle.admit("cron:nightly")
     try:
         settle.track("cron:nightly", run)
         _start_job()
-        orig = bt.STORE.wake_task_id
-        bt.STORE.wake_task_id = lambda _sid: JOB  # type: ignore[method-assign]
-        try:
-            settle.begin_wake("cron:nightly", run)
-        finally:
-            bt.STORE.wake_task_id = orig  # type: ignore[method-assign]
+        bt.STORE.note_wake_notification(SID, JOB)
+        assert bt.STORE.note_wake_start(SID, object()) is True
+        settle.begin_wake("cron:nightly", run)
         run.end_job(wake=False)
         assert settle._unread_end("cron:nightly", SID) is True
     finally:

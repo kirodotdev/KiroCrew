@@ -588,7 +588,7 @@ Exactly what `validation.build_tool_response` emits:
 {"content": [{"type": "text", "text": "…"}]}
 ```
 
-Text only, capped at `MAX_RESPONSE_LEN`. **There is no `isError` field and no
+Text only, at most `render.REPLY_LIMIT` long. **There is no `isError` field and no
 image block** — `build_tool_response` adds an image block only to an answer that
 is a `validation.TextWithImage`, and no computer-use handler returns one (the one
 producer is the browser `screenshot` op with `inline: true`), so "tree-first,
@@ -679,7 +679,7 @@ data only and the line cannot be written twice.
 |---|---|---|
 | `no readback for this action` | no fact, or a read through another handle | check the refreshed state below |
 | `web content echoes writes` | the element sits under an `AXWebArea`, or on Linux is or sits under an AT-SPI `document web`: a web field's accessibility value echoes a write whether or not the page's script took it | the page can show a value it did not take, so look for its response in a screenshot |
-| `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save | the refreshed state below can show a change the app does not save |
+| `the document edit is not registered` | the element's window holds an `AXDocument`: the readback shows whether the value changed, but an accessibility write leaves the edit outside the app's undo and save, and a toolbar box can drop it | the refreshed state below can show a value the app does not take or save, so type it with computer_type_text instead; select the old text first if yours replaces it. A font or size box changes only text you selected first |
 | `the value cannot be read back` | a read failed, ran past its budget, or answered neither the old state nor the written one | check the refreshed state below |
 | `the app did not answer in time; the action may have landed` | `timed_out`: the action itself got no answer before its timeout, so nothing was read back and the app may still have done it. On Windows, where the system's client supports it, a pattern call or `SetValue` that returns `UIA_E_TIMEOUT` (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)); on macOS a click-ladder action the timeout classifier calls timed out (see "A macOS click that times out" below) | check the refreshed state below before you repeat it |
 
@@ -860,26 +860,100 @@ that a claimed saving, or a new cost, is a number CI checks. The lengths are wha
 dispatcher returns. The windows are models, not recordings, so the numbers are
 estimates; what a real session spends is in its usage records.
 
-**A tree longer than the response ends at a row, with its notes.** The transport
-keeps the first `MAX_RESPONSE_LEN` characters of a result, so a tree rendered past
-that would end mid-row and lose every line after the rows: the walk's truncation
-note, the window origin line and the screenshot path. `render.render_tree` renders
-the rows and, when the whole text is longer than `TREE_RESPONSE_BUDGET`
-(`MAX_RESPONSE_LEN` less `RESPONSE_RESERVE`, the room the dispatcher's action line
-and notes around the tree take), keeps the longest run of leading rows that fits. It
-measures again after redaction, which can lengthen a row, and adds
-`RESPONSE_CUT_NOTE` after the last row shown: how many of the walked elements are
-shown, and that a lower `text_limit` or `max_tree_nodes` fits more. It returns a
-`RenderedTree`, a `str` whose `shown` names the indices of the rows it shows, and
+**A reply stays under what the engine passes on whole, and the cut keeps the
+content.** KAS gives its model a tool result only while the joined text is under
+30,000 UTF-16 units. From there on it saves the text to a file and gives the model the
+first and last 500 characters, so a mail or notes window read as its title and one
+line. `render.REPLY_LIMIT` (29,000, measured by `render.reply_length`: UTF-16 units
+after the NFC normalization the transport applies) is the most any computer-use reply
+takes, for every engine: none is known to cut sooner, and the transport's own
+`MAX_RESPONSE_LEN` is far above it. The renderer does not know which engine asked.
+`render.render_tree` renders the rows and, when the whole text is longer than
+`TREE_RESPONSE_BUDGET` (`REPLY_LIMIT` less `RESPONSE_RESERVE`, the room the
+dispatcher's action line and notes around the tree take), keeps the rows
+`tree_cut.wanted` puts first. A walk lists a sidebar before the content beside it, so
+the order is not the walk's: the focused record; everything above it, password fields
+and selected rows; then what can be seen inside the window and the scroll areas and
+lists around it; then the rest; and last the
+records that say nothing (no text, trait or listed action). Within each, every list
+gives `LIST_TURN` records, or `LIST_LENGTH` of text, before the next records of any list, so one long list cannot
+take the room of the open message. A row's cells count as its list's, and a list is
+counted among the records of the same step, so a scrolled list starts at its first
+visible row. The titles, the selection and each row have a most of their own
+(`TITLE_SHARE`, `SELECTION_SHARE`, `ROW_SHARE`), so no single text takes the reply: a
+longer one is cut with `…`, and its row keeps its index, role and label. These apply
+only to a tree that is over the budget, and when they are enough every row stays.
+**Credentials go before anything is cut or placed.** The redactor knows a credential by
+all of it and by what stands around it. `render.cleaned` runs once, where a walk comes in
+(`service.snapshot`), and reads every text of the window (the app's name, the title, each
+row's label and value, the selection) as the app gave it, uncut, in document order and as
+one document (`credential_fields.clean_rows`). It takes the credentials out of the texts.
+One that runs over several rows leaves its tag in the text of each row it touches, a
+private key's first and last line included. The installed credential policy can know
+more. When it still finds something, each text goes through it alone, and is shown only
+when that is what the policy leaves of it among the others too. So a match over several
+texts takes every one it touches.
+
+A part of a credential can be selected alone, so the walk hands over the text the
+selection lies in as well (`Snapshot.selected_from`, not kept): the focused element's
+value on macOS, on Linux `READ_END` characters on each side. When that text, or the rows,
+hold the selection fewer times once they are cleaned, the selection is withheld. Of a text
+over twice `credential_fields.END` long only both ends are searched, and a selection in it
+is withheld.
+
+The tree, the structured rows and the cache all hold these cleaned texts, each at most
+as long as the largest `text_limit` with its `…`. The app's and the window's own titles
+stay as they are, since the window is recognised by them; `Snapshot.heading` holds them as
+a reply shows them. Only texts change: an index, a role, the actions and a frame come from
+the row's own record, never from the text of a reply. A tree that fits and one that does
+not have cleaned texts only, and no cut falls inside a tag. The walks therefore hand over
+whole texts with their line breaks. The Linux one asks for ranges (`atspi_text`):
+`READ_PAST_LIMIT` characters past the limit, and the last `READ_END` of a longer text, for
+a key that starts there and goes on in the next node. An unread part shows as `…` in the
+text read.
+
+What tells two elements apart is what the app gave, not what is shown:
+`render.known_by` holds a key (a hash) of the original title and one of the value, which
+`render.fingerprint`, `point_click.matches`, the structured call's checks and a drawing's
+comparison use. An element read alone, as a native lookup or a hit test does, has nothing
+around it that would tell a credential, so a refusal names it by its role: `was Button
+"Save", now another Button`. The tree under a drift refusal shows it.
+
+A rule of an installed policy can match only what a line of the tree writes, such as a
+label with its value. `render.cleaned` therefore asks the policy about the whole tree as
+it is written, too, and one pass (`_as_a_reply_shows`) owns every text of a snapshot that
+can leave: the app, the window title, the selection, and a record's title, value, actions
+and role. Of a line that changes as little goes as is enough, and when two lines join no
+text is left. A selection or a window title that is part of a withheld text, or holds one,
+goes with it. So the structured rows, the cache and a refusal say no more than the reply
+does. `TestEveryTextThatLeaves` holds the list of these fields and fails for a new one.
+
+The app list is cleaned the same way. The final pass over the finished text stays. If it
+joins two lines after all, a row's index would stand before another row's frame, so
+`_redacted_tree` then shows the tree without any of its texts. If no share fits, the reply is `HARD_CUT_NOTE` and no index is offered; what `render_tree`
+returns is never over the budget. A note about a missing screenshot does
+not call a cut tree complete. A row that does not fit is passed over and the
+ones after it are still tried (`tree_cut.pack`); the focused row is always shown. The
+rows shown keep the walk's order and their own
+indices. A `… N more elements` line stands in each gap that held something, and
+`RESPONSE_CUT_NOTE` after the last row says how many of the walked elements are shown,
+that scrolling brings other rows into view and that a lower `text_limit` fits more. It
+measures again after redaction, which can lengthen a row. It returns a `RenderedTree`,
+a `str` whose `shown` names the indices of the rows it shows, and
 `tools._render_snapshot` narrows the cached snapshot to those rows
 (`SnapshotIndex.keep_shown`, which leaves the entry alone when a later walk has
-replaced it), so an index past the cut is refused as not in the last state instead
-of acting on an element the model was never shown. What a reply writes ahead of a
+replaced it), so an index left out is refused as not in the last state instead of
+acting on an element the model was never shown. The entry keeps the whole walk as
+`Snapshot.walked`, which only tells two elements apart (the ring of the desktop agent's
+drawing). `render.render_apps` keeps the leading
+apps that fit and counts the rest (`APPS_CUT_NOTE`, which also says that a name shared by
+several windows takes the first of them). What a reply writes ahead of a
 tree (a launch line, an action's line and its notes, or the refusal over
 `Current state:`) is redacted, then cut by `render.fit_ahead` to `AHEAD_LIMIT`
 characters by dropping its middle, so a window title or an app name that nothing else
-bounds cannot push the tree's last rows past the transport's cut while the cache keeps
-them; the start still names the call and the end its next step. Pinned by
+bounds cannot push the reply past the limit; the start still names the call and the
+end its next step. A refusal with no tree is cut the same way. Pinned by
+`test_computer_use_reply_size.py` (six modeled windows, each reply measured whole) and
 `test_computer_use_response_fit.py` (`::TestTheLinesAheadOfATreeFit` and
 `::TestFitAhead` for the lines ahead of the tree).
 
@@ -1124,7 +1198,8 @@ order still matters:
 3. **OS identity, cached-element lookup, and pointer-request shaping** — window-list
    resolution first, then an in-memory element lookup and concrete click method.
    For a desktop agent session, a pointer-moving request is then refused while the
-   person uses the mouse or keyboard (`_dispatch`'s step 3e).
+   person uses the mouse or keyboard (`_dispatch`'s step 3e), and after the target policy a
+   real-pointer click on an app behind is refused until `sky_click` was tried (step 5b).
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
    `gate.require_pointer_move` only for a named real-pointer gesture.
 5. **The target policy** — `policy.check_app`, including the built-in self-window
@@ -1156,16 +1231,17 @@ and gives a downstream edition one place to reintroduce a decision.
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
 | A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+q`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
-| A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
+| A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_item`, `why_not` and `refusal`, in `macos_driver.press_key` | Posted to an app without a key window, such a chord can do nothing while the result says it was sent, or act in another window of the app. A Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts. A match is posted only while the window the call names is borrowed as the key window; without a borrow it refuses with nothing sent, naming the item. Quit, Close, Hide and Minimize refuse, and in an app that does not name its items everything but the usual editing chords. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
 | A macOS character key the current keyboard layout does not type | `macos_keyboard_layout.parse_key`, in `macos_driver.press_key` | A macOS key code is a key position on a US keyboard, so on a French layout `cmd+a` sent on the US code arrives as Cmd+Q, and on a German one `cmd+z` arrives as Cmd+Y. A character key goes on the key that types it on the current layout; a character no key of it types with or without Shift, or a layout that cannot be read, refuses with nothing sent and no menu or focus read, because the US code would press a different key. Named keys are not asked. See [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_macos_keyboard_layout.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is not refused: every driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
 | A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
 | A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
 | A macOS `app_post` or `sky_click` point outside the target window | `point_refusals_macos.outside_target_window`, in `macos_driver.click` and `macos_driver.drag` | Both routes deliver to the target (its pid, or its window id) and never ask the window server what is drawn at the point, so another application cannot receive the click. The pid alone still takes a point anywhere on screen, so a point outside the window the call names reached the app somewhere no snapshot shows (another of its windows, or nothing) while the result said it was sent. The driver reads that window's live rect by window id, checked against the pid (`apps_macos.window_bounds`), and refuses any point outside it with nothing sent (`ERR_POINT_OUTSIDE_TARGET_WINDOW`); a drag counts every point `macos_ffi.drag_path` posts, so a curved path that bows out of the window refuses, and unknown bounds refuse as `floors.ERR_POINT_UNCONFINED`, or as `ERR_POINT_ON_MODAL_DIALOG` when the window is an app-modal dialog (`point_refusals_macos.modal_dialog`). A `sky_click` whose window is gone keeps its own refusal. `global` keeps its own question (does the pixel belong to the app, `point_verdict`). Pinned by `test_computer_use_app_post_confine_macos.py`. |
-| A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses. A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
+| A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses unless it is on another Space ("A window on another Space"). A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
 | A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
-| A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took the app back; or no request from the panel is going for the caller's own desktop chat (its turn ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
+| A desktop agent run the person stopped or paused, a run another desktop chat started, or no run at all | `desktop_agent.hold_refusal`, `tools` step 1c | The person at the machine pressed Stop or Pause, or took an app the run drove back; or no request from the panel is going for the caller's own desktop chat (its work ended, the turn did not start from the panel, or New started the next request in another chat), so nothing on screen could stop the call. Only mutating tools of a desktop session refuse; reads answer. See [The desktop agent](#the-desktop-agent-macos). |
 | A desktop agent's pointer-moving call while the person uses the mouse or keyboard | `desktop_agent.pointer_refusal`, `tools` step 3e | The real pointer is the person's while they use it. Element actions, `app_post` and keys are not asked. |
+| A desktop agent's single or double left `global` click on an app not known to be in front, before the request tried `sky_click` on that window | `desktop_agent.click_behind_refusal`, `tools` step 5b | It takes the person's mouse and brings the app over what they are doing. `sky_click` does neither. A drag, another button and a triple click are not asked, since `sky_click` has none of them. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
 
 ### What an allowed-apps entry matches
@@ -1614,7 +1690,7 @@ whose name or title equals "Calculator" is not taken for the launched one. The m
 and Windows drivers keep their own lookup. On every driver the query reached this point with no path, flag
 or URL in it: `service.launch_app` has already applied `floors.check_launch_query`.
 
-`backend.await_launched_window` polls the on-screen window list; it does **not** read
+`backend.await_launched_window` polls the windows `list_apps` reads; it does **not** read
 the spawned process's exit status. That is not defensiveness — a launcher exits
 before the application it started has a window. Measured on Windows,
 `explorer.exe shell:AppsFolder\<AUMID>` returned `rc=1` after 2.9s while MS Paint's
@@ -1668,14 +1744,274 @@ The launch result says so when the app came to the front
 ([When the target comes to the front](#when-the-target-comes-to-the-front)), and the
 launch tool description, the skill, the MCP instructions and the user guide say it can.
 
+### A window on another Space (macOS)
+
+A person parks an app on a second desktop, or in full screen on a Space of its own.
+`other_space_macos` finds its windows there, and the agent reads and drives them where they
+are. No Space is switched, no app is activated and the pointer stays. Measured on macOS 26
+with TextEdit, PowerPoint and Excel in full screen and another app in front; the tree was
+also read for some twenty apps on ordinary desktops.
+
+- **Which windows.** `macos_ffi.all_windows` lists every window of the session, minimized
+  and hidden ones and helpers included. One counts as elsewhere when it is on layer 0, is
+  drawn, has both edges of at least 40 pt, and `macos_skylight.on_other_spaces` puts it on
+  a Space that is not the current one. That read is private (`SLSCopySpacesForWindows`,
+  `SLSGetActiveSpace`, `SLSMainConnectionID`); a macOS without it lists on-screen windows
+  only.
+- **Listing.** An app with a window on the screen is represented by that one, and one with
+  none there by a window elsewhere, after all the others and with `render.OTHER_SPACE_MARK`
+  (`AppRef.other_space`). A window there with a denied title, by the
+  built-in rule or by the operator's blocks (`policy.title_is_refused`), is left out by itself
+  and is never a target; the app's other windows stay usable. Without the Screen Recording
+  grant the window list has no titles, and it leaves out the middle of a long one. So
+  `apps_macos.list_apps` asks accessibility for each such app, both titles have to pass, and the
+  row is the window that accessibility hands out: the list, the setup check, `resolve_app` and a
+  launch mean the same one. A shortened title that nobody can complete is not shown. An app the
+  target policy refuses is asked nothing. All are asked at once and share one second
+  (`apps_macos.ASK_SECS`), so apps that hang do not add up, each in the context of the call: the
+  click on Run check, which may make macOS show its Accessibility question, is known by it. One that does not answer in time is
+  left out, the reply to `computer_list_apps` says how many are (`NOTE_APPS_SILENT`), and a call
+  that names it is refused with that reason (`ERR_APP_SILENT`). One whose windows all have a
+  refused title is on no list, and a call that names it hears that (`ERR_APP_REFUSED`), without
+  the title. `resolve_app` ranks all of them together, so that Notes is never answered with
+  Goodnotes. It ranks by name before it asks, since no answer changes a name, and then asks only
+  the apps of the closest match, or none when one of those is on the screen: an app that hangs
+  on another desktop delays the calls that name it and the list, and no others. An app answers with the first allowed window, and nothing is read after it. On the screen such a window still stands for its whole process.
+- **The title is read again where it counts.** A window keeps its id when it shows another
+  tab. So `other_space_macos.may_drive` reads the title of the very window that is walked or
+  gets the keys, on any Space: in `snapshot_macos._frontmost_window` before each walk (a
+  snapshot, its retries, the lookup of an element, the read after an action) and once more
+  when a snapshot's walk is done. A window with a refused title is not read
+  (`ERR_WINDOW_NOW_REFUSED`), and an action that caused it keeps its own result.
+- **What could not be read is no yes.** `title_now` tells a window without a title from a read
+  that failed, and asks in a read scope of its own, so an earlier timeout of the call does not
+  decide. An unread title refuses the walk, the keys and the gesture, each with that reason
+  (`ERR_WINDOW_UNCONFIRMED`).
+- **Keys go to the window of the call, or nowhere.** They go to the process, which gives them
+  to its focused window. `has_keys` asks which that is right before text, a key or a chord, and
+  before each character of a text (0.4 ms): `AXFocusedWindow` has to be the
+  named window, or a sheet on it.
+  A sheet has an id of its own and mostly no title, so `title_now` gives it the title of the
+  window it is on, and its own when that is a refused one: a document with a refused title is
+  not reached through its sheet, in the list, a read, a picture or for keys.
+  An alert or a panel without a title belongs to the app and does not say to which document. It
+  counts as part of a window with a refused title when the app has one, by accessibility or by the
+  window list (`_refused_beside`). A title that cannot be read ends the look and is a no. So is a
+  list of the app's windows that failed or is longer than `MAX_AX_WINDOWS`, and a window whose title
+  nobody gives: the window list has none without the Screen Recording grant. For keys the window is
+  matched by its id first and judged after it, for a sheet the very window it is on, and
+  `AXFocusedWindow` is asked for once more at the end. The main window does not count, since it can stand behind a panel that has the
+  keys. When another window has them, the named one is borrowed; when it is not confirmed after
+  that, or the call names no element, nothing is sent (`ERR_KEYS_ELSEWHERE`), and a text ends
+  there with the count of what went out. So does one that uses up the time of the call. A
+  refusal after the focus was written says that the caret moved. It asks for the window and not for the element,
+  because an app can move the focus inside its window at the first key, as Excel does to the
+  editor in a cell. Some twenty apps were read on ordinary desktops, Office, Chrome and Electron
+  apps among them: each names its focused window. Calendar and Thaw name none while they are on
+  another desktop, where they hand out no window to read either.
+- **A picture is of the window that was allowed.** `picture_checked` reads the title of every
+  window right before and right after its capture, a native one too: another document leaves the
+  id, the owner and the place as they were. A refused or unread title gets no picture
+  (`OMITTED_TITLE`), for a read and for the live stream.
+- **The last checks have one order**, for a click, a drag, `sky_click`, a key and each
+  character: what accessibility answers comes first, since it can wait, then the place of the
+  window (`apps_macos.window_changed`), and last whether the call may still act
+  (`served_call`, `structured.may_type`), with nothing between that and the event.
+- **Launching.** A running app is known by the bundle id of what the launch resolved to, and by
+  its name only where one of the two has no id (`apps_macos.is_launched`). One that runs with
+  only such windows is not launched again (`ERR_LAUNCH_RUNNING_UNUSABLE`, without the title),
+  and one that comes up with only such windows is not said to have none
+  (`ERR_LAUNCHED_UNUSABLE`). A miss is looked for once more, since a window that changes its
+  desktop between the two lists is in neither.
+- **Reading.** Many apps leave such a window out of `AXWindows` (Chrome, Finder, System
+  Settings, PowerPoint, Excel) and still answer `AXFocusedWindow` and `AXMainWindow` with it,
+  so `snapshot_macos` asks those two by window id. Of several windows there,
+  `resolve_app` takes the one an app hands out. An app that hands out none is refused
+  (`ERR_OTHER_SPACE_UNREADABLE`), and no other window is read in its place. An app that did not
+  answer keeps its own error, so a missing grant and a cold Electron app are handled as on
+  the screen. `AXFocusedWindow`, `AXMainWindow` and an element's `AXWindow` get the messaging
+  timeout before their first read. `CGWindowListCreateImage` gives a live picture of a native
+  window.
+- **Acting.** Element actions, `set_value`, typing and keys (with the borrowed key window),
+  `app_post` and `sky_click` work as they do for an app behind another one on the same
+  desktop. `window_above_target` counts every other window of the app that is on the
+  screen or on another Space as above such a target, whatever its layer, since macOS
+  promises no order there.
+- **A web page there is not redrawn.** Its app counts the page as hidden. Measured with
+  Chromium: text, keys, `set_value` and `sky_click` reach the page at once, its picture does
+  not change until the window is back on the screen, and its tree comes some seconds late. So
+  that picture can show what the tree holds no more, for one a password form that is gone, and
+  none is taken, for a read and for the live stream (`Snapshot.page_unseen`). The picture needs
+  the window in the list of those on the screen, before the walk and at the end of it
+  (`placed`) and on both sides of the capture (`picture_checked`). A page that was off the screen during the walk gets
+  none later either: the tree is of that time, and can lack a password field. The header says of
+  every window where it was at the end of the walk (`render.OTHER_SPACE_MARK`, which is true of
+  a minimized one too). A window that is not in it and a list that cannot be read are
+  two answers (`PAGE_OFF_SCREEN`, `PAGE_PLACE_UNKNOWN`), and both withhold it. A browser
+  (`snapshot_macos.BROWSER_BUNDLE_IDS`) or an Electron app counts as a page even when the walk
+  saw no page root. The read says why (`render.PAGE_ELSEWHERE_NOTE`, `PAGE_UNSEEN_NOTES`),
+  whatever the node budget left out. A press by element lands
+  there only when the page was on the screen once with the complete mode on: measured in
+  Chrome and in Electron, a page switched while it is away keeps its basic tree, drops every
+  press, and takes them again once it was drawn, also when it is away again. So the mode is
+  turned on without a wait and the press refuses, naming `sky_click`
+  (`_REFUSAL_PAGE_NEVER_DRAWN`). A control that reports disabled is refused as such before that,
+  and the mode stays as it is.
+- **The selected text** is one for the whole app. It is in a read only when the window that owns
+  the element it comes from (`AXWindow`) can be told and has no refused title
+  (`other_space_macos.owner_may_be_read`).
+- **The real pointer is refused** (`ERR_POINTER_OTHER_SPACE`), no pointer motion is drawn,
+  and `point_guard_macos.on_screen_windows` stays on-screen only: fed a window elsewhere,
+  `point_verdict` would award it a point over what the person has there now. A drawing over
+  such a window is refused too (`drawing.OTHER_DESKTOP`), and the desktop agent never takes
+  such an app for the one in front of the person.
+- **Not covered.** A window an action
+  opens there is not named as opened, and when it takes the focus the reply says neither that
+  the first one closed nor that it stayed; the next `computer_get_state` reads it, as the app's
+  focused window. An app that makes no window while it is launched in the background is not
+  helped to one.
+
+`test_computer_use_other_space_macos.py` pins these.
+
+### A hidden or minimized window (macOS)
+
+A person hides an app (Cmd-H) or puts its window in the Dock, and for them it is still open.
+`window_state_macos` finds such a window, and the agent works in it as it is where macOS
+allows that. Measured on macOS 26 with TextEdit, PowerPoint, Chrome and Electron 44, Finder
+in front, each result judged by the document or the page and not by the call's answer:
+
+| | hidden app | minimized window |
+|---|---|---|
+| tree and values | complete | complete |
+| `AXPress`, `AXValue` | arrive | arrive |
+| keys | arrive in a text field and a page, lost on a slide | lost |
+| `sky_click` | lost | lost |
+| picture | none | none |
+
+A lost click or key is answered as a success, so the driver never sends one there.
+
+- **Listing.** `apps_macos.list_apps` adds, after every other app, one whose only windows
+  are hidden or minimized (`AppRef.off_screen`, `render.OFF_SCREEN_MARKS`). The candidates
+  are the app windows off the screen that belong to the current Space
+  (`macos_skylight.on_current_space`), which leaves out the helpers most apps keep on none.
+  The app then says itself that it is hidden (`AXHidden`) or that the window is minimized
+  (`AXMinimized`); a window that is neither is not listed. An app with another window to
+  show is represented by that one. A denied title, from the window list or from
+  accessibility, leaves the window out in every state, and nothing is asked of an app the
+  target policy refuses. A window without a title counts the titles of all windows of its
+  app, the ones off the screen too, by accessibility and by the window list, which can differ
+  (`other_space_macos.title_now`). One whose title is in neither makes the answer unknown,
+  which is a no, unless macOS says that it is on no Space (`macos_skylight.on_no_space`): an
+  app's helper. A hidden app whose window is on another Space reads as hidden,
+  and a minimized window of a hidden app as minimized, which is the narrower state.
+- **By its name.** A usable window on some desktop is taken first. Else a full name is
+  looked for among all windows, hidden, minimized and refused ones included, then among the
+  apps without a window, and only then a part of a name. A match that is refused is answered
+  with the refusal (`ERR_APP_REFUSED_OFF_SCREEN`), never with another app. An app that has a
+  denied window on another desktop is still reached by the window of it that is listed.
+- **An app with no window at all** is listed by `computer_list_apps` alone, last
+  (`OFF_NO_WINDOW`): an application of its own with a place in the Dock
+  (`apps_macos.has_dock_icon`) that answers accessibility and hands out no window. Reading
+  one is refused with what opens a window. A launch of it goes ahead. A launch of an app
+  whose only window is hidden or minimized and refused is refused too (`runs_unusable`).
+- **As it is.** A read, a press, `computer_set_value`, an accessibility action, a scroll
+  through accessibility, and keys to a text field or a page of a hidden app leave the
+  window where it is.
+- **Shown for the work.** `as_it_was` puts the window on the screen for `app_post` and
+  `sky_click`, for a drag with `app_post`, for keys to a minimized window or to something
+  a hidden app draws itself, and once for the first press on
+  a page whose app has not switched its accessibility on yet (`show_now`): the switch takes
+  hold of a page only while it is drawn, and lasts when the app is hidden again. It writes
+  `AXHidden` or `AXMinimized` false, waits until the window stands still on the screen, and
+  writes the old state back when the work has ended. Neither write brings the app forward or
+  switches the Space. Nothing is sent when the window does
+  not come up, or, for a point, when it comes up in another place than the snapshot read.
+  A window out of the Dock takes keys only as the key window, so it is borrowed for a web
+  page too.
+- **No window is shown for a picture** (`OMITTED_OFF_SCREEN`): most reads ask for one, and
+  the window would come up on the person's desktop for each. The reply says so, and that
+  the tree is complete. What is refused anyway shows nothing either: `global`
+  (`ERR_POINTER_OFF_SCREEN`), a toolkit that takes no such point, a point outside the window
+  (each one on the way of a drag),
+  a changed element, a drawing.
+- **Stop is asked last** (`served_call.check`): right before each native write and press, once
+  the window is up and the waits for it and for a page are over.
+- **Read before each write.** `AXHidden` false written to an app that is visible brings it
+  to the front, so each write is sent only when the state read right before it asks for it.
+- **Put back in every case**, after an error and after Stop too, and also when the app
+  showed the window by itself: PowerPoint does on Save. When the action closed the window,
+  the app is still hidden again, since its other windows came up with that one; of an app
+  that quit with it nothing is said. A window counts as closed only when the app named
+  all its windows and it is none of them: an app that is busy, or has more than are read, is
+  asked again for
+  `SHOW_WAIT_SECS`, and then the result says that the window is on the screen. It stays only when its app came to the front meanwhile, or does not say whether it
+  did, since the person may have taken it.
+- **The result says it**: that the window was shown and is hidden or minimized again, or
+  that it is still on the screen and why.
+- One call at a time does this, and an app is looked up once the window is back, so that no
+  call takes a window from under another or trusts one that is shown for a moment.
+
+Not covered: a window of a kind that was not measured (Catalyst, full screen and hidden); a
+gateway that ends while a window is shown leaves it there. `test_computer_use_window_state_macos.py` pins the rest.
+
+### One window of several (macOS)
+
+`computer_list_apps` lists an app once, and under it each of its titled windows when there
+are several, or when two copies of the app run, on the screen, on another Space, hidden or minimized. Each has a name that the
+`app` argument of every tool that works in an open window takes: the app's name, `#`, and the
+window's id (`window_name_macos`, `AppRef.named`). `computer_launch_app` takes the name of an
+installed app, as before. No tool and no argument is added for it, and a name
+is taken only when *app* is no app's full name or bundle id. With the full name of an app that
+runs before the `#`, it means that window and is never a part of another app's name: once the
+window is closed, `Slides#31` does not reach an app called `Slides#31 Viewer`. An app that has any window in
+the window list runs, a menu-bar item or a hidden one included. Anything else means what it did, a part of an app's name among it. A line about a window that an action opened
+gives the name that the list gives it (`with_windows` for both), or none.
+
+- **A name means its window.** It is looked up at each call among the windows of the app it
+  names, and no other one is used in its place. One answer (`_ERR_NONE`) stands for each window that
+  cannot be used: closed, refused, with a title that did not come or is not whole, beyond those that are
+  read, or of an app that did not answer. A second answer would tell that a refused one is there. A read of a window goes by
+  its id only, never by its title (`_frontmost_window`, *exact*). The snapshot
+  cache is keyed by window already, so the indices of two windows never mix. The app's selected
+  text is shown only when it is in that window, and a wheel event is not sent when another window
+  of the app covers the place.
+- **What accessibility says counts**, for a window on the screen too
+  (`window_state_macos.by_accessibility`, the read that finds hidden and minimized windows).
+  A window whose title did not come has no name and is not in the list. One that the window list
+  still has on this Space, and that the app does not name when it lists all its windows
+  (`window_state_macos.all_listed`), was closed and costs the others nothing. An app that did not
+  answer in time is listed without its windows, and its line says that not all of them could be
+  looked at (`AppRef.windows_cut`). All apps of a list are asked at once
+  (`apps_macos.ask_at_once`, 1 s), and only for `computer_list_apps` (`backend.with_windows`):
+  the setup check and the look for the app in front do not wait for it.
+- **On another Space** many apps hand out only their focused and their main window. That one has
+  a name. Another one there cannot be read or used, so it has none: the app's line says how many
+  there are (`AppRef.more_away`), and a request for one says that it is on another desktop
+  (`_ERR_AWAY`). One whose title is missing or shortened in the window list can be a refused one: it is
+  not counted, and a request for it gets the one answer. The windows on this desktop keep their names. Which window has the focus in the
+  app decides this: text typed into the one here takes the focus, and the one there is out of
+  reach until the person uses it again or goes to that desktop (measured with TextEdit). For work
+  in both, the one on the other desktop comes first.
+- **Policy.** The window list's title and the app's own are both judged. A refused one on the
+  screen, or one that neither gives in full, names none of the app's windows; one off the screen is left out by itself. An app that is refused as a
+  whole is not asked for its windows.
+- **Keys** go to a process, which gives them to its focused window. When that is another one,
+  the named window is borrowed as the key window, for a web page and a chord too, and
+  nothing is sent unless it then has the keys (`other_space_macos.has_keys`). That refusal
+  names `computer_set_value`, which needs no keys. It is the way in when the app is in front
+  with another window focused, and for the second window of a hidden app.
+
+A window beyond the 16 that are read of an app (`other_space_macos.MAX_AX_WINDOWS`) has no
+name, and the app's line says that there can be such windows. A minimized window counts also when macOS puts it on no Space, in the list of hidden and
+minimized apps too. `test_computer_use_window_name_macos.py` pins these.
+
 ### A macOS launch does not ask to come forward
 
 `launch_macos.spawn_detached` passes `-g` to `/usr/bin/open`, which starts the app
 without activating it. Without the flag, LaunchServices brings the new app forward. That
 moves the user's keyboard focus into it and puts its window over their work, so their
-next keystrokes go to an app they did not pick. `-j` (launch hidden) is never used: the
-window list reads on-screen windows only, so a hidden app's window is never found, and
-unhiding it later brings it forward anyway.
+next keystrokes go to an app they did not pick. `-j` (launch hidden) is never used: a click
+at a point and a picture would have to show the app first.
 `test_computer_use_launch_behind.py` pins the argv.
 
 What the flag does not do:
@@ -1690,7 +2026,7 @@ What the flag does not do:
 - **A Cmd shortcut right after a launch meets a background app**, unless the app brought
   itself forward. The Cmd shortcut caveat under
   [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code) applies:
-  a chord that is one of a native app's menu shortcuts is refused before it is sent,
+  a chord that is one of a native app's menu shortcuts goes into the window the call names,
   and macOS may ignore any other, which the result says.
 - **An app that waits to be activated before it opens its first window** reports no
   window, through the no-window success
@@ -2009,6 +2345,9 @@ is called, so a gesture refused after the lane wait may already have drawn it.
 | `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y` inside the target window, a resolved window id, an app not built with Tk, VCL or Quartz GDK |
 | `global` | `CGWarpMouseCursorPosition` + `CGEventPost(kCGHIDEventTap)` | **YES** | all | `x`+`y`, and the model must NAME the method |
 | `auto` (default) | resolves to `accessibility` when an index was given, else `app_post` | no | all | — |
+
+An ok left `app_post` click of one or two clicks on an app not known to be in front says
+that some apps ignore it there and names `sky_click` (`macos_driver_texts._POSTED_BEHIND`).
 
 **`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
@@ -2415,7 +2754,8 @@ On macOS, `snapshot_macos.app_windows` reads the pid's own `AXWindows` inside an
 AX's answer, because the CoreGraphics list keeps naming a closed window for about
 255 ms, longer than the settle. The order is the CoreGraphics on-screen list's, front to
 back: an AX window that list does not show (minimized, on another Space) is left out,
-except the window acted on, which is kept last. It answers unknown on an AX error, a
+except the window acted on, which is kept last. One on another Space that `AXWindows`
+leaves out is looked for as the app's focused or main window before it reads as closed. It answers unknown on an AX error, a
 timed-out read, a list as long as `MAX_WINDOWS_TO_INSPECT`, or no window id; an empty
 list is an app with no window. Panels another process draws for the app (the system open
 and save panels) are not the pid's windows, so they are neither named nor counted. That
@@ -2621,9 +2961,9 @@ answers "where is this app's caret", including for a background app. Identity is
 compared with `CFEqual`, never pointer equality: `AXFocusedUIElement` is a
 Copy-Rule read returning a fresh reference to a node the walk reaches under a
 different one, so an address comparison would answer "not focused" for every element
-and the marker would silently never appear. The selection is flattened and clipped
-to `text_limit` with `render._clip` when it is read, so `Snapshot.selected_text`
-never holds more than the caller asked for, whoever consumes it.
+and the marker would silently never appear. A walk hands over the selection
+whole, like every text of a record. `render.cleaned` takes credentials out of it, and the
+renderer puts it on one line and clips it to `text_limit`.
 
 **Alternate child collections** (`AXRows`, `AXVisibleChildren`, merged with
 `AXChildren`). `AXChildren` alone is not the whole tree: a table, outline or list
@@ -2638,6 +2978,30 @@ a row is commonly in both collections and each read mints a distinct reference: 
 duplicated row is worse than a missing one, because the model would address two
 indices believing they are two different rows. `MAX_CHILDREN_PER_NODE` bounds the
 **merged** list, so three collections cannot together exceed what one was allowed to.
+
+**The list of notes in Apple Notes is read in view only when it is slow** (`item_list_macos.py`).
+Notes builds a list row when it is read: hidden, a row out of view took 560 ms and one in view
+6 ms, so a walk of every row spent all of `MAX_WALK_SECS` on the list and never reached the open
+note. `ITEM_LISTS` names the lists that this holds for, by bundle id and role, and has this one.
+A list belongs there when each row is an item of its own, so that what tells that a text of it is
+a credential stands in the same row, and when its rows out of view were measured to be slow. Rows
+that are lines of one text are not. Every other list, in any app, is read whole, with no read more
+than before. So is a table that is part of a note: the list has to be right in a scroll area, with
+no text area above it.
+
+The rows in view are read alone when the list says which those are, as one unbroken part of it
+(`AXVisibleRows`), and two of three others took more than `SLOW_SECS` and at least `SLOW_TIMES`
+times as long as one in view, each read to its end (`_is_slow`). The row right beside the view is
+not looked at, since Notes builds it ahead. The rows are listed and searched for credentials as
+any other. The tree ends with how many are not shown and that they can be scrolled to
+(`walk_stop.ROWS_NOTE`), and counts as truncated, so there is no screenshot.
+
+The first read decides, and later walks follow it: two walks that decided on their own could
+differ, since the app is quick by then or the list was scrolled. The service keeps the rows on
+`walk_budget` (`ListRows`: a digest of the list's role, title and `AXIdentifier`, which rows, and
+how many there were). The lookup for an action and the two readings that typing compares read the
+same rows and measure nothing. With a row more or less, or another list, the index names nothing
+and the action is refused as for any index that is not there. A fresh read decides anew.
 
 **A container's later children keep rows** (`SIBLING_ROWS_HELD`). The macOS walk is
 depth-first, so a window whose first child is a deep subtree (a long sidebar, a table)
@@ -2773,8 +3137,9 @@ allow/deny-pattern identity, where "block Terminal" must mean every Terminal win
 *The walk reads only the window the key names.* On macOS
 `snapshot_macos._frontmost_window` matches `AXWindows` to the key's CoreGraphics
 window through `_AXUIElementGetWindow`. When a listed window reports an id and none
-is the key's (the window is closing, minimized, on another Space or past the 16
-windows inspected), it chooses nothing, and the snapshot and the element lookup an
+is the key's (the window is closing, minimized, past the 16
+windows inspected, or on another Space with an app that hands it out nowhere, "A window
+on another Space"), it chooses nothing, and the snapshot and the element lookup an
 action makes both refuse with `the window computer use resolved for 'TextEdit'
 (pid N) is not among the windows accessibility lists for it, so it may be closing,
 minimized or on another Space. Call computer_list_apps again`. The title-prefix,
@@ -2912,18 +3277,16 @@ default depth of 64, presses the button before the one the model was shown.
 walks to the position the model's walk reached the element at
 (`ElementRec.walk_position`), and that walk is breadth-first, so a wider budget only
 appends nodes after every position a narrower one reached: its lookup keeps the
-ceiling's node cap and takes `budget.max_depth` and `budget.text_limit`. The depth
+ceiling's node cap and takes `budget.max_depth`. The depth
 matters because an empty wrapper spends no level (below), so one breadth-first round
 holds elements at different levels, and a deeper cap reads, in the middle of a round,
 children the model's walk left out, moving every later position onto another
-element. The text limit matters because the lookup compares the name it reads
-with `rec.title`, which the model's walk clipped at it, so a name clipped at another
-length refuses every control whose name is longer than the shorter of the two as
-drift. Pinned by
+element. The text limit does not: the lookup compares whole names, since a record's
+title is the name as UI Automation gave it. Pinned by
 `test_computer_use_macos_lookup_budget.py`, which drives every element tool through
 the dispatch chokepoint onto ten identical buttons behind such a branch, and checks
 every backend accepts the keyword, and for Windows by
-`test_computer_use_windows_lookup_stop.py::TestTheLookupStopsAtItsIndex::test_a_long_name_resolves_at_the_text_limit_the_model_was_shown`.
+`test_computer_use_windows_lookup_stop.py::TestTheLookupStopsAtItsIndex::test_a_long_name_is_compared_whole`.
 
 Plus `computer_end_turn` for explicit early release, and `reset_shared_backend()`
 drops the cache too (indices from one driver's walk are meaningless against
@@ -3331,8 +3694,8 @@ the text was typed. `type_text_macos` has one rule for every app and no list of 
   call: the activation record `sky_click` uses, then the two key-window records. They
   reach the target's process alone, so the app in front stays in front and the user's
   keys still go to it (measured: keys sent to the system-wide tap during a borrow all
-  arrived in the front app). Nothing is raised. An app in front, a window that is not on
-  the screen and a macOS without the symbols borrow nothing, and the text is posted as
+  arrived in the front app). Nothing is raised. An app in front, a window neither on
+  the screen nor on another Space and a macOS without the symbols borrow nothing, and the text is posted as
   it is. A window that is gone, a borrow macOS refuses, or a window server that does not
   say which app is in front (`GetFrontProcess`) refuses with nothing sent. Each borrow
   leaves an audit record before the first key: `gate.audit_focus_borrow`,
@@ -3470,14 +3833,16 @@ what lifts the cut first: a full node budget (`nodes`); the walk's `MAX_WALK_SEC
 time limit before the budget was full (`time`, with `Snapshot.walk_pending`, the
 branches of the tree it had not read: macOS stack entries, or Windows elements whose
 children it had not read); a child list at `MAX_CHILDREN_PER_NODE` (`children`); on
-Windows, a provider that did not list an element's children (`unread`); and on
+Windows, a provider that did not list an element's children (`unread`); on macOS, a list
+whose rows were read in view only (`rows`, whose own note stands after that of any other cut); and on
 Windows the depth limit alone (`depth`, which `DEPTH_NOTE` already explains, so no
 truncation line is added). A full budget comes first because the rows shown end there
 even when the macOS walk's secure-field scan past it then runs out of time. A Windows
 time cut between two parents ends the walk there, so its count stands. Only a budget
 cut names a remedy argument: `computer_get_state` with a larger `max_tree_nodes`, and
-only below `MAX_TREE_NODES_LIMIT` and when the rows were not already cut to the
-response size (`RESPONSE_CUT_NOTE` then gives the remedy). A time cut says to read
+only below `MAX_TREE_NODES_LIMIT`. When the rows were also cut to the response size it
+says what a larger budget does then: the reply keeps its size, but the walk can reach
+the focus or content that is shown ahead of these rows. A time cut says to read
 again once the app is idle and that a larger budget does not help, because a larger
 budget only makes the next walk longer. For the cuts a budget does not lift,
 `walk_stop.window_note` replaces `TRUNCATED_WINDOW_NOTE`, which asks for a higher
@@ -3526,7 +3891,7 @@ owner or could not be read around its capture, in both tries, is dropped (`captu
 missing or unconvertible PNG, `service._persist_image`'s spool failure). A snapshot
 returned unchanged from any of them renders as the tree, no screenshot and no reason —
 the retry loop again. The exits that know why stamp a specific `OMITTED_*` code
-(`OMITTED_BLANK_FRAME`, `OMITTED_MINIMIZED`, `OMITTED_LAYERED`, `OMITTED_CAPTURE_FAILED`, `OMITTED_WINDOW_CHANGED`) on the snapshot
+(`OMITTED_BLANK_FRAME`, `OMITTED_MINIMIZED`, `OMITTED_OFF_SCREEN`, `OMITTED_LAYERED`, `OMITTED_CAPTURE_FAILED`, `OMITTED_WINDOW_CHANGED`) on the snapshot
 they return, and `service.snapshot` fills in `OMITTED_CAPTURE_FAILED` at the seam every
 backend passes when a requested, permitted capture arrives with no image and no code,
 so a backend that stamps nothing cannot produce the silent shape for a permitted
@@ -3594,16 +3959,16 @@ return a failed `DriverResult` naming what did *not* happen ("the keystrokes wer
 NOT sent"), because a model told only "focus failed" would assume the input landed
 and go verify a change that never occurred.
 
-**A background Cmd chord that is a menu shortcut refuses on macOS, and any other is sent
-with a caveat.** macOS hands a Cmd shortcut to the frontmost app's menu bar and key
-window, so one posted to a background app can do nothing while a bare "sent" reads as
-success. Measured: Cmd+A posted to a background TextEdit left the selection unchanged,
-pressing Edit > Select All through `AXPress` did nothing either, and the same Cmd+A
-selected all the text once TextEdit was frontmost. Other apps and shortcuts were not
-measured, and the key goes to the target app's pid either way, so it is never delivered
-to the wrong app. So for a key carrying the Cmd modifier the macOS driver asks
-`apps_macos.is_frontmost` before anything is sent, and when the app does not read as
-frontmost it asks `menu_bar_macos.background_chord_refusal`:
+**A background Cmd chord that is a menu shortcut goes into the named window on macOS, and
+any other is sent with a caveat.** An app looks a chord up in its menus while it has a key
+window. Without one, Cmd+A posted to a background TextEdit left the selection unchanged.
+Posted while its window was borrowed (`macos_skylight.key_window`), measured on macOS 26
+with another app in front: Select All, Copy and Undo acted in TextEdit, Word and
+PowerPoint, Save wrote the file in Word and PowerPoint, Select All and Copy acted in
+Preview, and with two TextEdit documents open Undo changed the one that was borrowed. The
+app in front and the pointer stayed. So for a key carrying the Cmd modifier the macOS
+driver asks `apps_macos.is_frontmost` before anything is sent, and when the app does not
+read as frontmost it asks `menu_bar_macos.background_item`:
 
 - **A browser or an Electron app keeps the key route**, since its Cmd chords reach the
   page or the app's own handlers as well as the menu: a bundle id in
@@ -3617,11 +3982,27 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   table of the current keyboard layout, so `cmd+shift+s` and an item drawn as
   Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
   chord's Fn and Caps Lock bits are left out of the comparison. The first item that
-  matches, in menu order, refuses the chord, naming the item's path from the bar and
-  whether it is enabled. No key is sent and no item is pressed in its place: the
-  measured press did nothing, and an item acts on the app's key window, which need
-  not be the window the agent read. The refusal comes before the focus write, so the
-  app's own focus does not move either.
+  matches, in menu order, is the chord's item.
+- **The chord is posted into the borrowed window**, after the focus write when the call
+  names an element. When the window cannot be borrowed, the chord refuses with nothing sent
+  and the focus as it was (`WHY_NO_WINDOW`). The app acts in the window that has its keys, so
+  an Undo sent while the person turned to a second document would change that one: the keys
+  have to go to the window of the call (`other_space_macos.has_keys`), as for text. The result
+  names the item and says that it was sent. What it did there is for the next
+  `computer_get_state`: a copy or a save changes no text, so no reading would prove it.
+- **No item is pressed in its place.** `AXPress` on Select All, Copy, Undo and Save
+  answered success and did nothing in TextEdit and Preview. An item also reads as it was
+  when its menu was last open: a Copy that worked read as disabled. So the item's enabled
+  state is not asked.
+- **Quit, Close, Hide and Minimize refuse** (`menu_bar_macos.why_not`), since the window the
+  agent works in would be gone. The item is known by its `AXIdentifier`, its action's name,
+  which no language and no changed shortcut alters: AppKit's (`performClose:`, `terminate:`)
+  and those Word and Excel give (`QuitApplication_MenuItem`). Any other named item is sent.
+  Finder and TextEdit number theirs (`_NS:428`), which says nothing, so in such an app only the
+  usual editing chords are sent (Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
+  Italic, Underline). The rest refuses with that reason (`WHY_UNNAMED`): it could be a Close
+  that a person put there. Known limit: a Close that a person put on one of these very chords
+  is sent. Titles are translated, and nothing else in the menu tells it apart.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
   character no key of the current layout types (an arrow, a function key, Delete) is
@@ -3629,7 +4010,8 @@ frontmost it asks `menu_bar_macos.background_chord_refusal`:
   the key is sent as below.
 
 A chord that is not refused is posted, and when the app is not frontmost the result
-keeps `ok=True` but says macOS may have ignored it and names the element routes. The
+keeps `ok=True` but says macOS may have ignored it and names the element routes, the
+arrow keys, `home` and `end`, and `sky_click`. The
 caveat is the probe read before the post, so it says the app "was not the frontmost app
 when the shortcut was sent": the app can still come to the front afterwards, which the
 same result then reports. An unreadable `AXFrontmost` gets the caveat too, worded as
@@ -4187,9 +4569,11 @@ browser card is not part of this, and ends with its display turn): the walk goes
 row, and stops at the row that opened the work (`opensRunTurn`) and at the row an earlier
 turn ended with (`endsRunTurn`). The end is `final` at the row the gateway marked
 (`meta.turn_end`), whatever its kind, and at a Stop that ended the turn:
-`queue_drain._mark_turn_end` puts the mark on the newest row as a turn ends, but not while the
+the gateway puts the mark on the newest row as a turn ends, but not while the
 turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
-comes with the turn that takes over. An open page reads it in the refresh that `chat_done`
+comes with the turn that takes over. A turn that lands is marked before its closing save
+(`turn_marker.land_turn_end`), and the mark is taken back when a Stop hook then continues the
+turn (`reopen_turn_end`); any other end is marked by `queue_drain._mark_turn_end`. An open page reads it in the refresh that `chat_done`
 starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
 synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
 chunks has no id until a refresh, so such a patch that finds no row goes to the page's
@@ -5181,7 +5565,7 @@ touch them. They sit with `_SENSITIVE_HOME_DIRS` and the credential redaction:
   prose about the desktop: a fingerprint-drift message embeds
   `render.describe_record` for the cached AND the fresh element (two accessibility
   titles, each clipped to `DESCRIBE_TITLE_LIMIT` on one line, so no title line can
-  pass for a tree line; `render.fit_ahead` keeps any refusal ahead of a tree inside
+  pass for a tree line; `render.fit_ahead` keeps any refusal inside
   `RESPONSE_RESERVE`), a driver failure quotes the app label, `check_app` names
   the resolved bundle id. So `_refusal` applies both controls in the same order the
   result path does — `gate.apply_observation_ceiling` over the sentence as the
@@ -5356,11 +5740,11 @@ key (`auto`, `native` or `upstream`) into the owner-only `computer_use.json`, an
 
 An older release could leave the downloaded driver's tree under
 `<data-home>/computer-use/`. `computer_use/driver_removal_migration.py` removes it.
-Every gateway start kicks one pass on a worker thread after the listener binds
-(`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called from
-`dashboard/server.py` and `dashboard/server_runtime/api_entrypoint.py`); `run`
-never raises an `OSError`, and the kick logs any other failure as a warning, so a
-leftover file never fails the gateway. There is no marker: a pass with nothing to
+Every gateway start kicks one pass on a worker thread, a dashboard's once its saved
+chats are back (`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called
+from `dashboard/server_runtime/start_around_tabs.py` and
+`dashboard/server_runtime/api_entrypoint.py`); `run` never raises an `OSError`, and the
+kick logs any other failure as a warning, so a leftover file never fails the gateway. There is no marker: a pass with nothing to
 remove costs a few `lstat` calls.
 
 - **A closed list.** Only what the installer wrote is removed, by exact name directly
@@ -6065,8 +6449,8 @@ Every asymmetry below follows from that:
     still answers; it is why the gateway's faulthandler dumps the current thread only on
     Windows ([slack-gateway: Fatal-error dump](slack-gateway.md#event-loop-stall-watchdog--blocking-work-executors)).
   * **The snapshot confirms the hit by role, title and live frame.** `hit` converts the
-    name and the rectangle exactly as `snapshot_windows.build_snapshot` does (`_text` at
-    the walk's `text_limit`, `_local_frame` against `Snapshot.window_bounds`), so
+    name and the rectangle exactly as `snapshot_windows.build_snapshot` does (`_text`,
+    `_local_frame` against `Snapshot.window_bounds`), so
     `point_click.matches` compares them field by field. The live frame must hold the
     window-local point first: a climb can end at a control whose rect does not hold it
     (a tab item around the content panel the point is on), and that refuses as no
@@ -6097,7 +6481,7 @@ Every asymmetry below follows from that:
     runs the hit test again and asks `CompareElements` whether the control on top is
     that element: UIA itself decides identity, at the moment it matters. A different
     control refuses with its own text (`point_hit_windows.ERR_POINT_NOW_ANOTHER`), which
-    names the control now on top (its role and name as the climb cached them) and the
+    names the control now on top by its role and the
     record the point matched, gives both causes (the window changed, or the app's hit
     test first answered another control) and names clicking the same point again as the
     first recovery; no retry here turns a mismatch into a press, because a hit test that
@@ -8718,7 +9102,17 @@ later links to the same editor and machine (one SSH host, or local files) until
 the app quits; the choice is held in memory only. A local link whose decoded
 path starts with two slashes and has no drive letter
 (`vscode://file//<host>/<share>/<path>`) names a share on another machine, so it
-is remembered for that one path and no other choice covers it. `isEditorLink`
+is remembered for that one path and no other choice covers it. The handler hands
+the dialog what `editorLinkTarget` read from the link, and for a share the dialog
+(`runtime/window/contents.js`) says so: it asks about a file on the network share
+`\\<host>\<share>`, says that on Windows opening it signs in to that host, and
+its box reads "Don't ask again for this path". The host and the share are named
+only when both are plain names of at most 80 characters (ASCII letters, digits,
+`.`, `_`, `-`, and `$` in the share). Any other spelling, such as a device
+prefix (`//./UNC/…`), an empty segment, a space or a non-ASCII character, gets
+the same warning without a name, so the question never shows a name that hides
+the host the link reaches or reads as another one. The full URL, the buttons and
+the default button are the same for every link. `isEditorLink`
 checks the raw string, requires the host to pass `HOSTNAME_RE`, and refuses a
 `..` segment after decoding. Every
 other editor URL, such as an extension URI handler
@@ -8948,8 +9342,8 @@ ONLY one, and the consequences should be stated rather than discovered:
   its title). The failure directions are not symmetric. Refusing an unrelated
   window is visible and recoverable (the refusal names the target); failing to refuse
   our own dashboard silently hands the agent its own security settings. A title is
-  also the only signal available: the driver reads no page URL, and `AXURL` is not
-  bound anywhere in the package;
+  also the only signal available: the driver reads no page URL. `AXURL` is read only for
+  what a desktop agent's request names (Safari's page, below), never by this rule;
 * an agent that can write `~/.kiro/agents/*.json` can stop kiro-cli sending
   permission requests, so the interactive prompt is not a guarantee either. That is
   a gap affecting every capability, not hardened here;
@@ -9201,21 +9595,55 @@ itself, its live view and its defaults do not read the switch.
 origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
 says `{"new": true}`. The generic slot create cannot set that origin: it derives the
 origin from the request (`request_slot_origin`), never from the body. The ask does
-not send the person's words; it may name the id they will be sent under (`send_id`), which
-a fast run needs ("Fast runs" below). It seats one pending-context entry, source
+not send the person's words. It names the id they will be sent under (`send_id`), checks what
+may be checked now, and keeps itself on the chat (`slot._desktop_ask`, one for each chat, the
+newest): it holds nothing and starts nothing, so words that never come leave nothing to take
+back. The panel then sends the words with the same `POST /api/chat` the composer uses, so
+streaming, approvals and History work as for any chat.
+
+The turn that those words start takes the ask, once, and starts the run before it reads them
+as a command (`desktop_run.begin`, `DesktopAgent.begin`). Another message, a message in another
+chat and one that is not the owner's own find no ask. A request of the panel never waits in the
+chat: wherever `api_chat` would queue them (a turn runs or is about to, a queued card's editor
+is open, a Stop still goes on, a crew is paused, a conversation reset or a sign-in is due,
+messages wait there already), it keeps nothing and answers 409 `desktop_agent_not_taken`
+(`desktop_run.refused`). `why` names what the person can end (`editor`, `stopping`, `paused`,
+`sign_in`), and the words are back in the field. A request that waits would start at a moment
+nobody chose, also after a Stop. The panel's guidance for a running turn is no request: it is
+a steer as from any composer, and what the turn did not read becomes a waiting message of the
+chat by the chat's own rules, with its mark where it may have been delivered. It starts an
+ordinary turn, which starts no run. So with the run over that turn has no desktop
+(`REFUSAL_NOT_RUNNING`), after a Stop neither, and while sub-agents keep the run going it is
+under that run's Stop and pause like any turn of the chat. The send ids tell a request
+(`desktop-`) from every other message. Whether Computer Use and the preview are on, and whether screenshots
+reach the agent, is read then and not taken from the ask; from the ask comes only which app
+was in front and what "this" can mean there, which say what the words are about and permit nothing. In one step the run
+starts and one pending-context entry is seated, source
 `desktop agent`, ephemeral, ten minutes old at most, that starts with
-`[Desktop agent request]` and names the front app from the newest summon, its window
+`[Desktop agent request]`, says the shortest route to take (`DESKTOP_AGENT_ROUTES`) and
+names the front app from the newest summon, its window
 title (redacted, one line, 120 characters at most, dropped when the credential screen
-refuses it) and `Screen: on-screen text only` or `Screen: screenshots on`. The panel
-then sends the words with the same `POST /api/chat` the composer uses, so streaming,
-approvals and History work as for any chat. An ask while the desktop chat's turn runs
-answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. The
-ask sets the run going before it answers, and the panel sends the words only after
-that, so the turn's first tool call finds the run going. The ask reads the hold's stop
-count (`RunState.stops`, bumped by every Stop and by Computer Use turned off) before
-its first await and hands it to `start_run(stops_seen=...)`: a stop that lands while
-the ask is answered wins, nothing is started, and the ask answers 409
-`desktop_agent_stopped`. The ask route is the only caller of `start_run`.
+refuses it), what "this" can mean there (below) and `Screen: on-screen text only` or
+`Screen: screenshots on`. A stop or a pause that came
+since the ask arrived wins (`RunState.stops`, bumped by every Stop and by Computer Use turned off, and `pauses`,
+against the counts the ask read before its first await): the ask answers 409
+`desktop_agent_stopped`, or, once it was answered, the words' turn ends with a line that says
+that the request was not started, and no command and no agent gets them. So do they when
+another chat's turn has the run by then, and when their ask is gone, replaced by a second
+client's or lost with a restart: the panel's send ids start with `desktop-`, so the words are
+never an ordinary message of the chat. The ask of an older panel, whose
+id does not start with `desktop-`, starts the run itself as it did, and that run ends with its
+turn: such a panel shows no Stop for longer.
+
+An ask while the desktop chat's turn runs
+answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. With
+that turn over and sub-agents of the run still at work, an ask joins their run ("The
+run and its helpers" below), and one for a new chat is refused with
+`desktop_agent_busy`, since they would be left with no run to act in. So is the ask of an
+older panel, since it stops the run when its words are not sent. So is every ask
+until a Stop has ended all that it stops. The entry also tells the
+agent to give a separate job, asked for while it works, to a sub-agent: words sent
+during a turn steer that turn. `DesktopAgent.start` is the only caller of `start_run`.
 
 **The chat in use is started as the panel is summoned** (`_start_ahead`). Summon also
 starts the session of the current desktop chat, through `schedule_eager_spawn` with no
@@ -9234,10 +9662,89 @@ session nobody used). On kiro-cli with Tool Search on a saved session is not res
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
 
+**The chat that New leaves is given up soon.** A new chat has an engine and servers of its
+own, and the old ones would wait for `session.timeout_secs`. So the ask that opens it marks
+the old chat's live session (`SessionManager.supersede`): its idle timeout is then the
+shorter of the one it has and five minutes, counted from its last use. The next ordinary
+idle sweep after that, one tick (at most 300 s) later, ends it. A shorter
+`session.timeout_secs` stays the limit, and with 0 no idle session ends, this one
+included. Everything that keeps an idle session keeps this
+one (its running work, a waiting question, an exempt key). The chat stays in the list, a
+message to it before then puts it back on the ordinary timeout, and one after resumes it.
+A chat whose session is still starting as New is used keeps the ordinary timeout.
+
 **Its tools are loaded from the first turn.** On KAS a desktop chat's process keeps the
 `computer_*` tools and the five tools only this chat is given out of Tool Search's deferral
 (`DESKTOP_CHAT_TOOLS`, [mcp](../../architecture/mcp.md)), so no model turn goes to loading
 them. kiro-cli exempts whole servers only, so there they stay behind its loader.
+
+**"This".** Once a summon has the front app, and only for an app the target policy lets
+through, it also reads the text selected in the app's focused element and the
+`AXDocument` of its front window (`snapshot_macos.selection_and_document`: a handful of
+reads, no walk). It waits `CONTEXT_READ_SECS` (0.25 s) for both; a later answer is
+dropped. A secure element, or one whose role does not read, gives no selection. The
+selection is cleaned as a window's is (`render.clean_selection`, with the text it lies in, so a part of
+a credential is withheld too, and with what names its field (`_names_of`: its title or the label linked to it, its description,
+tooltip and placeholder, and its `id` on a web page): when one to four words of that stand for a credential, as in "Enter
+your API key", nothing of it goes), then cut at 2,000 characters. A web page gives no text around a
+selection, so nothing tells that a word there stands beside a label such as "Password": one with
+no phrase in it stays out there. A phrase is a line of two words, or eight letters in a row of a
+script written without spaces (`_is_phrase`). A passphrase of several words selected on a page
+does go along, as the person sees by its chip. A document is a file's or folder's
+path, or an `http(s)` address without its user, query and fragment (Safari's windows have
+no `AXDocument`, so there it is the `AXURL` of the web area around the focus); one that is too
+long, does not print or holds what the redaction takes out is dropped. The gateway holds
+them in memory (`FrontContext`, whose `repr` leaves both texts out). Text whose
+element is not in the window found is not taken, and a window whose title is not known
+(`other_space_macos.title_now`: a sheet's is that of the window it is on), or too long to read,
+gives nothing and is not named. A title too long to read in the list of windows does the same for
+the whole summon (`TextLimit.over`, read once in `read_front_app`), since the window it belongs to
+can be one whose title excludes its app. The summon then answers `front_app: null`, and the entry
+has the refusal (`REFUSED_FRONT`). The next summon
+drops them, and so does the ask, sent along or not: what goes along is from then on the ask's
+(`slot._desktop_ask`), which only the turn of its own words takes, so no other message carries
+it. What that turn did not hand to the agent goes at its end (`drop_request`). The
+panel also has them dropped (`{"forget": read}` on the summon route, by the number of the read,
+so a late one drops no newer read) once it is closed with
+no words for 5 s (`FORGET_AFTER_MS`): nobody attends to it, nothing is typed, and it neither
+listens nor reads aloud; an open panel does so after 9 minutes, and the gateway by itself after
+10 (`CONTEXT_MAX_AGE_SECS`), also when it waits on an ask whose words never came. A request that was not sent reads the app again, so its retry has
+the chips back. A read belongs to one draft. While the person has taken no chip out, a new read
+replaces the chips and starts their time anew. Once they took one out, the draft is settled:
+nothing new comes into it until it is sent, cleared or replaced by New, and what is left goes with
+it. With no chip left the app is still read, for its name alone. A settled draft whose request was not sent, or whose time is over, goes with nothing, and so do
+words a reload brought back. The target policy judges the window once more after
+the read, by its title then and the settings then. One function
+stands between the summon and every model (`prompt_front`: the entry, a fast run, the ask of an
+older panel and the question whether an utterance was meant for the agent). It judges the app and
+its title by the settings of that moment, redacts the whole name and the whole title, only then
+cuts the title, and gives a `PromptFront`, or the refusal: then the app is not named, nothing of it
+goes along, no fast run starts, and the entry has the agent say so. The entry takes no other type.
+Every text
+of the read is measured before it is decoded (`macos_ffi.TextLimit`): 4,096 characters, and more
+only for the selection and the text it lies in. A selection longer
+than 50,000 characters, or in a text of more than 200,000, does not go along: the panel and the entry say that the text is too large. Pointing at the icon while it listens reads the app
+again, so the chips are what goes with the next words. A selection that goes along keeps the ask from a fast run, which does not
+read it; a document or a page alone does not, and stays for the agent a fast run hands over to.
+Measured on macOS 26.7: TextEdit, Preview and Chrome give both; VS Code gives the path, and the selection
+in one run and not in two later ones, where its text area was empty for accessibility; Word and Excel
+give the path but no selection, so the agent reads the saved file; Safari gives no
+selection and Finder neither. Safari names its page only while the focus is in it, and one
+try in three named none; the text a browser's address field selects by itself does not count, in any browser of `BROWSER_BUNDLE_IDS` and any app whose window has a web address.
+Finder's selected items answer `AXURL`, but as a file reference (`file:///.file/id=…`) and
+not a path, nothing names the folder, and the focus can be in another window than the one
+listed, so it is left out. Safari's selection is not read on purpose: only its text
+markers answer, and they answer for a password field too.
+The summon answers `front_app.context`: an `id` of what was found, the number of the `read`, whether text is selected, and the
+document's name, never the text or the path. The panel shows one chip for each under its field
+(`ContextChips`), each with a cross that leaves it out; a panel at rest shows none. The
+ask names what stood there, `{"context": {"id", "selection", "document"}}`, and the entry
+carries that and no more: a body without it, or with another id, carries nothing. The panel
+names them only once the chips were painted on a face on screen (`noteContextSeen`), and an ask without the id of its words carries none: a voice request
+over the resting icon goes without them, and the agent looks at the window its title names.
+Where the chat has no room for the entry, the run does not start and the words' turn says so. A send often reads the app again first; when that read finds the same text and document it keeps
+the id, and otherwise what it found stays out, since nobody saw it. A panel that gets
+the keys back with no run live summons again, so its chips are of the app the person came from.
 
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
@@ -9288,20 +9795,88 @@ both arrive over the Unix socket with `peer_verified` set.
 
 **The hold** (`desktop_agent/hold.py`). One process-wide `Hold` keeps a frozen
 `RunState` (`idle`, `running`, `paused`, `stopped`, with a reason `person`,
-`takeover`, `computer_use_off` or `done`, the target app, and the session key of the
+`takeover`, `computer_use_off`, `done` or `activity_unreadable`, the target app, every
+app the run has driven, whether only its helpers still work, and the session key of the
 desktop chat the run was started for) swapped under a lock and read without one. A
 run is that one chat's alone: a New request starts the next run for a new chat, and
 nothing the last chat or its sub-agents do acts under it. The routes move it: ask
 starts a run, Pause and Resume toggle it,
-Stop latches it until the next ask and also stops the chat's turn through the slot
-stop path, and turning Computer Use off stops a run that is going or paused. The
-turn's end (`queue_cycle._end_desktop_agent_turn`) makes a running run `idle`/`done`
-and leaves a paused or stopped one as it is. A turn that left its own retry at the
+Stop latches it until the next ask and also ends all that the run started, and turning
+Computer Use off stops a run that is going or paused. The end of the run's work makes a
+running run `idle`/`done` and leaves a paused or stopped one as it is. A turn that left its own retry at the
 head of the queue (a throttle or a transient error before it answered requeues it;
 `queue_drain._is_own_recovery`) does not end it there: the retry is the same request,
 so the run stays running into it. The queue cycle's end (`_finish_queue_cycle`, while
 the ending turn still holds the slot) ends the run as well, which is where a retry
 that did not start leaves it.
+
+**The run and its helpers** (`dashboard/desktop_run_end.py`). A run lasts as long as its
+work. At each end of the desktop chat's turn (`queue_cycle._end_desktop_agent_turn`)
+`turn_over` asks whether a sub-agent of the chat, at any depth, still runs, waits to
+start, waits on a card or has to report, or a report of theirs
+is on its way into the chat, queued there or being summed up. While one is, the run stays
+as it is, its `State` carries `run.helpers: true`, and its sub-agents keep the desktop. A
+watch looks once a second and ends the run after two looks in a row that found nothing,
+so it also ends where no turn follows, as after a stop of one sub-agent. Computer Use turned
+off closes the run with that turn or at the next look, whatever still works. Every turn the
+chat has meanwhile is the run's, whoever started it: Stop is on screen and the takeover
+poll runs. The answer comes from one read of the truth (`subagent_manager/spawn_tree.py`,
+`tree_at_work`): the registered runs, their reports and follow-ups still out, the admission
+window, the starts in flight and the task store's waiting rows, each by the root session it
+carries, so a sub-agent's own queued sub-agent counts too. The published queue depth is not
+read. A read that fails, or a task store that cannot be read,
+ends the run with the reason `activity_unreadable`, a paused one too, and the panel says so
+in one line. So
+no run outlives what the gateway knows of it: the hold is in memory, and after a restart
+nothing of the chat acts until the person asks again. A Stop on the chat page keeps its
+own meaning (the turn ends, sub-agents work on, their reports wait) and ends the run, so
+they lose the desktop. Workflow runs, monitor loops, scheduled jobs and background jobs do not keep a run, and the
+panel's Stop does not end them.
+
+Words of an ask on the same chat while `helpers` is set join: they keep
+the run's number (`RunState.run_id`), its sub-agents and its driven apps, and a paused run
+goes on.
+
+The person's Stop (`desktop_run_end.RunStop`) owns a set that is taken in the moment of the
+press. The target is the chat of the hold's run (`RunState.session_key`), also when another
+one is current; when it is closed, only its sub-agents are left to end. The set is:
+
+- the turn that runs in the chat at the press;
+- the chat's reports that wait there, the notices of those that could not be delivered and the
+  summary they armed: they are settled and removed at once (`stop_report_hold.discard`);
+- the ids of the sub-agents of the whole tree (`spawn_tree.TreeStop`): queued, running,
+  waiting on a spawn card, done with a report still to come or held for its batch, or with a
+  process whose end is not confirmed. A root that work was filed with decides whose it is; its
+  parent does only without one, since another chat can go on with a sub-agent of this one. A
+start in flight that nothing places yet is waited for, and stopped once it is this chat's.
+
+While the Stop goes on it keeps the chat (`slot._desktop_stopping`, read with a crew's pause in
+`crew_pause.holds_slot`): a message of the chat page waits in the queue and
+starts when the Stop is done, a steer of it too (`steer_into_running_turn`), so all that is found in the chat meanwhile is the stopped run's.
+After `STOP_KEEP_SECS` (30 s) the chat is let go also when the Stop is not done, as with a
+store nobody can read; from then on it ends only the ids it has. A waiting row that only a
+store unreadable all that time knows is then not the Stop's: it starts later, and has no
+desktop, since the run is over.
+
+A Stop with no run open ends an ask whose words have not started, and the turn that the panel
+shows in its current chat, as before. It owns no sub-agent: what a chat did after its run is
+not the panel's.
+
+The hold is stopped first, then the turn and, with no wait for it, every owned sub-agent.
+Each is marked in the manager's `_teardown_cancelled_ids`, the gate that a parent's end uses,
+so a report of it is dropped whenever it comes, also one that already waits for the chat's
+turn, and the follow-ups accepted for it go. A waiting row is cancelled through the store's
+own thread. The Stop looks again until a look finds nothing left, at most
+`STOP_RETRY_MAX_SECS` apart: a cancel that failed, a process that outlived its kill and a
+store that could not be read are tried again. A process that cannot be shown to be the run's
+own is never signalled; the Stop waits for as long as its pid lives, or, with no record of a
+pid, for as long as it keeps the chat. The stop of the turn is
+the chat's own Stop (`stop_slot_turn_for_person`), so one press and a second one do there what
+they do in the chat, but a message the chat took after the first press stays queued. When it failed, or a compaction declined it, it is tried again, never as
+a second press (`escalate=False`). The answer waits `STOP_WAIT_SECS`; past it the `State` says
+`stopped` with `helpers: true`, which the panel shows as Stopping and the app's tray keeps its
+Stop for, and every ask answers `desktop_agent_busy`. A second press joins the same work. The
+hold refuses all desktop acts from the first moment.
 
 - **Step 1c of the chokepoint.** For a desktop caller a mutating tool
   (`MUTATING_TOOLS`) runs only while the run is `running` and the caller's root is
@@ -9316,13 +9891,10 @@ that did not start leaves it.
   person.`), and while it is `idle` (`REFUSAL_NOT_RUNNING`, which carries the code
   `desktop_agent_not_running` and tells the model the person can ask again from the
   Ask Kiro Crew panel). Idle is every desktop session acting outside a run the person
-  started from the panel: a background sub-agent still working after its parent's
-  turn ended (it is a desktop session through its lineage, and the turn end took the
-  panel's Stop and the takeover poll away), a turn the chat page, a channel or an
-  injected event (`[Subagent completion event]`, `[Cron notification]`,
-  `[auto-nudge cycle N]`) ran on the desktop chat, and any desktop session after the
-  gateway restarted. Nothing counts outstanding descendants: the run ends with its
-  turn. Reads still answer, the screenshot switch still applies to them (it keys on
+  started from the panel, with no Stop on screen and no takeover poll: a turn the chat
+  page, a channel or an injected event (`[Cron notification]`, `[auto-nudge cycle N]`)
+  ran on the desktop chat after the run's work ended, and any desktop session after the
+  gateway restarted. Reads still answer, the screenshot switch still applies to them (it keys on
   the broad classification, not the root), and every other session is untouched.
   Only a call step 1c let through names the run's target, a launch's included.
 - **Approvals** (`desktop_agent.approval_declined`, read by the chat runner's
@@ -9353,20 +9925,23 @@ that did not start leaves it.
 - **Takeover.** While the run is running, a daemon thread polls every 75 ms
   `CGEventSourceSecondsSinceLastEventType` (the HID system state) for a key down,
   a mouse button down or a scroll. Input newer than the run's start, its last
-  Resume, the moment its current target was named (`RunState.target_named_at`, the
-  hold's clock) and every input already decided is noticed at a poll and decided once
-  `PANEL_INPUT_SETTLE_SECS` (0.3 s) have passed since then. It pauses the run with
-  reason `takeover` when the target app is frontmost (or the frontmost read fails)
-  and no panel mark explains it; input decided while another app is frontmost is
-  passed over. The target is the app of the last mutating call, or the app a
+  Resume, the moment the first app it drove was named and every input already decided is
+  noticed at a poll and decided once
+  `PANEL_INPUT_SETTLE_SECS` (0.3 s) have passed since then. It pauses the whole run with
+  reason `takeover` when any app the run has driven, and named before that input
+  (`RunState.driven`, on the hold's clock), is frontmost, or its frontmost read fails,
+  and no panel mark explains it; the pause names that app, one known to be in front before
+  one whose read failed. Input decided while another app
+  is frontmost is passed over. An app that has quit is in front of nothing, though its read
+  answers nothing for good (`_probe_frontmost`). The target is the app of the last mutating call, or the app a
   desktop session's `computer_launch_app` just started (launch is the one mutating
   verb with no target before it runs). Without the Accessibility grant the frontmost
   read is `None` with no accessibility request, the answer a refused read gave.
   Nothing pauses before a target is named, and
   input made before it was named never does: a click from before the first mutating
-  call is not the target taken back. A call that names a different app re-arms from
-  that naming; naming the same app again changes nothing, so input still settling on
-  it is decided as before. The pause is sticky: only Resume ends it. A failed read
+  call is not the target taken back. A call that names an app the run had not driven
+  adds it from that naming; naming one again changes nothing, so two sub-agents that take
+  turns re-arm nothing, and input still settling on an app is decided as before. The pause is sticky: only Resume ends it. A failed read
   counts as input now.
 - **The panel's own input.** Showing the panel (the shortcut, the tray's Ask) does
   not activate Kiro Crew, so the target stays frontmost and a key down typed into
@@ -9416,6 +9991,16 @@ that did not start leaves it.
   pointer-moving call of any session is in flight (`REFUSAL_POINTER_BUSY`), because
   two calls would move the one pointer at once. An element action,
   `app_post` and a key press are never asked.
+- **Step 5b, the click behind.** A desktop session's single or double left `global`
+  click on an app whose `AXFrontmost` is not a known `True` is refused with
+  `REFUSAL_CLICK_BEHIND` (`REFUSAL_CLICK_UNSURE` when the app does not say) until the ask
+  has tried a single or double left `sky_click` on that window
+  (`RunState.sky_clicked`, by `window_key`; a Resume keeps it, every ask starts empty).
+  Tried means that the driver answered, with a refusal too: where `sky_click` is
+  unavailable or the app's toolkit takes none, `global` is what is left. A call stopped
+  before the driver (the window moved) does not count, and neither does a `sky_click` with
+  another button or three clicks, which it has no form of. The app is asked once, before
+  the click: one that loses the front during the call is still clicked.
 
 **Screenshots** (the keystone's `desktop_agent_screenshots`, default off). Only a
 literal JSON `true` turns it on (`enable_state.desktop_agent_screenshots`), and
@@ -9460,7 +10045,9 @@ every other rule reads that. The person attends while
 Hidden, or behind a locked screen, nobody attends, and a pointer or a focus counts only as it
 comes anew. A summons for the field holds at once, since the shell sends it
 before `desktop-agent:panel-shown` and gives the window the keys: the field is there for the first
-words, out of view until the window took its size. No face comes under a button held down, so a quick click on
+words, out of view until the window took its size. A blocked microphone, or a voice that is not set
+up, holds the panel open when that is first known, never because a run ended: nobody asked for the
+panel then, and the ending would count as seen. No face comes under a button held down, so a quick click on
 the icon stays a click on it. The hook never moves the focus and never asks the shell for the keys. As the
 attention ends the panel closes to the icon, an opened run and a field with words included;
 the words stay in the field and are back with the next hover, press or summons.
@@ -9500,8 +10087,12 @@ the run's row with the keys still on its orb, and Stop is the next stop: the key
 status, each new step, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
 that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with a name, whose description says that the microphone is on, during a run too.
 
-The icon is alive (`DesktopAgentGhost.tsx`): at rest the ghost floats, blinks and now and then looks
-the other way over a light that breathes and goes around the edge; at work it leans into a quicker
+The icon is alive (`DesktopAgentGhost.tsx`): at rest it stirs for 1.5 s, then nothing moves and no
+frame is drawn for 6 to 8 s (`useStir`). In a stir the ghost leans to each side, lifts and blinks, every third time
+it looks the other way, and the light around the edge swells while a glint goes round once, all drawn in 20
+steps a second. Nothing loops at rest: one endless animation, even one that holds still, has the screen drawn at its full rate, which
+cost 8 % of a processor core. Under a mark of its own (a refused send, a run that stopped) the ghost stands still
+and only the light stirs. At work it leans into a quicker
 move behind which a light follows the arc; done, it jumps once. Every move is one
 `transform` or `opacity` of an HTML element, which the compositor plays, so the page's own thread
 rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
@@ -9744,7 +10335,7 @@ the ghost's art takes no pointer events.
 A face that waits for room lies under a layer that takes the presses meant for it. A press
 already held as it comes ends on the control it began on, as when a step's words grow the
 face under a press on Stop, and a press on the copy of Stop is Stop's, which has one place
-on every face of a live run (`DesktopAgentSurface` `takePresses`, `stopUnder`). The words
+on every face of a live run (`DesktopAgentSurface` `takePresses`, `pressCopy`). The words
 of a run's face take no pointer events, so the pointer is on the face, which stays, and
 its leave is always told; a control that goes with the pointer on it counts as a leave.
 What each face says and which controls it holds is one pure function of the panel's
@@ -9933,18 +10524,22 @@ desktop window host's overlays and anchored panels pass it too (app-kit-platform
 The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
-exhaustive switch: `dispatched` confirms the row, `queued` drops it for the chat's
-queue row, `unknown` changes nothing, `refused` and `transport-error` give the words
-back with the error and release the hold through the panel's one Stop unless a Stop
-was pressed since the send. `response-late` with `unsent` (a Stop cancelled the POST)
+exhaustive switch: `dispatched` confirms the row and shows the run as
+on its way until the gateway says more, `queued` (which this gateway does not answer to the
+panel) drops it for the chat's queue row, `unknown` changes nothing, `refused` and `transport-error` give the words
+back with the error, or with the reason the chat did not take them, and read the State again: no run started, so there is none to stop. `response-late` with `unsent` (a Stop cancelled the POST)
 gives the words back and nothing else. Any other `response-late` shows the line "Not
 confirmed yet" and reads the chat's echo, its turn, the State and
 `GET /api/chat/slots`. The field's words come back at once; other words (an
 utterance's, a question card's answer), and the field's while a hands-free session is
-open, come back only once that read says no turn took them or says nothing, so an
-open session never keeps for a later utterance words a turn took. A turn that started keeps the run and the field's words leave it again;
-no turn releases a held run through the one Stop and says the send failed; nothing
-readable leaves the words, the line and Stop. A steer (the field's words while the
+open, come back only once that read has nothing to say. Words count as taken when their row
+shows in the chat, or when a turn runs there: the run is kept and the field's
+words leave it again. Nothing says that words were not taken, since they can still be on
+their way: the words, the line and Stop stay, and the run reads as on its way, until the row
+shows or the gateway has taken a Stop since the ask (`run.stops` of the `State` against
+`stops` in the ask's answer). A Stop that failed, the menu bar's too, moves no count. Stop is
+on screen while a run goes on or is being ended, and for such a request
+(`DesktopAgentPage.helpers.test.tsx` holds the table). A steer (the field's words while the
 turn runs, an utterance meant for the agent during a live run, a native question
 card's answer) carries a minted `sendId`, and its receipt follows chat-core's one
 steer policy (`applySteerReceipt`), as the chat's own steers do: the panel decides no
@@ -9979,7 +10574,12 @@ reads `Working`, and the run keeps its Stop in the panel, the tray and the short
 
 The step feed is the request the person sent last: what follows the newest user row
 that is not a steer (`meta.steer`), since a steer guides the running turn and starts
-no request; a steer the gateway took as a new turn starts one. Its step feed shows a check
+no request; a steer the gateway took as a new turn starts one. Every tool call is a step.
+A Computer Use step names its verb and app. Any other says only the kind of work
+(`StepFamily`: a file read or changed, a command, a web search, a web page, the browser, a
+helper, reminders, memory, a drawing, Kiro Crew itself), or the name of the MCP server
+for a connector (`Use Jira`), never an argument, a path or a title; `computer_end_turn`,
+`ask_question` and `nothing_to_do` are none. Its step feed shows a check
 only for a call whose row the gateway marked done and that did what it asked; the
 step running now has a spinner and a call that did not return an open circle. A call
 that was not done has a cross with the word `Not done` for a screen reader, whatever
@@ -9987,7 +10587,12 @@ that was not done has a cross with the word `Not done` for a screen reader, what
 sibling row (a denial or a refusal before the call ran), a permission row resolved
 as a rejection or `expired`, a tool-log entry marked rejected, or an answer that
 starts with `Error: ` (`ERROR_PREFIX`, the hold's refusals and every failed call), in
-the row's `meta.output` or the live tool log. The last step of a paused run has a
+the row's `meta.output` or the live tool log, for a Computer Use call alone: another
+tool's answer is content. Such a call has the cross when its row says so (`meta.tool_failed`,
+`_mark_call_failed`): its backend reported it as failed, cancelled or refused, its server answered
+with `isError`, or it was a
+change of the chat that Kiro Crew did not apply. That mark says nothing of how the run ended,
+since the agent goes on from there and its reply says it. The last step of a paused run has a
 pause glyph and of a stopped run a stop glyph, each with its word (`Paused`,
 `Stopped`) for a screen reader. Consecutive steps that read the same (the same tool,
 app and key, and the same mark) are one row with a count such as `×6`
@@ -10001,7 +10606,7 @@ same way. Both hide their scrollbars at rest and fade the edge that hides more o
 them, as the cards do (`useScrollEdgesY` with `edgeMask`, marking `data-more-above`
 and `data-more-below`), measured again each time they follow: at the newest row the
 top, where the start is out of view, and the foot once scrolled up. A running run reads as done once the chat's turn ended with its reply in
-(a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
+and no sub-agent of it works, by the State's `run.helpers` or their own frames, whichever comes first (a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
 but the State frame that says so can come after the chat's own end, so the head row
 then drops `Working in`, the step's spinner, Pause and Stop without waiting for it. While
 the turn still runs or the reply still streams the run stays live, so Stop stays; a
@@ -10334,9 +10939,18 @@ at the gate, or that started under an open menu, keeps its panel.
 **When the panel goes away.** When the panel's document goes away during a run (its
 renderer died, it closed, or its main frame navigated), or the app quits, the
 Electron shell stops the run itself (`runtime/desktop-agent/run-stop.js`) with `POST
-/api/computer-use/desktop-agent/stop`, signed in with a freshly minted local token,
-and reads `GET /api/computer-use/desktop-agent` when that does not return a stopped
-run. The tray keeps Stop until one of those answers says the run is `idle` or
+/api/computer-use/desktop-agent/stop`, and reads `GET /api/computer-use/desktop-agent`
+when that does not return a stopped run. The shortcut and the tray's Stop take the same
+way. The stop is signed in with the session that the shell keeps for its read of the
+preview (`preview` in the `State`). Before each request with it the shell makes sure of
+what a mint makes sure of: the gateway it started still runs and is what listens on the
+port (`ownsLocalListener`), and holds every loopback family the URL can reach. Without
+that proof or a session, or when the gateway refuses it (401 or 403), a freshly minted local
+token signs the stop in: each such request mints its own, which on a new connection waits for
+the gateway to look up the process (`GET /api/token/local`). Only a refused stop is sent
+again. One with no answer, or with any other, is not: a second stop counts as the person's
+second press and ends a turn the hard way (`desktop_run_end.RunStop.press_again`), so the
+shell only reads the state. The tray keeps Stop until one of those answers says the run is `idle` or
 `stopped`; any other answer, a failure or no token keeps it. The tray's Stop always
 reaches the stop route itself, and stays while a run is live even with the agent
 turned off.
@@ -10599,9 +11213,8 @@ second. In every other case the request is the agent's, as before.
 
 **Who starts one.** Only the person's own send from the panel. The panel makes the message's
 send id first and names it in `POST .../ask` (`send_id`), which leaves the ask in memory
-(`desktop_agent/ask.py`). Only the turn of the message with that id (`meta.sendId`) takes it,
-once; any other message leaves it alone. A question card's answer is a click, so its ask names
-no id, and an ask without one is the agent's. The turn
+("The chat" above), and the turn that starts the run is the one that may do it fast. A
+question card's answer is a click: its ask says so (`clicked`), and the agent does it. The turn
 must also be the owner's own typed or spoken words in a chat of origin `desktop_agent`, with
 no attachment, no app or schedule behind it and nothing replayed
 (`dashboard/desktop_run._person_asked`). A run also needs the person's input to be readable,
@@ -10642,6 +11255,12 @@ looks an index up (`structured.require`). Another window ends the run with nothi
 each change the live window is read once more, in full (`structured.confirm`): a password field
 in it leaves the rest to the person, a read that was cut hands over, and with another title than
 the judged one (`Window.title_mark`) nothing is done and the window is judged again: it can show another document.
+The same holds when any row says something else than when the move was judged, or the window has
+other rows (`structured.changed`): the button or the field is the same, and what it is about can
+be another song or another chat by then. Letters count, and whether a switch is on. Digits and
+signs do not, so a time that runs on stops nothing. A row that changed once with no move made
+counts as one that changes by itself (`_Run.restless`) and stops no later move, and a run looks
+again at most `MAX_IDLE` times in a row before it hands over.
 
 **The gate.** The driver itself asks last, right before its native
 action: the press, the focus and the text it types, and the start of an app (`structured.gate`).
@@ -10855,7 +11474,8 @@ With no speech model downloaded another try fails the same way, so `Open setting
 main window) stands in Retry's place, and the line says the same way out
 (`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
 cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
-sign in to (stt-streaming.md, "A provider that cannot run now"). When the panel knows it before
+sign in to (stt-streaming.md, "A provider that cannot run now"). It stands there as well when the
+user's own model file cannot be used (`stt_custom_model_unusable`), under the page's own sentence. When the panel knows it before
 it listens, the same words are a status line over the button to Settings > Voice, which is then
 `Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
 an `ErrorNotice` with the page's own words (`unavailable_no_reason`). The cause is the stream's code, kept beside the error
@@ -11586,7 +12206,7 @@ spoken line (`5 sessions, 4 idle. Waiting for you: "Fix login page". 1 private
 session was not read.`), the
 count per state, at most 50 rows and how many more there are. Of more than 50 sessions the
 rows are those that wait for the person, then the newest, and the line says so ("This
-report names 50 of them, ..."). For an engine that cuts a long tool result (`kas_read_budget`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
+report names 50 of them, ..."). For an engine that cuts a long tool result (the tool names the room it has, `mcp_reply_limit`) the answer holds the whole rows that fit, in that same order, and the line and `more` count them. A row's `state` is the line's own word (`waiting for you`).
 The line names up to three sessions that wait for the person right after the counts,
 because the panel's small bubble cuts its end. When it names them all it does not count them too. The last sentences are the left-out count, so the line agrees with the sidebar, and the number of named sessions whose saved summary could not be read, each there only when it is not zero; such a row has `summary_unread`. The
 tool's description asks for the line in the person's language with titles unchanged, titles in quotes and a blank line between sessions the reply names: the open
@@ -11905,8 +12525,12 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
+| `computer_use/atspi_text.py` | Which parts of a long AT-SPI text a walk reads, and how they stand together |
+| `computer_use/credential_fields.py` | Takes credentials out of the texts of a tree or an app list, read whole and together, before any is cut |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
+| `computer_use/item_list_macos.py` | `ItemList`: the rows of the list of notes in Apple Notes that a macOS walk reads, when the others are slow |
+| `computer_use/tree_cut.py` | Which records a tree over `TREE_RESPONSE_BUDGET` shows: `wanted` (their order), `shown_lines` (the rows, and a line for each gap), platform-free |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
 | `computer_use/window_change.py` | Whether a mutating action closed the window it acted on or opened another one of its app, and the dialog that holds a window's input: `read`, `compare`, `with_opened`, `blocker`, `blocked_line`, `with_blocker`, the two calls `tools._run` makes (`held_notes`, `with_named`, which apply `policy.check_app`) and the words (`WINDOW_CLOSED`, `NEW_WINDOW`, `NOT_READ`, `BLOCKED_BY`), platform-free |
 | `computer_use/lookup_drift.py` | The drift a backend's own element lookup found (`DriftFact`, `DriftResult`, `refused`) and `Drifted`, which `service.drift_refusal` maps to the drift refusal |
@@ -11923,8 +12547,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/desktop_agent/moves.py` | What a fast run may pick from: the app a request names, the words of the request, and the controls and fields of a window |
 | `computer_use/desktop_agent/never.py` | The closed lists of apps and acts no fast run touches |
 | `computer_use/desktop_agent/apps.py` | The open and installed apps a request may name, with the target policy applied |
-| `computer_use/desktop_agent/ask.py` | The panel's newest ask, handed once to the turn it starts |
-| `dashboard/desktop_run.py` | A fast run in the desktop chat's turn: who may start one, its tool rows, its last line and the `[Desktop run]` context entry |
+| `dashboard/desktop_run.py` | The panel's ask of a chat, the run that its words' own turn starts, and a fast run in the desktop chat's turn: who may start one, its tool rows, its last line and the `[Desktop run]` context entry |
 | `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
 | `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, its takeover poller with the panel-input settle, and the pointer rule, over `macos_ffi.seconds_since_input` |
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
@@ -11997,9 +12620,9 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
-| `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
+| `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), which item a background native app's chord is the shortcut of (`background_item`), which ones are never sent there (`leaves`), and the refusal (`refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/chromium_page_macos.py` | Makes a page in a Chromium browser or an Electron app take a press: the switch to the complete accessibility mode before the first one, and whether a live element lists it |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
@@ -12014,6 +12637,8 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `dashboard/computer_use_live_hub.py` | The live stream's thread (`computer-use-live`), its facts, the hop to the event loop, the host-owner sinks and the start and stop audit |
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
 | `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
+| `dashboard/desktop_run_end.py` | When the desktop agent's run is over (its turn, its sub-agents, their reports), the watch that ends it where no turn does, and what the one Stop ends |
+| `subagent_manager/spawn_tree.py` | One chat's whole spawn tree: what of it still has work, and a stop of all of it |
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
 | `dashboard/desktop_agent_sessions_find.py` | `sessions_find`: the field match over title, summary, folder and tags, and the dashboard's content search, ranked and given a reason |

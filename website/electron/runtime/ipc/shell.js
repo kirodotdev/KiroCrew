@@ -1287,6 +1287,24 @@ function registerShell(deps) {
       const pane = paneForSender(event, "relay-crew:pane-close", endpointId);
       if (pane) pane.close();
     });
+    // The bell's own reads and answers of an open pane's Crew. The method and path
+    // are checked against a closed list (relay-crew-inbox.js); the token and the
+    // Crew's address stay here, and what a read lists is redacted first. Never rejects.
+    const { redactRead } = require("../../relay-crew-inbox");
+    deps.ipcMain.handle("relay-crew:inbox", async (event, endpointId, method, path, body) => {
+      try {
+        await (0, deps.assertLocalDashboard)(event, "relay-crew:inbox");
+      } catch {
+        return { status: 403, body: { code: "relay_route_denied" } };
+      }
+      if (!paneForSender(event, "relay-crew:inbox", endpointId)) return { status: 503, body: { code: "proxy_peer_not_connected" } };
+      const reply = await deps.relayOpener.inbox(endpointId, { method, path, body });
+      return method === "GET" ? redactRead({ session: event.sender.session, backendUrl: deps.backendUrl }, reply) : reply;
+    });
+    deps.ipcMain.handle("relay-crew:pane-dnd", (event, endpointId, until, manual) => {
+      const pane = paneForSender(event, "relay-crew:pane-dnd", endpointId);
+      if (pane) pane.setHostDnd({ until: Number.isFinite(until) ? until : null, manual: manual === true });
+    });
     deps.ipcMain.handle("zoom:get", (event) =>
       deps.windows.chrome.getZoom(event.sender));
     deps.ipcMain.handle("zoom:set", (event, factor) =>

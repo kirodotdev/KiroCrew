@@ -84,6 +84,35 @@ def test_the_session_call_texts_name_the_bot_refusal_and_what_to_use_instead():
         assert 'notify(text, session="origin")' in text
 
 
+@pytest.mark.parametrize("switch", ["", "0"])
+def test_a_wake_up_of_this_chat_goes_to_the_schedule_tool_only_while_it_is_listed(
+    _floor_monkeypatch, switch
+):
+    """The text names the tool that starts the next turn in this chat, only where it exists."""
+    from kiro_crew.mcp_tools.catalog import automation
+
+    _floor_monkeypatch.setenv("KIROCREW_SCHEDULES", switch)
+    text = next(t for t in _list_tools() if t["name"] == "cron_add")["description"]
+    listed = "schedule" in {tool["name"] for tool in automation.advertised()}
+    assert listed is (switch == "")
+    assert ("use the `schedule` tool of kirocrew-core" in text) is listed
+    assert ("'remind me here'" in text) is listed
+    assert "'schedule'. " in text and "Requires name + message" in text
+
+
+def test_listing_the_tool_names_reads_no_config(_floor_monkeypatch):
+    """The gateway lists the names on its event loop, where a config read blocks every chat."""
+    from kiro_crew import mcp_cron_tool_list
+    from kiro_crew.mcp_tools.catalog import automation
+
+    def _refuse():
+        raise AssertionError("the names asked whether `schedule` is listed")
+
+    names = [tool["name"] for tool in _list_tools()]
+    _floor_monkeypatch.setattr(automation, "advertised", _refuse)
+    assert mcp_cron_tool_list._list_tool_names() == names
+
+
 def test_the_channel_description_does_not_promise_a_dashboard_chat_the_results():
     """A dashboard chat's agent job delivers to the bell and its own tab, not to the chat."""
     text = _cron_add_properties()["channel"]["description"]

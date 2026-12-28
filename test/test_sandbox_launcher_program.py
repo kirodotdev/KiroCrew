@@ -753,6 +753,44 @@ def test_the_parent_maps_the_child_to_its_own_ids_and_exits_with_its_code(
     assert released == b"x"  # the child was told the maps are written
 
 
+def test_the_parent_writes_no_maps_for_a_child_that_stopped_before_unsharing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that exits before unshare(NEWUSER) closes its end unsignalled. Its ids are
+    still the caller's, so the parent writes nothing under /proc and exits with its code."""
+    proc = _ProcWrites()
+    real_pipe = os.pipe
+    child_ends: list[int] = []
+
+    def _pipe() -> tuple[int, int]:
+        read_end, write_end = real_pipe()
+        child_ends.append(os.dup(read_end))
+        return read_end, write_end
+
+    reaped: list[int] = []
+
+    def _waitpid(pid: int, _options: int) -> tuple[int, int]:
+        reaped.append(pid)
+        return pid, 1 << 8
+
+    monkeypatch.setenv("KIROCREW_HOST_PID", "0")
+    monkeypatch.setattr(program.os, "pipe", _pipe)
+    monkeypatch.setattr(program.os, "fork", lambda: _CHILD_PID)
+    monkeypatch.setattr(program.os, "waitpid", _waitpid)
+    monkeypatch.setattr(program, "open", proc, raising=False)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            program.main(payload(), libc=RecordingLibc(), argv=["/a"])
+        released = os.read(child_ends[1], 1)
+    finally:
+        for fd in child_ends:
+            os.close(fd)
+    assert exited.value.code == 1
+    assert proc.written == []
+    assert reaped == [_CHILD_PID]
+    assert released == b""
+
+
 @pytest.mark.parametrize(
     ("stop", "marked"),
     [(SystemExit("sandbox: BLOCKED -- cannot pin /x to mask it"), b"x"), (None, b"")],
@@ -1177,6 +1215,24 @@ def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: P
     assert libc.unshared == [program._CLONE_NEWUSER, program._CLONE_NEWNS]
     assert run.nondumpable is True
     assert libc.calls[0].target == b"/" and libc.calls[0].flags == (1 << 18) | 16384
+
+
+def test_a_child_whose_parent_stopped_before_the_maps_goes_no_further(tmp_path: Path) -> None:
+    """With no maps written the child's ids are unmapped, so it stops before NEWNS and
+    adds no line of its own to the parent's error."""
+    libc = RecordingLibc()
+    run = launch(tmp_path, libc=libc)
+    c2p_r, c2p_w = os.pipe()
+    p2c_r, p2c_w = os.pipe()
+    os.close(p2c_w)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            program.enter_namespaces(run, c2p_w, p2c_r)
+    finally:
+        os.close(c2p_r)
+    assert exited.value.code == 1
+    assert libc.unshared == [program._CLONE_NEWUSER]
+    assert libc.calls == []
 
 
 def _denying(real, code: int, denied):  # noqa: ANN001, ANN202
