@@ -965,9 +965,9 @@ class _AnswerStream:
             first = text[:1]
             if first and first not in ("\n", " "):
                 text = "\n\n" + text
-        # Do NOT redact per chunk here: masking a credential's head before
+        # Keep raw chunks intact here: masking a credential's head before
         # ``self.redactor.feed`` sees both halves lets the trailing chunk pass
-        # through unredacted onto Slack (see #60678). The live stream goes
+        # through unredacted onto Slack. The live stream goes
         # through ``self.redactor`` in ``append``/``_deliver``, and full-text
         # paths (``_edit_posted``, ``seal``, hooks, dashboard mirror) redact
         # ``self.accumulated`` whole.

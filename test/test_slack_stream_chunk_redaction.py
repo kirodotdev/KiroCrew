@@ -1,4 +1,4 @@
-"""Regression test for #60678: split credentials across Slack stream chunks."""
+"""Regression test: split credentials across Slack stream chunks."""
 
 from __future__ import annotations
 
