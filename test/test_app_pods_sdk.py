@@ -1214,6 +1214,11 @@ def test_every_app_refused_read_is_refused_through_the_seam_and_says_why(
                 assert (caught.value.code, str(caught.value)) == (pods.CREDENTIAL_ROUTE, said)
                 row = rows.pop()
                 assert (row["outcome"], row["error"]) == ("denied", said), (read, spelled)
+    # A spelling the owner-only set already refused keeps that refusal's exact words.
+    with pytest.raises(pods.AppPodRefused) as caught:
+        _run(_api(checkout, "GET", "/api/chat/slots/..%2F..%2Foutbox/export"))
+    assert str(caught.value) == pods.CREDENTIAL_ROUTE
+    assert rows.pop()["error"] == pods.CREDENTIAL_ROUTE
     assert events == [] and rows == []
 
 

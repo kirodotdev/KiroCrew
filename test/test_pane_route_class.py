@@ -1206,6 +1206,21 @@ def test_an_app_refused_read_matches_in_every_spelling_and_says_what_it_reads() 
 @pytest.mark.parametrize(
     "path",
     [
+        "/api/chat/slots/..%2F..%2Foutbox/export",
+        "/api/chat/slots/..%2F..%2Fws%2Fterminal/export",
+        "/api/x/../file-read",
+    ],
+)
+def test_a_read_refused_before_keeps_its_refusal_and_gains_no_words(path: str) -> None:
+    """A spelling the listed set or the owner-only set refuses is refused as before; the
+    words are only for a read that set of seven alone refuses."""
+    assert is_credential_route("GET", path) or is_owner_only_read("GET", path)
+    assert app_refused_read("GET", path) == ""
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "/api/health",
         "/api/kas-login",
         "/api/kas-bundle",
