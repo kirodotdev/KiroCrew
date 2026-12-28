@@ -7928,7 +7928,8 @@ on both ACP exception families (`_terminal_error_meta`; the generic terminal arm
 consults it too, because a shared-runtime start lands there), never from the
 prose. `chat_handlers.session_start_failure_streak` counts those rows back from
 the tail, walking past everything that is not the conversation's floor (the
-`recovery` inject a Resume lands as, tool rows, notices) and stopping at a user
+`recovery` inject a Resume lands as, tool rows, notices, a sub-agent card the
+gateway wrote) and stopping at a user
 or assistant row with content, a Stop card, an error of any OTHER kind, or a row
 that OPENS a turn of its own — a `nudge`, a `subagent` completion, or an
 `inject` whose kind is in `_TURN_OPENING_INJECT_KINDS` (`cron`, `synthesis`, `workflow`, `heartbeat`, `resource`;

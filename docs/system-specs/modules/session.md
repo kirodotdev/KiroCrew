@@ -2361,9 +2361,12 @@ against sweep completeness, and are torn down at `close_all`.
   offers the model picker instead. It settles only its own turn: a newer opener,
   a drained sub-agent completion (`role="subagent"`) included, is judged as before.
   A sub-agent card written under the assistant role (a restart's orphan notice, a
-  report that could not be delivered; `is_subagent_completion_row` /
-  `isSubagentCompletionMessage`) is no reply, so the same scan looks through it: the
-  rows above it say how the turn ended.
+  report that could not be delivered; `system_notices.is_gateway_subagent_card` /
+  `isGatewaySubagentCard`) is no reply, so the same scan looks through it: the
+  rows above it say how the turn ended. Every scan that picks the recovery for the
+  newest turn reads it that way (the sign-in and other error cards, the repeated
+  session start count, the unsent-message resend, the usage-limit wait), so Resume
+  never replaces the action an error row asks for.
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there

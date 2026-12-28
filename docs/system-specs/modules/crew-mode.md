@@ -3078,7 +3078,9 @@ browser reads it through `followsUpError`, the gateway through
 turn's file changes ride on (a text-less assistant row with `meta.file_changes`) when
 it follows that turn's error row with only notice or status rows between; after a
 tool row it is a later turn's quiet ending (an agent-started turn writes no opener)
-and ends the card's claim. `is_turn_interrupted` and `selectTurnInterrupted` look
+and ends the card's claim. Both read past a sub-agent card the gateway wrote under
+the assistant role (`is_gateway_subagent_card` / `isGatewaySubagentCard`).
+`is_turn_interrupted` and `selectTurnInterrupted` look
 through every text-less assistant row. The image repair
 card also looks through its own `session_reload` notice. A
 split-view pane of an ordinary chat is the same `ChatPane` and offers the same

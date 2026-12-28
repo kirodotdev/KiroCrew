@@ -13,8 +13,8 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
     is_harness_advisory_row,
-    is_subagent_completion_row,
     is_system_notice,
     newest_first_past_file_changes_row,
 )
@@ -490,10 +490,7 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             ):
                 saw_compaction_result = True
             continue
-        # A sub-agent card the gateway writes under the assistant role (a run the
-        # restart cut, a report that could not be delivered) is no reply: the rows
-        # above it say how the chat's own turn ended.
-        if role == "assistant" and is_subagent_completion_row(m.get("content"), meta):
+        if is_gateway_subagent_card(m):
             continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
@@ -617,6 +614,8 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

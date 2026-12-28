@@ -4,7 +4,8 @@ A restart that cuts a chat waiting for its sub-agents leaves the interruption ro
 first and the runs' orphan notices below it. Pins that ``is_turn_interrupted``, the
 boot's resume and the "install removed" reading look through those cards, on the full
 row and on the sidebar's bounded tail, and that a finished or stopped turn above a card
-still offers nothing. The browser's twin is pinned in
+still offers nothing. The scans that pick the recovery for the newest error read the
+cards the same way. The browser's twin is pinned in
 ``website/src/test/chatSlice.continuable.test.ts``.
 """
 
@@ -19,11 +20,14 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
 from kiro_crew.dashboard import chat_resume_all, restart_resume
+from kiro_crew.dashboard.chat_handlers import session_start_failure_streak, unsent_resend
 from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import _display_tail
+from kiro_crew.dashboard.chat_utils import SESSION_START_FAILED_KIND, USAGE_LIMIT_KIND
 from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_INSTALL_REMOVED,
     gateway_notice_meta,
 )
+from kiro_crew.dashboard.limit_continue import usage_limit_row
 from kiro_crew.dashboard.state import is_turn_interrupted
 from kiro_crew.subagent_completion_meta import OUTCOME_FAILED, single_completion_meta
 
@@ -103,3 +107,13 @@ def test_the_install_removed_card_is_read_past_a_sub_agent_card(tmp_path):
     slot.append("assistant", _CARD_TEXT, "", meta=_CARD["meta"])
 
     assert restart_resume.cut_by_removed_install(slot) is True
+
+
+def test_the_recovery_of_the_error_above_a_sub_agent_card_stands():
+    failed_start = {"role": "error", "content": "x", "meta": {"kind": SESSION_START_FAILED_KIND}}
+    limit = {"role": "error", "content": "limit", "meta": {"kind": USAGE_LIMIT_KIND}}
+    unsent = {"role": "error", "content": "memory_unavailable"}
+
+    assert session_start_failure_streak([_USER, failed_start, failed_start, _CARD]) == 2
+    assert usage_limit_row([_USER, limit, _CARD]) == limit["meta"]
+    assert unsent_resend([_USER, unsent, _CARD], (unsent, "the prompt", {})) == ("the prompt", {})

@@ -809,6 +809,7 @@ from kiro_crew.dashboard.system_notices import (  # noqa: F401
     SESSION_RELOAD_KIND,
     SESSION_RELOAD_READY_TEXT,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
     session_reload_failed_notice,
     session_switch_notice,
