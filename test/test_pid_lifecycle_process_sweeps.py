@@ -883,8 +883,8 @@ class TestWorkOrphanSweepIntegration:
                 side_effect=lambda p: ({911: 910, 912: 910, 913: 912}[p], "tok"),
             ),
             patch(
-                "kiro_crew.session_pid.platform_compat.kill_pid",
-                side_effect=lambda p, _sig: kill_order.append(p),
+                "kiro_crew.session_pid.platform_compat.signal_pid_pinned",
+                side_effect=lambda p, _token, _sig: kill_order.append(p) or True,
             ),
         ):
             mock_sys.platform = "linux"
@@ -938,8 +938,8 @@ class TestWorkOrphanSweepIntegration:
             patch("kiro_crew.session_pid._pid_start_token", return_value="tok"),
             patch("kiro_crew.session_pid._pid_parent_and_token", return_value=(930, "tok")),
             patch(
-                "kiro_crew.session_pid.platform_compat.kill_pid",
-                side_effect=lambda p, _sig: kill_order.append(p),
+                "kiro_crew.session_pid.platform_compat.signal_pid_pinned",
+                side_effect=lambda p, _token, _sig: kill_order.append(p) or True,
             ),
         ):
             mock_sys.platform = "linux"

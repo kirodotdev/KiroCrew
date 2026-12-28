@@ -10,21 +10,20 @@ rather than depending on a caller's early-out" — the browser-daemon probe's
 own rationale).
 
 These tests pin that routing per function, by asserting on the shim spies for
-the direct-kill paths (the probe and the pid-targeted signals). The
-group-targeted calls (``os.getpgid`` / ``os.killpg``) stay raw on purpose:
-there is no shim spelling for a process-group signal, and the isolated-leader
-predicate that guards them is POSIX group semantics.
+the direct-kill paths (the probe and the pid-targeted signals). The gatewayd
+kill signals every process through ``signal_pid_pinned``, its group members
+included. The sweep's own group-targeted calls (``os.getpgid`` /
+``os.killpg``) stay raw on purpose: there is no shim spelling for a
+process-group signal, and the isolated-leader predicate that guards them is
+POSIX group semantics.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-
-import pytest
 
 import kiro_crew.session_pid as sp
 
@@ -34,41 +33,40 @@ def _gatewayd_cmdline(sock) -> bytes:  # type: ignore[no-untyped-def]
 
 
 class TestGatewaydKillRoutesThroughShim:
-    """_kill_orphan_gatewayd signals the pid via kill_pid, probes via pid_exists."""
+    """_kill_orphan_gatewayd signals the pid via signal_pid_pinned, probes via pid_exists."""
 
-    @pytest.fixture(autouse=True)
-    def _stable_start_token(self) -> Iterator[None]:
-        with patch("kiro_crew.session_pid._pid_start_token", return_value="tok"):
-            yield
+    def test_term_is_sent_through_signal_pid_pinned(self) -> None:
+        sent: list[tuple[int, str, int]] = []
 
-    def test_term_is_sent_through_kill_pid(self) -> None:
-        sent: list[tuple[int, int]] = []
-
-        def fake_kill_pid(pid: int, sig: int) -> bool:
-            sent.append((pid, sig))
+        def fake_signal_pid_pinned(pid: int, token: str, sig: int) -> bool:
+            sent.append((pid, token, sig))
             return True
 
         with (
-            patch.object(sp.platform_compat, "kill_pid", side_effect=fake_kill_pid),
+            patch.object(
+                sp.platform_compat, "signal_pid_pinned", side_effect=fake_signal_pid_pinned
+            ),
             # The daemon exits before the first liveness poll: TERM was
             # delivered, then the probe reports it gone.
             patch.object(sp.platform_compat, "pid_exists", return_value=False),
         ):
             assert sp._kill_orphan_gatewayd(900, _gatewayd_cmdline("gone.sock"), "tok") == 1
-        assert (900, sp.platform_compat.SIGTERM) in sent
+        assert (900, "tok", sp.platform_compat.SIGTERM) in sent
 
-    def test_escalation_sigkill_goes_through_kill_pid(self) -> None:
+    def test_escalation_sigkill_goes_through_signal_pid_pinned(self) -> None:
         """Wedged daemon: TERM delivered, pid still exists past grace, shared
         pgid (not an isolated leader) — the direct SIGKILL branch fires."""
-        sent: list[tuple[int, int]] = []
+        sent: list[tuple[int, str, int]] = []
 
-        def fake_kill_pid(pid: int, sig: int) -> bool:
-            sent.append((pid, sig))
+        def fake_signal_pid_pinned(pid: int, token: str, sig: int) -> bool:
+            sent.append((pid, token, sig))
             return True
 
         for pid in (901, 903):
             with (
-                patch.object(sp.platform_compat, "kill_pid", side_effect=fake_kill_pid),
+                patch.object(
+                    sp.platform_compat, "signal_pid_pinned", side_effect=fake_signal_pid_pinned
+                ),
                 patch.object(sp.platform_compat, "pid_exists", return_value=True),
                 patch.object(sp, "_GATEWAYD_TERM_GRACE_SECONDS", 0),
                 # Linux path: identity recheck reads /proc/<pid>/cmdline, which
@@ -77,21 +75,21 @@ class TestGatewaydKillRoutesThroughShim:
                 patch("kiro_crew.session_pid.sys") as mock_sys,
                 # Windows' frozen os has no getpgid/getpgrp to patch by name, so
                 # create them: shared group (pgid == our pgrp) takes the direct
-                # SIGKILL branch instead of killpg.
+                # SIGKILL branch instead of the group SIGKILL.
                 patch.object(sp.os, "getpgid", create=True, return_value=1000),
                 patch.object(sp.os, "getpgrp", create=True, return_value=1000),
             ):
                 mock_sys.platform = "linux"
                 assert sp._kill_orphan_gatewayd(pid, _gatewayd_cmdline("gone.sock"), "tok") == 1
-        assert (901, sp.platform_compat.SIGKILL) in sent
-        assert (903, sp.platform_compat.SIGKILL) in sent
+        assert (901, "tok", sp.platform_compat.SIGKILL) in sent
+        assert (903, "tok", sp.platform_compat.SIGKILL) in sent
 
     def test_liveness_probe_uses_pid_exists_not_signal_zero(self) -> None:
         """The grace loop probes through pid_exists; os.kill(pid, 0) is never
         consulted — on Windows that spelling terminates the target."""
         with (
             patch.object(sp.platform_compat, "pid_exists", return_value=False) as pe,
-            patch.object(sp.platform_compat, "kill_pid", return_value=True),
+            patch.object(sp.platform_compat, "signal_pid_pinned", return_value=True),
             patch("kiro_crew.session_pid.os.kill") as raw_kill,
         ):
             assert sp._kill_orphan_gatewayd(902, _gatewayd_cmdline("gone.sock"), "tok") == 1

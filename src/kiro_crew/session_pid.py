@@ -1406,10 +1406,16 @@ def _kill_orphan_work_tree(
             break  # global kill cap exhausted; next sweep cycle finishes the job
         if target <= 0 or target == my_pid:
             continue
-        if not _start_token_holds(target, token):
+        if token is None:
             continue
         try:
-            platform_compat.kill_pid(target, platform_compat.SIGKILL)
+            sent = platform_compat.signal_pid_pinned(target, token, platform_compat.SIGKILL)
+            if sent is False:
+                logger.warning(
+                    "Orphan work sweep: pid=%d could not be signalled through a pidfd", target
+                )
+            if sent is not True:
+                continue
             killed += 1
             if target == pid:
                 logger.info(
@@ -1506,6 +1512,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.session_pid_orphan_kill import (  # noqa: F401
         _GATEWAYD_TERM_GRACE_SECONDS,
         _WINDOWS_ORPHAN_EXIT_WAIT_SECS,
+        _gatewayd_group_targets,
         _prune_from_orphan_walk,
         _sel_orphan_mcp_subtree_kill,
     )

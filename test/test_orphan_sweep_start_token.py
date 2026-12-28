@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import signal
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -10,6 +12,7 @@ import pytest
 from own_thread_patch_helpers import patch_on_this_thread
 
 import kiro_crew.session_pid as sp
+from kiro_crew.platform_compat import ProcStat
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sweep: killpg and SIGKILL")
 
@@ -38,14 +41,33 @@ def _tokens(reads: dict[int, list[str | None]]) -> Callable[[int], str | None]:
     return read
 
 
+def _pinned(
+    record: Callable[[int, int], None],
+    refused: frozenset[int] = frozenset(),
+    no_pidfd: frozenset[int] = frozenset(),
+) -> Callable[[int, str, int], bool | None]:
+    def signal_pid_pinned(pid: int, token: str, sig: int) -> bool | None:
+        if pid in no_pidfd:
+            return False
+        if pid in refused or sp._pid_start_token(pid) != token:
+            return None
+        record(pid, sig)
+        return True
+
+    return signal_pid_pinned
+
+
 def _sweep_work_orphan(
     root: int,
     tokens: dict[int, list[str | None]],
     edges: dict[int, tuple[int | None, str | None]],
     descendants: list[int],
     during_edge_reads: Callable[[], None] = lambda: None,
+    refused: frozenset[int] = frozenset(),
+    no_pidfd: frozenset[int] = frozenset(),
 ) -> tuple[int, list[int]]:
-    signalled: list[int] = []
+    pinned: list[tuple[int, int]] = []
+    unpinned: list[int] = []
 
     def edge(pid: int) -> tuple[int | None, str | None]:
         during_edge_reads()
@@ -63,13 +85,19 @@ def _sweep_work_orphan(
         patch("kiro_crew.session_pid._pid_start_token", side_effect=_tokens(tokens)),
         patch("kiro_crew.session_pid._pid_parent_and_token", side_effect=edge),
         patch_on_this_thread(
+            "kiro_crew.platform_compat.signal_pid_pinned",
+            side_effect=_pinned(lambda p, sig: pinned.append((p, sig)), refused, no_pidfd),
+        ),
+        patch_on_this_thread(
             "kiro_crew.platform_compat.kill_pid",
-            side_effect=lambda p, _sig: signalled.append(p),
+            side_effect=lambda p, _sig: unpinned.append(p),
         ),
     ):
         mock_sys.platform = "linux"
         killed = sp.kill_orphan_mcps([root])
-    return killed, signalled
+    assert unpinned == []
+    assert {sig for _pid, sig in pinned} <= {signal.SIGKILL}
+    return killed, [pid for pid, _sig in pinned]
 
 
 class TestWorkOrphanArm:
@@ -171,12 +199,47 @@ class TestWorkOrphanArm:
         )
         assert (killed, signalled) == (1, [911])
 
+    def test_a_member_the_pinned_signal_does_not_reach_is_not_counted(self) -> None:
+        killed, signalled = _sweep_work_orphan(
+            910,
+            {910: ["r"], 911: ["a"], 912: ["b"]},
+            {911: (910, "a"), 912: (911, "b")},
+            [911, 912],
+            refused=frozenset({911}),
+        )
+        assert (killed, signalled) == (2, [912, 910])
+
+    def test_a_member_the_pidfd_cannot_reach_is_logged_and_not_counted(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING", logger="kiro_crew.session_pid"):
+            killed, signalled = _sweep_work_orphan(
+                910,
+                {910: ["r"], 911: ["a"], 912: ["b"]},
+                {911: (910, "a"), 912: (910, "b")},
+                [911, 912],
+                no_pidfd=frozenset({911}),
+            )
+        assert (killed, signalled) == (2, [912, 910])
+        assert "pid=911 could not be signalled through a pidfd" in caplog.text
+
+
+def _group(members: list[int]) -> Callable[[int], list[tuple[int, str | None]]]:
+    def read(_pgid: int) -> list[tuple[int, str | None]]:
+        return [(member, sp._pid_start_token(member)) for member in members]
+
+    return read
+
 
 class TestGatewaydArm:
     @pytest.fixture
     def recorded(self) -> Iterator[list[tuple[str, int, int]]]:
         sent: list[tuple[str, int, int]] = []
         with (
+            patch_on_this_thread(
+                "kiro_crew.platform_compat.signal_pid_pinned",
+                side_effect=_pinned(lambda p, sig: sent.append(("pinned", p, sig))),
+            ),
             patch_on_this_thread(
                 "kiro_crew.platform_compat.kill_pid",
                 side_effect=lambda p, sig: sent.append(("kill_pid", p, sig)),
@@ -243,12 +306,13 @@ class TestGatewaydArm:
                 "kiro_crew.session_pid._pid_start_token",
                 side_effect=_tokens({901: ["r", "r", "recycled"]}),
             ),
+            patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=_group([901])),
         ):
             mock_sys.platform = "linux"
             assert sp.kill_orphan_mcps([901]) == 1
-        assert recorded == [("kill_pid", 901, signal.SIGTERM)]
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
 
-    def test_no_killpg_when_the_token_changes_while_the_group_is_read(
+    def test_no_group_sigkill_when_the_token_changes_while_the_group_is_read(
         self,
         tmp_path: Path,
         recorded: list[tuple[str, int, int]],
@@ -269,11 +333,12 @@ class TestGatewaydArm:
             patch_on_this_thread("os.getpgid", side_effect=getpgid),
             patch_on_this_thread("os.getpgrp", return_value=1234),
             patch("kiro_crew.session_pid._pid_start_token", side_effect=lambda _p: token["now"]),
+            patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=_group([901])),
         ):
             mock_sys.platform = "linux"
             assert sp._kill_orphan_gatewayd(901, cmdline, "r") == 1
         assert token["now"] == "recycled"
-        assert recorded == [("kill_pid", 901, signal.SIGTERM)]
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
 
     def test_a_wedged_gatewayd_that_kept_its_token_is_escalated(
         self,
@@ -290,10 +355,136 @@ class TestGatewaydArm:
             patch_on_this_thread("os.getpgid", return_value=901),
             patch_on_this_thread("os.getpgrp", return_value=1234),
             patch("kiro_crew.session_pid._pid_start_token", return_value="r"),
+            patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=_group([901])),
         ):
             mock_sys.platform = "linux"
             assert sp._kill_orphan_gatewayd(901, cmdline, "r") == 1
         assert recorded == [
-            ("kill_pid", 901, signal.SIGTERM),
-            ("killpg", 901, signal.SIGKILL),
+            ("pinned", 901, signal.SIGTERM),
+            ("pinned", 901, signal.SIGKILL),
         ]
+
+    def _escalate(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tokens: dict[int, str],
+        group: Callable[[int], list[tuple[int, str | None]]],
+    ) -> int:
+        cmdline = _gatewayd_cmdline(tmp_path / "vanished.sock")
+        monkeypatch.setattr(sp, "_GATEWAYD_TERM_GRACE_SECONDS", 0)
+        with (
+            patch_on_this_thread("kiro_crew.platform_compat.pid_exists", return_value=True),
+            patch("kiro_crew.session_pid.sys") as mock_sys,
+            patch("kiro_crew.session_pid.Path", _path_reading(cmdline)),
+            patch_on_this_thread("os.getpgid", return_value=901),
+            patch_on_this_thread("os.getpgrp", return_value=1234),
+            patch("kiro_crew.session_pid._pid_start_token", side_effect=tokens.get),
+            patch("kiro_crew.session_pid._gatewayd_group_targets", side_effect=group),
+        ):
+            mock_sys.platform = "linux"
+            return sp._kill_orphan_gatewayd(901, cmdline, "r")
+
+    def test_a_group_escalation_signals_each_pinned_member_and_never_the_group(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tokens = {901: "r", 905: "m5", 906: "m6"}
+        assert self._escalate(tmp_path, monkeypatch, tokens, _group([901, 905, 906])) == 1
+        assert recorded == [
+            ("pinned", 901, signal.SIGTERM),
+            ("pinned", 901, signal.SIGKILL),
+            ("pinned", 905, signal.SIGKILL),
+            ("pinned", 906, signal.SIGKILL),
+        ]
+
+    def test_a_member_recycled_after_the_group_read_gets_no_signal(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tokens = {901: "r", 905: "recycled", 906: "m6"}
+        read_with_the_group = [(901, "r"), (905, "m5"), (906, "m6")]
+        assert self._escalate(tmp_path, monkeypatch, tokens, lambda _pgid: read_with_the_group) == 1
+        assert recorded == [
+            ("pinned", 901, signal.SIGTERM),
+            ("pinned", 901, signal.SIGKILL),
+            ("pinned", 906, signal.SIGKILL),
+        ]
+
+    def test_a_group_read_without_the_leader_sends_no_sigkill(
+        self,
+        tmp_path: Path,
+        recorded: list[tuple[str, int, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        tokens = {901: "r", 905: "m5"}
+        assert self._escalate(tmp_path, monkeypatch, tokens, lambda _pgid: [(905, "m5")]) == 1
+        assert recorded == [("pinned", 901, signal.SIGTERM)]
+
+    def test_a_term_the_pidfd_refuses_is_logged_and_sends_nothing_else(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        cmdline = _gatewayd_cmdline(tmp_path / "vanished.sock")
+        sent: list[tuple[int, int]] = []
+
+        def refuse(pid: int, _token: str, sig: int) -> bool:
+            sent.append((pid, sig))
+            return False
+
+        with (
+            patch_on_this_thread("kiro_crew.platform_compat.signal_pid_pinned", side_effect=refuse),
+            patch_on_this_thread("os.killpg", side_effect=AssertionError("killpg")),
+            caplog.at_level("WARNING", logger="kiro_crew.session_pid"),
+        ):
+            assert sp._kill_orphan_gatewayd(901, cmdline, "r") == 0
+        assert sent == [(901, signal.SIGTERM)]
+        assert "could not be signalled through a pidfd" in caplog.text
+
+
+class TestGatewaydGroupTargets:
+    def test_live_members_of_the_group_come_back_with_their_start_tokens(
+        self, tmp_path: Path
+    ) -> None:
+        table: dict[int, ProcStat | None] = {
+            901: ProcStat(state="S", pgrp=901, start_ticks=50),
+            905: ProcStat(state="R", pgrp=901, start_ticks=77),
+            906: ProcStat(state="Z", pgrp=901, start_ticks=80),
+            907: ProcStat(state="S", pgrp=700, start_ticks=90),
+            908: None,
+            909: ProcStat(state="S", pgrp=901, start_ticks=None),
+        }
+        for name in [*map(str, table), "self", "stat"]:
+            (tmp_path / name).mkdir()
+        real_path = Path
+
+        def path(*parts: str) -> Path:
+            return tmp_path if parts == ("/proc",) else real_path(*parts)
+
+        with (
+            patch("kiro_crew.session_pid.Path", side_effect=path),
+            patch_on_this_thread("kiro_crew.platform_compat.read_proc_stat", side_effect=table.get),
+        ):
+            targets = sp._gatewayd_group_targets(901)
+        assert sorted(targets) == [(901, "50"), (905, "77")]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="pidfd and /proc are Linux only")
+def test_the_sweep_token_the_group_read_and_the_pinned_signal_agree_on_a_live_process() -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    try:
+        token = sp._pid_start_token(child.pid)
+        assert token is not None
+        assert (child.pid, token) in sp._gatewayd_group_targets(child.pid)
+        assert sp.platform_compat.signal_pid_pinned(child.pid, token, 0) is True
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        child.wait(timeout=30)

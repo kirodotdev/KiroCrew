@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 import os
-import signal
 import sys
 import time
 from pathlib import Path
@@ -29,7 +28,7 @@ from kiro_crew.session_pid_tracking import _pid_start_token
 logger = logging.getLogger("kiro_crew.session_pid")
 
 
-# Grace given to a TERMed unreachable gatewayd before killpg SIGKILL. TERM is
+# Grace given to a TERMed unreachable gatewayd before the group SIGKILL. TERM is
 # sent first, deliberately: gatewayd's signal handler routes into the same
 # graceful stop path a supervised shutdown takes, so the daemon drains
 # in-flight work and reaps its own pooled backend subprocesses — a direct
@@ -44,23 +43,40 @@ def _start_token_holds(pid: int, token: str | None) -> bool:
     return token is not None and _pid_start_token(pid) == token
 
 
+def _gatewayd_group_targets(pgid: int) -> list[tuple[int, str]]:
+    """Each live member of *pgid* with the start token read with its group, Linux only."""
+    targets: list[tuple[int, str]] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        stat = platform_compat.read_proc_stat(int(entry.name))
+        if stat is None or stat.pgrp != pgid or stat.start_ticks is None or stat.state == "Z":
+            continue
+        targets.append((int(entry.name), str(stat.start_ticks)))
+    return targets
+
+
 def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> int:
-    """SIGTERM an unreachable gatewayd; escalate to killpg SIGKILL if wedged.
+    """SIGTERM an unreachable gatewayd; escalate to a group SIGKILL if wedged.
 
     TERM first so the daemon's graceful stop path drains and reaps its own
     pooled backends. If the process is still alive after
-    :data:`_GATEWAYD_TERM_GRACE_SECONDS`, its identity is re-verified (PID
-    recycling) and the whole group is SIGKILLed — the daemon is its own
-    group leader (``start_new_session=True``), so ``killpg`` cannot reach
-    any foreign process. Neither signal is sent unless *pid* still holds
-    *root_token*, the start token the sweep captured first.
+    :data:`_GATEWAYD_TERM_GRACE_SECONDS`, every member of its group is
+    SIGKILLed — the daemon is its own group leader
+    (``start_new_session=True``). Every signal goes through
+    ``platform_compat.signal_pid_pinned``: the daemon's to *root_token*, the
+    start token the sweep captured first, and each member's to the token read
+    with its group, so a PID recycled before the signal receives nothing. The
+    group number itself is never signalled.
     """
-    if not _start_token_holds(pid, root_token):
+    if not root_token:
+        return 0
+    sent = platform_compat.signal_pid_pinned(pid, root_token, platform_compat.SIGTERM)
+    if sent is None:
         logger.debug("Orphan gatewayd sweep: skipping pid=%d, start identity changed", pid)
         return 0
-    try:
-        platform_compat.kill_pid(pid, platform_compat.SIGTERM)
-    except ProcessLookupError:
+    if sent is False:
+        logger.warning("Orphan gatewayd sweep: pid=%d could not be signalled through a pidfd", pid)
         return 0
     deadline = time.monotonic() + _GATEWAYD_TERM_GRACE_SECONDS
     while time.monotonic() < deadline:
@@ -73,8 +89,6 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
             _sel_orphan_kill(pid, pid, cmdline, "sigterm")
             return 1
         time.sleep(0.1)
-    # Still alive past the grace: re-verify identity before force-kill so a
-    # recycled PID is never SIGKILLed.
     try:
         if sys.platform == "linux":
             current = Path(f"/proc/{pid}/cmdline").read_bytes()
@@ -82,13 +96,18 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> i
                 _sel_orphan_kill(pid, pid, cmdline, "sigterm")
                 return 1
         pgid = os.getpgid(pid)
-        if not _start_token_holds(pid, root_token):
-            _sel_orphan_kill(pid, pid, cmdline, "sigterm")
-            return 1
         if pgid == pid and pgid != os.getpgrp() and pgid > 1:
-            os.killpg(pgid, signal.SIGKILL)
+            targets = _gatewayd_group_targets(pgid)
+            if (pid, root_token) not in targets:
+                _sel_orphan_kill(pid, pid, cmdline, "sigterm")
+                return 1
         else:
-            platform_compat.kill_pid(pid, platform_compat.SIGKILL)
+            targets = [(pid, root_token)]
+        for member, token in targets:
+            if platform_compat.signal_pid_pinned(member, token, platform_compat.SIGKILL) is False:
+                logger.warning(
+                    "Orphan gatewayd sweep: SIGKILL of pid=%d could not go through a pidfd", member
+                )
     except (ProcessLookupError, OSError):
         pass
     _sel_orphan_kill(pid, pid, cmdline, "sigterm+sigkill")
