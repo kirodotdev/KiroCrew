@@ -133,7 +133,7 @@ class TestWindowListKeepsParkedWindowsOnlyWhenAsked:
         monkeypatch.setattr(ctypes, "WINFUNCTYPE", lambda *types: (lambda f: f), raising=False)
         monkeypatch.setattr(ffi, "_libraries", lambda: {"user32": _User32()})
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _scope)
-        monkeypatch.setattr(ffi, "window_text", lambda h: f"Window {h}")
+        monkeypatch.setattr(ffi, "window_text_read", lambda h: (f"Window {h}", True))
         monkeypatch.setattr(ffi, "window_root", lambda h: h)
         monkeypatch.setattr(ffi, "window_pid", lambda h: 42)
         monkeypatch.setattr(ffi, "window_class", lambda h: "Cls")

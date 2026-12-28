@@ -1255,5 +1255,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         window_responds,
         window_root,
         window_text,
+        window_text_read,
         window_thread_active,
     )

@@ -3,12 +3,12 @@
 The one import path for EVERY constant and frozen dataclass the computer-use
 package uses (docs/system-specs/common/code-style.md: no hardcoded strings/values
 in business logic). Two sibling modules define part of it, and this module
-re-exports every name they define: ``types_tools`` holds the tool names and the
-vocabulary and bounds of a call's arguments, and ``types_cursor_motion`` the
-cosmetic cursor's path, spring and sampling numbers. Deliberately
-platform-free and dependency-free — this module imports nothing from
-``kiro_crew`` but those two, which import nothing, and never touches ctypes, so
-it loads identically on macOS, Linux, Windows and in CI.
+re-exports every name they define: ``types_tools`` holds the tool names, the
+vocabulary and bounds of a call's arguments and the window reference a listing
+returns, and ``types_cursor_motion`` the cosmetic cursor's path, spring and sampling
+numbers. Deliberately platform-free and dependency-free — this module imports nothing
+from ``kiro_crew`` but those two, which import nothing of the package, and never
+touches ctypes, so it loads identically on macOS, Linux, Windows and in CI.
 
 The exceptions live here too: they are part of the seam contract that
 ``backend.py`` publishes and the platform drivers raise, and keeping them
@@ -107,6 +107,7 @@ from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -118,6 +119,7 @@ from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for
     WINDOWS_ACTION_SELECT,
     WINDOWS_ACTION_TOGGLE,
     WINDOWS_SUPPORTED_ACTIONS,
+    WindowRef,
 )
 
 # ── Platform identifiers ──
@@ -1388,6 +1390,7 @@ class DriverResult:
     took_focus: "bool | None" = False
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
+    windows: "tuple[WindowRef, ...]" = ()
 
 
 @dataclass(frozen=True)
