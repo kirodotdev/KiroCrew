@@ -616,6 +616,7 @@
             "mcp_init",
             "other",
             "rss",
+            "settings_unread",
             "sign_in",
             "start_timeout",
             "unconfirmed_close"
