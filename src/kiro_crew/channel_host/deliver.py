@@ -204,7 +204,7 @@ def _role_block(
 
 
 #: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
-#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: (``channel_host.wake_receiver.wake_line``), whatever spacing, zero-width or punctuation sits
 #: inside them. A ``[`` before them, with only such characters between, reads as the
 #: header's own (:func:`_unheadered`).
 _HEADER_WORDS = re.compile(
