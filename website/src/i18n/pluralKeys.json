@@ -48,6 +48,8 @@
   "components.artifactPanel.comments_to_send",
   "components.autoNudgePopover.judge_verdict",
   "components.autoNudgePopover.judge_verdict_untimed",
+  "components.branchSwitcher.ahead_count",
+  "components.branchSwitcher.behind_count",
   "components.chatInput.spawn_awaiting",
   "components.chatInput.spawn_pending",
   "components.chatInput.turn_interrupted_restored_queue",
@@ -528,7 +530,5 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
-  "pages.connectionsPage.copy_addresses",
-  "components.branchSwitcher.ahead_count",
-  "components.branchSwitcher.behind_count"
+  "pages.connectionsPage.copy_addresses"
 ]
