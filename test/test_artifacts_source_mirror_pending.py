@@ -557,7 +557,7 @@ def same_tick(monkeypatch) -> None:
     from kiro_crew import artifacts_source_link as source_link
 
     now = _TICK_START_NS + 500_000_000
-    monkeypatch.setattr(source_link, "time", SimpleNamespace(time_ns=lambda: now))
+    monkeypatch.setattr(source_link, "time", SimpleNamespace(time_ns=lambda: now), raising=False)
 
 
 def _write_in_the_tick(path: Path, text: str) -> None:
