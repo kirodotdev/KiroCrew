@@ -148,10 +148,12 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
+    NoSuchLaunchTarget,
     PermissionProbe,
     SnapshotRequest,
 )
@@ -638,6 +640,10 @@ class WindowsBackend(ComputerUseBackend):
         That list leaves out a minimized window and one on another virtual desktop, so
         ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
         before the spawn: the app is running, and a launch would start a second copy.
+
+        The catalog does not name every program: Notepad has no ``App Paths`` entry. A
+        query it cannot resolve gets the same answer when a parked window's app has that
+        name, so the reply does not say that a minimized Notepad is not there.
         """
 
         def running_parked(who: LaunchIdentity) -> "str | None":
@@ -645,10 +651,24 @@ class WindowsBackend(ComputerUseBackend):
                 return None
             return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
+        def resolve(name: str) -> "tuple[str, str]":
+            try:
+                return launch_windows.resolve_target(name)
+            except NoSuchLaunchTarget:
+                parked = apps_windows.find_parked_window_for(name)
+                if parked is None:
+                    raise
+                who = LaunchIdentity(display=parked.name, key=parked.bundle_id)
+                refusal = permit(who) if permit is not None else None
+                raise ComputerUseError(
+                    refusal
+                    or ERR_LAUNCH_RUNNING_PARKED.format(app=parked.name, tool=TOOL_LIST_APPS)
+                ) from None
+
         def run() -> DriverResult:
             return run_launch(
                 query,
-                resolve=launch_windows.resolve_target,
+                resolve=resolve,
                 find=apps_windows.find_window_for,
                 spawn=launch_windows.spawn_detached,
                 permit=permit,

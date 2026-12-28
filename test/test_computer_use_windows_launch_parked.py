@@ -303,3 +303,39 @@ class TestTheLaunchVerbRefusesASecondCopy:
         )
         WindowsBackend().launch_app("notepad")
         assert spawned == [_EXE]
+
+
+class TestAnAppTheCatalogDoesNotName:
+    """Notepad has no ``App Paths`` entry, so its name resolves to nothing to launch."""
+
+    @staticmethod
+    def _no_catalog_entry(monkeypatch) -> None:
+        monkeypatch.setattr(launch_windows, "installed_apps", lambda: ())
+
+    def test_a_minimized_window_is_reported_as_running(self, monkeypatch) -> None:
+        self._no_catalog_entry(monkeypatch)
+        _windows(monkeypatch, _info(hwnd=1, parked=ffi.PARKED_MINIMIZED))
+        result = WindowsBackend().launch_app("Notepad")
+        assert result.ok is False
+        assert result.text == ERR_LAUNCH_RUNNING_PARKED.format(app="notepad", tool=TOOL_LIST_APPS)
+
+    def test_with_no_such_window_it_is_still_not_installed(self, monkeypatch) -> None:
+        self._no_catalog_entry(monkeypatch)
+        _windows(monkeypatch, _info(hwnd=1, exe="other.exe", parked=ffi.PARKED_MINIMIZED))
+        result = WindowsBackend().launch_app("Notepad")
+        assert result.ok is False
+        assert "no installed application matches 'Notepad'" in result.text
+
+    def test_a_denied_app_gets_the_policys_refusal(self, monkeypatch) -> None:
+        self._no_catalog_entry(monkeypatch)
+        _windows(monkeypatch, _info(hwnd=1, parked=ffi.PARKED_MINIMIZED))
+        seen: list[LaunchIdentity] = []
+
+        def permit(who: LaunchIdentity) -> str:
+            seen.append(who)
+            return "denied by the operator"
+
+        result = WindowsBackend().launch_app("notepad", permit=permit)
+        assert result.ok is False
+        assert result.text == "denied by the operator"
+        assert [who.key for who in seen] == ["notepad.exe"]
