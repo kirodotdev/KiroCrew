@@ -9686,8 +9686,11 @@ surfaces write the same `@server/tool` entry to their own list,
 (`/api/security/tool-grants`, `handlers/tool_grants.py`; GET lists the
 exact grants and a server's refusal code, POST adds, `/remove` drops) and the
 approval card's "Always allow this tool" row (`always_allow_tool` on
-`api_chat_slot_approve`). Both are owner-only: the routes call
-`require_owner_dashboard_request`, and the card decision additionally refuses an
+`api_chat_slot_approve`). Both are the owner's and an admitted Shared Crew
+teammate's, who writes the grant for the whole machine (no owner-only row in
+`shared_crew/teammate_rules.py` covers them): the routes call
+`require_owner_dashboard_request`, `save_grant` asks a teammate's access again
+under the config lock and audits under their name, and the card decision additionally refuses an
 app token, a Crew Mode conductor's relay and any decide without the strict native
 target. The card grants only the `always_allow_tool_ref` the server stamped on the
 pending row (`card_fields`, from a verified `mcp_identity_trusted` pair that is not

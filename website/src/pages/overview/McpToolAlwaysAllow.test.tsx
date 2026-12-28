@@ -347,16 +347,30 @@ describe('the tool rules', () => {
     expect(setGrant).not.toHaveBeenCalled()
   })
 
-  it('lets a teammate turn a tool off, but neither give nor take back Always allow', async () => {
+  it('lets a teammate give and take back Always allow, as the owner does', async () => {
+    // The teammate's owner-only list still holds the Settings security writes; a tool
+    // grant is not among them (a maintainer's ruling), so no switch asks it.
     held.on = true
     try {
       grants.mockResolvedValue({ grants: [{ ref: '@notes/lookup' }], refusal: '' })
       wrap(<ToolList tools={['lookup', 'save']} />)
       await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
-      expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent('sharedCrew.owner_only')
-      expect(optionOf('lookup', 'ask')).toBeDisabled()
-      expect(optionOf('save', 'always')).toBeDisabled()
+      expect(screen.queryByTestId('mcp-always-allow-refusal')).toBeNull()
+      expect(optionOf('lookup', 'ask')).toBeEnabled()
+      expect(optionOf('save', 'always')).toBeEnabled()
       expect(optionOf('save', 'off')).toBeEnabled()
+    } finally { held.on = false }
+  })
+
+  it('lets a teammate turn off a grant in the other always-allowed tools', async () => {
+    held.on = true
+    try {
+      grantServer(['@calendar/create_event'])
+      wrap(<McpOtherToolGrants servers={[]} listsTools={() => false} />)
+      const sw = await screen.findByRole('switch')
+      expect(sw).not.toHaveAttribute('aria-disabled', 'true')
+      fireEvent.click(sw)
+      await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@calendar/create_event', false))
     } finally { held.on = false }
   })
 
