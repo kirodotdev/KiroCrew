@@ -194,6 +194,29 @@ def test_r7_the_linux_plan_hands_bwrap_the_program_on_an_inherited_fd(tmp_path):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
+def test_the_linux_plan_execs_python_by_a_path_it_binds(tmp_path, monkeypatch):
+    # A linked home folder, or a venv reached through one, leaves sys.executable
+    # going through a link the sandbox, which holds only real paths, does not have.
+    root, scratch = tmp_path / "root", tmp_path / "scratch"
+    root.mkdir()
+    scratch.mkdir()
+    real = os.path.realpath(sys.executable)
+    linked = tmp_path / "linked"
+    linked.symlink_to(os.path.dirname(real), target_is_directory=True)
+    monkeypatch.setattr(sys, "executable", str(linked / os.path.basename(real)))
+    confined = LinuxPlan("/usr/bin/bwrap", machine="x86_64").wrap(
+        ["/usr/bin/tool"], root=str(root), scratch=str(scratch)
+    )
+    try:
+        argv = confined.argv
+        program = argv[argv.index("--") + 1]
+        binds = [argv[i + 2] for i, a in enumerate(argv) if a in ("--ro-bind", "--ro-bind-try")]
+        assert program == real and any(program.startswith(b + os.sep) for b in binds)
+    finally:
+        confined.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
 def test_r7_read_only_binds_are_mounted_after_the_writable_root(tmp_path):
     root = tmp_path / "root"
     scratch = tmp_path / "scratch"

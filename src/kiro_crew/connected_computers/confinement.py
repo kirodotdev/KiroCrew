@@ -155,6 +155,17 @@ async def wrap_off_loop(plan: Any, argv: list[str], **kwargs: Any) -> Confined:
     return await run_owned(Confined.close, plan.wrap, argv, **kwargs)
 
 
+def real_python() -> str:
+    """This interpreter by its real path, the one :func:`runtime_reads` makes readable.
+
+    ``sys.executable`` keeps any link on its way (a linked home folder, a venv reached
+    through one), and a sandbox that holds only real paths has no such link to follow.
+    A venv's link resolves to its base interpreter, so this is only for stdlib-only
+    scripts started with ``-I -S``: no venv, and no startup hook of the base install.
+    """
+    return os.path.realpath(sys.executable)
+
+
 def runtime_reads() -> list[str]:
     """The Python install that runs the tool server, as real paths."""
     out: list[str] = []
@@ -365,7 +376,7 @@ class LinuxPlan:
         out += ["--seccomp", str(fd), "--"]
         # Bubblewrap binds the root by its name; the step refuses any other folder
         # there, then reads the child's own settings from ``env_fd``.
-        out += [sys.executable, "-I", "-S", "-c", _SAME_ROOT, root, str(dev), str(ino)]
+        out += [real_python(), "-I", "-S", "-c", _SAME_ROOT, root, str(dev), str(ino)]
         out += [str(env_fd), *argv]
         # Bubblewrap starts with the bare base environment; the child's own
         # settings reach only the command, which the step execs after its check.
@@ -585,7 +596,9 @@ _PROBE_PATH: Final[str] = str(Path(__file__).resolve().with_name("confinement_pr
 
 async def _run_probe(plan: Any, w: _Witnesses, root: str, timeout: float) -> dict[str, Any]:
     probe_path = _PROBE_PATH
-    argv = [sys.executable, "-I", probe_path, json.dumps(w.spec)]
+    # Off the loop: the realpath walk can stall on a slow home mount.
+    python = await asyncio.to_thread(real_python)
+    argv = [python, "-I", "-S", probe_path, json.dumps(w.spec)]
     if plan is None:
         child = Confined(argv, child_env(w.scratch), root)
     else:
