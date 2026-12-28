@@ -664,6 +664,14 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # does. Bounded by flush_audit_queue's own deadline; never creates the
         # singleton.
         flush_audit_queue()
+        # The children the pre-exec stops would end (the app backends, the browser
+        # harness, the instance tunnels) outlive an os._exit too: each owner's
+        # blocking stop runs here, and the pre-exec stops on the loop meanwhile.
+        # Ahead of the orphan sweep, whose wait for the session lock has no bound
+        # of its own and would let the deadline fire before any of them started.
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
+
+        run_force_exit_stops(loop)
         # ``narrow_with_leaders=False`` so this path does exactly the work it
         # did before the recycled-pid change: killing leftover processes is
         # what it is for.
@@ -675,12 +683,6 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # session's log, trace spans, the member event log -- would die with the
         # process: drained as the graceful exit drains them, each bounded so a
         # wedged disk delays this exit, never holds it. Never raises.
-        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking, run_force_exit_stops
-
-        # The children the pre-exec stops would end (the app backends, the browser
-        # harness, the instance tunnels) outlive an os._exit too: each owner's
-        # blocking stop runs here, and the pre-exec stops on the loop meanwhile.
-        run_force_exit_stops(loop)
         drain_queued_writes_blocking()
         # Again, for whatever the gateway audited while the sweep and those
         # drains ran (the graceful teardown is still going on the

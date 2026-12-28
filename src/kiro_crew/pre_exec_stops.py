@@ -97,10 +97,13 @@ def run_force_exit_stops(loop: asyncio.AbstractEventLoop | None = None) -> None:
     keeps running while the graceful exit waits, and run there while the blocking
     stops run here. The wait for them is bounded by their own
     :data:`PRE_EXEC_STOP_TIMEOUT_SECS`, so a stuck loop delays the exit and never
-    holds it. Skipped when nothing is registered, when *loop* is not running, and on
+    holds it, and the blocking stops' own time counts against that bound. Skipped
+    when nothing is registered, when *loop* is not running, and on
     *loop*'s own thread, where waiting would block the very loop that runs them.
     """
     on_loop = _start_pre_exec_stops_on(loop)
+    # From the hand-off, so the blocking stops' time comes out of this wait.
+    wait_until = time.monotonic() + PRE_EXEC_STOP_TIMEOUT_SECS + 1.0
     for name, stop in list(_force_exit_stops.items()):
         try:
             stop()
@@ -110,7 +113,7 @@ def run_force_exit_stops(loop: asyncio.AbstractEventLoop | None = None) -> None:
         return
     try:
         # A margin past the stops' own bound, so their timeout logs land first.
-        on_loop.result(timeout=PRE_EXEC_STOP_TIMEOUT_SECS + 1.0)
+        on_loop.result(timeout=max(0.0, wait_until - time.monotonic()))
     except Exception:  # noqa: BLE001 - the exit must still run
         on_loop.cancel()
         logger.warning("pre-exec stops before the force exit did not finish", exc_info=True)

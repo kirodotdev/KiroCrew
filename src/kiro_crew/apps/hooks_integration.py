@@ -1357,8 +1357,11 @@ _unfinished_stops_lock = threading.Lock()
 
 
 def _submit_stop(executor: Executor, name: str) -> concurrent.futures.Future[bool]:
-    future = executor.submit(stop_app_backend, name)
+    # Submitted and recorded under one hold of the lock: the stop can drop the
+    # backend's tracking as soon as it runs, and a sweep that then finds it in
+    # neither place would leave it unwaited.
     with _unfinished_stops_lock:
+        future = executor.submit(stop_app_backend, name)
         _unfinished_stops[future] = name
     future.add_done_callback(_forget_stop)
     return future
@@ -1440,11 +1443,15 @@ async def stop_spawned_backends_at_exit() -> None:
     shared subprocess pool, so every SIGTERM goes out at once. With nothing
     running and nothing tracked, it returns at once.
     """
+    # The tracked backends first, then the unfinished stops: a stop that drops a
+    # backend's tracking was recorded before it could run (``_submit_stop``), so a
+    # backend another sweep is stopping meanwhile is in one list or the other.
+    names = await asyncio.to_thread(_backends_to_stop)
     with _unfinished_stops_lock:
         unfinished = list(_unfinished_stops.items())
-    # ``cancel`` succeeds only on a stop no worker has picked up yet.
+    # ``cancel`` succeeds only on a stop no worker has picked up yet, and such a
+    # stop has not dropped its backend's tracking, so ``names`` holds it.
     stops = [(name, future) for future, name in unfinished if not future.cancel()]
-    names = await asyncio.to_thread(_backends_to_stop)
     if not names:
         if stops:
             await _await_stops(stops)

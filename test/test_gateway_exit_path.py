@@ -325,6 +325,65 @@ def test_the_blocking_backend_sweep_stops_every_tracked_backend(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_the_force_exit_stops_run_before_the_orphan_sweep(monkeypatch, seams) -> None:
+    """The orphan sweep waits for the session lock with no bound of its own: the
+    child stops start ahead of it, so the deadline cannot fire before them."""
+    from kiro_crew import pre_exec_stops
+
+    monkeypatch.setattr(gw, "logger", MagicMock(name="logger"))
+    order: list[str] = []
+    seams.cleanup.side_effect = lambda **_k: order.append("orphans")
+    pre_exec_stops.register_force_exit_stop("child", lambda: order.append("child"))
+    handlers = _install(monkeypatch)
+
+    handlers[signal.SIGINT]()
+    handlers[signal.SIGINT]()
+
+    _join_force_exit(seams)
+    assert order == ["child", "orphans"]
+
+
+def test_the_exit_sweep_waits_for_a_stop_another_sweep_starts_meanwhile(monkeypatch) -> None:
+    """The graceful sweep can start a backend's stop, which drops its tracking, while
+    the force sweep reads what is tracked: the force sweep still waits for it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kiro_crew.apps import hooks_integration
+
+    release = threading.Event()
+    finished = threading.Event()
+
+    def _stop(_name: str) -> bool:
+        release.wait(FALLBACK_TIMEOUT_SECS)
+        finished.set()
+        return True
+
+    monkeypatch.setattr(hooks_integration, "stop_app_backend", _stop)
+    monkeypatch.setattr(hooks_integration, "_unfinished_stops", {})
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-graceful-sweep")
+
+    def _tracked() -> list[str]:
+        # The other sweep starts the stop now; the backend has left tracking.
+        hooks_integration._submit_stop(pool, "app")
+        return []
+
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()  # the sweep has found the stop; only then may it end
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "_backends_to_stop", _tracked)
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
+    try:
+        hooks_integration.stop_spawned_backends_blocking()
+        assert finished.is_set(), "the sweep returned before the stop it should wait for"
+    finally:
+        release.set()
+        pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
 async def test_a_ctrl_c_that_forces_a_sigterm_shutdown_marks_the_user_stop(
     monkeypatch, seams, tmp_path
 ) -> None:
@@ -1070,10 +1129,7 @@ async def test_the_exit_sweep_waits_for_a_stop_the_cleanup_hook_left_running(
     tracked = [["slow-app"], []]
 
     def _names() -> list[str]:
-        names = tracked.pop(0)
-        if not names:
-            release.set()  # the exit sweep has looked; only then may the stop end
-        return names
+        return tracked.pop(0)
 
     def _stop(name: str) -> bool:
         started.set()
@@ -1086,6 +1142,13 @@ async def test_the_exit_sweep_waits_for_a_stop_the_cleanup_hook_left_running(
     await hooks_integration._stop_spawned_backends()
     await async_wait_until(started.is_set, describe=lambda: "the cleanup stop never started")
     monkeypatch.setattr(hooks_integration, "_BACKEND_STOP_BUDGET_SECS", FALLBACK_TIMEOUT_SECS)
+    await_stops = hooks_integration._await_stops
+
+    async def _awaiting(stops: Any) -> None:
+        release.set()  # the exit sweep has found the stop; only then may it end
+        await await_stops(stops)
+
+    monkeypatch.setattr(hooks_integration, "_await_stops", _awaiting)
 
     with caplog.at_level(logging.INFO, logger=hooks_integration.logger.name):
         await hooks_integration.stop_spawned_backends_at_exit()
