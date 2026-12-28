@@ -924,16 +924,13 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
 
     def pin_refused() -> None:
         # Nothing was written. A sharer's validation must not carry in from entry, as
-        # at the declines below. A link at the name, or nothing there (read with no
-        # link followed), means the settings a session reads are not Crew's seed: drop
-        # authorship as the replaced-seed branches do, and leave the durable holder
-        # for teardown to hand back. A file or a folder at the name keeps it.
+        # at the declines below. Without the pin Crew cannot vouch for what the name
+        # holds, and a read by name would leave a window after it, so authorship
+        # goes on every refused pin, as in the replaced-seed branches. The durable
+        # holder is left for teardown to hand back.
         changed = getattr(self, "_permission_surface_share_validated", False)
         self._permission_surface_share_validated = False
-        folder = local_settings.parent
-        if getattr(self, "_claude_settings_authored", False) and (
-            platform_compat.is_link_or_junction(folder) or not os.path.lexists(folder)
-        ):
+        if getattr(self, "_claude_settings_authored", False):
             self._claude_settings_authored = False
             self._claude_settings_written = None
             self._claude_settings_claim_unrevoked = changed = True

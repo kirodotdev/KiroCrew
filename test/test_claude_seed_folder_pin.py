@@ -292,7 +292,7 @@ def test_a_seed_edited_in_place_survives_the_take_back(tmp_path, monkeypatch):
 
 @requires_symlinks
 def test_a_pin_refused_by_a_link_drops_the_authorship_of_a_live_seed(tmp_path, monkeypatch):
-    """The settings a session reads at the name are no longer Crew's, so it governs nothing."""
+    """The settings a session reads at the name are not Crew's, so it governs nothing."""
     work, outside = tmp_path / "work", _outside(tmp_path, b"THEIRS")
     client = _client(work)
     client._write_claude_local_settings()
@@ -326,14 +326,82 @@ def test_a_pin_refused_on_an_unreadable_folder_ends_a_sharers_validation(tmp_pat
     assert sharer._permission_surface_share_validated is True
     folder = tmp_path / ".claude"
     (folder / _SEED).unlink()
-    os.chmod(folder, 0o300)
+    folder.chmod(0o300)
     try:
         assert _refused(sharer)
     finally:
-        os.chmod(folder, 0o700)
+        folder.chmod(0o700)
 
     assert sharer._permission_surface_share_validated is False
     assert sharer._permission_surface_governed is False
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder its owner cannot read",
+)
+@pytest.mark.parametrize("held", [b"THEIRS", None], ids=["someone_elses_settings", "empty"])
+def test_a_pin_refused_on_another_folder_drops_the_authorship(tmp_path, monkeypatch, held):
+    """The name reads something other than the seed Crew wrote, so Crew governs nothing there."""
+    work = tmp_path / "work"
+    client = _client(work)
+    client._write_claude_local_settings()
+    folder = work / ".claude"
+    real_render = ClaudeAcpClient._render_claude_settings_payload
+
+    def another_folder_after_the_ownership_check(self):
+        folder.rename(work / ".claude.moved")  # rename-ok: the swap under test
+        folder.mkdir()
+        if held is not None:
+            (folder / _SEED).write_bytes(held)
+        folder.chmod(0o300)
+        return real_render(self)
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_render_claude_settings_payload", another_folder_after_the_ownership_check
+    )
+    try:
+        assert _refused(client)
+    finally:
+        folder.chmod(0o700)
+
+    assert client._claude_settings_authored is False
+    assert client._permission_surface_governed is False
+    assert client._claude_settings_claim_unrevoked is True
+    assert os.listdir(folder) == ([_SEED] if held is not None else [])
+    assert held is None or (folder / _SEED).read_bytes() == held
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a folder its owner cannot read",
+)
+@pytest.mark.parametrize("mode", [0o300, 0o100, 0o000], ids=["mode_300", "mode_100", "mode_000"])
+def test_a_pin_refused_on_the_seeds_own_folder_drops_the_authorship(tmp_path, monkeypatch, mode):
+    """Without the pin Crew cannot vouch for the name, whatever a read by name answers."""
+    client = _client(tmp_path)
+    client._write_claude_local_settings()
+    folder = tmp_path / ".claude"
+    seed = (folder / _SEED).read_bytes()
+    real_render = ClaudeAcpClient._render_claude_settings_payload
+
+    def unreadable_after_the_ownership_check(self):
+        folder.chmod(mode)
+        return real_render(self)
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_render_claude_settings_payload", unreadable_after_the_ownership_check
+    )
+    client._permission_mode = "acceptEdits"
+    try:
+        assert _refused(client)
+    finally:
+        folder.chmod(0o700)
+
+    assert client._claude_settings_authored is False
+    assert client._permission_surface_governed is False
+    assert client._claude_settings_claim_unrevoked is True
+    assert (folder / _SEED).read_bytes() == seed
 
 
 def test_a_pin_refused_on_a_name_that_keeps_vanishing_drops_the_authorship(tmp_path, monkeypatch):
