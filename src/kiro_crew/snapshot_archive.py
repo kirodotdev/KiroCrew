@@ -531,6 +531,12 @@ def _copy_database_consistently(
             # it is raised, but typed and naming the file so the command boundary reports
             # which database failed instead of exiting on a traceback.
             src_conn.backup(dst_conn)
+            # A destination the tree walk placed carries the store's WAL mode, so the
+            # backup landed in its -wal, and the close below would write that log back
+            # into the file: seconds for a large store, inside a close that pysqlite3
+            # runs holding the GIL, so every gateway thread stops. Done here instead, in
+            # a statement SQLite steps with the GIL released; a no-op without a WAL.
+            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             if immutable_from is not None:
                 _refuse_if_changed_since(src, immutable_from, dst)
     except _facade().sqlite3.Error as e:
