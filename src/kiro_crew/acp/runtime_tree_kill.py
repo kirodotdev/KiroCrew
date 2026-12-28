@@ -919,6 +919,9 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
         # SIGTERM goes through it to its whole group, and only that group is
         # waited out below.
         root_held = self._root_identity() == "holds"
+        # An exit status already in hand is the proof the engine died before
+        # this kill; an unreadable identity alone is not.
+        exited_first = not root_held and self._process.returncode is not None
         grace_ends = asyncio.get_running_loop().time() + self._KILL_TERM_TIMEOUT
         orphaned_group = await self._signal_tree(pid, platform_compat.SIGTERM, instance=instance)
         escalated = False
@@ -971,15 +974,14 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
             # reaped. Pruning now would retain it as a survivor, and a reset's
             # survivor check would force-kill a process the SIGTERM already ended.
             await _wait_for_group_exit(pid, grace_ends)
-        if root_held:
-            # A live engine was asked to stop: what it does with its own commands
-            # is its own teardown, so the record is only dropped.
-            await tool_commands.drop_tool_commands(self)
-        else:
-            # The engine was gone before this kill. The death path ends its
-            # commands too, but this kill may have cancelled it mid-way (#61186).
-            await tool_commands.end_tool_commands(self, pid, instance)
-            await tool_commands.drop_tool_commands(self)
+        # An engine that died before this kill, or that had to be SIGKILLed, ran
+        # no cleanup of its own, so its shell commands are ended here (#61186);
+        # the death path may have done it already, or been cancelled mid-way. One
+        # that went down on its SIGTERM ended its own, so the record is dropped.
+        commands_left: list[int] = []
+        if exited_first or escalated:
+            commands_left = await tool_commands.end_tool_commands(self, pid, instance)
+        await tool_commands.drop_tool_commands(self)
         # Before the handle is dropped, whatever the ladder reached: see
         # _release_stdin for the tree this is the whole teardown of.
         _release_stdin(self._process)
@@ -1037,6 +1039,8 @@ async def _kill_inner(self: AcpRuntime, *, expected: bool = False, reason: str =
                     len(survivors),
                     survivors,
                 )
+        # A shell command still running is a survivor too: it has no line of its own.
+        survivors += [p for p in commands_left if p not in survivors]
         self._process_tree_confirmed_dead = root_confirmed_dead and not survivors
         # What a later evict re-checks: the PIDs this kill could not show gone.
         self._unreaped_pids = tuple(survivors) + ((pid,) if not root_confirmed_dead else ())

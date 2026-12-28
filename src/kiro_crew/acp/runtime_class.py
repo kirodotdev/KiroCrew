@@ -746,6 +746,8 @@ class AcpRuntime:
         self._tool_commands: dict[int, str] = {}
         self._tool_command_scan: asyncio.Task[None] | None = None
         self._tool_command_rescan = False
+        # The one pass that ends them, shared by every death observer and the kill.
+        self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()

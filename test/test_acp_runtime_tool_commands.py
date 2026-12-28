@@ -31,9 +31,13 @@ from kiro_crew.constants import (
 )
 from kiro_crew.testing.wait import async_wait_until
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="the group vouch reads /proc environ, Linux only"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        sys.platform != "linux", reason="the group vouch reads /proc environ, Linux only"
+    ),
+    # One worker runs these, so their interpreter trees never cold-start side by side.
+    pytest.mark.xdist_group(name="acp_runtime_tool_commands"),
+]
 
 _TOOL_CALL = json.dumps(
     {
@@ -56,7 +60,10 @@ import subprocess, sys, time
 server = subprocess.Popen([sys.executable, "-c", {_SERVER!r}],
     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
 runner = int(server.stdout.readline())
-cmd = subprocess.Popen(["sh", "-c", "while :; do sleep 0.05; done"],
+# ``timeout`` moves itself and its child to a process group of their own, inside
+# the command's session, as a real command line often does.
+cmd = subprocess.Popen(
+    ["sh", "-c", "timeout 600 sh -c 'while :; do sleep 0.05; done' & wait"],
     start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 print(cmd.pid, runner, flush=True)
 print({_TOOL_CALL!r}, flush=True)
@@ -68,11 +75,34 @@ def _group_running(pgid: int) -> bool:
     return bool(platform_compat.linux_pgroup_members(pgid))
 
 
+def _session_running(sid: int) -> bool:
+    return bool(platform_compat.linux_session_members(sid))
+
+
 def _kill_group(pgid: int) -> None:
     try:
         os.killpg(pgid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+
+
+def _reap_instance(instance: str) -> None:
+    """SIGKILL every process that carries *instance*, the token only this test minted.
+
+    Reaches a detached shell loop whose pid the test never learned (a handshake that
+    failed half way), so no process of the test outlives it.
+    """
+    needle = f"{KIROCREW_SPAWN_INSTANCE_ENV}={instance}".encode()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as fh:
+                if needle not in fh.read().split(b"\x00"):
+                    continue
+            os.kill(int(entry), signal.SIGKILL)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
 
 
 async def _start_engine(tmp_path, instance: str):
@@ -93,8 +123,13 @@ async def _start_engine(tmp_path, instance: str):
             start_new_session=True,
         )
     assert proc.stdout is not None
-    line = await asyncio.wait_for(proc.stdout.readline(), 20)
-    cmd, runner = (int(p) for p in line.split())
+    try:
+        line = await asyncio.wait_for(proc.stdout.readline(), 20)
+        cmd, runner = (int(p) for p in line.split())
+    except BaseException:
+        _reap_instance(instance)
+        await asyncio.wait_for(proc.wait(), 20)
+        raise
     return proc, cmd, runner
 
 
@@ -115,7 +150,7 @@ async def _recorded(rt, proc, instance: str, cmd: int) -> asyncio.Task:
 
 @pytest.fixture
 def _quick(monkeypatch):
-    monkeypatch.setattr(tool_commands, "_FOLLOW_UP_SECS", 0.0)
+    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (0.0,))
     # The registry writes after the exit stay off the host's pid files.
     monkeypatch.setattr(runtime_liveness, "_untrack_root_by_identity", MagicMock(return_value=True))
 
@@ -132,15 +167,14 @@ async def test_a_dead_engines_shell_command_is_ended_and_a_detached_runner_kept(
 
         # The engine dies from outside, as an OOM kill ends it; the reader sees it.
         os.kill(proc.pid, signal.SIGKILL)
-        await async_wait_until(lambda: not _group_running(cmd), timeout=20, off_loop=True)
+        await async_wait_until(lambda: not _session_running(cmd), timeout=20, off_loop=True)
         await async_wait_until(lambda: reader.done(), timeout=20)
         assert rt._dead
         assert _group_running(runner)
     finally:
         if reader is not None:
             await _stop_reader(reader)
-        for pgid in (cmd, runner, proc.pid):
-            _kill_group(pgid)
+        _reap_instance(instance)
         await asyncio.wait_for(proc.wait(), 20)
 
 
@@ -157,17 +191,16 @@ async def test_a_kill_after_the_engine_died_ends_its_command(tmp_path):
         await _stop_reader(reader)
         os.kill(proc.pid, signal.SIGKILL)
         await asyncio.wait_for(proc.wait(), 20)
-        assert _group_running(cmd)
+        assert _session_running(cmd)
 
         await asyncio.wait_for(rt.kill(), 30)
-        assert not _group_running(cmd)
+        assert not _session_running(cmd)
         assert _group_running(runner)
         assert rt._tool_commands == {}
     finally:
         if reader is not None:
             await _stop_reader(reader)
-        for pgid in (cmd, runner, proc.pid):
-            _kill_group(pgid)
+        _reap_instance(instance)
         await asyncio.wait_for(proc.wait(), 20)
 
 
@@ -181,17 +214,61 @@ async def test_a_finished_command_is_not_signalled(tmp_path, monkeypatch):
     reader = None
     try:
         reader = await _recorded(rt, proc, instance, cmd)
-        _kill_group(cmd)
-        await async_wait_until(lambda: not _group_running(cmd), timeout=10, off_loop=True)
+        recorded = dict(rt._tool_commands)
+        os.kill(cmd, signal.SIGKILL)  # the leader only: its timeout job stays
+        await async_wait_until(
+            lambda: not tool_commands._still_running(recorded), timeout=10, off_loop=True
+        )
         signalled = MagicMock()
         monkeypatch.setattr(tool_commands, "signal_orphaned_spawn_group", signalled)
-        await tool_commands.end_tool_commands(rt, proc.pid, instance)
+        assert tool_commands.end_tool_commands_sync(recorded, instance) == (
+            [],
+            {},
+        )
         signalled.assert_not_called()
     finally:
         if reader is not None:
             await _stop_reader(reader)
-        for pgid in (cmd, runner, proc.pid):
-            _kill_group(pgid)
+        _reap_instance(instance)
+        await asyncio.wait_for(proc.wait(), 20)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_quick")
+async def test_every_death_observer_shares_one_pass(tmp_path, monkeypatch):
+    """The reader, the exit watcher and a kill can all ask: the command is signalled once."""
+    instance = secrets.token_hex(8)
+    rt, _, _ = _make_runtime()
+    proc, cmd, runner = await _start_engine(tmp_path, instance)
+    reader = None
+    real = tool_commands.signal_orphaned_spawn_group
+    terms: list[int] = []
+
+    def counting(pgid, sig, *args, **kwargs):
+        if sig == signal.SIGTERM:
+            terms.append(pgid)
+        return real(pgid, sig, *args, **kwargs)
+
+    try:
+        reader = await _recorded(rt, proc, instance, cmd)
+        await _stop_reader(reader)
+        os.kill(proc.pid, signal.SIGKILL)
+        await asyncio.wait_for(proc.wait(), 20)
+        monkeypatch.setattr(tool_commands, "signal_orphaned_spawn_group", counting)
+        first, second = await asyncio.wait_for(
+            asyncio.gather(
+                tool_commands.end_tool_commands(rt, proc.pid, instance),
+                tool_commands.end_tool_commands(rt, proc.pid, instance),
+            ),
+            30,
+        )
+        assert first == second == []
+        assert cmd in terms and len(terms) == len(set(terms)) == 2
+        assert not _session_running(cmd)
+    finally:
+        if reader is not None:
+            await _stop_reader(reader)
+        _reap_instance(instance)
         await asyncio.wait_for(proc.wait(), 20)
 
 
@@ -200,7 +277,11 @@ def test_only_tool_call_updates_start_a_scan():
         return {"method": method, "params": {"update": {"sessionUpdate": kind}}}
 
     assert tool_commands.is_tool_call_frame(frame("session/update", "tool_call"))
-    assert tool_commands.is_tool_call_frame(frame("_kiro.dev/session/update", "tool_call_update"))
+    status = frame("_kiro.dev/session/update", "tool_call_update")
+    status["params"]["update"]["status"] = "in_progress"
+    assert tool_commands.is_tool_call_frame(status)
+    # Streamed output alone starts nothing, so it costs no tree walk.
+    assert not tool_commands.is_tool_call_frame(frame("session/update", "tool_call_update"))
     assert not tool_commands.is_tool_call_frame(frame("session/update", "agent_message_chunk"))
     assert not tool_commands.is_tool_call_frame(frame("session/prompt", "tool_call"))
     assert not tool_commands.is_tool_call_frame({"method": "session/update", "params": []})

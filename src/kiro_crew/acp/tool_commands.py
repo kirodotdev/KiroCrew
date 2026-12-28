@@ -47,11 +47,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
 _UPDATE_METHODS = frozenset({"session/update", "_kiro.dev/session/update"})
-_TOOL_UPDATES = frozenset({"tool_call", "tool_call_update"})
 
 #: The engine announces a call before it spawns the command, so the tree is
-#: read once at the frame and once again this long after it.
-_FOLLOW_UP_SECS = 1.0
+#: read at the frame and again after each of these delays. shortcut: a command
+#: spawned and orphaned inside one gap is not recorded; closing that needs the
+#: engine to report the pid it spawned, which ACP does not carry today.
+_FOLLOW_UPS_SECS = (0.1, 0.4, 1.5)
 
 #: How long a signalled command gets to exit before the SIGKILL.
 _TERM_GRACE_SECS = 2.0
@@ -68,7 +69,11 @@ def is_tool_call_frame(data: Mapping[str, Any]) -> bool:
     params = data.get("params")
     update = params.get("update") if isinstance(params, dict) else None
     kind = update.get("sessionUpdate") if isinstance(update, dict) else None
-    return isinstance(kind, str) and kind in _TOOL_UPDATES
+    if kind == "tool_call":
+        return True
+    # An update that only streams output starts nothing: a status change can
+    # (an approved call goes ``in_progress``), so only that one is read.
+    return kind == "tool_call_update" and isinstance(update, dict) and "status" in update
 
 
 def _stdout_pipe(pid: int) -> str | None:
@@ -126,22 +131,45 @@ def _group_left(pgid: int, members: Mapping[int, str | None]) -> dict[int, str |
     }
 
 
-def end_tool_commands_sync(commands: Mapping[int, str], instance: str) -> dict[int, str]:
+def _session_groups(leader: int) -> list[int]:
+    """Every process group in *leader*'s session, its own first.
+
+    A command can split its work into groups of its own (``timeout`` does), and
+    they stay in the command's session. The kernel does not reuse a leader's pid
+    while its session has members, so the session id names this command's.
+    """
+    groups = [leader]
+    for member in platform_compat.linux_session_members(leader) or {}:
+        stat = platform_compat.read_proc_stat(member)
+        if stat is not None and stat.pgrp is not None and stat.pgrp not in groups:
+            groups.append(stat.pgrp)
+    return groups
+
+
+def end_tool_commands_sync(
+    commands: Mapping[int, str], instance: str
+) -> tuple[list[int], dict[int, str]]:
     """SIGTERM, then SIGKILL, the groups of the *commands* still running.
 
-    Returns the commands whose leader is still running afterwards. A host
-    that cannot vouch a group signals nothing and returns every running one.
+    Returns ``(ended, left)``: the leaders this call signalled that are gone
+    now, and the commands whose leader is still running. A command already
+    finished at entry is in neither. A host that cannot vouch a group signals
+    nothing and returns every running command as left.
     """
     running = _still_running(commands)
     if not running or not group_vouching_available() or not instance:
-        return running
+        return [], running
+    # Keyed by process group; the leader's own group is its pid.
     signalled: dict[int, dict[int, str | None]] = {}
+    leaders: dict[int, int] = {}
     for pid in running:
-        _vouched, reached = signal_orphaned_spawn_group(
-            pid, platform_compat.SIGTERM, instance, pinned_only=True
-        )
-        if reached:
-            signalled[pid] = reached
+        for pgid in _session_groups(pid):
+            _vouched, reached = signal_orphaned_spawn_group(
+                pgid, platform_compat.SIGTERM, instance, pinned_only=True
+            )
+            if reached:
+                signalled[pgid] = reached
+                leaders[pgid] = pid
     deadline = time.monotonic() + _TERM_GRACE_SECS
     while time.monotonic() < deadline:
         if not any(_group_left(pid, members) for pid, members in signalled.items()):
@@ -152,7 +180,8 @@ def end_tool_commands_sync(commands: Mapping[int, str], instance: str) -> dict[i
             signal_orphaned_spawn_group(
                 pid, platform_compat.SIGKILL, instance, expected=members, pinned_only=True
             )
-    return _still_running(running)
+    left = _still_running(running)
+    return sorted({pid for pid in leaders.values() if pid not in left}), left
 
 
 async def _capture(runtime: AcpRuntime) -> None:
@@ -172,13 +201,14 @@ async def _capture(runtime: AcpRuntime) -> None:
 
 
 async def _scan(runtime: AcpRuntime) -> None:
-    """Read the tree at a tool frame and once more after it, while frames keep coming."""
+    """Read the tree at a tool frame and at each follow-up, while frames keep coming."""
     try:
         while True:
             runtime._tool_command_rescan = False
             await _capture(runtime)
-            await asyncio.sleep(_FOLLOW_UP_SECS)
-            await _capture(runtime)
+            for delay in _FOLLOW_UPS_SECS:
+                await asyncio.sleep(delay)
+                await _capture(runtime)
             if not getattr(runtime, "_tool_command_rescan", False):
                 return
     except asyncio.CancelledError:
@@ -211,19 +241,14 @@ async def drop_tool_commands(runtime: AcpRuntime) -> None:
     runtime._tool_commands = {}
 
 
-async def end_tool_commands(runtime: AcpRuntime, root: int, instance: str) -> None:
-    """End the recorded commands still running once the engine under *root* is gone.
-
-    Called only on a death the runtime observed, never on a kill of a live
-    engine, so a teardown it chose leaves the engine's own cleanup alone.
-    """
+async def _end(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
     await _stop_scan(runtime)
     commands = dict(getattr(runtime, "_tool_commands", {}))
     if not commands:
-        return
+        return []
     loop = asyncio.get_running_loop()
     try:
-        left = await loop.run_in_executor(
+        ended, left = await loop.run_in_executor(
             subprocess_executor(),
             functools.partial(end_tool_commands_sync, commands, instance),
         )
@@ -233,22 +258,38 @@ async def end_tool_commands(runtime: AcpRuntime, root: int, instance: str) -> No
             root,
             exc_info=True,
         )
-        return
+        return list(commands)
     runtime._tool_commands = left
-    ended = sorted(set(commands) - set(left))
     if ended:
         logger.warning(
-            "AcpRuntime: the engine of root PID %d died; ended %d shell command(s) it "
-            "left running: %s",
+            "AcpRuntime: the engine of root PID %d is gone; ended %d shell command(s) "
+            "it left running: %s",
             root,
             len(ended),
             ended,
         )
     if left:
         logger.warning(
-            "AcpRuntime: %d shell command(s) of the dead engine of root PID %d are "
+            "AcpRuntime: %d shell command(s) of the gone engine of root PID %d are "
             "still running: %s",
             len(left),
             root,
             sorted(left),
         )
+    return sorted(left)
+
+
+async def end_tool_commands(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
+    """End the recorded commands still running once the engine under *root* is gone.
+
+    Returns the pids of the recorded commands still running afterwards. The
+    reader's EOF path, the exit watcher and a kill can all ask; they share one
+    pass, so a command is signalled once, and a kill that cancels the reader
+    does not cut the pass short. A teardown of a live engine that went down on
+    its SIGTERM does not call this: that engine ran its own cleanup.
+    """
+    task = getattr(runtime, "_tool_command_end", None)
+    if task is None or task.done():
+        task = asyncio.ensure_future(_end(runtime, root, instance))
+        runtime._tool_command_end = task
+    return list(await asyncio.shield(task))
