@@ -291,7 +291,14 @@ The spawn shim additionally writes `oom_score_adj=1000` on the child it execs (i
 its descendants), biasing the kernel OOM killer toward tool subprocesses so a
 memory-ballooning command is killed *before* `memory.max` takes out the entire agent scope.
 It is requested explicitly (`--oom-bias`) by the `tool`, `build`, `extractor` and
-`unbounded_session_host` profiles only (`_PROFILE_OOM_BIAS`). A command KAS runs itself is no
+`unbounded_session_host` profiles only (`_PROFILE_OOM_BIAS`). The process-group supervisor
+(`_process_group_supervisor.py`) writes the same score only when its spawner passes
+`--oom-bias`, never by default. The prerequisite runner's one-shot install and probe
+(`kiro_prerequisite_process._run_process`, the `tool` limits on `--rlimits=`) passes it. A
+supervised tree spawned through `create_subprocess_limited` (`spawn_supervised_oneshot`, an
+App Kit backend child) gets the score its shim profile gives. `supervised_tree.spawn_supervised`
+(the computer-use private desktop) passes no flag, so that long-lived tree keeps the score it
+inherits. A command KAS runs itself is no
 Crew spawn, so when it becomes a background job Crew writes the same score on its processes
 (`background_job_relief.prefer_for_oom`); otherwise many small jobs leave the engine as the
 scope's biggest process, and the kernel's kill ends all of them with it.

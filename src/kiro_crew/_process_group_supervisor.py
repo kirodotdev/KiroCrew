@@ -51,6 +51,10 @@ _END_OF_OPTIONS = "--"
 _PARENT_DEATH_FLAG = "--parent-death-signal"
 #: ``prctl(2)`` option, the same number on every Linux architecture.
 _PR_SET_PDEATHSIG = 1
+#: ``--oom-bias``: write ``oom_score_adj`` 1000 before the fork, so the kernel OOM
+#: killer picks this tree first. Asked for by the spawner, never implied, like the
+#: spawn shim's flag of the same name.
+_OOM_BIAS_FLAG = "--oom-bias"
 
 
 def _apply_rlimits(spec: str) -> None:
@@ -91,7 +95,9 @@ def _bias_oom_score() -> None:
 
     Mirrors ``kiro_crew.security._bias_child_oom_score``: a memory-ballooning
     tool subprocess should be killed before the cgroup ceiling takes out the
-    whole agent scope. Linux-only, unprivileged, best-effort.
+    whole agent scope. Only on ``--oom-bias``: a long-lived tree (an app backend,
+    the private desktop) must not be the first kill target by default.
+    Linux-only, unprivileged, best-effort.
     """
     if sys.platform != "linux":
         return
@@ -428,11 +434,10 @@ def _exit_code(status: int) -> int:
 
 def main() -> None:
     argv = sys.argv[1:]
-    # Bias the OOM killer FIRST and unconditionally. It is an independent control
-    # from the rlimits, so gating it on the presence of ``--rlimits=`` would
-    # silently drop it for an operator who disables every limit. Inherited by the
-    # exec'd child and its descendants.
-    _bias_oom_score()
+    # Optional leading --oom-bias: bias the OOM killer toward the tree, before the
+    # fork so the exec'd child and its descendants inherit it. Its own flag, not
+    # implied by ``--rlimits=``, so an operator who disables every limit keeps it.
+    #
     # Optional leading --rlimits=NAME:value,... from the spawning gateway. Applied
     # before the fork below so the exec'd child and every descendant inherit the
     # ceiling.
@@ -471,6 +476,8 @@ def main() -> None:
             _apply_rlimits(argv[0][len(_RLIMIT_FLAG) :])
         elif argv[0] == _REAP_SURVIVORS_FLAG:
             reap_survivors = True
+        elif argv[0] == _OOM_BIAS_FLAG:
+            _bias_oom_score()
         elif argv[0].startswith(_CONTROL_FD_FLAG):
             control_fd = _parse_control_fd(argv[0][len(_CONTROL_FD_FLAG) :])
         elif argv[0].startswith(_STOP_GRACE_FLAG):

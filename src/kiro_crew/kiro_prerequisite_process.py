@@ -584,7 +584,8 @@ async def _run_process(
             # runs Python in the child before exec, which can wedge that child
             # in a futex with the fds it inherited pinned. The supervisor
             # applies the same setrlimits after exec, single-threaded, and the
-            # exec'd child inherits them.
+            # exec'd child inherits them. ``--oom-bias`` makes it the OOM killer's
+            # first pick, as the ``tool`` profile does for a shim spawn.
             spawn_argv = [
                 *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
@@ -592,6 +593,7 @@ async def _run_process(
                 "-c",
                 _PROCESS_GROUP_SUPERVISOR_CODE,
                 *resource_limit_supervisor_argv(),
+                "--oom-bias",
                 *(["--reap-survivors"] if reap_survivors and _host_can_reap() else []),
                 *spawn_argv,
             ]

@@ -1035,34 +1035,44 @@ class TestKiroPrerequisiteHelpers:
         assert inherited != capped  # the cap came from the flag, not the host
 
     @pytest.mark.skipif(sys.platform != "linux", reason="oom_score_adj is Linux-only")
-    def test_supervisor_biases_oom_score_without_any_rlimit_flag(self) -> None:
-        """The OOM bias is independent of the rlimits and must not be gated on them.
+    def test_supervisor_biases_oom_score_only_on_its_flag(self) -> None:
+        """The OOM bias is the spawner's choice, not implied by the rlimits.
 
-        ``preexec_fn`` applied it on every spawn. Gating it on ``--rlimits=``
-        would silently drop it for an operator who disables every limit.
+        Without ``--oom-bias`` the child keeps the score it inherits, so a
+        long-lived tree is not the kernel's first kill target. With it the child
+        runs at 1000 whether or not ``--rlimits=`` is given.
         """
         code = Path(supervisor.__file__).read_text(encoding="utf-8")
         probe = "print(open('/proc/self/oom_score_adj').read().strip())"
-        done = subprocess.run(  # noqa: S603 - fixed argv, test-local
-            [
-                sys.executable,
-                "-X",
-                "utf8",
-                "-I",
-                "-c",
-                code,
-                os.path.realpath(sys.executable),
-                "-c",
-                probe,
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-            start_new_session=True,
-        )
-        assert done.returncode == 0, done.stderr
-        assert done.stdout.strip() == "1000"
+
+        def run(*flags: str) -> str:
+            done = subprocess.run(  # noqa: S603 - fixed argv, test-local
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    "-I",
+                    "-c",
+                    code,
+                    *flags,
+                    os.path.realpath(sys.executable),
+                    "-c",
+                    probe,
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                start_new_session=True,
+            )
+            assert done.returncode == 0, done.stderr
+            return done.stdout.strip()
+
+        inherited = Path("/proc/self/oom_score_adj").read_text(encoding="utf-8").strip()
+        if inherited == "1000":
+            pytest.skip("this runner already sits at oom_score_adj 1000")
+        assert run() == inherited
+        assert run("--oom-bias") == "1000"
 
     def test_posix_candidates_are_discoverable_on_windows_host(
         self,
