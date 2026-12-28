@@ -234,13 +234,16 @@ def _open_stop_event_card(slot: _ChatSlot, state_label: str) -> str:
     stop_id = stale_id or f"stop-{uuid.uuid4().hex}"
     slot._stop_event_id = stop_id
     now_ts = datetime.now(tz=timezone.utc).isoformat()
-    stop_data = {
+    stop_data: dict[str, Any] = {
         "kind": "stop_event",
         "id": stop_id,
         "state": state_label,
         "outcome": None,
         "ts_start": now_ts,
     }
+    if state_label == "interrupting":
+        # Its state settles as a Stop's does, so what the press was is kept beside it.
+        stop_data["interrupt"] = True
     # cls must be JSON-encoded so parse_cls_meta() populates meta on the wire.
     # content mirrors the data for backward-compat with any consumer that only
     # reads content.
@@ -902,6 +905,26 @@ async def stop_slot_turn(
             # The turn may have ended while the press was on its way: its open cards still
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
+            from kiro_crew.dashboard.crew_api_structured_output import claim_stop
+
+            # The Crew API's own stops mark the request itself (``STOP_ASKED``).
+            if source != "crew_api" and claim_stop(slot):
+                # Between the two attempts of a request that wants its answer as data: the
+                # second one does not start.
+                stop_id = _open_stop_event_card(slot, "stopping")
+                _resolve_stop_event(slot, "soft")
+                slot._stop_event_id = None
+                state.push_slots_update()
+                sel().log_tool_invocation(
+                    session_key=_history_key_for(name),
+                    agent=getattr(slot, "agent", "") or "kirocrew",
+                    source="dashboard",
+                    tool_name="dashboard_stop",
+                    tool_kind="command",
+                    outcome="between_attempts",
+                    metadata={"slot": name, "via": source, "force": force, "stop_id": stop_id},
+                )
+                return {"ok": True}
             _info = "not running"
         else:
             _info = "stop already in progress"

@@ -115,7 +115,7 @@ class TestRunAppBuild:
         (tmp_path / "package.json").write_text(
             json.dumps({"scripts": {"test": "vitest"}}), encoding="utf-8"
         )
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         log: list[str] = []
         assert await registry._run_app_build(tmp_path, "demo", log, manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
@@ -127,7 +127,7 @@ class TestRunAppBuild:
         (tmp_path / "package.json").write_text(
             json.dumps({"scripts": {"build": "vite build"}}), encoding="utf-8"
         )
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(
             monkeypatch, [_FakeProc(returncode=0), _FakeProc(returncode=0)]
         )
@@ -140,7 +140,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_unparseable_package_json_still_installs(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{ not json", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
         assert spawned == [["/usr/bin/npm", "install"]]
@@ -182,7 +182,7 @@ class TestRunAppBuild:
         """The Python build runs via ``sys.executable -m pip`` — the gateway's own
         interpreter — so a host with no pip anywhere on PATH must still build."""
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: None)
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: None)
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
         assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
@@ -1528,7 +1528,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_build_output_is_streamed_into_the_log(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         _fake_sandbox(
             monkeypatch,
             [_FakeProc(returncode=0, stdout_lines=[b"added 1 package\n", b"done\n"])],
@@ -1540,7 +1540,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_nonzero_exit_fails_the_build(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         _fake_sandbox(monkeypatch, [_FakeProc(returncode=7)])
         result = await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False)
         assert result["ok"] is False
@@ -1550,7 +1550,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_timeout_kills_the_group_and_fails(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         monkeypatch.setattr(registry, "_BUILD_TIMEOUT", 0.05)
 
         class _Hang(_FakeProc):

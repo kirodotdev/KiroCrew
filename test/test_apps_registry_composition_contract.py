@@ -737,7 +737,7 @@ class TestAPatchOnTheFacadeReachesEveryCallSite:
             # the facade's own build step.
             (tmp_path / "build").mkdir()
             (tmp_path / "build" / "package.json").write_text("{}", encoding="utf-8")
-            patched.setattr(registry.shutil, "which", lambda name: "/opt/test/npm")
+            patched.setattr(registry.shutil, "which", lambda name, **_kw: "/opt/test/npm")
             with pytest.raises(_SpawnRefused):
                 await registry._run_app_build(
                     tmp_path / "build",

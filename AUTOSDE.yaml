@@ -1513,6 +1513,14 @@ custom-rules:
         `test_boot_smoke.py`'s `_KNOWN_SECOND_BOOT_CHANGES` with its reason.
         The second-boot witness sees it only when the job lands late, so the
         PR that adds it usually passes and later PRs go red.
+      - Work handed to a thread pool or a new thread that resolves the data home
+        (`config_dir()`, `data_home()`, or code that reaches them) only when it
+        runs. It can run after its caller is cancelled or the test that queued it
+        has ended, and then reads or writes another home
+        (`test_crew_api_owner_remote_table.py` answered 401 `token_revoked`, fixed
+        in #60765). Resolve the home on the caller's thread and pass it in, or run
+        the work through `config.paths.run_with_data_home`
+        (`executors.submit_crew_stream` already does).
       - A call that forwards its caller's own parameters by hand (`x=x`, usually a
         re-entry such as `load_session(self, ..., channel_id=channel_id)`) and
         leaves out one the callee also accepts. A keyword added to the callee later
@@ -2695,3 +2703,29 @@ custom-rules:
       membership check on entries every platform has; a test whose subject needs
       the real host and is skipped elsewhere with a stated reason, when another
       test sets the platform value and covers that branch's list.
+  - id: a-platform-branch-pins-the-tests-that-reach-it
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**"
+    rule: |
+      A test of a platform-branched path sets the platform value. The macOS shards
+      can be skipped on a pull request, so a test that leaves the value to the host
+      merges green on Linux and then fails macOS on other pull requests.
+      `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one` gave
+      its jobs no `tool_call_id`, which a new macOS condition needs (#60835, fixed
+      in #61107). See "A test of a platform-branched path pins the branch" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a change that adds a branch on `platform_compat.IS_MACOS` /
+        `IS_LINUX` / `IS_WINDOWS` or `sys.platform`, or a new condition inside
+        one, when an existing test reaches it, reads that value from the host and
+        does not give its fake every field the condition reads.
+      - FLAG a new or edited test of such a path that reads the platform value
+        from the host, so that each host checks only one branch.
+
+      Allowed (do NOT flag): a test parametrized or looped over the platform
+      values; a test that needs the real host and is skipped elsewhere with a
+      stated reason, when another test sets the value and covers that branch.
+      A test that compares an exact per-platform list belongs to
+      `a-per-platform-list-runs-every-branch`: do not report it twice.

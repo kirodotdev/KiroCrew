@@ -337,6 +337,26 @@ def scratch_root() -> Path:
     return config_dir() / _SUBDIR
 
 
+def _refuse_unless_root_answers(root: Path) -> None:
+    """Refuse an allocation whose data home or *root* does not answer within the
+    sensitive-path resolver's bound, rather than hold its spawn on a hung share.
+
+    A hung data home raises :class:`~kiro_crew.sandbox_seals.SandboxCeilingUnsealable`, not
+    an ``OSError``: the spawn reads the data home again right after, so running without
+    scratch would only move the hang there. A hung *root* alone raises
+    :class:`TimeoutError`, so the allocation fails like a failed write and its spawn runs
+    with the inherited temp folder."""
+    # Call-time imports: the sandbox and security modules load after this one.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_paths_answer
+    from kiro_crew.sandbox_seals import SandboxCeilingUnsealable
+
+    refuse_unless_paths_answer([str(config_dir())])
+    try:
+        refuse_unless_paths_answer([str(root)])
+    except SandboxCeilingUnsealable as exc:
+        raise TimeoutError(str(exc)) from exc
+
+
 def _refuse_linked(path: Path, what: str) -> None:
     """Refuse *path* when it is a symlink or a Windows directory junction.
 
@@ -535,7 +555,9 @@ def allocate_scratch(label: str) -> Path:
     and the failure propagates, degrading the spawn to inherited temp.
     :func:`record_owner` later replaces the provisional pid with the child's.
 
-    Raises :class:`ScratchBoundaryError` when the managed root is a link.
+    Raises :class:`ScratchBoundaryError` when the managed root is a link, and
+    :class:`~kiro_crew.sandbox_seals.SandboxCeilingUnsealable` when the data home does
+    not answer (:func:`_refuse_unless_root_answers`).
     """
     root = scratch_root()
     # Decide whether THIS root is a relocated override from ``root`` ALONE -- a single read of
@@ -548,6 +570,7 @@ def allocate_scratch(label: str) -> Path:
     # the pin's later state: any non-default root -- which only a relocated override produces --
     # always gets the owner/lock/writer checks, failing safe even if the pin changes again.
     is_relocated_root = root != config_dir() / _SUBDIR
+    _refuse_unless_root_answers(root)
     # Twice around the mkdir, which is both the step a pre-planted link
     # subverts and the moment one could win the race with the first check:
     # ``mkdir(parents=True, exist_ok=True)`` SUCCEEDS on a link to a directory,

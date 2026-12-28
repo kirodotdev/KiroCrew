@@ -405,15 +405,18 @@ def _recorded(monkeypatch) -> list[tuple[str, str]]:
     import kiro_crew.sel as sel_module
 
     rows: list[tuple[str, str]] = []
-    log = sel_module.sel()
-    write = log.log_api_access
+    log_class = type(sel_module.sel())
+    write = log_class.log_api_access
 
-    def _log(**row: Any) -> Any:
+    def _log(self: Any, **row: Any) -> Any:
         if row.get("operation") == "update_permissions":
             rows.append((row["outcome"], row["resources"]))
-        return write(**row)
+        return write(self, **row)
 
-    monkeypatch.setattr(log, "log_api_access", _log)
+    # Patched on the class: a patch on the singleton instance is undone by setting
+    # the bound method back on the instance, which then hides every later class
+    # patch of this method for the rest of the worker.
+    monkeypatch.setattr(log_class, "log_api_access", _log)
     return rows
 
 
