@@ -42,7 +42,8 @@ EXPORT_EXCLUDE = frozenset(
         "telemetry_salt",
         # NOTE: the beacon's per-install identity files (beacon_install_id /
         # beacon_last_sent) are deliberately NOT listed here. This set is matched by
-        # BASENAME and `_is_excluded` runs over the workspace/, plan_memory/ and
+        # BASENAME (the `ROOT_RUNTIME_FILES` names below only at the root) and
+        # `_is_excluded` runs over the workspace/, plan_memory/ and
         # skills/ trees, so an entry here would silently drop any USER file that
         # happens to share the name. They need no entry: root-level export is a
         # hard-coded allowlist (config.json, the settings documents in
@@ -54,6 +55,12 @@ EXPORT_EXCLUDE = frozenset(
         "kiro_pids.txt",
     }
 )
+
+#: The `EXPORT_EXCLUDE` names the runtime writes at the data-home root
+#: (`session_map.SESSION_MAP_FILENAME` and `session_pid_tracking`'s two pid lists),
+#: left out there only. The rest of `EXPORT_EXCLUDE` are credentials, left out at any
+#: depth.
+ROOT_RUNTIME_FILES = frozenset({"session_map.json", "kiro_session_pids.txt", "kiro_pids.txt"})
 
 #: The settings documents beside ``config.json`` -- everything else a dashboard Settings
 #: choice is persisted in. ``config.local.json`` is the overlay that ``config set --local``
@@ -92,6 +99,12 @@ REBUILDABLE_DIRS = frozenset(
     }
 )
 
+#: Folder names left out at the top of the data home, where the runtime keeps
+#: ``snapshots/`` and ``uploads/``. The runtime outbox is ``workspace_root()/outbox``,
+#: outside the data home by default; ``portability_stream`` leaves it out when that root
+#: is set inside a walked tree. Deeper in ``workspace/``, ``plan_memory/`` or ``skills/``
+#: the same names are the user's own folders; inside a memory store they stay out at any
+#: depth (``_keep_store_for_export``). ``__pycache__`` is also left out at any depth.
 EXCLUDE_DIRS = frozenset(
     {
         "snapshots",
@@ -170,14 +183,19 @@ def _is_memory_member(rest: tuple[str, ...]) -> bool:
 
 
 def _is_excluded(rel_path: PurePosixPath) -> bool:
-    if rel_path.name in EXPORT_EXCLUDE:
+    """True for a path below the data home that an export leaves out.
+
+    A one-part path is judged as a root entry, so the ``.crewmate`` writer, which asks
+    about a bare file name, refuses every name these rules list.
+    """
+    name, parts = rel_path.name, rel_path.parts
+    if name in EXPORT_EXCLUDE and (len(parts) == 1 or name not in ROOT_RUNTIME_FILES):
         return True
-    if rel_path.name.endswith(".pid"):
+    # The runtime writes pid files at the root, in run/ (the gateway's sidecars) and in
+    # the iOS simulator mirror's state folder.
+    if name.endswith(".pid") and parts[:-1] in {(), ("run",), ("workspace", "sim-mirror")}:
         return True
-    for part in rel_path.parts:
-        if part in EXCLUDE_DIRS:
-            return True
-    return False
+    return (bool(parts) and parts[0] in EXCLUDE_DIRS) or "__pycache__" in parts
 
 
 #: A Windows junction is a reparse point whose tag is not the symlink tag, so

@@ -95,6 +95,7 @@ from kiro_crew.portability_archive import (
     MEMORY_ONLY_FILES,
     MEMORY_ONLY_TREES,
     REBUILDABLE_DIRS,
+    ROOT_RUNTIME_FILES,
     _chat_stem,
     _entry_is_link,
     _is_damaged_segment,
@@ -1536,6 +1537,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.portability_export import (  # noqa: F401
         _MANIFEST_BASE_RESERVE,
         _MANIFEST_PER_MEMBER_RESERVE,
+        _SNAPSHOT_FILE,
         _SQLITE_COPY_CHUNK_BYTES,
         _ZIP_DATE_MAX,
         _ZIP_DATE_MIN,

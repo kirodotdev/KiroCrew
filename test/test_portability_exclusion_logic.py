@@ -17,7 +17,12 @@ import portability_helpers
 import pytest
 
 from kiro_crew import portability
-from kiro_crew.portability import _is_excluded, create_export_zip
+from kiro_crew.portability import (
+    EXPORT_EXCLUDE,
+    ROOT_RUNTIME_FILES,
+    _is_excluded,
+    create_export_zip,
+)
 
 # Fixtures shared with the sibling modules, bound by assignment so pytest registers
 # them for the tests in this module.
@@ -51,7 +56,8 @@ class TestExclusionLogic:
         from pathlib import PurePosixPath
 
         assert _is_excluded(PurePosixPath("gateway.pid"))
-        assert _is_excluded(PurePosixPath("some/nested/thing.pid"))
+        assert _is_excluded(PurePosixPath("run/gateway-7878.pid"))
+        assert _is_excluded(PurePosixPath("workspace/sim-mirror/ABC-123.pid"))
 
     def test_excludes_snapshots_dir(self):
         from pathlib import PurePosixPath
@@ -85,7 +91,7 @@ class TestExclusionsSurviveAWindowsSeparator:
     `_keep_for_export` built its argument as `PurePosixPath(str(rel))`. On Windows
     `str(rel)` is backslash-separated, so `PurePosixPath` parses the WHOLE relative
     path as one component: `.name` becomes `workspace\\notes\\.env` and `.parts`
-    has length one. The `EXPORT_EXCLUDE` basename set and the `EXCLUDE_DIRS` walk
+    has length one. The `EXPORT_EXCLUDE` basename set and the `EXCLUDE_DIRS` match
     then both stop matching, and `workspace/notes/.env` — a credential file the
     export exists to keep out — went into an archive the user downloads and hands
     on.
@@ -102,7 +108,7 @@ class TestExclusionsSurviveAWindowsSeparator:
             "workspace/deep/.local_secret",
             "workspace/a/sel_hmac.key",
             "workspace/b/telemetry_salt",
-            "workspace/nested/gateway.pid",
+            "workspace/sim-mirror/gateway.pid",
         ],
     )
     def test_an_excluded_basename_is_excluded_below_the_top_level(self, rel: str) -> None:
@@ -111,11 +117,17 @@ class TestExclusionsSurviveAWindowsSeparator:
         ), f"{rel} would be packaged on Windows"
 
     @pytest.mark.parametrize("bad_dir", sorted(portability.EXCLUDE_DIRS))
-    def test_an_excluded_directory_is_excluded_below_the_top_level(self, bad_dir: str) -> None:
-        rel = PureWindowsPath(f"workspace/{bad_dir}/inner.txt")
+    def test_an_excluded_directory_is_excluded_at_the_top_level(self, bad_dir: str) -> None:
+        rel = PureWindowsPath(f"{bad_dir}/inner.txt")
         assert (
             portability._keep_for_export(rel) is False
-        ), f"workspace/{bad_dir}/ would be packaged on Windows"
+        ), f"{bad_dir}/ would be packaged on Windows"
+
+    def test_pycache_is_excluded_below_the_top_level(self) -> None:
+        rel = PureWindowsPath("workspace/app/__pycache__/mod.pyc")
+        assert (
+            portability._keep_for_export(rel) is False
+        ), "__pycache__ would be packaged on Windows"
 
     def test_an_ordinary_nested_file_is_still_kept(self) -> None:
         """Negative control: the rebuild must not start excluding everything."""
@@ -149,3 +161,17 @@ class TestExclusionsSurviveAWindowsSeparator:
             names = zf.namelist()
         assert any(n.endswith("workspace/deep/keep.md") for n in names), names
         assert not any("\\" in n for n in names), names
+
+
+def test_every_root_runtime_name_is_an_export_exclude_name() -> None:
+    # `_is_excluded` reads ROOT_RUNTIME_FILES only as an exception inside EXPORT_EXCLUDE,
+    # so a name listed in the first alone would be exported at the root.
+    assert ROOT_RUNTIME_FILES <= EXPORT_EXCLUDE
+
+
+@pytest.mark.parametrize("secret", sorted(EXPORT_EXCLUDE - ROOT_RUNTIME_FILES))
+@pytest.mark.parametrize(
+    "folder", ["workspace/proj", "workspace/a/b/c", "plan_memory/p", "skills/s"]
+)
+def test_a_credential_name_is_left_out_at_every_depth(folder: str, secret: str) -> None:
+    assert portability._keep_for_export(PurePosixPath(f"{folder}/{secret}")) is False
