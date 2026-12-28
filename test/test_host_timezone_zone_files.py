@@ -87,8 +87,7 @@ def zone_tree(tmp_path, monkeypatch):
 
 def _unheld(named: str) -> str:
     etc_timezone, localtime = host_timezone._ETC_TIMEZONE, host_timezone._LOCALTIME
-    why = "but that zone's file does not hold the zone data of"
-    return f"{etc_timezone} names {named!r}, {why} {localtime}; using it"
+    return f"{etc_timezone} names {named!r}, which could not be verified against {localtime}; trusting it"
 
 
 def _tzif(v1_transitions: int) -> bytes:

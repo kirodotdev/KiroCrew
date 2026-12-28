@@ -280,7 +280,7 @@ def _zone_of_copy(named: str) -> str:
             )
         else:
             logger.warning(
-                "%s names %r, but that zone's file does not hold the zone data of %s; using it",
+                "%s names %r, which could not be verified against %s; trusting it",
                 _ETC_TIMEZONE,
                 named,
                 _LOCALTIME,
