@@ -20092,6 +20092,7 @@
         "woke": "पिछला संदेश: {{when}}",
         "last_check_failed": "पिछली जाँच विफल रही",
         "paused_needs_access": "इसे तुम्हारे साइन-इन या अनुमति की ज़रूरत है",
+        "paused_program_missing": "इसके लिए ज़रूरी प्रोग्राम मौजूद नहीं है या चल नहीं पा रहा",
         "paused_target_gone": "इसकी चैट, Bot या एजेंट अब नहीं है",
         "paused_by_hand": "हाथ से रोका गया",
         "paused_after_failures": "विफलताओं के बाद रोका गया",

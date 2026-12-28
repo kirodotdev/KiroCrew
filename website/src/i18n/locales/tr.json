@@ -21771,6 +21771,7 @@
         "woke": "Son mesaj: {{when}}",
         "last_check_failed": "Son kontrol başarısız oldu",
         "paused_needs_access": "Oturum açmanız veya izin vermeniz gerekiyor",
+        "paused_program_missing": "İhtiyaç duyduğu bir program eksik veya çalıştırılamıyor",
         "paused_target_gone": "Sohbeti, Bot'u veya ajanı artık yok",
         "paused_by_hand": "Elle duraklatıldı",
         "paused_after_failures": "Hatalardan sonra duraklatıldı",

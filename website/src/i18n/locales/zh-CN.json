@@ -19630,6 +19630,7 @@
         "woke": "上次消息：{{when}}",
         "last_check_failed": "上次检查失败",
         "paused_needs_access": "需要你登录或授权",
+        "paused_program_missing": "缺少所需的程序，或该程序无法运行",
         "paused_target_gone": "对应的聊天、Bot 或代理已不存在",
         "paused_by_hand": "已手动暂停",
         "paused_after_failures": "多次失败后暂停",

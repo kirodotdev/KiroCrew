@@ -20554,6 +20554,7 @@
         "woke": "Última mensagem {{when}}",
         "last_check_failed": "A última verificação falhou",
         "paused_needs_access": "Precisa do seu login ou da sua permissão",
+        "paused_program_missing": "Um programa de que ela precisa está ausente ou não pode ser executado",
         "paused_target_gone": "O chat, Bot ou agente dela não existe mais",
         "paused_by_hand": "Pausada manualmente",
         "paused_after_failures": "Pausada após falhas",
