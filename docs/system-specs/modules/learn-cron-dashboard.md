@@ -4607,8 +4607,10 @@ Python call, a `find -exec`, a `git checkout` of a name that may be a branch, an
 dry run are "not checked". A script's text is shown only while nothing earlier in
 the command may have rewritten it. Interpreter flags outside a short list, and a
 shell script holding a carriage return, leave the script unread. A variable or Python
-name is written into a target only when the source gives it one value once; otherwise
-the card shows the name as written.
+name is written into a target only when its value is certain (for a shell variable, a
+literal assignment at the start of a command with no subshell, pipe or writing builtin);
+otherwise the card shows the name as written. Only a first `cd` moves the folder a
+script is read from.
 
 `gateway.py` reads a script only when its path is literal, it is not a network share,
 it is not protected (checked before opening and again on the opened file), it is a

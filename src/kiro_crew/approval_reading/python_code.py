@@ -12,7 +12,9 @@ import warnings
 from typing import Any, NamedTuple
 
 #: Names and attributes that can rebind a name without spelling a store of it.
-_REBINDERS = frozenset({"globals", "locals", "vars", "exec", "eval", "setattr", "__dict__"})
+_REBINDERS = frozenset(
+    {"globals", "locals", "vars", "exec", "eval", "setattr", "__dict__", "modules"}
+)
 
 
 class Effect(NamedTuple):
@@ -84,7 +86,11 @@ def _text(node: ast.AST | None, constants: dict[str, str]) -> str:
         return node.value
     if isinstance(node, ast.Name):
         return constants.get(node.id, "")
-    if isinstance(node, ast.Call) and _name(node.func).split(".")[-1] == "Path" and node.args:
+    if (
+        isinstance(node, ast.Call)
+        and _name(node.func).split(".")[-1] == "Path"
+        and len(node.args) == 1
+    ):
         return _text(node.args[0], constants)
     return ""
 

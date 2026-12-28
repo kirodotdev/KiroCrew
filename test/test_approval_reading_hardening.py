@@ -280,3 +280,77 @@ def test_a_linked_script_is_refused_before_it_is_followed(tmp_path, monkeypatch)
     monkeypatch.setattr(gateway.os.path, "realpath", fail)
 
     assert gateway.read_script(str(link), "").reason == "not_regular"
+
+
+def _shows(reading: dict, path: str) -> bool:
+    return f"'path': '{path}'" in str(reading.get("steps"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dest=report`date`; rm -rf $dest",
+        "dest=report; export $(cat .env); rm -rf $dest",
+        "dest=report; printf -v 'de''st' other; rm $dest",
+        "dest=report | true; rm -rf $dest",
+        "dest=report & rm -rf $dest",
+        "bash -c \"dest='report'; rm -rf $dest\"",
+        "dest=report; rm \\$dest",
+        "dest=report; rm $dest{}",
+        "rm -rf report`date`",
+    ],
+)
+def test_only_a_certain_value_is_written_into_a_target(command: str) -> None:
+    assert not _shows(analyzer.analyze(command), "report")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(cd sub && ls); bash x.sh",
+        "test -f go && cd sub; bash x.sh",
+        "pushd sub; bash x.sh",
+        "bash link/../x.sh",
+        "bash <<'A' <<'B'\necho hi\nA\nrm -rf work\nB",
+        "cat evil > x.sh <<'EOF'\necho hi\nEOF\nbash x.sh",
+    ],
+)
+def test_a_script_that_may_not_be_what_runs_is_not_shown(command: str) -> None:
+    reading = analyzer.analyze(command, {"x.sh": analyzer.Script("echo old\n")})
+
+    assert reading.get("unchecked", True)
+    assert "echo old" not in str(reading.get("steps"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -d origin main",
+        "git push --prune origin",
+        "git switch --discard-changes main",
+        "git branch --delete --force x",
+    ],
+)
+def test_every_spelling_of_a_git_delete_is_a_loss(command: str) -> None:
+    assert analyzer.analyze(command)["losses"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rsync -a --delete src/ dst/", "awk 'BEGIN{system(\"rm -rf build\")}'"],
+)
+def test_a_program_that_can_delete_is_not_checked(command: str) -> None:
+    assert analyzer.analyze(command)["unchecked"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'shutil.rmtree(Path("draft", "tmp"))',
+        'p="draft"\nsys.modules[__name__].p="x"\nos.unlink(p)',
+    ],
+)
+def test_a_partial_python_path_is_not_shown(code: str) -> None:
+    reading = analyzer.analyze(f"python3 -c 'import os, shutil, sys\n{code}'")
+
+    assert not _shows(reading, "draft")

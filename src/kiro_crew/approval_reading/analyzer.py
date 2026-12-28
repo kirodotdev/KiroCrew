@@ -89,8 +89,19 @@ _DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 #: Builtins after which a variable's earlier value may not hold.
 _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
-#: Before an assignment, any of these means it may not run, or not in this shell.
-_NOT_FLAT = re.compile(r"&|\||\(|\{|\b(?:if|while|until|case|for|function|select)\b")
+#: With any of these, no variable's value is taken as certain.
+_UNFOLLOWED = re.compile(
+    r"[`(|&]|(?<!\S)\.(?!\S)|\b(?:declare|eval|export|for|getopts|let|local|mapfile|printf"
+    r"|read|readarray|readonly|select|source|typeset|unset|wait)\b"
+)
+#: One literal assignment, ended by ``;`` or a new line.
+_LEADING = re.compile(
+    r"""\s*([A-Za-z_][A-Za-z0-9_]*)=(?:"([\w ./:=@,+-]*)"|'([\w ./:=@,+-]*)'|([\w./:=@,+-]*))"""
+    r"""[ \t]*(?:;|\n)"""
+)
+_USE = re.compile(r'"?\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"?')
+#: A backtick substitution that is part of a longer word, which the reader would cut.
+_GLUED_BACKTICK = re.compile(r"[^\s`]`[^`]*`|`[^`]*`[^\s`;&|)<>]")
 #: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
 _VALUELESS = re.compile(
     r"-[dfiqnvuxX]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete|mirror)"
@@ -166,6 +177,9 @@ class _Reading:
 
     def join(self, path: str) -> str:
         """*path* from the folder the command is in by now; "" when that is unknown."""
+        if ".." in path.split("/"):
+            # After a link, ".." is not the folder written before it.
+            return ""
         if path.startswith(("/", "~")):
             return posixpath.normpath(path)
         if self.folder is None:
@@ -190,35 +204,45 @@ def _value(word: ShellWord, reading: _Reading) -> str | None:
         return "" if not tokens else None
     text = tokens[0]
     if "$" in text and "'" not in raw:
-        name = text[1:].strip("{}")
-        return reading.variables.get(name)
+        use = _USE.fullmatch(raw)
+        return reading.variables.get(use.group(1) or use.group(2)) if use else None
     return text
 
 
-def _fixed(name: str, source: str, start: int) -> bool:
-    """Whether the assignment at *start* gives *name* its one value in *source*.
+def _leading_values(source: str) -> dict[str, str]:
+    """The variables whose value is certain: one shape, and nothing outside it.
 
-    Every other mention must be a plain ``$name`` or ``${name}``. The writers of a
-    shell variable are too many to list, so any other mention leaves it unknown.
+    Plain literal assignments at the very start of a command that holds no subshell,
+    pipe, background job, backtick or builtin that writes a variable, each name then
+    mentioned only as ``$name`` or ``${name}``. Anything else is shown as written.
     """
-    if _NOT_FLAT.search(source[:start]):
-        return False
-    assigned = 0
-    for match in re.finditer(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", source):
-        before, after = source[: match.start()], source[match.end() :]
-        if before.endswith("$") and not before.endswith("$$"):
-            continue
-        if before.endswith("${") and after.startswith("}"):
-            continue
-        if match.start() != start or not after.startswith("="):
-            return False
-        assigned += 1
-    return assigned == 1
+    if _UNFOLLOWED.search(source):
+        return {}
+    values: dict[str, str] = {}
+    at = 0
+    while match := _LEADING.match(source, at):
+        name = match.group(1)
+        mentions = [
+            m
+            for m in re.finditer(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", source)
+            if not (
+                source[: m.start()].endswith("$")
+                and not source[: m.start()].endswith("$$")
+                or source[: m.start()].endswith("${")
+                and source.startswith("}", m.end())
+            )
+        ]
+        if len(mentions) == 1:
+            values[name] = next(v for v in match.group(2, 3, 4) if v is not None)
+        at = match.end()
+    return values
 
 
 def _shown(word: ShellWord, reading: _Reading) -> str:
     value = _value(word, reading)
-    return word.raw if value is None else value
+    # An unquoted variable holding spaces is several words: keep it as written.
+    split = value is not None and word.raw.startswith("$") and " " in value
+    return word.raw if value is None or split else value
 
 
 def _is_python(name: str) -> bool:
@@ -280,6 +304,9 @@ class _Shell:
     def steps(self) -> list[dict[str, Any]]:
         every = list(read_commands(self.source, heredocs=True))
         top = list(read_commands(self.source, heredocs=True, nested=False))
+        if _GLUED_BACKTICK.search(self.source):
+            # A backtick cuts a word short, so no name after it can be trusted.
+            raise _Too
         groups = self._groups(top)
         self.reading.steps += len(groups)
         if self.reading.steps > MAX_STEPS:
@@ -348,9 +375,6 @@ class _Shell:
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
-        if argv and argv[0].raw in _REBINDS:
-            reading.variables.clear()
-        if argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
         assigned: list[tuple[str, ShellWord]] = []
@@ -361,12 +385,8 @@ class _Shell:
             if name in ("PATH", "BASH_ENV", "LD_PRELOAD", "PYTHONPATH"):
                 reading.path_changed = True
                 step.say("s.path_changed", _PROGRAM, "warn", name=name)
-            if argv:
-                continue
-            value = _value(word, reading)
-            if value is not None and _fixed(name, self.source, word.start):
-                reading.variables[name] = value.partition("=")[2]
-            step.say("s.define", 10, name=name)
+            if not argv:
+                step.say("s.define", 10, name=name)
         self._redirects(command, argv, step)
         if argv:
             self._program(command, argv, step, wrapped=False)
@@ -412,7 +432,10 @@ class _Shell:
             else:
                 program = argv[0].raw if argv else ""
                 literal = (
-                    body is not None and program == "cat" and (body.quoted or "$" not in body.body)
+                    body is not None
+                    and program == "cat"
+                    and [w.raw for w in argv[1:]] in ([], ["-"])
+                    and (body.quoted or "$" not in body.body)
                 )
                 reading.written[joined] = (
                     body.body if body is not None and literal and not append else None
@@ -572,13 +595,17 @@ class _Shell:
             if word.raw[:1] in ("'", '"'):
                 self.parts.append(_part(word, "st"))
         targets = [v for _, v in positional]
+        deletes = base == "rsync" and any(
+            v.startswith(("--del", "--remove-source")) for v in values
+        )
+        if deletes or (base == "awk" and any(re.search(r"system|[|>]", v) for v in values)):
+            reading.unread(step, "u.unknown", name=base)
 
         if base in ("alias",):
             reading.aliases.update(v.partition("=")[0] for v in values if "=" in v)
             step.say("s.define_alias", _PROGRAM, "warn")
         elif base in ("source", ".", "eval"):
             reading.path_changed = True
-            reading.variables.clear()
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
@@ -589,10 +616,16 @@ class _Shell:
                     reading.path_changed = True
                     step.say("s.path_changed", _PROGRAM, "warn", name=variable)
             step.say("p.export", 10)
+        elif base in ("pushd", "popd"):
+            reading.folder = None
+            step.say("s.folder", 15, path=targets[0] if targets else "~")
         elif base == "cd":
             target = targets[0] if targets else "~"
             unknown = "$" in target or target == "-" or SUBST in target
-            reading.folder = None if unknown else (reading.join(target) or None)
+            # Only a first "cd" surely runs, and in this shell.
+            first = not self.source[: command.words[0].start].strip()
+            first = first and command.separator not in ("|", "&")
+            reading.folder = None if unknown or not first else (reading.join(target) or None)
             if 0 < len(word_of) and positional and positional[0][0] in word_of:
                 self.parts.append(_part(word_of[positional[0][0]], "", "w.folder"))
             step.say("s.folder", 15, path=target)
@@ -717,6 +750,8 @@ class _Shell:
         elif sub == "push" and (
             force
             or "--delete" in flags
+            or "-d" in flags
+            or "--prune" in flags
             or "--mirror" in flags
             or any(w.startswith(("+", ":")) for w in words[1:])
         ):
@@ -725,6 +760,7 @@ class _Shell:
         elif (
             (sub == "reset" and "--hard" in flags)
             or sub == "restore"
+            or (sub == "switch" and "--discard-changes" in flags)
             or (sub in ("checkout", "switch") and (force or "--" in values or "." in words))
         ):
             step.say("s.discard_changes", _DELETE, "bad")
@@ -732,7 +768,7 @@ class _Shell:
         elif sub == "clean" and force:
             step.say("s.clean_untracked", _DELETE, "bad")
             reading.lose(step, "untracked_files")
-        elif sub == "branch" and ("-D" in flags or ("-d" in flags and force)):
+        elif sub == "branch" and ("-D" in flags or ({"-d", "--delete"} & set(flags) and force)):
             step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))
             reading.lose(step, "branch", len(words) - 1)
         elif sub in ("stash",) and words[1:2] in (["drop"], ["clear"]):
@@ -937,7 +973,8 @@ class _Shell:
             else:
                 reading.unread(step, "u.script_unresolved", name=script[1])
             return
-        if command.heredocs:
+        stdin = [operator for operator, _ in command.redirects if "<" in operator.raw]
+        if command.heredocs and len(stdin) == 1:
             body = command.heredocs[0]
             step.say("s.inline", _PROGRAM)
             step.fold = (body.start, body.end)
@@ -1089,6 +1126,7 @@ def _walk(
     if len(command) > MAX_COMMAND:
         raise _Too
     reading = _Reading(files=files, locate=locate)
+    reading.variables = _leading_values(command)
     return reading, _Shell(command, reading, 0, Numbering()).steps()
 
 
