@@ -2958,6 +2958,7 @@
       "diff_unavailable_turn_snapshot_budget": "Die Änderungen dieses Durchlaufs waren zu groß, um den Diff jeder Datei zu behalten (insgesamt mehr als {{limit}} Zeichen).",
       "diff_unavailable_older_turn": "Dieser Durchlauf ist zu alt, um seine Diffs zu behalten. Nur die letzten Durchläufe dieses Chats mit Dateiänderungen behalten sie.",
       "diff_unavailable_unverified_write": "Diff nicht verfügbar: Das Schreiben ist fehlgeschlagen, und die Datei davor ist unbekannt.",
+      "diff_unavailable_wide_text": "Diff für {{files}} ausgeblendet: Der Inhalt enthält etwas, das maskiert werden muss, etwa einen Schlüssel oder ein Token, und der Diff konnte nicht mit Maskierung angezeigt werden.",
       "turn_snapshot_budget_open_hint": "Klicke auf einen Dateinamen, um die Datei zu öffnen.",
       "omitted_files_notice_one": "{{files}} weitere geänderte Datei aus diesem Durchlauf ist nicht aufgeführt.",
       "omitted_files_notice_other": "{{files}} weitere geänderte Dateien aus diesem Durchlauf sind nicht aufgeführt.",

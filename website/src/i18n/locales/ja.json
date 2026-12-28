@@ -2898,6 +2898,7 @@
       "diff_unavailable_turn_snapshot_budget": "このターンの変更が大きすぎて、すべてのファイルの差分を保存できませんでした（合計 {{limit}} 文字超）。",
       "diff_unavailable_older_turn": "このターンは古いため、差分は保存されていません。差分が保存されるのは、このチャットでファイルを変更した最近のターンだけです。",
       "diff_unavailable_unverified_write": "差分を表示できません：書き込みに失敗し、それ以前のファイルは不明です。",
+      "diff_unavailable_wide_text": "{{files}} の差分を非表示にしました：内容にキーやトークンなどマスクが必要なものがあり、マスクした状態で差分を表示できませんでした。",
       "turn_snapshot_budget_open_hint": "ファイル名をクリックすると開きます。",
       "omitted_files_notice_other": "このターンで変更されたさらに {{files}} 個のファイルは一覧にありません。",
       "large_file_change_region_view": "大きなファイル — 網掛け帯は領域を示し、正確な行は示しません",

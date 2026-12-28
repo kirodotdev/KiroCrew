@@ -34,7 +34,8 @@ export interface FileChangeEntry {
    *  its most recent file-changing turns, and this turn is older
    *  (`transcript_merge.py::FILE_CHANGES_OLDER_TURN`). `unverified_write`: the
    *  write failed and the file before it is unknown, so no diff is proven.
-   *  Absent: the turn budget. */
+   *  `wide_text`: the file's UTF-16 or UTF-32 text holds something the gateway
+   *  masks and could not store the diff without. Absent: the turn budget. */
   omitted_reason?: string
 }
 
@@ -44,34 +45,50 @@ const OLDER_TURN = 'older_turn'
 /** A write tool reported `failed` and nothing recorded the file before it, so
  *  no diff can be proven (`file_changes.py::_failed_write_entries`). */
 const UNVERIFIED_WRITE = 'unverified_write'
+/** The file's UTF-16 or UTF-32 text holds something the credential pass masks,
+ *  and the diff could not be stored without it
+ *  (`file_change_wide.py::_WIDE_TEXT_OMITTED`). */
+const WIDE_TEXT = 'wide_text'
 
 const omittedContentSentence = (fc: FileChangeEntry) =>
   fc.omitted_reason === OLDER_TURN
     ? i18nT('components.fileChangeChips.diff_unavailable_older_turn')
     : fc.omitted_reason === UNVERIFIED_WRITE
       ? i18nT('components.fileChangeChips.diff_unavailable_unverified_write')
-      : i18nT('components.fileChangeChips.diff_unavailable_turn_snapshot_budget', {
-          limit: fmtNumber(fc.turn_budget_chars ?? LEGACY_SNAPSHOT_LIMIT_CHARS * 2),
-        })
+      : fc.omitted_reason === WIDE_TEXT
+        ? i18nT('components.fileChangeChips.diff_unavailable_wide_text', { files: basename(fc.path) })
+        : i18nT('components.fileChangeChips.diff_unavailable_turn_snapshot_budget', {
+            limit: fmtNumber(fc.turn_budget_chars ?? LEGACY_SNAPSHOT_LIMIT_CHARS * 2),
+          })
 
 /** One entry per reason the card's notice states. An older turn's sentence
  *  covers every row the turn budget had already left without content, so it
  *  replaces the budget sentence. A failed write is an error, not a size limit,
- *  so its notice stays beside either one; each reason is said once. */
+ *  and wide text that could not be masked is a fact about that file, not about
+ *  the turn's size or age, so each keeps its own notice beside either one;
+ *  each reason is said once. */
 const noticeEntries = (fileChanges: FileChangeEntry[]): FileChangeEntry[] => {
   const unverified = fileChanges.find(fc => fc.omitted_reason === UNVERIFIED_WRITE)
+  // The wide-text sentence names its files: it is about them, not about the turn.
+  const wideFiles = fileChanges.filter(fc => fc.omitted_reason === WIDE_TEXT)
+  const wide = wideFiles.length > 0
+    ? { ...wideFiles[0], path: wideFiles.map(fc => basename(fc.path)).join(', ') }
+    : undefined
   const older = fileChanges.find(fc => fc.omitted_reason === OLDER_TURN)
   // A failed write is an error whatever the turn's age, so it keeps its own
   // notice; the older-turn sentence replaces only the turn-budget one.
-  if (older) return [unverified, older].filter((fc): fc is FileChangeEntry => fc !== undefined)
-  const budget = fileChanges.find(fc => fc.content_omitted && fc.omitted_reason !== UNVERIFIED_WRITE)
-  return [unverified, budget].filter((fc): fc is FileChangeEntry => fc !== undefined)
+  const sized = older ?? fileChanges.find(
+    fc => fc.content_omitted && fc.omitted_reason !== UNVERIFIED_WRITE && fc.omitted_reason !== WIDE_TEXT,
+  )
+  return [unverified, wide, sized].filter((fc): fc is FileChangeEntry => fc !== undefined)
 }
 
-/* Three reasons a row carries no diff, and they are NOT the same sentence: one
- * file outgrew the per-file cap, the turn as a whole outgrew its budget and
- * this file's content was dropped to keep the newest changes complete, or the
- * turn is older than the chat keeps copies for (`older_turn`). Telling
+/* The reasons a row carries no diff are NOT the same sentence: one file
+ * outgrew the per-file cap, the turn as a whole outgrew its budget and this
+ * file's content was dropped to keep the newest changes complete, the turn is
+ * older than the chat keeps copies for (`older_turn`), the write failed
+ * (`unverified_write`), or the file's wide text could not be masked
+ * (`wide_text`). Telling
  * a small file's owner it was "too large to compare" sends them looking for a
  * size problem that is not theirs.
  *

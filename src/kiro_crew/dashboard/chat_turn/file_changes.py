@@ -32,6 +32,13 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_change_excerpts import _excerpt_pair
     from kiro_crew.dashboard.chat_turn.file_change_v3 import _snapshot_commandless_write
+    from kiro_crew.dashboard.chat_turn.file_change_wide import (
+        _bound_kept_bytes,
+        _held_whole_before,
+        _hold_after_bytes,
+        _kept_read_bytes,
+        _read_wide_sides,
+    )
     from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.turn_stats import _last_reply_row
 
@@ -47,6 +54,9 @@ class _Snapshot(NamedTuple):
     #: byte that is not UTF-8 for the snapshot store and confirms the read lost
     #: nothing otherwise. None for a read with no replacement character in it.
     exact: str | None = None
+    #: The bytes this read returned, kept when they may be UTF-16 or UTF-32
+    #: text, for reading it as the text it holds (``file_change_wide``).
+    raw: bytes | None = None
 
 
 def _truncate_snapshot(content: str) -> _Snapshot:
@@ -130,10 +140,11 @@ def _safe_read_file_text(path: str, *, whole: bool, limit: int = 0) -> _Snapshot
             # whole side keeps them (``file_change_blobs``).
             exact = _lf_newlines(raw.decode("utf-8", errors="surrogateescape"))
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+        kept = _kept_read_bytes(raw, text)
         return (
-            _Snapshot(text, False, stamp, exact)
+            _Snapshot(text, False, stamp, exact, kept)
             if whole
-            else _truncate_snapshot(text)._replace(stamp=stamp)
+            else _truncate_snapshot(text)._replace(stamp=stamp, raw=kept)
         )
     except Exception:
         return None
@@ -519,7 +530,7 @@ def _disk_before_snapshot(path: str, canonical: str, pending: dict | None = None
     """
     whole = _safe_read_file_text(path, whole=True)
     content = (
-        _truncate_snapshot(whole.content)._replace(stamp=whole.stamp)
+        _truncate_snapshot(whole.content)._replace(stamp=whole.stamp, raw=whole.raw)
         if whole is not None
         else _safe_read_snapshot(path)
     )
@@ -533,6 +544,8 @@ def _disk_before_snapshot(path: str, canonical: str, pending: dict | None = None
         # Not persisted (an entry is built from named keys): which revision was read.
         "read_stamp": content.stamp,
     }
+    if content.raw is not None:
+        snapshot["content_raw"] = content.raw  # not persisted either: the bytes the read returned
     if whole is not None:
         snapshot["full_content"] = whole.content
         if whole.exact is not None:
@@ -740,6 +753,7 @@ def _record_turn_snapshot(
             if total > _MAX_TURN_FULL_CONTENT_CHARS:
                 holder.pop(name)
                 total -= size
+    _bound_kept_bytes(slot._file_changes)
 
 
 def _disk_digest(text: str) -> str:
@@ -843,6 +857,7 @@ def _read_turn_afters(
     reads: dict[str, tuple[_Snapshot | None, tuple[str, str] | None]] = {}
     if not isinstance(changes, list):
         return reads
+    held_bytes: list[tuple[str, int]] = []
     for fc in changes:
         if not isinstance(fc, dict) or not isinstance(fc.get("path"), str):
             continue
@@ -857,16 +872,18 @@ def _read_turn_afters(
             whole = _safe_read_file_text(fc["path"], whole=True)
         if whole is None:
             reads[key] = (_safe_read_snapshot(fc["path"]), None)
+            _hold_after_bytes(reads, held_bytes, key)
             continue
         if before is None and candidate is not None:
             disk, old, new = candidate
             if whole.content != disk and whole.content == disk.replace(old, new, 1):
                 before = disk
-        after = _truncate_snapshot(whole.content)._replace(stamp=whole.stamp)
+        after = _truncate_snapshot(whole.content)._replace(stamp=whole.stamp, raw=whole.raw)
         if not after.truncated:
             after = after._replace(exact=whole.exact)  # the stored side needs no second read
         cut = after.truncated or (before is not None and len(before) > _MAX_SNAPSHOT)
         reads[key] = (after, (before, whole.content) if cut and before else None)
+        _hold_after_bytes(reads, held_bytes, key)
     return reads
 
 
@@ -1110,12 +1127,15 @@ def _prepare_file_changes(
     fc_changes: list[dict[str, Any]],
     turn_had_shell: bool = False,
     after_reads: dict[str, tuple[_Snapshot | None, tuple[str, str] | None]] | None = None,
+    handover: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int, int]:
     """Build this turn's ``file_changes`` meta from its accumulated snapshots.
 
     The half of the flush that touches disk and scans text: dedup by canonical
     path, read every after-content, settle pending strReplace befores, redact,
-    and spend the turn budget. It reads only the list it is given and no slot
+    spend the turn budget, then read the kept entries' UTF-16 and UTF-32 text
+    (``_read_wide_sides``, which *handover* lets a flush that stops waiting take
+    its results from). It reads only the list it is given and no slot
     state, so ``_flush_file_changes_off_loop`` runs it on a worker thread: the
     after-read reaches ``validate_file_path``'s subprocess-pool round trip and
     ``redact`` scans up to the whole turn budget, and either on the event loop
@@ -1143,6 +1163,8 @@ def _prepare_file_changes(
                 "after": "",
                 "_before_truncated": before_truncated,
                 "_fragment": bool(fc.get("fragment_before")),
+                # The bytes behind before and after, the whole before if held, the after's stamp.
+                "_raw": [fc.get("content_raw"), None, _held_whole_before(fc), None],
                 **_entry_blobs(fc),
             }
             if fc.get("pending_str_replace"):
@@ -1164,6 +1186,7 @@ def _prepare_file_changes(
         read = after_reads.get(key) if after_reads is not None else None
         after, excerpt = read if read is not None else (_safe_read_snapshot(entry["path"]), None)
         entry["after"] = after.content if after is not None else ""
+        entry["_raw"][1::2] = (after.raw, after.stamp) if after is not None else (None, None)
         # Whether the turn-end read found the file: an empty ``after`` is otherwise the same
         # for an emptied file and for a deleted or unreadable one (``snapshot_sides``).
         entry["after_read"] = after is not None
@@ -1186,6 +1209,7 @@ def _prepare_file_changes(
                 entry["before"] = resolved.content
                 before_truncated = resolved.truncated
                 entry["_fragment"] = False
+                entry["_raw"][0] = None  # the resolved before is another read's text
         # Stored on every entry, True or False: a reader that diffs before
         # against after (the Files tab's Show changes) must know whether this
         # before is only the replaced span. The excerpts are cut from whole sides.
@@ -1256,13 +1280,17 @@ def _prepare_file_changes(
     # would silently discard real changes past the snapshot limit or inside
     # redacted spans.
     fc_list = list(deduped.values())
-    # Bound the whole turn AFTER redaction, so the budget measures the content
-    # that actually gets stored rather than the pre-redaction size.
+    raws = {id(entry): tuple(entry.pop("_raw")) for entry in fc_list}
+    # Bound the whole turn AFTER redaction, so the budget measures the redacted
+    # content rather than the pre-redaction size. A wide side read after it is
+    # never stored longer than the side the budget counted.
     fc_list, _demoted, _dropped = _apply_turn_snapshot_budget(fc_list)
     file_meta: dict[str, Any] = {"file_changes": fc_list}
     if _dropped:
         file_meta["file_changes_omitted_files"] = _dropped
-    return file_meta, _demoted, _dropped
+    # UTF-16 and UTF-32 text reads as NUL-spaced characters above and the pass
+    # matched nothing in it: the kept entries' sides are read as the text they hold.
+    return _read_wide_sides((file_meta, _demoted, _dropped), raws, handover)
 
 
 def _attach_file_changes(
@@ -1384,7 +1412,8 @@ def _flush_file_changes(
     ``_attach_file_changes`` (the window write); the turn itself awaits
     ``_flush_file_changes_off_loop``, which runs ``_turn_after_reads`` and the
     first half on a worker thread. Both compositions attach exactly what the
-    other would for the same ``after_reads``.
+    other would for the same ``after_reads``, unless the off-loop wait ends
+    while wide text is still being read.
 
     Only rows appended by this turn are scanned (see ``_turn_rows`` for the
     two ways the turn's start is identified), so a turn that changed files but
@@ -1420,17 +1449,17 @@ def _pending_file_changes(slot: "_ChatSlot") -> list[dict[str, Any]] | None:
 
 
 def _read_and_prepare_file_changes(
-    changes: list[dict[str, Any]], turn_had_shell: bool
+    changes: list[dict[str, Any]], turn_had_shell: bool, handover: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], int, int]:
     """The worker-thread body of ``_flush_file_changes_off_loop``.
 
     ``_turn_after_reads`` (whole reads, windows) and ``_prepare_file_changes``
-    (resolution, redaction, budget) in one thread hop, over the copy the loop
-    handed over.
+    (resolution, redaction, budget, wide text) in one thread hop, over the copy
+    the loop handed over.
     """
     after_reads = _turn_after_reads(changes, turn_had_shell)
     changes = _with_turn_blobs(changes, after_reads)
-    return _prepare_file_changes(changes, turn_had_shell, after_reads)
+    return _prepare_file_changes(changes, turn_had_shell, after_reads, handover)
 
 
 async def _flush_file_changes_off_loop(
@@ -1471,19 +1500,44 @@ async def _flush_file_changes_off_loop(
     the worker's late result is discarded rather than attached to a turn that
     has moved on, and the turn's tail runs -- otherwise Stop could not end the
     turn, since the permit release and queue hand-off wait behind this await.
+
+    The worker hands over its entries once the reads, the redaction and the
+    budget are done, before it reads UTF-16 and UTF-32 text as the text it holds
+    (``file_change_wide._read_wide_sides``), and again after each entry that
+    reading changed. A wait that ends while that reading runs -- the bound above, or a
+    cancellation, which is not deferred then -- attaches the latest hand-over,
+    so the turn keeps its chips, and a warning names the slot.
     """
     changes = _pending_file_changes(slot)
     if changes is None:
         return
     abandoned = False
+    # What the worker has ready for a wait that ends first (``_read_wide_sides``).
+    handover: dict[str, Any] = {}
 
     async def _prepare_and_attach() -> None:
         file_meta, demoted, dropped = await asyncio.to_thread(
-            _read_and_prepare_file_changes, changes, turn_had_shell
+            _read_and_prepare_file_changes, changes, turn_had_shell, handover
         )
         if abandoned:
             return
         _attach_file_changes(slot, file_meta, demoted, dropped, turn_boundary, turn_start_mid)
+
+    def _attach_what_is_ready() -> bool:
+        """Stop waiting for wide text: attach the entries as the worker has them now."""
+        nonlocal abandoned
+        ready = handover.get("ready")
+        if ready is None or flush.done():
+            return False
+        abandoned = handover["abandoned"] = True
+        file_meta, demoted, dropped = ready
+        _attach_file_changes(slot, file_meta, demoted, dropped, turn_boundary, turn_start_mid)
+        logger.warning(
+            "Slot %s: the wait for the turn-end file-change read ended while wide text "
+            "was still being read; entries not read yet keep their text as read",
+            getattr(slot, "key", "?"),
+        )
+        return True
 
     flush = asyncio.ensure_future(_prepare_and_attach())
     slot._file_changes_flush = flush
@@ -1494,6 +1548,8 @@ async def _flush_file_changes_off_loop(
         while not flush.done():
             remaining = deadline - loop.time()
             if remaining <= 0:
+                if _attach_what_is_ready():
+                    break
                 abandoned = True
                 # Drop the chips exactly once, as the attach would: a full
                 # accumulator would send the turn's next flush (the finally
@@ -1515,8 +1571,11 @@ async def _flush_file_changes_off_loop(
             except asyncio.CancelledError as exc:
                 if flush.cancelled():
                     raise
-                # OUR await was cancelled, not the flush: defer it, keep waiting.
+                # OUR await was cancelled, not the flush: defer it, keep waiting,
+                # unless only wide text is still being read.
                 cancelled = exc
+                if _attach_what_is_ready():
+                    break
             except asyncio.TimeoutError:
                 continue
             except Exception:

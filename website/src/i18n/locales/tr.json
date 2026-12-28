@@ -3729,6 +3729,7 @@
       "diff_unavailable_older_turn": "Bu tur, farklarının saklanması için çok eski. Yalnızca sohbetin dosya değiştiren en son turlarının farkları saklanır.",
       "diff_unavailable_turn_snapshot_budget": "Bu turdaki değişiklikler, her dosyanın farkını saklamak için çok büyüktü (toplamda {{limit}} karakterden fazla).",
       "diff_unavailable_unverified_write": "Fark kullanılamıyor: yazma başarısız oldu ve dosyanın önceki hâli bilinmiyor.",
+      "diff_unavailable_wide_text": "{{files}} için fark gizlendi: içerikte anahtar veya belirteç gibi maskelenmesi gereken bir şey var ve fark bu içerik maskelenmiş olarak gösterilemedi.",
       "file_only": "Yalnızca dosya",
       "files_changed_one": "{{count}} dosya değişti",
       "files_changed_other": "{{count}} dosya değişti",

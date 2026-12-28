@@ -20,10 +20,15 @@ The text stored is the text the record holds before its cut: the same newline
 folding, and the same capture-time redaction (``redact``, the step
 ``_cap_redacted`` is applied to), which the store's worker thread runs so the
 turn's bounded flush never waits for it. A blob is therefore never less redacted
-than the record. A side read from a file that holds a byte that is not UTF-8 is
-stored from the read's ``exact`` text instead (``_exact_or``), so the stored
-copy keeps that byte where the record shows a replacement character: an edit
-that swaps one such byte for another stores two different sides.
+than the record, except where the record's side is UTF-16 or UTF-32 text read as
+the text it holds (``file_change_wide``): the blob keeps that side as it was
+read. The Files tab's paged diff refuses such a side only where it runs the
+credential pass (``engine._vet_wide_text_side``); under the owner-view pass or
+no pass it serves the side as read. A side read from a file that holds a byte
+that is not UTF-8 is stored from the read's ``exact`` text instead
+(``_exact_or``), so the stored copy keeps that byte where the record shows a
+replacement character: an edit that swaps one such byte for another stores two
+different sides.
 
 Ids are recorded as a pair or not at all: one stored side alone cannot be
 diffed. A pair is recorded only when the entry's before is known to be the

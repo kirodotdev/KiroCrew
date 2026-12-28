@@ -563,6 +563,7 @@
       "diff_unavailable_turn_snapshot_budget": "This turn's changes were too large to keep every file's diff (over {{limit}} characters total).",
       "diff_unavailable_older_turn": "This turn is too old to keep its diffs. Only the chat's most recent file-changing turns keep them.",
       "diff_unavailable_unverified_write": "Diff unavailable: the write failed, and the file before it is unknown.",
+      "diff_unavailable_wide_text": "Diff hidden for {{files}}: the text holds something that must be masked, such as a key or token, and the diff could not be shown with it masked.",
       "turn_snapshot_budget_open_hint": "Click a file name to open it.",
       "omitted_files_notice_one": "{{files}} more file changed in this turn is not listed.",
       "omitted_files_notice_other": "{{files}} more files changed in this turn are not listed."

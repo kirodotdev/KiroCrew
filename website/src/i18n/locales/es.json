@@ -3018,6 +3018,7 @@
       "diff_unavailable_turn_snapshot_budget": "Los cambios de este turno fueron demasiado grandes para conservar la diferencia de cada archivo (más de {{limit}} caracteres en total).",
       "diff_unavailable_older_turn": "Este turno es demasiado antiguo para conservar sus diferencias. Solo los turnos más recientes del chat que cambiaron archivos las conservan.",
       "diff_unavailable_unverified_write": "Diferencias no disponibles: la escritura falló y se desconoce el archivo anterior.",
+      "diff_unavailable_wide_text": "Diferencias de {{files}} ocultas: el contenido incluye algo que debe ocultarse, como una clave o un token, y las diferencias no pudieron mostrarse con ello oculto.",
       "turn_snapshot_budget_open_hint": "Haz clic en el nombre de un archivo para abrirlo.",
       "omitted_files_notice_one": "{{files}} archivo más cambiado en este turno no aparece en la lista.",
       "omitted_files_notice_many": "{{files}} archivos más cambiados en este turno no aparecen en la lista.",

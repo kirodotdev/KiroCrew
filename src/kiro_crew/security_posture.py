@@ -916,6 +916,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/elicitation_prompt.py",
         "dashboard/chat_turn/file_changes.py",
+        # The wide-text step of the file-change snapshots: a side read as the UTF-16 or
+        # UTF-32 text it holds is redacted before the flush stores it on the reply row.
+        "dashboard/chat_turn/file_change_wide.py",
         # A grant's Allow once on an override offer: the rule key in its SEL row,
         # redacted as the permission card's own row redacts it.
         "dashboard/chat_turn/grant_override.py",

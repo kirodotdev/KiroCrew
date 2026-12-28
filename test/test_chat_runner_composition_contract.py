@@ -1232,6 +1232,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/elicitation_prompt.py",
+        "dashboard/chat_turn/file_change_wide.py",
         "dashboard/chat_turn/file_changes.py",
         "dashboard/chat_turn/grant_override.py",
         "dashboard/chat_turn/host_refusals.py",
