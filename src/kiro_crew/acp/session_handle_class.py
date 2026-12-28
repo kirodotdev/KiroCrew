@@ -10,11 +10,13 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from kiro_crew._facade_bindings import own_methods
-from kiro_crew.acp import batch_guard, kas_wire
+from kiro_crew.acp import batch_guard, kas_steer_move, kas_wire
 from kiro_crew.acp import session_handle_agent_turns as _sh_agent_turns
 from kiro_crew.acp import session_handle_claude_children as _sh_claude_children
 from kiro_crew.acp import session_handle_compaction as _sh_compaction
@@ -24,6 +26,7 @@ from kiro_crew.acp import session_handle_harness_surfaces as _sh_surfaces
 from kiro_crew.acp import session_handle_kas as _sh_kas
 from kiro_crew.acp import session_handle_lifecycle as _sh_lifecycle
 from kiro_crew.acp import session_handle_mcp as _sh_mcp
+from kiro_crew.acp import session_handle_mcp_ask as _sh_mcp_ask
 from kiro_crew.acp import session_handle_model_selection as _sh_models
 from kiro_crew.acp import session_handle_native_children as _sh_children
 from kiro_crew.acp import session_handle_permissions as _sh_permissions
@@ -45,6 +48,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.prompt_blocks import SentImageLedger
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
+from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeProtocol
 from kiro_crew.acp.session_handle_watchdog import (
@@ -64,6 +68,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.mcp_server_policy import StartedServers
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -81,6 +86,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.acp.session_handle_kas",
         "kiro_crew.acp.session_handle_lifecycle",
         "kiro_crew.acp.session_handle_mcp",
+        "kiro_crew.acp.session_handle_mcp_ask",
         "kiro_crew.acp.session_handle_model_selection",
         "kiro_crew.acp.session_handle_native_children",
         "kiro_crew.acp.session_handle_permissions",
@@ -159,9 +165,9 @@ class AcpSessionHandle:
     wait_mounted_mcp = _sh_mcp.wait_mounted_mcp
     _note_mcp_sign_in_status = _sh_mcp._note_mcp_sign_in_status
     _probe_mcp_sign_in = _sh_mcp._probe_mcp_sign_in
-    _offer_mcp_sign_in = _sh_mcp._offer_mcp_sign_in
-    want_mcp_sign_in_named = _sh_mcp.want_mcp_sign_in_named
-    _match_mcp_sign_in_ask = _sh_mcp._match_mcp_sign_in_ask
+    _offer_mcp_sign_in = _sh_mcp_ask._offer_mcp_sign_in
+    want_mcp_sign_in_named = _sh_mcp_ask.want_mcp_sign_in_named
+    _match_mcp_sign_in_ask = _sh_mcp_ask._match_mcp_sign_in_ask
     _sync_mcp_reattempting = _sh_mcp._sync_mcp_reattempting
     _runtime_reattempts_mcp = _sh_mcp._runtime_reattempts_mcp
     _reattempt_failed_mcp_servers = _sh_mcp._reattempt_failed_mcp_servers
@@ -428,6 +434,10 @@ class AcpSessionHandle:
         # only when the session actually holds the tools that block teaches.
         self.member_dispatch_mounted: bool = False
         self._queue = queue
+        if isinstance(queue, SessionFrameQueue):
+            queue.on_queued = partial(_sh_agent_turns.note_engine_turn, self)
+        elif isinstance(queue, _sh_agent_turns.AgentTurnQueue):
+            _sh_agent_turns.number_agent_turns(self, queue)
         self._runtime = runtime
         # Set by the provider that serves this handle on a SHARED chat runtime
         # (``AcpSessionProvider``); gates the ownerless agent-switch drop in the
@@ -489,6 +499,9 @@ class AcpSessionHandle:
         # scan looks at its sockets. Empty means no server can be found, which
         # keeps the whole-tree sample and the full window.
         self._mcp_launches: dict[str, tuple[tuple[str, ...], ...]] = {}
+        # The final ``mcpServers`` array this session sent, beside the roster: a
+        # channel reply is matched against the facade it holds (``reply_grant``).
+        self._mcp_wire_servers: list[dict[str, Any]] = []
         # The servers the session declared with a ``url``, recorded beside the
         # roster: an MCP call on one of them gets the network silence bound
         # (``acp.tool_silence``), any other MCP call the stdio one.
@@ -625,6 +638,15 @@ class AcpSessionHandle:
         # it to tell "the turn the steer was aimed at" from a newer one of ours
         # (see ``_steer_via_steering_request``).
         self._prompt_starts = 0
+        # A person's steers the model has not read, each as (its turn by that count, the
+        # hash of its text as sent), and the loop that moves that turn's running commands
+        # (``kas_steer_move``).
+        self._steers_unread: deque[tuple[int, int]] = deque(maxlen=kas_steer_move.STEERS_KEPT)
+        self._steer_move_task: asyncio.Task[None] | None = None
+        # What that loop did: a move asked, or answered ``moved`` since its last tick, and
+        # the calls whose move failed.
+        self._steer_moving = False
+        self._steer_move_failed: set[str] = set()
         self._stale_eligible = False
         # Latched on this session's FIRST text chunk or tool_call and never
         # cleared: the registration-throttle death classification is refused
@@ -932,6 +954,10 @@ class AcpSessionHandle:
         # consumed spec matched no saved intent.
         self.confirmed_projection_template: str = ""
         self.capability_projection_gaps: tuple[str, ...] = ()
+        # What the ``mcp_servers`` scope judges this session's tool calls on, set once the
+        # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
+        # reference. None on a host that follows its agent file.
+        self.started_servers: StartedServers | None = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None
@@ -1063,6 +1089,9 @@ class AcpSessionHandle:
         # the session stays on the backend default without raising, so this is
         # the only trace of it.
         self.model_pin_refused: str = ""
+        # The pin a sub-agent's start on a shared runtime scoped out as another
+        # harness's model and did not send, or ``""`` (``acp_model_selection``).
+        self.model_pin_scoped_out: str = ""
         # The bare model a pair pin landed as when its effort was refused
         # (mirrors AcpClient.model_pin_partial).
         self.model_pin_partial: str = ""
@@ -1272,6 +1301,9 @@ class AcpSessionHandle:
     # frame sets once it has put the frame back. Class defaults, so a host whose
     # queue is plain never sets them and every read finds the default.
     _agent_turn_start: JsonRpcMessage | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view; None on a host
+    # that starts none, or that sends a start frame of its own (KAS). A ``WireTurns``.
+    _live_wire: Any = None
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None

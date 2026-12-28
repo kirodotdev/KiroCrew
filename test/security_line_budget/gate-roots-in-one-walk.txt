@@ -1,0 +1,10 @@
++11
+The inline path gate asks `gate_walk.shared_roots` for the anchor roots, so one loop that
+reads many files (`gate_walk.one_walk`) resolves them once while they lead to the same
+folders. The lines are the import, made where an MCP helper's first calls do not load it,
+the list of the variables the roots are read from (`_ANCHOR_ENVS`), built once at
+import, so a decision outside a walk costs what it did, and `_held_roots`, which names the
+profile-folder roots held as written, so the walk looks at none of them. The walk shares no
+WSL Windows profile: each decision lists those itself, as outside one. It replaces the copy
+of that rule in `paths.py`, whose facade lists both names. No target and no matching rule
+moved.

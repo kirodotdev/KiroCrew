@@ -35,6 +35,7 @@ presenting a shortened window as the whole one.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -42,7 +43,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -84,9 +85,62 @@ _TOKEN_FIELDS = ("input", "output", "cache_create", "cache_read")
 # TTL safety net for clock skew and in-place edits, the same posture as
 # usage._parse_token_history.
 _SCAN_CACHE: _Scan | None = None
-_SCAN_CACHE_KEY: tuple[ChannelOf, tuple[tuple[str, float, int], ...]] | None = None
+_SCAN_CACHE_KEY: tuple[ChannelOf, tzinfo | None, tuple[tuple[str, float, int], ...]] | None = None
 _SCAN_CACHE_TS: float = 0.0
 _SCAN_CACHE_TTL = 120.0
+
+
+#: Days a shard's name can sit from the day of a row it holds: a shard is named in the
+#: zone in force when it was written (the process's, or the ``timezone`` setting's when
+#: one was set), and two zones are at most 26 hours apart.
+_SHARD_DAY_MARGIN = 2
+
+
+def usage_zone() -> tzinfo | None:
+    """The zone usage days are cut in, or ``None`` for this process's own zone.
+
+    The ``timezone`` setting, when it names a zone that loads (looked up once per name).
+    With no zone set, ``local``, or a name that does not load, it is ``None``, and
+    ``astimezone(None)`` gives the days every reader cut before the setting was read.
+    That is where it differs from :func:`kiro_crew.memory.memory_zone`, the
+    ``[CURRENT DATE]`` zone: with no zone set or ``local``, that one is the host zone
+    last detected, which leaves this process's zone when the host zone changes while
+    the process runs, so following it would move where an unset install files its
+    rows. Read once per scan, not per row. The imports are here so ``kirocrew usage``
+    pays for them only when it runs.
+    """
+    from kiro_crew.config.loader_snapshots import published_config_timezone
+    from kiro_crew.host_timezone import is_local_timezone
+
+    name = published_config_timezone().strip()
+    if not name or is_local_timezone(name):
+        return None
+    return _loaded_zone(name)
+
+
+@functools.lru_cache(maxsize=8)
+def _loaded_zone(name: str) -> tzinfo | None:
+    """*name* as a zone, or ``None`` when it does not load: one zone-file lookup per name."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
+def usage_day(moment: datetime, zone: tzinfo | None) -> date:
+    """The usage day *moment* falls on in *zone* (:func:`usage_zone`).
+
+    A naive *moment* is read as the process's local time, as ``datetime.now()`` and
+    ``datetime.fromtimestamp`` give it.
+    """
+    return moment.astimezone(zone).date()
+
+
+def first_shard_day(first_day: str) -> str:
+    """The oldest shard name that can hold a row of *first_day* (``YYYY-MM-DD``)."""
+    return (date.fromisoformat(first_day) - timedelta(days=_SHARD_DAY_MARGIN)).isoformat()
 
 
 def token_usage_dir() -> Path:
@@ -105,7 +159,10 @@ def shards_in_window(
     directory: Path | None = None,
     now: datetime | None = None,
 ) -> list[Path]:
-    """Return shards whose date falls inside the last ``days`` days, oldest day first.
+    """Return shards that can hold rows of the last ``days`` days, oldest day first.
+
+    That is the shards named for the window's days and the :data:`_SHARD_DAY_MARGIN`
+    days on each side of them.
 
     ``until`` (an epoch) anchors the window's END instead of now, so a range
     that ended in the past also drops the shards written after it. *directory*
@@ -130,15 +187,20 @@ def shards_in_window(
     shard_dir = token_usage_dir() if directory is None else directory
     if not shard_dir.exists():
         return []
+    zone = usage_zone()
     if until is not None:
-        end = datetime.fromtimestamp(until).astimezone()
+        end = datetime.fromtimestamp(until).astimezone(zone)
     else:
-        end = (datetime.now() if now is None else now).astimezone()
+        end = (datetime.now() if now is None else now).astimezone(zone)
     # Subtract in epoch seconds, then convert: ``end - timedelta`` would keep
     # END's UTC offset, so a window whose start sits on the other side of a DST
     # change lands on the wrong local day and drops that day's shard.
-    cutoff_date = datetime.fromtimestamp(end.timestamp() - days * 86400).astimezone().date()
-    last_date = end.date()
+    cutoff_date = usage_day(datetime.fromtimestamp(end.timestamp() - days * 86400), zone)
+    # A shard named in another zone (the configured one, or one set and since unset)
+    # can hold rows of a day inside the window; the readers keep only those rows, by
+    # their timestamps.
+    cutoff_date -= timedelta(days=_SHARD_DAY_MARGIN)
+    last_date = end.date() + timedelta(days=_SHARD_DAY_MARGIN)
     try:
         entries = list(shard_dir.iterdir())
     except OSError as exc:
@@ -190,8 +252,8 @@ def _parse_row_ts(raw: str) -> float | None:
         return None
 
 
-def _parse_row_day(raw: Any) -> str | None:
-    """A row timestamp's LOCAL calendar day (``YYYY-MM-DD``), or ``None``.
+def _parse_row_day(raw: Any, zone: tzinfo | None) -> str | None:
+    """A row timestamp's usage day (``YYYY-MM-DD``) in *zone* (:func:`usage_zone`), or ``None``.
 
     Same guard rationale as :func:`_parse_row_ts`: ``astimezone()`` performs
     the same local-time conversion and raises on the same extreme stamps.
@@ -200,7 +262,7 @@ def _parse_row_day(raw: Any) -> str | None:
     if dt is None:
         return None
     try:
-        return dt.astimezone().strftime("%Y-%m-%d")
+        return usage_day(dt, zone).isoformat()
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -470,16 +532,19 @@ def _effort_of(obj: dict[str, Any]) -> str:
 ChannelOf = Callable[[str, str], str]
 
 
-def _row_from(obj: dict[str, Any], channel_of: ChannelOf | None = None) -> _Row | None:
+def _row_from(
+    obj: dict[str, Any], channel_of: ChannelOf | None = None, zone: tzinfo | None = None
+) -> _Row | None:
     """The admitted row *obj* holds, or ``None``; *channel_of* classifies its slot.
 
-    *channel_of* defaults to :func:`usage_channel_of`, read when the row is.
+    *channel_of* defaults to :func:`usage_channel_of`, read when the row is, and the
+    row's day is cut in *zone* (:func:`usage_zone`, which a scan reads once).
     """
     if obj.get("_type") != "tokens":
         return None
     ts_raw = obj.get("ts")
     ts_epoch = _parse_row_ts(str(ts_raw or ""))
-    day = _parse_row_day(ts_raw)
+    day = _parse_row_day(ts_raw, zone)
     if ts_epoch is None or day is None:
         return None
     slot = _str_field(obj, "slot")
@@ -509,9 +574,14 @@ def _row_from(obj: dict[str, Any], channel_of: ChannelOf | None = None) -> _Row 
 
 
 def _shard_rows(
-    path: Path, budget: int, channel_of: ChannelOf | None = None
-) -> tuple[list[_Row], int]:
-    """The newest ``budget`` admitted rows of one shard, plus how many it refused.
+    path: Path,
+    budget: int,
+    channel_of: ChannelOf | None = None,
+    zone: tzinfo | None = None,
+    first_day: str = "",
+) -> tuple[list[_Row], int, str]:
+    """The newest ``budget`` admitted rows of one shard from *first_day* on, how many it
+    refused, and the newest day of a refused row (``""`` when none was).
 
     Within a day the file is chronological, so a deque bounded by the budget
     holds the tail as the file streams past: an admitted row beyond the bound
@@ -519,7 +589,7 @@ def _shard_rows(
     in memory whole however large it grew.
     """
     kept: deque[_Row] = deque(maxlen=budget)
-    refused = 0
+    refused, lost = 0, ""
     with path.open("rb") as fh:
         for line in bounded_records(fh, path, label="usage"):
             try:
@@ -528,37 +598,50 @@ def _shard_rows(
                 continue
             if not isinstance(obj, dict):
                 continue
-            row = _row_from(obj, channel_of)
-            if row is None:
+            row = _row_from(obj, channel_of, zone)
+            if row is None or row.day < first_day:
                 continue
             if len(kept) == budget:
                 refused += 1
+                lost = max(lost, kept[0].day if kept else row.day)
             kept.append(row)
-    return list(kept), refused
+    return list(kept), refused, lost
 
 
 def _scan_rows(
-    days: int, list_shards: Callable[[float], list[Path]], channel_of: ChannelOf | None = None
+    days: int,
+    list_shards: Callable[[float], list[Path]],
+    channel_of: ChannelOf | None = None,
+    zone: tzinfo | None = None,
 ) -> _Scan:
     rows: list[_Row] = []
     dropped = 0
     complete_from: str | None = None
+    lost = ""
     unbroken = True
     # The shard window's cutoff is inclusive, so it also yields the shard for the
     # day before the axis opens; its rows never reach the chart, so they must not
-    # spend the row budget or be counted as refused.
-    first_day = _day_axis(days, datetime.now().astimezone().date())[0]
-    shards = [p for p in list_shards(days) if p.stem >= first_day]
+    # spend the row budget or be counted as refused. A shard named in another zone
+    # can hold rows of the first day, so only the margin's shards are read for them.
+    axis = _day_axis(days, usage_day(datetime.now(), zone))
+    first_day = axis[0]
+    oldest = first_shard_day(first_day)
+    shards = [p for p in list_shards(days) if p.stem >= oldest]
     # Newest shard first, so the cap — when it trips — shortens the window from
     # its OLD end and the recent days a spend chart is read for stay whole.
     for path in sorted(shards, key=lambda p: p.name, reverse=True):
         try:
-            shard, refused = _shard_rows(path, MAX_ROWS - len(rows), channel_of)
+            shard, refused, shard_lost = _shard_rows(
+                path, MAX_ROWS - len(rows), channel_of, zone, first_day
+            )
         except (OSError, UnicodeDecodeError):
             # A corrupt or unreadable shard costs its own rows, not the window;
             # but a day whose rows were lost is not complete, so "complete from"
-            # cannot reach past it either.
+            # cannot reach past it either. Named in another zone, it can hold rows
+            # of the margin's days after its name.
             unbroken = False
+            margin_end = date.fromisoformat(path.stem) + timedelta(days=_SHARD_DAY_MARGIN)
+            lost = max(lost, margin_end.isoformat())
             continue
         rows.extend(shard)
         # Shards are read newest first and the cap only ever refuses from the
@@ -568,6 +651,11 @@ def _scan_rows(
         if unbroken and refused == 0 and not dropped:
             complete_from = path.stem
         dropped += refused
+        lost = max(lost, shard_lost)
+    if complete_from is not None and lost >= complete_from:
+        # A shard named in another zone can hold a later day's rows: that day lost a row.
+        after = (date.fromisoformat(lost) + timedelta(days=1)).isoformat()
+        complete_from = after if after <= axis[-1] else None
     if dropped:
         logger.warning(
             "usage series: the window held %d more rows than the %d retained; "
@@ -594,11 +682,15 @@ def load_rows(
 
     lister = shards_in_window if list_shards is None else list_shards
     classify = usage_channel_of if channel_of is None else channel_of
+    zone = usage_zone()
     shard_paths = lister(WINDOW_DAYS)
-    cache_key: tuple[ChannelOf, tuple[tuple[str, float, int], ...]] | None
+    # The zone is in the key: a new ``timezone`` setting moves every row's day while
+    # the shards stay the same.
+    cache_key: tuple[ChannelOf, tzinfo | None, tuple[tuple[str, float, int], ...]] | None
     try:
         cache_key = (
             classify,
+            zone,
             tuple(sorted((str(p), p.stat().st_mtime, p.stat().st_size) for p in shard_paths)),
         )
     except OSError:
@@ -611,7 +703,7 @@ def load_rows(
         and (now - _SCAN_CACHE_TS) < _SCAN_CACHE_TTL
     ):
         return _SCAN_CACHE
-    scan = _scan_rows(WINDOW_DAYS, lister, classify)
+    scan = _scan_rows(WINDOW_DAYS, lister, classify, zone)
     _SCAN_CACHE = scan
     _SCAN_CACHE_KEY = cache_key
     _SCAN_CACHE_TS = now
@@ -693,7 +785,7 @@ def build_report(
     no top-N fold. ``dropped`` and ``complete_from`` are the scan's; the report
     discloses them only when they can reach its own window.
     """
-    today = today or datetime.now().astimezone().date()
+    today = today or usage_day(datetime.now(), usage_zone())
     dates = _day_axis(days, today)
     in_window = set(dates)
     # [credits, cost, turns, tokens] per key, plus the window total.

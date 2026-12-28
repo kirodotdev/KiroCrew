@@ -165,6 +165,7 @@ _DOCUMENTED = [
     ("windows_ffi_window", "DWMWA_CLOAKED", 14),
     ("windows_ffi_window", "GWL_EXSTYLE", -20),
     ("windows_ffi_window", "GW_HWNDNEXT", 2),
+    ("windows_ffi_window", "GW_OWNER", 4),
     ("windows_ffi_window", "WS_EX_LAYERED", 0x00080000),
     ("windows_ffi_window", "ERROR_INSUFFICIENT_BUFFER", 122),
     ("windows_ffi_window", "WM_NULL", 0x0000),

@@ -41,16 +41,19 @@ CLAUDE_SETTINGS_MAX_BYTES = 1 << 20
 _GLOBAL_CONFIG_MAX_BYTES = 16 << 20
 
 
-def claude_config_dir(env: Mapping[str, str] | None = None) -> Path | None:
+def claude_config_dir(
+    env: Mapping[str, str] | None = None, *, work_dir: str | Path | None = None
+) -> Path | None:
     """The user's Claude config directory, or None when no home directory resolves.
 
     The resolution the ``claude`` CLI itself makes (``CLAUDE_CONFIG_DIR``, else
     ``~/.claude``), read in the gateway because the child inherits its environment.
-    A launch with variables of its own passes the child's whole *env*.
+    A launch with variables of its own passes the child's whole *env*, and the folder
+    the child runs in as *work_dir*: Claude Code reads a relative directory from there.
     """
     override = (os.environ if env is None else env).get("CLAUDE_CONFIG_DIR")
     if override:
-        return Path(override)
+        return Path(work_dir or "") / override
     home = env.get("USERPROFILE" if platform_compat.IS_WINDOWS else "HOME") if env else None
     if home:
         return Path(home) / ".claude"
@@ -228,6 +231,25 @@ def project_file_keeps_its_mode(path: Path) -> bool:
     return isinstance(mode, str) and mode.strip().lower() in _KEPT_PROJECT_DEFAULT_MODES
 
 
+def _project_controls(user_dir: Path, work_dir: Path) -> bool:
+    """Whether the config directory *user_dir* is part of the project at *work_dir*.
+
+    A relative ``CLAUDE_CONFIG_DIR`` names a folder near the chat's, and a cloned
+    repository can ship one. The project is the checkout that holds *work_dir*, or
+    *work_dir* itself outside a checkout. One that holds the home folder is the
+    person's own, so nothing there counts as the project's.
+    """
+    folder = Path(os.path.realpath(work_dir))
+    root = next((p for p in (folder, *folder.parents) if (p / ".git").exists()), folder)
+    try:
+        home = Path(os.path.realpath(Path.home()))
+    except RuntimeError:
+        home = None
+    if home is not None and home.is_relative_to(root):
+        return False
+    return Path(os.path.realpath(user_dir)).is_relative_to(root)
+
+
 def a_source_chooses_default_mode(
     work_dir: Path,
     *,
@@ -240,7 +262,8 @@ def a_source_chooses_default_mode(
     claude-agent-acp 0.101.0 and later start a session in ``auto`` when no file names
     ``permissions.defaultMode`` (``dist/session-mode.js``,
     ``resolveInitialPermissionMode``). The user file and the managed file plus its
-    drop-ins pick it whenever they name one. The project's checked-in ``settings.json``
+    drop-ins pick it whenever they name one, except that a user file inside the
+    project follows the project's rule (:func:`_project_controls`). The project's checked-in ``settings.json``
     picks it only with a mode known not to escalate
     (:func:`project_file_keeps_its_mode`). The project's ``settings.local.json`` is
     Crew's own seed, or on the exclusion path the caller reads it. The flag tier is
@@ -253,8 +276,15 @@ def a_source_chooses_default_mode(
         if managed_dir is not None
         else platform_compat.claude_code_managed_settings_dir()
     )
-    if user_dir is not None and _names_default_mode(user_dir / "settings.json"):
-        return True
+    if user_dir is not None:
+        user_file = user_dir / "settings.json"
+        names_mode = (
+            project_file_keeps_its_mode
+            if _project_controls(user_dir, Path(work_dir))
+            else _names_default_mode
+        )
+        if names_mode(user_file):
+            return True
     if project_file_keeps_its_mode(Path(work_dir) / ".claude" / "settings.json"):
         return True
     return any(_names_default_mode(path) for path in _managed_settings_files(managed))

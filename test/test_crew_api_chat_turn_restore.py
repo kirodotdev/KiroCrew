@@ -43,7 +43,7 @@ def writes(tmp_path, monkeypatch) -> _Writes:
     slot.drain()
     out = _Writes(state)
 
-    async def _after(_previous, _owner, _row, slot, turn, result) -> None:
+    async def _after(_previous, _reading, _owner, _row, slot, turn, result) -> None:
         out.seen.append((slot, turn, result, state._slots.get(slot.key) is slot))
 
     monkeypatch.setattr(turn_events, "_after", _after)

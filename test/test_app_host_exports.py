@@ -40,6 +40,7 @@ from kiro_crew.apps import host_exports_sdk as ex
 from kiro_crew.apps.context import build_app_context
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.snapshot_left_out import LeftOut
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -185,6 +186,7 @@ def bundle(monkeypatch) -> dict[str, Any]:
 
     class _Report:
         total = 3
+        left_out = LeftOut(["b.png", "a.png"])
 
     def _redact(outfile, workdir, *, for_app=False):
         seen["redacted"].append(Path(outfile).name)
@@ -218,6 +220,8 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
     exported = homes["app"] / out.EXPORTS_DIR / name
     assert exported.read_bytes() == b"redacted-bytes"
     assert result["size"] == len(b"redacted-bytes") and result["redactions"] == 3
+    assert result["leftOut"] == 2
+    assert result["leftOutNames"] == ["a.png", "b.png"]
     assert Path(result["path"]) == exported
     assert rows[-1]["outcome"] == "allowed" and rows[-1]["operation"] == "host_export_snapshot"
     staging = homes["data"] / "transfer-staging"
@@ -371,6 +375,9 @@ def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path)
     os.link(outside, sessions / "hard.txt")
     (sessions / "dirlink").symlink_to(tmp_path, target_is_directory=True)
     (homes["cli"] / "x.json").write_text(f'{{"t": "{SECRET}"}}')
+    # What this gateway is running now is no part of a copy, nor counted as left out.
+    (sessions / ".turn-state").mkdir()
+    (sessions / ".turn-state" / "a.json").write_text("{}")
 
     result = _sdk(homes).sessions()
     members = _members(result["path"])

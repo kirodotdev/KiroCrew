@@ -14,6 +14,7 @@ import { bridge, calls, endDesktopAgentPageCase, fx, openIsland, panelHidden, pa
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { appendSlotMessage, settleStopNotRunning, startServerTurn } from '../../store/chatSlice'
 import { cachePreviewFlag, PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
+import { endVoiceSession, setDuplexPicked } from '../../lib/duplexVoice'
 import DesktopAgentRoute from './DesktopAgentRoute'
 import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from './useDesktopAgentPanel'
 
@@ -247,6 +248,20 @@ describe('desktop agent route: the feature preview', () => {
     expect(await screen.findByTestId('desktop-agent-field')).toHaveValue('add milk to my list')
   })
 
+  it('turned off during a provider\'s conversation: the words heard are in the field when it is on again', async () => {
+    const { now } = open(state('idle', { duplex_voice: 'acme' }))
+    await screen.findByTestId('desktop-agent-panel')
+    act(() => shortcut())
+    await waitFor(() => expect(fx.startVoice).toHaveBeenCalled())
+    act(() => fx.host?.setInput('Kiro, open'))
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    now(state('idle', { ...OFF, duplex_voice: 'acme' }))
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-panel')).toBeNull())
+    now(state('idle'))
+    expect(await screen.findByTestId('desktop-agent-field')).toHaveValue('Kiro, open')
+    act(() => { setDuplexPicked(''); endVoiceSession() })
+  })
+
   it.each([
     ['one capture', false],
     ['a hands-free session', true],
@@ -289,7 +304,7 @@ describe('desktop agent route: the feature preview', () => {
     const field = await screen.findByTestId('desktop-agent-field')
     expect(field).toHaveValue('add milk to my list')
     fireEvent.keyDown(field, { key: 'Enter', code: 'Enter' })
-    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(true))
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(true, expect.any(String), undefined))
   })
 
   it('turned off during a run: Stop stays', async () => {

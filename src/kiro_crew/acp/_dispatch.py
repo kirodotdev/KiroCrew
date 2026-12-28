@@ -92,6 +92,7 @@ from kiro_crew.acp_backends import (  # noqa: F401
 )
 from kiro_crew.agent_files import kas_wire_agent_id
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
+from kiro_crew.credit_math import add_credits  # noqa: F401 - re-exported for importers
 from kiro_crew.mcp_gateway.tool_surface import (  # noqa: F401
     mcp_identity_name,
     mcp_identity_unreadable,
@@ -109,6 +110,7 @@ from kiro_crew.session_environment import (  # noqa: F401
     WORKSPACE_DENY_ALIASES,
     WORKSPACE_TOOL_KINDS,
 )
+from kiro_crew.user_json import exceeds_nesting  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -581,8 +583,9 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
 def sum_credit_values(metering: object) -> float:
     """The credit total of one ``meteringUsage`` list, kept finite.
 
-    Each entry is read by :func:`parse_credit_value`; an entry that would push
-    the total past float range (two ``1e308`` entries) is left out.
+    Each entry is read by :func:`parse_credit_value` and added in decimal
+    (:func:`add_credits`); an entry that would push the total past float range
+    (two ``1e308`` entries) is left out.
     """
     credits = 0.0
     if isinstance(metering, list):
@@ -590,12 +593,6 @@ def sum_credit_values(metering: object) -> float:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
                 credits = add_credits(credits, parse_credit_value(entry.get("value")))
     return credits
-
-
-def add_credits(total: float, more: float) -> float:
-    """``total + more``, or *total* unchanged when the sum would pass float range."""
-    added = total + more
-    return added if math.isfinite(added) else total
 
 
 def parse_credit_value(value: object) -> float:
@@ -727,6 +724,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STRANDS_SIDE_READ_ONLY_REFUSAL,
         StrandsCallIdentity,
         _anchored_in_workspace,
+        _approved_script,
         _args_name_another_call,
         _envelope_mcp_owner,
         _is_cached_command,
@@ -845,21 +843,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         scoped_tool_cache_key,
     )
     from kiro_crew.acp._dispatch_parts.tool_result_events import (  # noqa: F401
+        _BASE64_DATA_URL_HEADER,
+        _BINARY_DATA_TYPES,
+        _DATA_URL_TOKEN,
         _INNER_ABSENT,
         _KNOWN_CONTENT_BLOCK_TYPES,
         _KNOWN_TOOL_CONTENT_TYPES,
         _MAX_SHAPE_DIAGNOSTIC,
         _MAX_SHAPE_KEYS,
         _SPAWN_SUB_AGENTS_NAMES,
+        BINARY_DATA_OMITTED,
         IMAGE_DATA_OMITTED,
         _build_tool_result_event,
-        _envelope_without_image_data,
         _image_only_envelope,
         _mcp_content_text,
         _mcp_result_text,
         _measure_tool_output,
+        _omitted_marker,
         _rendered_key_names,
         _rendered_shape_type,
+        _scrub_binary_fields,
+        _scrub_string,
         _todo_payload,
         _without_image_data,
         log_unrenderable_content,
@@ -878,8 +882,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import posixpath  # noqa: F401
     import re  # noqa: F401
     import shlex  # noqa: F401
+    import sys  # noqa: F401
     import unicodedata  # noqa: F401
     from collections.abc import (  # noqa: F401
+        Callable,
         Iterable,
         Iterator,
     )

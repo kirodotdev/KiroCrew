@@ -30,8 +30,10 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _advance_lifecycle_locked,
     _health_reconcile_lock,
     _lock,
+    _moving_backend,
     _processes,
     _restart_attempts,
+    _settles_backend,
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
@@ -153,12 +155,12 @@ def _drain_exited_root_tree(
     The root has exited -- that is why the caller is here -- but the processes it
     forked have not necessarily: a launcher that starts the real server and returns
     0 is the shape this guards. Three callers: the startup-survival failure branch,
-    where no ``AppProcess`` and no pidfile row exist yet, so nothing later would
-    ever name those survivors; ``stop_app_backend`` for a tracked record whose root
+    where no ``AppProcess`` exists yet, so nothing in this process would ever name
+    those survivors; ``stop_app_backend`` for a tracked record whose root
     exited after startup while a child kept serving; and the health supervisor's
     restart, which drops that same record before spawning a replacement. In each
     the record is being dropped, so this is the last exit that can still reach the
-    tree.
+    tree. The spawn keeps the pidfile row it wrote when this returns False.
 
     Returns what the caller may CONCLUDE about the tree, because a stop under a
     withdrawn trust ceiling has to refuse rather than report a success it cannot
@@ -344,6 +346,7 @@ def _wait_for_pids(pids: list[int], timeout: float = 2.0) -> None:
             time.sleep(0.1)
 
 
+@_settles_backend
 def stop_app_backend(
     app_name: str,
     *,
@@ -369,6 +372,7 @@ def stop_app_backend(
     # caller's scrub then wins), or this pop lands first and the reconcile's identity
     # check fails. Lock order matches `_set_backend_health`: reconcile lock, then `_lock`.
     with _health_reconcile_lock:
+        _moving_backend()
         with _lock:
             if _expected is not None and _processes.get(app_name) is not _expected:
                 return False
@@ -380,8 +384,10 @@ def stop_app_backend(
         # start cannot record its successor between the pop and this identity check.
         if ap is not None and ap.proc is not None:
             _forget_app_pid_if(app_name, ap.pid, ap.pid_start_time)
-        else:
+        elif ap is None or not ap.starting:
             _forget_app_pid(app_name)
+        # A STARTING slot's spawn can have a child on record. It sees its slot gone at the
+        # next survival poll and drops the row itself, once it has ended that child.
 
     if not ap:
         return False

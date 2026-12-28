@@ -98,7 +98,7 @@ export function useAppActions({
       trustRepository: row.trustRepository,
       origin: row.origin,
       _registry: row._registry,
-      ...trustGrants(row.manifest?.permissions),
+      ...trustGrants(row.manifest?.permissions, undefined, row.manifest?.ownerActions),
       desktop: desktopRequestOf(row.manifest),
     }
     return { name }

@@ -52,6 +52,16 @@ def test_one_choice_over_the_three_answers() -> None:
     assert list(question.options) == ["act", "reply", "none"]
 
 
+def test_an_ask_about_kiro_crew_sessions_is_routed_to_the_assistant() -> None:
+    # The decision model's half of the routing rule: a report on the person's sessions
+    # is answered (reply) and a request to be taken to one is acted on (act), so both
+    # reach the desktop agent, whose session tools answer them.
+    (question,) = addressed.questions()
+    assert "Kiro Crew sessions" in question.prompt
+    assert "a question about them is reply" in question.prompt
+    assert "a request to be taken to one is act" in question.prompt
+
+
 def test_the_point_is_a_shipped_point_on_its_own_strict_scope() -> None:
     assert addressed.POINT in gate.DECISION_POINT_NAMES
     assert gate.POINT_SCOPE_KEYS[addressed.POINT] == "desktop_text"
@@ -379,6 +389,7 @@ class _Route:
 
 @pytest.fixture
 def route(monkeypatch: pytest.MonkeyPatch) -> _Route:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: True)
     return _Route(monkeypatch)
 
 
@@ -414,6 +425,13 @@ async def test_the_route_passes_the_last_line_and_the_spoken_flag(route: _Route)
     ((_text, kwargs),) = route.judged
     assert kwargs["last_line"] == "Shall I send it?"
     assert kwargs["spoke_recently"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_app_the_settings_refuse_is_an_empty_name(route: _Route, monkeypatch) -> None:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: False)
+    await _post({"text": "what time is it"})
+    assert route.judged[0][1]["front_app"] == ""
 
 
 @pytest.mark.asyncio

@@ -490,6 +490,8 @@ async def _settled(hub: lh.LiveHub) -> None:
 
     while hub._tasks:
         await asyncio.gather(*list(hub._tasks), return_exceptions=True)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 # -- the tool: what the agent reads ---------------------------------------------

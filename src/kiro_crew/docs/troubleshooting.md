@@ -63,13 +63,13 @@ the shared redaction reads whole as an identifier, such as an AWS access key ID,
 as it is unless it is a URL or a Git object name; inside an object or an entry replaced to
 its end, such an identifier written as a whole quoted string, such as an ARN, stays too.
 A log entry that holds a redacted value can lose the rest of that line or entry in the
-bundle copy, and so can the note you write, which counts as one entry. A file over 4 MiB
-keeps its last 4 MiB from the first line there that starts an entry, skipping one that
-comes right after a line ending with `:`, `=` or `=>` (blank lines aside), the line the
-cut fell in included, or right after a cut line whose end cannot be told, such as one that
-holds only blanks, since a value may start there; a file with no such line, such as a crash
-dump, then keeps only the line that says it was cut. The logs on disk are
-unchanged. A secret written in prose, a value with
+bundle copy, and so can the note you write, which counts as one entry. A file over 5 MiB
+keeps about its last 4 MiB: the 1 MiB before that is read and redacted with it, then left
+out, so a value or a private key that begins there is still found. Only one that goes on for
+more than 1 MiB can leave its last lines, so look through a large log before you share it.
+Such a file with no line that starts an entry, such as a crash dump, keeps only the line
+that says it was cut. A private key whose last line is missing is replaced to the end of the
+file. The logs on disk are unchanged. A secret written in prose, a value with
 no name in front of it, or one written after its name and a comma, such as
 `setdefault("ACME_TOKEN", ...)` or a `("X-Acme-Key", ...)` pair, can remain.
 Chat text and personal details such as e-mail addresses are kept, apart
@@ -370,9 +370,14 @@ from a host shell, or have an administrator run
 `sudo loginctl enable-linger <uid>` — the numeric uid resolves where a name
 lookup answers `Failed to look up user <user>: No such process`. A Cloud Dev
 Desktop reaches the stale case by exporting `DBUS_SESSION_BUS_ADDRESS` from a
-login session whose manager has since stopped. To preview a worktree with no
-systemd at all, use `./dev-backend.sh` from the root of a Kiro Crew source
-checkout; it is a repository script and is not installed with the package.
+login session whose manager has since stopped. A Linux host not booted with
+systemd at all (a plain Docker or hosted dev container) needs none of this:
+pods run there as detached processes, with no memory or CPU ceiling and no
+restart on crash. That needs a kernel with pidfd (5.3 or later) and a host that
+allows `pidfd_send_signal`; a seccomp profile that denies it makes every pod
+start refuse. To preview a worktree without pods, or when that check refuses,
+use `./dev-backend.sh` from the root of a Kiro Crew source checkout; it is a
+repository script and is not installed with the package.
 
 If doctor reports `session bus: not applicable (no systemd per-user manager on
 this host)`, the host's systemd ships without `user@.service` — Enterprise
@@ -464,7 +469,7 @@ the Codex harness a server that finishes starting during a message is offered
 from your next message, not in that reply.) For a
 server in any other state it does not wait: it tells you what is true of the
 server and does what it can without it. For one that failed to start, it tells
-you that **Test** on that server's row of the **MCP Servers** page shows its error
+you that **Reconnect** on that server's row of the **MCP Servers** page shows its error
 if the page lists the server (one only a custom agent declares has no row there),
 and that in a dashboard chat the chat menu's **MCP servers** list shows the error
 from this chat's session. The error itself is never passed to the agent.
@@ -527,10 +532,10 @@ prints an `MCP Governance (enterprise)` section on Identity Center hosts with th
 current state. Full walkthrough, including the registry JSON your administrator
 needs: `docs/guides/enterprise-mcp-governance.md`.
 
-### A server from your organization's MCP registry shows "Not verified"
+### A server from your organization's MCP registry shows "Not checked"
 
 A server you installed from your organization's MCP registry (through Kiro IDE or
-the Kiro CLI) shows **Not verified** on the **MCP Servers** page, with no
+the Kiro CLI) shows **Not checked** on the **MCP Servers** page, with no
 command. That is expected. The Kiro CLI wrote it into `~/.kiro/settings/mcp.json`
 as a pointer, `{"type": "registry"}`, and loads the real server from the registry
 when a session starts. Kiro Crew cannot read the registry, so the dashboard does
@@ -545,41 +550,42 @@ its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
 `tools` that reach it. Details: "Your own MCP servers in registry mode" in
 `docs/guides/enterprise-mcp-governance.md`.
 
-### A remote MCP server shows "Not verified"
+### A remote MCP server shows "Not checked"
 
 Remote MCP servers that authenticate with OAuth — Atlassian, for example — can
-show **Not verified** on the **MCP Servers** page while working perfectly in
-chat. Nothing is wrong with the server. The badge describes what the dashboard
+show **Not checked** on the **MCP Servers** page while working perfectly in
+chat. Nothing is wrong with the server. The status describes what the dashboard
 can see, not what the server can do.
 
 The agent engine runs the OAuth flow. On KAS, Kiro Crew keeps the resulting grant
 in its own encrypted vault (`agent.kas_persist_mcp_sign_in`, on by default; off, the
 grant stays in the engine's memory). The dashboard's status probe connects without
 a token, so the server answers `401`, and the page then checks separately whether a
-grant is held: it shows **Signed in** when one is, and **Sign-in required** when
-none is. **Sign-in unavailable** means the row cannot sign that entry in as it is set
-up (the row says why). **Not verified** means that check could not answer, for example because
+grant is held: it shows **Signed in** when one is, and **Sign in needed** when
+none is. A **Sign in needed** row that says it can't be signed in to from here
+cannot sign that entry in as it is set up (its details say why). **Not checked**
+means that check could not answer, for example because
 the entry sends its own headers or the vault could not be read; it does not
 tell you whether a chat can sign the server in. With persistence
 off, the page cannot see a grant held only in the engine's memory.
 
 To find out which one you have, first try one of the server's tools in a Kiro
 Agent chat: if it works, the server is authorized. If it fails, act on what the
-server's row on **MCP Servers** (or its card under **Settings → Connections**)
+server's row on **MCP Servers** (or its card under **Settings → Connections & MCP**)
 shows:
 
 | The row or card shows | What to do |
 |---|---|
-| A card under **Settings → Connections** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
+| A card under **Settings → Connections & MCP** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
 | A note that Kiro Agent chats do not use a sign-in made there | Skip the row's buttons and sign in from the chat (last row). |
-| **Sign in again** | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the row can show it next to an **Error** such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Probe MCP servers** checks without a sign-in, so a server that answers it reads **Online** again, and one whose anonymous `tools/list` fails can keep showing that **Error**. |
-| **Sign-in required** with **Sign in** | Click **Sign in**. |
-| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers **Sign in again** once a tool call has been refused since the gateway started, so retry the tool once, then re-probe the row. A chat cannot renew this sign-in. |
-| **Sign-in unavailable** | The row cannot sign that entry in as it is set up; the row says why. |
+| **Sign in needed** or **Can't connect**, with **Sign in** | Click **Sign in**. |
+| **Sign in again** in the server's details | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the details can show it next to an error such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Check all** checks without a sign-in, so a server that answers it reads **Connected** again, and one whose anonymous `tools/list` fails can keep showing **Can't connect**. |
+| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers a new sign-in once a tool call has been refused since the gateway started, so retry the tool once, then press **Reconnect** in the server's details. A chat cannot renew this sign-in. |
+| "It can't be signed in to from here." | The row cannot sign that entry in as it is set up; its details say why. |
 | No button and none of the above | Send a message in a Kiro Agent chat that names the server. A browser sign-in shows an **Authorize** banner; approve it, then try the tools again in that chat. An entry set to `oauth.mode: client-credentials` asks for no consent: check its configured client secret, then retry the tool. Other harnesses show no such banner. |
 
-A server that is genuinely broken reads **Error** with the reason next to it, not
-**Not verified**.
+A server that is genuinely broken reads **Can't connect** or **Can't start** with
+the reason under it, not **Not checked**.
 
 ### Atlassian says "Access denied: Your organization admin"
 
@@ -632,14 +638,39 @@ Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is
 `90.0`; check with `kirocrew config get session.autocompact_pct`). The KAS
-backend is the exception: it decides when to compact on its own, and this
-setting does not change that. If compaction fires often:
+backend is the exception: at this global setting it decides when to compact
+on its own. A threshold set for one chat (its context meter) or by its agent
+makes Crew compact the chat at that threshold with `session.compaction_method`
+(below), when the KAS engine offers the compact command. Background compaction (`session.background_compaction`, on by default)
+can take over instead, only for a KAS dashboard chat that is not a cron,
+Incognito or Temporary chat, whose model window is known and at least 400,000
+tokens, and whose effective auto-compact setting (the chat's, its agent's or
+this one) is 50% or more. Then, with that setting capped at 80% as the switch
+line, Crew writes a summary in the background from ten points below it. At the
+start of a later turn whose usage is at or over the line, once that summary is
+ready, it switches the chat to a fresh session seeded with the summary; a turn
+that starts while the summary is still being written runs on the old session. A chat outside those limits, or a session whose summary was
+dropped, compacts as an ordinary KAS chat does (above). If compaction fires often:
 
 - Reduce always-on skills, which consume context in every session
 - Check memory size: large preferences and project files eat into the budget
 - Keep `skills.lazy_load` on (the default) so a large skills set injects only a ranked top-K
   instead of the whole catalog
 - Lower `session.timeout_secs` to recycle sessions more often
+- If one compaction takes minutes on a large window, set
+  `session.compaction_method` to `soft` (Settings → Chat → Advanced →
+  **Compaction Method**): when a dashboard chat crosses the auto-compact
+  threshold, it then first tries a fresh session that carries only its recent
+  turns, with no summary call. Older turns leave the agent's memory; the
+  transcript on screen stays whole. It does not change a Claude Code chat,
+  which always compacts in place, an idle compaction, which always runs
+  native, a KAS chat that follows the global threshold, where KAS summarizes on its
+  own (see above), or a KAS chat background compaction covers,
+  where Crew writes a summary in the background and switches sessions between
+  turns. When the fresh session would not free enough context, or is not
+  allowed (another chat type, held background work), native compaction runs
+  instead; if the fresh session fails to start, the chat keeps its old session
+  and context and tries again later
 
 ### Build failures
 
@@ -795,28 +826,45 @@ day in the future (a test fixture can set one) counts as touched when that date
 was set, not on that date, except on Windows, where it keeps the directory until
 that date. On Linux a directory is also kept while any other running process
 still uses it as its temp directory, as its working directory or through an open
-file, and the gateway log names it and that process in a WARNING line on every
-hourly sweep that keeps it:
+file. The gateway log names it and that process in a WARNING line when a sweep
+first keeps it for that process, then about once a day while it stays kept:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
 A Codex runtime's private database directory goes sooner: when Kiro Crew stops
 that runtime and finds none of its processes left, it deletes the directory at
 once with the same checks, and leaves anything it cannot delete to the hourly
 sweep.
 
-A directory that holds a git repository (a clone, a workspace of checkouts, a
-bare repository) is never deleted this way, because nothing outside the agent
-can prove the work in it is saved. It is moved into the `.quarantine`
-directory beside the others instead, named `<UTC time of the move>-<its own
+A directory that holds a git repository (a clone, a linked worktree, a workspace of checkouts, a bare repository) keeps only its work. Before the sweep deletes it, it runs git on each repository in it:
+
+| Repository | What is saved |
+|---|---|
+| Clean, every commit on a remote-tracking branch | nothing; the directory is just deleted |
+| Commits no remote-tracking branch has (no remote: every commit) | a `git bundle` of those commits |
+| Staged, unstaged or untracked changes | two patches: what is staged against `HEAD`, and the work tree against the index with untracked text files; untracked binary files are listed, not saved; ignored files (`.gitignore`, `.git/info/exclude`, and your own global `core.excludesFile`) are not kept |
+| A linked worktree | its patch, and a detached commit no branch has; then `git worktree remove` in its repository, so that repository lists no stale worktree |
+
+The saved work goes to `<data home>/rescue/<UTC time>-<its own name>/`: `manifest.json` (the source path, each repository's path, branch, `head` and `patch_base` commit, and how to restore), plus `<n>.bundle`, `<n>.staged.patch` and `<n>.patch`. No sandbox tier hides this folder, so you, a conductor or a Bot can list, read and delete it. Every agent session can read it too, so one session's uncommitted changes are open to the others; scratch kept them private to their session. Each WARNING line names it: `agent-scratch: saved the unpushed and uncommitted work of <path> to <entry> and deleted the rest`. A directory with nothing to save logs `agent-scratch: deleted <path>: its <n> git repositories held no unpushed or uncommitted work`.
+
+To restore, start in a clone of the same remote (a new `git init --object-format=<object_format>` when the manifest lists no remotes; for a linked worktree, the repository the manifest names in `repository`, restored first from its own record in the same entry when `repository_in_this_entry` is true). Run `git fetch <entry>/<n>.bundle 'refs/*:refs/rescued/*'` (a repository with more than one remote gets a self-contained bundle, `bundle_self_contained`, that a new `git init` can fetch), adding `'HEAD:refs/rescued/HEAD'` when the manifest says `bundle_has_head`. Commits that only a reflog still named (made on a detached `HEAD` and left, or a branch tip a reset replaced) are in `<n>.reflog.bundle`: fetch it with `'refs/rescued/*:refs/rescued/*'`. Check out the commit named in `patch_base` (for a linked worktree, `git -C <repository> worktree add <new dir> <patch_base>` and work there; when it is null, run `git switch --orphan <unused branch>` first; a new `git init` is already on one, and for a linked worktree run `git -C <repository> worktree add --orphan <new dir>`), run `git apply --index <entry>/<n>.staged.patch` when it exists, then `git apply <entry>/<n>.patch` when it exists. `git apply` skips a submodule's commit, so then run `git checkout <head>` inside each submodule with the `head` its own record names.
+
+An entry is deleted 14 days after its time. While the folder is larger than `agent.scratch_rescue_cap_gb` (default 10 GB), the oldest entries are deleted first (never one the same sweep saved: work that does not fit in what is left is kept whole in `.quarantine` instead), each with a WARNING line `agent-scratch: deleted <entry> to keep <rescue> under its <n> GB cap`. Copy out what you want to keep.
+
+Git runs inside Kiro Crew's sandbox, with system and global config off, every hook, filesystem monitor, pager, diff driver and filter the repository names switched off, no network, and a 10-minute limit per command. On a host with no sandbox (Windows, or a Linux without user namespaces) git cannot run there, so every such directory is kept whole in `.quarantine`, as before.
+
+When git is missing, fails or times out, when a repository's git directory, objects or refs lead outside the directory (through a link, for example), when a linked worktree's repository does not list it, when a repository holds more than one stash, an untracked file the gateway cannot read, a merge, rebase, cherry-pick, revert or bisect in progress, files marked assume-unchanged or skip-worktree, local Git LFS objects, a submodule repository with no checkout, a linked worktree outside the directory, a git directory inside it whose checkout is elsewhere (or `core.worktree` pointing elsewhere), a tracked file replaced by a directory, or is a bare repository with worktrees inside it, when something writes into the directory while git reads it, or when the work alone is larger than the cap, the whole directory is moved into the `.quarantine` directory beside the others instead, as before, and the log says why: `agent-scratch: could not save only the work of <path> (<reason>); keeping it whole`. A quarantined tree is named `<UTC time of the move>-<its own
 name>`, and deleted from there 14 days after the move (later, if something was
 written into it in the last hour). The gateway log names every move in one
 WARNING line, so it is written at the default log level: `agent-scratch: moved
 <name> to <path in .quarantine> instead of deleting it`, with the date it will
 be deleted. The delete at that date logs a WARNING line too: `agent-scratch:
-deleted <path>, whose quarantine expired`.
+deleted <path>, whose quarantine expired`. `.quarantine` is inside the scratch folder, which sandboxed agents cannot see.
+
+Each hourly sweep also converts what is already in `.quarantine` (from an older version, or one a gateway restart lets it try again): a tree that holds a git repository and has had no write for an hour gets its work saved in `rescue` the same way and is deleted. The sweep removes `.quarantine` once it is empty.
 
 A directory with no `.owner` file has no process to check, so it is never
 deleted in place either: once nothing in it has been written for 7 days it is
-moved into `.quarantine` the same way, and its WARNING line says it has no owner
+handled the same way: its work is saved in `rescue` when it holds a git
+repository, and otherwise it is moved into `.quarantine`, whose WARNING line says it has no owner
 record. This happens only in the default scratch directory, and only to a
 directory named the way Kiro Crew names one: eight hex characters, such as
 `0123abcd`, or, from older versions, a label, a dash and eight hex characters

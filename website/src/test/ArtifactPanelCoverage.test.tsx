@@ -90,6 +90,25 @@ vi.mock('../components/FileArtifactComments', async () => {
     layerArgs.push(args)
     const [sidebarOpen, setSidebarOpen] = useState(args.sidebarDefaultOpen ?? true)
     const which = args.sidebarClassName ? 'stacked' : 'full'
+    const guard = async (proceed: () => void) => {
+      guardCalls += 1
+      if (stubHasDraft) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        draftSlotClears.push(which)
+      }
+      proceed()
+    }
+    // The close also asks about the host's own unsent text (`other`) in the
+    // same prompt, as the real hook does.
+    const closeGuard = async (proceed: () => void, other?: { unsaved: () => boolean; discard: () => void }) => {
+      guardCalls += 1
+      if (stubHasDraft || other?.unsaved()) {
+        if (!(await args.confirmDiscardDraft?.())) return
+        if (stubHasDraft) draftSlotClears.push(which)
+        other?.discard()
+      }
+      proceed()
+    }
     return {
       overlay: null,
       popovers: <div data-testid={`popovers-${which}`} />,
@@ -98,15 +117,12 @@ vi.mock('../components/FileArtifactComments', async () => {
       isComposerOpen: () => stubComposerOpen,
       // The layer's own guard, as the real hook shapes it: ask through the
       // host's prompt only while a draft is open; a confirmed discard clears
-      // that layer's slot.
-      guardCommentDraft: async (proceed: () => void) => {
-        guardCalls += 1
-        if (stubHasDraft) {
-          if (!(await args.confirmDiscardDraft?.())) return
-          draftSlotClears.push(which)
-        }
-        proceed()
-      },
+      // that layer's slot. The close variant does the same over every stored
+      // draft, which the stub reports through the same flag.
+      guardCommentDraft: guard,
+      guardCommentClose: closeGuard,
+      hasUnsavedDraft: () => stubHasDraft,
+      discardDrafts: () => { draftSlotClears.push(`${which}:all`) },
       iframeSelection: stubIframeSelection,
       toggleSidebar: () => setSidebarOpen((v: boolean) => !v),
       sidebarOpen,
@@ -498,6 +514,17 @@ describe('ArtifactPanel', () => {
       act(() => { ref.current!.requestClose({ beforePrompt: unasked }) })
       expect(onClose).toHaveBeenCalledTimes(1)
       expect(unasked).not.toHaveBeenCalled()
+    })
+
+    it('tells a batch-closing host about a comment draft, and discards it when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      renderPanel({ ref })
+      await screen.findByText(NAME)
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+      stubHasDraft = true
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(draftSlotClears).toEqual(['stacked:all'])
     })
 
     it('passes the toolbar no row actions — the composer alone (Add comment, Close) is the row', async () => {
@@ -927,6 +954,42 @@ describe('ArtifactPanel', () => {
       renderPanel()
       await screen.findByText(NAME)
       expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull()
+    })
+
+    it('a tab close asks before it drops a typed overall instruction, and a discard clears it', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      const { onClose } = renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.requestClose() })
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('Discard your unsaved comment?')).toBeInTheDocument()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('Overall instruction')).toHaveValue('keep it short')
+
+      act(() => { ref.current!.requestClose() })
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
+    })
+
+    it('a batch close discards a typed overall instruction when told to', async () => {
+      const ref = createRef<ArtifactPanelHandle>()
+      stubComments = [mkComment()]
+      renderPanel({ ref, onSubmitComments: vi.fn() })
+      await screen.findByText(NAME)
+      fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+      fireEvent.change(screen.getByLabelText('Overall instruction'), { target: { value: 'keep it short' } })
+      expect(ref.current!.hasUnsavedComments()).toBe(true)
+      act(() => { ref.current!.discardComments() })
+      expect(screen.queryByLabelText('Overall instruction')).toBeNull()
+      expect(ref.current!.hasUnsavedComments()).toBe(false)
     })
 
     it('hands no sent-id set to the comment layers without a submit channel', async () => {

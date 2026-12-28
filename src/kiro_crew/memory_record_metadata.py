@@ -984,9 +984,27 @@ def _marker_is_trusted(db: sqlite3.Connection) -> bool:
 _KEY_CHARS_SHOWN = 120
 #: How many rows left out for binary data one warning names; it counts the rest.
 _BINARY_ROWS_NAMED = 20
+#: How many adopted lessons one log line names; it counts the rest.
+_ADOPTED_LESSONS_NAMED = 20
 
 
-def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> bool:
+class _Adopted:
+    """The live lessons one pass adopts with no history: how many, and the first few keys."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.shown: list[str] = []
+
+    def add(self, key: str) -> None:
+        self.count += 1
+        if len(self.shown) < _ADOPTED_LESSONS_NAMED:
+            self.shown.append(repr(key[:_KEY_CHARS_SHOWN]))
+
+
+def _reconcile_row(
+    db: sqlite3.Connection, kind: str, pk: str, row: dict, adopted: _Adopted | None = None
+) -> bool:
+    """Journal *row* when its content changed; *adopted* counts a live lesson seen first."""
     identity = row[pk]
     actual_kind = "directive" if str(row.get("key", "")).startswith("lesson.") else kind
     record_id = record_id_for(actual_kind, identity)
@@ -1002,6 +1020,9 @@ def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> boo
         else None
     )
     prior = json.loads(last[0]) if last and last[0] else None
+    if not previous and actual_kind == "directive" and not row.get("is_deleted"):
+        if adopted is not None:
+            adopted.add(str(identity))
     sync_record(
         db,
         kind=actual_kind,
@@ -1074,7 +1095,54 @@ def install_marker_if_empty(db: sqlite3.Connection) -> None:
         _install_marker(db)
 
 
+def _store_damaged_lessons_as_binary(db: sqlite3.Connection) -> None:
+    """Store a lesson's text that is not UTF-8 as the BLOB it is, byte for byte.
+
+    Python cannot read such a value, so one of them fails every query that meets its
+    row. As a BLOB its row is left out like any other (:func:`binary_columns`). Lessons
+    only: the reads of facts and episodes do not leave such a row out.
+
+    A damaged ``embedding`` is cleared instead: as a BLOB its bytes would be scored as a
+    vector. It is computed from the lesson's text, and the embedding backfill fills it.
+    """
+    db.create_function("is_utf8", 1, lambda raw: raw.decode("utf-8", "ignore").encode() == raw)
+    # A named store keeps its lessons in memory_items, under a view of the same name.
+    named = "SELECT 1 FROM sqlite_schema WHERE type = 'view' AND name = 'semantic_memory'"
+    table = "memory_items" if db.execute(named).fetchone() else "semantic_memory"
+    for column in [c[1] for c in db.execute("PRAGMA table_info(semantic_memory)") if c[1] != "key"]:
+        stored = "NULL" if column in _BINARY_COLUMNS else f"CAST({column} AS BLOB)"
+        changed = db.execute(
+            f"UPDATE {table} SET {column} = {stored} WHERE key LIKE 'lesson.%' "
+            f"AND typeof({column}) = 'text' AND NOT is_utf8(CAST({column} AS BLOB))"
+        ).rowcount
+        if changed and stored == "NULL":
+            logger.warning("Memory reconcile cleared %d damaged lesson vector(s)", changed)
+
+
 def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
+    """:func:`_reconcile`, and once more over every row after a text it could not read.
+
+    The pass that failed is undone first, so the second one counts and names every row
+    it journals. Only a caller's own transaction needs a savepoint for that.
+    """
+    nested = db.in_transaction
+    if nested:
+        db.execute("SAVEPOINT reconcile_pass")
+    try:
+        return _reconcile(db, full=full)
+    except sqlite3.OperationalError as exc:
+        utf8 = db.execute("PRAGMA encoding").fetchone()[0] == "UTF-8"
+        if not utf8 or "Could not decode to UTF-8" not in str(exc):
+            raise
+    if nested:
+        db.execute("ROLLBACK TO reconcile_pass")
+    else:
+        db.rollback()
+    _store_damaged_lessons_as_binary(db)
+    return _reconcile(db, full=True)
+
+
+def _reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
     """Backfill metadata, or journal writes made by an older compatible binary.
 
     A completed full pass installs triggers that note every row whose content may
@@ -1118,6 +1186,7 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
         skipped = 0
         binary: list[str] = []
         binary_rows = 0
+        adopted = _Adopted()
         for values in rows:
             row = dict(zip(names, values))
             if not isinstance(row[pk], str) or not row[pk]:
@@ -1132,7 +1201,7 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 binary_rows += 1
                 if len(binary) < _BINARY_ROWS_NAMED:
                     binary.append(f"{row[pk][:_KEY_CHARS_SHOWN]!r} ({', '.join(columns)})")
-            elif _reconcile_row(db, kind, pk, row):
+            elif _reconcile_row(db, kind, pk, row, adopted):
                 changed += 1
         if skipped:
             logger.warning(
@@ -1140,6 +1209,21 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 skipped,
                 relation,
                 "id" if kind == "episode" else "key",
+            )
+        if adopted.count:
+            # A lesson stored by a path that kept no history never ran the write-time
+            # copy check, so a copy of an older lesson can be among these. Keys only;
+            # a WARNING, so a pass run in the reconcile child sends it back too.
+            logger.warning(
+                "Memory reconcile adopted %d lesson(s) that had no history, so the "
+                "write-time copy check never ran on them: %s%s",
+                adopted.count,
+                ", ".join(adopted.shown),
+                (
+                    f"; and {adopted.count - len(adopted.shown)} more"
+                    if adopted.count > len(adopted.shown)
+                    else ""
+                ),
             )
         if binary_rows:
             # Names the row and its columns, never the value.

@@ -8,6 +8,8 @@
  * browser's own fake device (a beeping tone) feeds getUserMedia.
  *
  * Theme:  &theme=dark|light
+ * Model:  &model=tiny selects a model that is not on disk (default: base, which is);
+ *         &model=custom selects the user's own file, which the gateway refuses
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -27,7 +29,7 @@ document.documentElement.setAttribute('data-theme', params.get('theme') || 'dark
 
 const TURBO = 1_624_555_275
 const installed = new Set(['base', 'small'])
-let model = 'base'
+let model = params.get('model') || 'base'
 
 const status = () => ({
   provider: 'local',
@@ -42,6 +44,7 @@ const status = () => ({
     { name: 'base', size_bytes: 147_951_465, present: installed.has('base') },
     { name: 'small', size_bytes: 487_601_967, present: installed.has('small') },
     { name: 'large-v3-turbo', size_bytes: TURBO, present: installed.has('large-v3-turbo') },
+    ...(model === 'custom' ? [{ name: 'custom', size_bytes: 0, present: false, error: "That file is not a Whisper model in whisper.cpp's format." }] : []),
   ],
   engine_loaded: false,
   download: { step: 'idle', model: '', downloaded_bytes: 0, total_bytes: 0, error: '' },
@@ -59,6 +62,7 @@ const config = () => ({
   language_codes: ['auto', 'en-US'],
   language_code: 'auto',
   prereqs: [],
+  ...(model === 'custom' ? { custom_model_path: 'not-a-model.bin', custom_model_sha256: 'a1'.repeat(32) } : {}),
 })
 
 const stub = api as unknown as Record<string, unknown>

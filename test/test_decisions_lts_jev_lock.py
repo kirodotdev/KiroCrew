@@ -30,6 +30,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import capability
 from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import local_models
+from kiro_crew.decisions.consent import STATE_KEY_NUDGE_EVIDENCE
 from kiro_crew.decisions.types import Answer, Choice
 
 POINT = "skills.select"
@@ -87,7 +88,8 @@ def consent(tmp_path, monkeypatch):
     monkeypatch.setattr(gate_mod, "_point_scope_granted", lambda *_a: True)
 
     def _set(endpoint: str = DECISION_PROVIDER_ENDPOINT_DEFAULT) -> None:
-        state = {"enabled": True, "endpoint": endpoint, "nudge_evidence": True}
+        state = {"enabled": True, "endpoint": endpoint, STATE_KEY_NUDGE_EVIDENCE: True}
+        state["moved_scopes_endpoint"] = endpoint
         path.write_text(json.dumps(state), encoding="utf-8")
 
     return _set
@@ -279,10 +281,10 @@ def test_oss_is_unchanged(monkeypatch) -> None:
 @pytest.mark.parametrize(
     ("keystone", "policy", "granted"),
     [
-        ({"enabled": True, "nudge_evidence": True}, None, True),
-        ({"enabled": True, "nudge_evidence": False}, None, False),
-        ({"enabled": False, "nudge_evidence": True}, None, False),
-        ({"enabled": True, "nudge_evidence": True}, {"enabled": False}, False),
+        ({"enabled": True, STATE_KEY_NUDGE_EVIDENCE: True}, None, True),
+        ({"enabled": True, STATE_KEY_NUDGE_EVIDENCE: False}, None, False),
+        ({"enabled": False, STATE_KEY_NUDGE_EVIDENCE: True}, None, False),
+        ({"enabled": True, STATE_KEY_NUDGE_EVIDENCE: True}, {"enabled": False}, False),
     ],
     ids=["granted", "no-scope", "no-consent", "org-deny"],
 )
@@ -294,6 +296,7 @@ def test_default_judge_screening_ignores_the_locked_endpoint(
     path = tmp_path / "decisions_consent.json"
     monkeypatch.setattr("kiro_crew.config.loader.decisions_consent_path", lambda: path)
     keystone = {**keystone, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT}
+    keystone["moved_scopes_endpoint"] = DECISION_PROVIDER_ENDPOINT_DEFAULT
     path.write_text(json.dumps(keystone), encoding="utf-8")
     _policy(monkeypatch, policy)
     assert gate_mod.judge_evidence_scope_granted(config=_config()) is granted

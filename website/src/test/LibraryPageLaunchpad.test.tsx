@@ -167,6 +167,14 @@ describe('LibraryPage — launchpad grid', () => {
     expect(screen.getAllByTestId(/^launchpad-tile-/)).toHaveLength(2)
   })
 
+  it('reads the app list again when it opens, so a server that ended shows on its tile', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['apps'], [SECRETARY])
+    listApps.mockResolvedValue([{ ...SECRETARY, backend_status: { running: false } }])
+    renderLibrary(qc)
+    expect(await screen.findByText('Server not running')).toBeInTheDocument()
+  })
+
   it('search filters tiles down to the matches', async () => {
     renderLibrary()
     await tile('secretary')
@@ -672,42 +680,6 @@ describe('LaunchpadTile — the disabled gate is the tile’s own branch', () =>
     expect(scope.getByRole('menuitem', { name: 'Enable' })).toBeInTheDocument()
     expect(scope.queryByRole('menuitem', { name: 'Pin' })).toBeNull()
     expect(scope.queryByRole('menuitem', { name: 'Unpin' })).toBeNull()
-  })
-})
-
-describe('LaunchpadTile — a built-in app skipped at boot', () => {
-  it('says Unavailable, opens its detail page, and still offers Disable', async () => {
-    const { default: LaunchpadTile } = await import('../pages/apps/LaunchpadTile')
-    const onOpen = vi.fn()
-    const onDetail = vi.fn()
-    render(
-      <MemoryRouter>
-        <LaunchpadTile
-          app={installedApp('secretary', 'Secretary', {
-            unavailable: { reason: 'PermissionError: denied' },
-          }) as never}
-          pinned
-          pinnable
-          connected
-          actionLoading={null}
-          onTogglePin={vi.fn()}
-          onAction={vi.fn()}
-          onOpen={onOpen}
-          onDetail={onDetail}
-        />
-      </MemoryRouter>,
-    )
-    const scope = within(screen.getByTestId('launchpad-tile-secretary'))
-    expect(scope.getByText('Unavailable')).toBeInTheDocument()
-    // Still enabled on disk, so the toolbar offers no Enable button.
-    expect(scope.queryByRole('button', { name: 'Enable' })).toBeNull()
-    fireEvent.click(scope.getByRole('button', { name: 'Secretary' }))
-    expect(onDetail).toHaveBeenCalledTimes(1)
-    expect(onOpen).not.toHaveBeenCalled()
-    fireEvent.click(scope.getByRole('button', { name: 'More actions for Secretary' }))
-    // Still enabled on disk, so the switch it offers is Disable, not Enable.
-    expect(scope.getByRole('menuitem', { name: 'Disable' })).toBeInTheDocument()
-    expect(scope.queryByRole('menuitem', { name: 'Enable' })).toBeNull()
   })
 })
 

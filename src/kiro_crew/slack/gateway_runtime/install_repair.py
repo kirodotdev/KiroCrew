@@ -44,11 +44,10 @@ if TYPE_CHECKING:
 
 
 #: Budget for pinning kiro-cli's path before an unattended spawn. The lookup is
-#: a handful of `stat` calls, but they are under the home directory and
-#: `_warn_if_kiro_cli_outdated` awaits them BEFORE `_init_dashboard` binds its
-#: socket — so on an unresponsive network-mounted home an unbounded lookup would
-#: keep the gateway from ever coming up. Overrunning the budget refuses the
-#: spawn, exactly as an absent binary does.
+#: a handful of `stat` calls, but they are under the home directory, so on an
+#: unresponsive network-mounted home an unbounded lookup would keep
+#: `_warn_if_kiro_cli_outdated` waiting for as long as the gateway runs.
+#: Overrunning the budget refuses the spawn, exactly as an absent binary does.
 _KIRO_CLI_RESOLVE_TIMEOUT_SECS = 5.0
 
 

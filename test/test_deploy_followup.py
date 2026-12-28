@@ -28,8 +28,8 @@ def _deploy_handler_source() -> str:
 class TestFU1ReaperRemediation:
     def test_renders_exact_operator_command(self):
         cmd = h._reaper_remediation("personal", "us-west-2")
-        # The script is named by ABSOLUTE path (resolved from the live skills
-        # dir) because the bare name is on nobody's PATH, so a bare name is not
+        # The script is named by ABSOLUTE path (resolved from the packaged skill
+        # root) because the bare name is on nobody's PATH, so a bare name is not
         # a command the user can run.
         script, *flags = shlex.split(cmd)
         assert script.endswith("install-reaper.sh")

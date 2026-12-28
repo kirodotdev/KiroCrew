@@ -41,7 +41,12 @@ precedence list:
    MENTIONS the item is not closure. A mention decides nothing here — it is
    neither CLOSE nor SKIP, so it falls through to the remaining checks, because
    treating it as coverage closes live work and treating it as a claim starves an
-   item whose fix was only partial.
+   item whose fix was only partial. A PR that merged before the item was last
+   REOPENED decides nothing either. In `--json` it carries
+   `reopened_after_merge: true`. If it also has `closes_item: true`, name it in
+   the brief as "merged before the reopen; landing not checked", never as a fix
+   that failed: the base may not contain it. Without `closes_item`, it is only a
+   reference.
 2. `open_prs` — an open PR that CLAIMS TO CLOSE the item (a closing keyword for
    this item in its title or body, not a bare cross-reference), **fork PRs
    included** → **SKIP** `open-pr`. A fork PR from someone with no standing still

@@ -724,7 +724,7 @@ async def _end_stalled_tool(
         evidence,
     )
     try:
-        await asyncio.wait_for(self.cancel(), timeout=5.0)
+        await asyncio.wait_for(self.cancel(recovery=True), timeout=5.0)
     except Exception:
         logger.debug(
             "session/cancel after tool stall failed for %s",

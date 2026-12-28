@@ -10,7 +10,7 @@ The instance store is two modules and one route, each with one job:
 | Piece | Where | What it owns |
 |---|---|---|
 | registry | `dashboard_templates/catalog.py` | the built-in templates and the operator's own, one loader |
-| instance | `dashboard_templates/instance.py`, with `instance_adopt.py` for the adopt-only-while-empty form, `instance_read.py` for the link-refusing opens of a reader without the lock, and `instance_remove.py` for the import card's Undo of an adopted page | the copy, its versions, rollback, state, history |
+| instance | `dashboard_templates/instance.py`, with `instance_adopt.py` for the adopt-only-while-empty form, `instance_read.py` for the link-refusing opens of a reader without the lock, `instance_history.py` for the history fold's pure steps, and `instance_remove.py` for the import card's Undo of an adopted page | the copy, its versions, rollback, state, history |
 | route | `dashboard/handlers/member_dashboard.py` | what the frame reads |
 
 The agent-facing surface is separate and MCP-only: `dashboard/handlers/agent_panel_dashboard.py`, behind the `dashboard/handlers/agent_panel.py` facade, serves the `/api/agent-panel/dashboard/{fields,types,write,save,templates,preview,apply,rollback}` routes (`record` and `snapshot` have their own modules, `agent_panel_record.py` and `agent_panel_snapshot.py`), `dashboard_agentic.py` checks and records agentic field writes and the mistake book, and `dashboard_feed.py` is the O(fields) subscription channel a filled page reads fold values through.
@@ -80,6 +80,469 @@ Payloads are kept per version under the member's own space, which is what makes 
 rollback a read rather than a reconstruction. `MAX_RETAINED_VERSIONS` bounds them, and a
 rollback to one that has aged out says which versions are still kept instead of silently
 restoring the oldest it has.
+
+## Refresh scripts follow the version in force
+
+A package may carry a `refresh` list (`artifact_store/dashboard_refresh.py`): up to four
+`{type, every_min, script}` entries, each Python source defining `def refresh(ctx)` that
+writes `custom.latest.<type>` with `ctx.crew_log_append`. The list is part of the
+layout fingerprint, so a script change is a new version and a rollback restores the
+older script with its page. `dashboard_save` stores it (left out, the stored list is
+kept, as `widgets` is) and runs the same body scan a `cron_add` script gets. A script the Schedule page would show masked (credential-shaped text, such as a token in a URL; an ordinary https address is shown as it is) is refused, since the owner could not review what they turn on; a granted refresh job is checked against the page's digest before its grant's pin.
+When a page refresh and a user's own script cron both write the same type, the
+record folded last wins: `custom.latest.<type>` keeps one row per type and each
+write replaces it, whoever the writer (`projection_dashboard`).
+
+Only the applied version runs. After `dashboard_apply` (a package or a template),
+`dashboard_rollback` and the person's Keep of a previewed page,
+`dashboard/page_refresh.sync` writes each entry of the version in
+force to `crons/dashboard-refresh/<slug>/<sha256>.py` (named by its source's hash, so an
+unchanged script keeps its file and job across versions), keeps one script cron
+per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
+running every `every_min` minutes, and removes every other job and file of that Bot. A
+job's `script` spec spells the data home `~/.kiro/crew/crons/...`, so it stays under
+the cron store's 200-character cap however long the data home's path is.
+A template page or a released package has no list, so it leaves no job. Jobs are
+matched by their key and script. Every job whose key starts with `dashboard-refresh:`
+is a refresh job (`page_refresh.under_prefix`): it runs only through the refresh gate
+and the launcher's digest pin, never as an ordinary script cron. It belongs to a page
+only when its whole key parses (`page_refresh.job_owner`, over `parse_managed_key`):
+a slug and a type in the custom-record grammar with no `__`
+(`dashboard_refresh.refresh_type_syntax_ok`), by syntax alone, so an edition's
+redactor change never turns an installed job into an ordinary cron. A key under the
+prefix that does not parse (`dashboard-refresh:atlas:ci:nightly`) names no Bot: no
+sync, start-up sweep or Bot delete removes it, no Heartbeat starts it, and every run
+of it is refused (`MALFORMED_KEY_ERROR`), and so is a well-formed key for a Bot the
+roster, read whole, does not hold. A command or message job under the prefix is
+refused before its kind's own checks (`NOT_A_SCRIPT_ERROR`). A type the current
+redactor would rewrite is refused at fire and claim (`MASKED_TYPE_ERROR`), and a
+refresh job with no digest to pin is never launched (`UNPINNED_ERROR`, uncounted, with
+no changed-script alert, since no digest was compared). Today's edition policy (the redactor on a
+type, the cron body scan, the Schedule mask) is checked where a package is WRITTEN
+(`canonical_package_content`: the save, apply of the Bot's own package, artifact
+writes, and an artifact revert, whose target bytes arrive from its caller and pass the
+same policy in `revert_package`), never where a stored one is READ (`parse_package`,
+shape only): a stored type
+a policy change masks leaves the page, its fields, snapshot, start-up sync, Bot delete
+and rollback working, the save reads its binding from the decoded snapshot
+(`decode_package`, on a record whose kind is still `dashboard`, and writes fenced on
+that read's token and kind under the store's lock, `expected_kind`), so `refresh: []`
+or a renamed entry repairs it, and a save that
+leaves `refresh` out is refused saying so, while the run gate refuses the job. The rule
+is policy on write, and again at run time: the fire and claim gates (one function,
+`page_refresh.run_refusal`) apply today's body scan and Schedule mask to the script
+body the job runs (`script_refusal`: one read, the digest, then policy on that same buffer, over `dashboard_refresh.script_policy_refusal`,
+the save's own check); every turn-on refuses the same, decided under the cron store's
+lock on the record it reloaded (`CronService._enable_job_locked` raises
+`CronTurnOnRefused` from `page_refresh.turn_on_refusal`: the Schedule page answers 409
+`refresh_script_refused`, and `kirocrew cron resume`, MCP `cron_resume` and the Slack
+command refuse with the same reason; the schedule API answers 404 `not_found`, as for
+any job its caller does not own, and the job stays off); and the launcher applies
+the same policy to the verified bytes it sends to the child (`policy_refused`,
+uncounted, no changed-script alert). So a body stored under an older policy and
+brought back by a rollback, Keep, a start-up sync or a file written back never runs
+and never turns on. Their stored `member_id` is the cron store's
+resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
+a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
+its id, history and on/off state.
+A new or changed script's job is added OFF: a Bot-written script runs on the gateway
+host, so it runs only once the owner turns it on (the Schedule page, an owner-only
+write), as a `cron_add` script waits for its approval card; an unchanged script keeps
+its job and with it the owner's earlier yes. That yes is to the bytes the file name
+hashes: `crons/` stays writable by agents, so `page_refresh.script_refusal` refuses (ahead of any recording or pause skip, so the owner is told) a
+run whose file no longer matches its name (or is gone, including gone between that check and the path's resolution), inside `mcp_cron_vet.vet_job_at_fire_time` before the script path is resolved,
+(fire time and claim time, so a scheduled run, a Heartbeat and a Run now alike), and the
+run fails with that reason; a refresh job that is off is refused there too, so a
+"Run now" on one still waiting for the owner runs nothing. So is a job whose type and script
+the page in force does not declare (`RETIRED_ERROR`), so a job a failed sync left behind
+runs nothing; a removal that fails part-way still stops the runs of the jobs it removed. Integrity reads use the
+guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the package's bytes back,
+and a job that was on goes off first, before the write: its yes may have been given to the
+swapped bytes, never these, and a sync that fails part-way leaves no job on bytes the owner did not see.
+The launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
+`run_script_sandboxed` reads the file once, checks the digest on those bytes and sends
+those bytes to the child over its stdin (`cron_script_verified`). No file is reopened
+after the check and the run imports from no folder, so a swap after the check runs
+nothing it did not verify, and a module planted beside the live file is never imported. A missing file is
+refused the same way, and a refused run writes no failure record onto the page
+(Schedule's row says why). A file gone between the checks and the launcher is the same
+integrity refusal (`integrity_refused`), never a counted failure. A run of a retired job is stopped
+(`end_removed_runs`). Files no entry names are deleted last, and a sync that
+fails part-way leaves each remaining job its file. Only names this module writes
+(`<sha256>.py`) are ever deleted, so a helper kept in the folder stays (the folder is the gateway's own and may be cleaned: a user cron pointed at a file in it can lose that file), and every
+write, listing and delete goes through the folder pinned from the data home down with no
+link on the way (`platform_compat.pinned_directory`, from the data home's real path, since the owner may
+make the data home itself a link): `crons/` is writable by agents and
+the sync runs outside their sandbox, so a planted link refuses the sync instead of
+pointing it elsewhere; Keep's reply names such a failure
+under `refresh`.
+Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
+sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
+so the later of two transitions installs the newer version. Apply, rollback and Keep hold
+that lock across their commit and their sync (`page_refresh.transition`, `sync(held=True)`;
+the locks are held weakly per event loop, so holders and waiters share one and an idle
+one is dropped),
+so each reply counts the scripts of the version it committed; a commit by another process
+between the two steps is not covered. Every step that decides, writes or deletes from
+the cron store's job list reads it strictly (`list_jobs_async(strict=True)`): the sync,
+the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadable store
+before they count a job or touch a file, rather than deciding from a cache another
+process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
+while the service still holds jobs stops them too, since the next save would write those
+jobs back. The Refresh bar's press is such a step: its one deciding read is
+`strict_jobs`, inside `run_page_refresh`, which keeps the enabled jobs. The store
+decides its answer first, then what the scripts did; a press is spent (the next one
+inside 30 s answers 429 `refresh_too_soon`) only when a script started:
+
+| Store | Any script outcome |
+|---|---|
+| busy (a save holds the lock) | 503 `refresh_store_busy` |
+| unreadable (its last load failed), moved away (the file is gone while jobs are held), cached only (the old-location store is not moved yet) | 503 `refresh_state_unreadable` |
+
+| Store fine, and the scripts… | Answer |
+|---|---|
+| all, or some, started | 200 |
+| none: any refused by a gate (policy, changed bytes, a missing file, a retired job) | 409 `refresh_refused` with `reasons` |
+| none and none refused: one on and idle did not start (a restart holds new claims, or its check failed) | 503 `refresh_start_failed` |
+| none otherwise: each off, already running, or the Bot has none | 409 `refresh_not_started` |
+
+The rows are in order: the first that fits answers. `reasons` is each refusal's own
+text once (from `run_page_refresh(refusals=)`). A press where some started says nothing
+of one refused. Its scheduled run meets the same gate, which writes the reason on its
+Schedule row (`cron_exec` sets `last_error` to the gate's text) and records no failure
+on the page. The bar shows a changed or missing script from its file (`changed`,
+`missing`); a policy or retired refusal shows only on Schedule.
+After a start, a records read that fails answers 503 `refresh_state_unreadable` with
+`started` and what is left of the window (`wait_s`), and the press is spent.
+`test_a_press_answers_one_way_for_each_store_and_script_outcome` covers every cell.
+
+The bar never builds or waits for the `custom` fold: it reads only what is already
+folded (`cold=False`), in the state read and both press read-backs; the page's own read
+builds it. The bar's state read only shows, so it
+reads the cache (`refresh_jobs(strict=False)`) and a save in progress does not make it
+flicker. Types that differ only in
+case are refused, so a page never declares two sources a person cannot tell apart. A type the
+credential redactor would rewrite is refused too, since types are served to the page's
+readers and name its jobs. A page that names no Bot (a root session's own page, keyed `session:<digest>`) has no refresh scripts, so `sync` reconciles nothing for it. The sync is
+idempotent; the scheduler's start runs it for every Bot (`sync_all`, which changes nothing while the roster is unsure) and removes the
+jobs and scripts folder of a Bot that is gone. The ROSTER decides which Bots exist
+(`member_roster.roster_slugs`, the base of the delete path's `_member_slug_is_claimed`),
+never a DM binding, so a Bot whose DM was never opened keeps its jobs and is synced. A
+roster that cannot be read whole, may miss a crew (an identity that does not resolve, a
+repaired `agents` section, a config layer unreadable or read as absent), or reads empty
+removes nothing (the delete path's check answers claimed for an unreadable or incomplete roster; an empty one costs at most the one Bot being deleted, as main's check documents), and each removal is decided again under the Bot's sync lock. A
+pinned page that cannot be read, or a record whose `package` pin is not well formed
+(`Instance.package_malformed`), or one behind a link (which the store reads as no
+record), changes no job; one Bot's failure is logged and the rest go on. A gone Bot's
+scripts folder left with no job is not swept: no job runs its files. Deleting a Bot removes its jobs with its goal
+check-ins, and `kirocrew agent delete` reports each as a `page refresh job`. A failed sync does not undo the apply: the reply's `refresh` names it.
+
+A run that cannot record is SKIPPED when the cause is the recording side, so no switch or
+outage pauses a healthy job or raises an error: the previous outcome stands (`run_skipped`),
+Schedule's run row says why, no failure is counted or reset, no alert is sent, no denial is
+audited by the cron runner (the record door still logs its own refusal) and no failure record reaches the page. That covers the Crew Dashboard or the crew
+log off when the run comes due or while it waits for a worker (`run_refusal` answers a
+`page_refresh.RefreshSkip`, which both of `cron_exec`'s gates, fire time and claim time,
+settle by its type through `settle_skip`, never by its text); either switch turned off during
+the run, the gateway not answering the record call (`gateway_unreachable`), no crew-log unit for the thread yet, the Bot's identity unresolvable or not persisted (an older Bot's run carries no member id, `cron_not_member_bound`), or a crew-log
+append failing (the door's code rides in `ctx.crew_log_append`'s error, and the settlement,
+`page_refresh.unrecorded_reason`, reads the run's own terminal error, so a script that caught
+the refusal and then failed some other way still counts); and a paused Bot, whose schedule
+`cron_fire` skips before anything runs, or one paused while its run waits for a worker,
+which `run_refusal` skips at claim time with `bot_pause.PAUSED_SKIP`. A REFUSAL stays a denial (`fire_time_denied`, an
+error row in Schedule and a denied audit, still never counted): a changed file, a job that is off, a
+page no longer in force (`RETIRED_ERROR`, a job a failed sync left behind until the next
+sync removes it), a page in force that cannot be read (`UNREADABLE_PAGE_ERROR`, which no
+sync removes a job for), a fire-time policy, and a file whose digest the
+launcher refuses (`run_script_sandboxed` answers `integrity_refused`). Refresh jobs are
+silent, so a refusal sends no alert, with one exception: a script CHANGED after the
+owner's yes (the file holds other bytes, is over the size cap, or is a link put at its
+name, `page_refresh.script_changed`; a file that is gone or unreadable is refused on its
+own reason, `MISSING_ERROR`, with no alert, and its failure hash differs, so it never
+hides a later change) is a sign someone else wrote it, so the owner gets the cron failure alert (bell and DM,
+"Blocked: its script changed after you approved it") whatever `silent` says: one sounding alert and DM per
+reminder window (a repeat adds only main's quiet bell row) (`_alert_cron_failure(changed_script=True)`), told in the gates' words
+(`TAMPERED_ERROR`) whichever place finds it first, so one changed file is one denial and
+one alert. Fire, claim and launch tell it as they refuse it. The Heartbeat and every
+sync (start-up, apply, reapply, rollback, Keep) tell it before anything is repaired
+(`page_refresh.report_changed`, grouping one pass's jobs by file): the cron service
+writes the same uncounted denial on every enabled job of that file under the store lock,
+then sends one alert through the gateway's hook (`set_changed_script_alert`) after the
+lock and off the caller's path, then keeps the alert's failure hash, so the same change
+on the same job is not sent again; nothing is dispatched. The hash is the alert text's,
+which names no digest, so a second, other change of one job inside the reminder window
+is not told again; two jobs on one file found in two passes may be told twice (the safe
+side). A gateway that dies between the denial and the alert leaves the denial in
+Schedule, with no alert. Nothing ran, so the denial clears the earlier run's output and error kind (a usage-limit
+hold would show it as held, not refused); the result's time stays. A sync tells an outgoing job too (one whose script the page no
+longer names) before it removes the job and its file. A file whose denial could not be
+written is not repaired by that sync, and an outgoing job on it is not removed, nor its
+file deleted, so the change stays for the next finder; that sync finishes the other
+jobs and then fails, so Apply, rollback and Keep say the sync failed (the person's
+Keep shows a warning under its outcome line to restart Kiro Crew, whose start-up sync retries it)
+and start-up logs it and goes on; a second report of a job whose
+alert is still on its way sends nothing; the alert's hash is kept only while the job
+still holds that denial; and the Heartbeat and the launcher report from the read that
+decided, never a second one. Three known limits change only when or how often the owner
+is told, never whether a changed script runs: the launcher reads the file once, checks
+its sha256 against the approved digest and today's policy on those exact bytes, and
+sends only them to the child (`cron_script_verified`; pinned by
+`test_cron_script_verified.py::test_a_file_that_no_longer_matches_runs_nothing`,
+`::test_a_pinned_body_todays_policy_refuses_never_reaches_the_child` and
+`::test_a_pinned_file_gone_before_launch_is_a_refusal_not_a_failure`). First, the sync,
+the launcher and the fire-time vet each read the file, so a file changed between two
+reads is refused by the later one and may be told late. Second, a scheduled tick's alert
+does not go through the pending set, so it can repeat one a Heartbeat or sync still has
+on its way. Third, an apply that renames a type after the old job's denial could not be
+written still removes the old job and its denial; the new job is added OFF until the
+owner turns it on
+(`test_dashboard_page_refresh.py::test_a_new_or_changed_script_waits_for_the_owner_and_an_unchanged_one_keeps_its_yes`).
+A link put at the name after the claim check and pointing at the approved bytes runs
+those bytes at launch with no alert; the next fire-time vet refuses the link and tells
+it.
+A Schedule turn-on of a changed script is refused to the owner in its own
+answer. A new version the Bot applies is a new file under a new name, never a change. An apply that turns a swapped job off says so in its
+reply (`turned_off`, counted only for a job that stays: one a renamed type replaces is
+the `added` job), as it says a new script waits for the owner. A resolver error on a refresh
+file (gone, a link outside the script roots, a link loop) is the same changed-script
+refusal at fire, claim and launch, never a counted failure, when the file no longer holds
+its bytes; over intact bytes the resolver's own error stands, so no false alert. While a Bot is paused its schedule runs nothing, a changed file included; the first tick
+after Resume refuses and alerts. A Heartbeat starts only
+jobs it can run: one it would
+refuse or skip is left for its scheduled tick, which writes the row, except a changed
+script, which it reports at once (above). A real script error and a
+record the door refuses for its content count as failures, and an ordinary script cron keeps
+every failure.
+
+The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
+model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
+person presses the Dashboard tab's **Refresh data** button (`POST
+/api/members/{slug}/dashboard/refresh`, the press the host owner's alone (a Shared Crew teammate, who reads the bar, is refused: `require_owner_dashboard_request(host_only=True)`), one press per 30 s per page;
+`GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
+field bound to its whole record (`latest.<type>` or its `.data`; one bound to a part, such
+as `latest.ci.data.failed` "Failed", names no source), and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
+bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
+has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
+known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
+waiting for the Crew's owner. When the page in force, its records or its jobs cannot be read, the read and the press answer 503
+`refresh_state_unreadable` and the bar shows its read-failed notice, never "no scripts" or "no data". A cron store that cannot be read fails the read only for a page that declares refresh scripts; a page with none has no bar. Records not built yet (`SlotFoldNotReady`: after a start, or a fold too large to keep) are no error: each source keeps its on/off state and the Refresh button, with no age (`aged` false, the row names the source alone) and never "no data yet"; while any source has no age the bar reads again every 5 s (`UNBUILT_POLL_MS`, a read of unbuilt records costs nothing), so the ages appear soon after the page's own read builds them; past a minute of no age (records too large to keep never get one) it falls back to its normal poll (`UNBUILT_POLL_FOR_MS`). The countdown and the press answers do not depend on those records. A job is a source's only while it runs the page's current script for that type, so a retired one a failed sync left does not stand in for it. The state read reads the page in force once and matches jobs and builds sources from that one read. A press that starts nothing makes the same read before it answers, so a page, store or records that cannot be read answer 503 `refresh_state_unreadable`, not `refresh_not_started`; a press that does start answers with `recording` and `paused` as it found them. The countdown shows only while some source can run, and a script's error rides in the "Ask the agent" draft fenced as data (`buildErrorPrompt`), never in the request's own words; and a failed read's notice stays up through the bar's next poll (`useHeldReadError`). A source whose job was deleted in Schedule reads `missing`: it is stopped like a changed script, with one notice asking for the page to be applied again, and the button is not offered for it. A press that answers it after its scripts started (`started` in the body) spent its 30 s, so the bar holds the button and reads the state again rather than saying the press failed. A press on a paused Bot answers 409 `refresh_bot_paused` and spends nothing (its schedule skips every run, so nothing would start), and the read's `paused` holds the button with a line saying so; a press on a cron store that cannot be read answers 503 `refresh_state_unreadable`; a press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+spend the 30 s. The bar shows a failing script, a failed read and a refused press as
+error notices. Each source has one repair line: a changed script's notice, else a failing
+one's (its raw error goes only into the agent prompt), and a source with a notice gets
+no turn-on link and no "owner turns it on" tail on its row. Every notice offers "Ask the agent" (`errors-use-error-notice`): staged in the Bot's
+own chat box, or a navigation through the Members page's leave guard.
+
+The owner turns a job on, and reads its source
+before that, on the Schedule page: the job row's source view checks the file against
+the digest its name holds and refuses to show bytes that do not match
+(`cron_script_source`). A run's outcome is Schedule's run row; a failed run also writes
+its failure onto the page (`record_cron_failure`), a refused or skipped one does not.
+
+## Summary fields run a model only on change
+
+A package may also carry `summaries` (`artifact_store/dashboard_summaries.py`): up to
+four `{name, from, prompt}` entries, `from` naming refresh types of the same package,
+versioned like `refresh`. `dashboard/page_summaries.run_due` runs on each Heartbeat and
+after each script record lands (the record route schedules it): it hashes each
+summary's inputs (the latest `custom.latest.<type>.data` of its `from` types) and calls
+the configured `background` model (`run_bg_oneliner`) only when the record the page
+shows was written for other inputs. One run per Bot at a time.
+
+**Off until the owner turns it on.** A summary's yes is standing consent to send the
+Bot's page data to a model with no one watching, and data sent cannot be recalled, so it
+is off until the machine owner turns it on, as a refresh script is (Bolin's choice,
+on Slack). Turning one on is the `members.dashboard_summary_on` row of `OWNER_RULES`
+(`shared_crew/teammate_rules.py`, a security reason), held in the route because only the
+body tells a turn-on from a turn-off; a Shared Crew teammate may turn one off, which only
+takes the consent back. The yes is to its definition (`definition_digest`: name, sources and
+prompt), so a changed prompt or source is off again until it is turned on. It is kept
+in `crew-panels/<slug>.dashboard-summaries-on.json` (`turned_on`, `turn_on`), which only
+the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own on.
+No other record in that directory can share its name: a panel record is
+`<slug>.json`, every other per-Bot record `<slug>.<kind>.json`, and a slug holds no
+dot. Only the page in force's definitions are kept, and deleting the Bot drops the list
+(`forget`). The one reader, `turned_on`, is strict: only a missing list is empty, and
+one that cannot be read raises `TurnedOnUnreadable`, never "off". The bar's state read
+then answers with its refresh rows as they are, no summary rows and
+`summaries_unreadable`, and the bar shows its read error where the summaries go, with a
+**Retry** that reads the state again and starts no script;
+a pass skips, with no prompt and no blank; a write is not made; and a toggle answers the
+same 500 and leaves the list as it is, so one toggle never drops the other summaries'
+yes. Before the yes none
+of the summary's sources is read, noted or sent (`_run_once` filters, and
+`_still_wanted` checks again once the session is had, for the owner's yes and today's
+policy both, `_effectively_on`). Each prompt between that check and the send holds a
+permit in memory (`_pending_send`, `_Permit`). It is void once the Bot is deleted
+(`forget`), its page commits (adopt, apply, rollback, in `instance._commit`, before the
+new record is published), or a toggle takes its yes back (an off, or a definition the
+page in force no longer holds); nothing makes a void permit good again, so a turn-on
+after a turn-off starts a fresh pass instead. At the gate it is void too when the config
+snapshot the gateway holds (`live.snapshot()`, where a Bot deleted from the CLI lands
+on the watcher's next poll) or the installed credential policy that redacted its inputs
+is another object than when the session check began (taken before it, and a check
+during which either moved refuses the send, and the run goes round once more under
+the state in force then (`_StateMoved`, once per run), so an unrelated reload never
+leaves the only update unsent). The model is picked from the config the gateway holds
+(`live.snapshot()`, a disk read only with no watcher armed), the one the check and the
+gate compare against, and a check that finds another config there refuses the send the
+same way, so the run picks again: both are replaced whole when they change,
+so the comparison is by identity, with no disk read (`_held_state`, declared in
+`platform.context.PEEK_CALLERS`). The session check reads the page
+and the yes under their write locks, after the permit is held, so a commit or a
+turn-off is either read there or voids it. The next tick asks again under what is in
+force then. That gate stays in memory: the transport calls it on the event loop
+under its write lock, where no file is read. The bar's state read takes ONE read of the page in force, and its refresh rows and
+each summary's definition, digest and labels come from it, so one answer never pairs
+two versions. It lists each summary
+(`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
+not run, its row reads "blocked by the security policy and not running", and the owner
+keeps only **Remove approval**, which takes a saved yes back), and the sources (by the labels the age line shows) and prompt
+the yes is to, scrubbed, which its row shows so the owner sees what they turn on;
+beside it `summary_calls_an_hour` (24). The owner's row of a summary that is off or on
+says what it costs, in one sentence ("Uses model credits only after a change in
+{{sources}}, at most {{calls}} calls an hour.", worded so the number of sources does not
+matter): it is the consequence the owner must see before
+acting, so it stays on the row; an off one's **Turn on** has a tip saying it writes a
+short text on the page, and an on one ends in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
+`"on": false` to turn it off: the digest alone names the definition, since the name
+the bar shows is scrubbed; checked and saved under the page's write lock, 409
+`summary_changed` when the page holds no such definition, 503 `summary_busy` while an
+apply holds the lock; an agent is refused both, and a turn-on takes the row above, so a
+Shared Crew teammate is refused it. Each toggle is written to the security log under the same
+locks, off the loop (`turn_on`'s `audit`, critical): a turn-on only once its record is
+written, else 500 `summary_not_audited` with nothing saved, since the yes is a standing
+grant to send data; a turn-off always, its record after, logged if it fails; a toggle that
+saved queues a summary pass at once, so a turn-off blanks the field without waiting for
+a Heartbeat or a refresh record). The bar asks `useOwnerOnlyAction` for that row: a
+teammate sees each row on or off, with **Turn off** on an on one and no **Turn on**.
+A refused toggle whose summary the read after it no longer lists (an apply replaced its
+definition) is said at the bar, with a dismiss, since no row is left to say it under.
+
+**What the page shows, on and off.** Every write goes through one door,
+`_record_if_current`, under the page's write lock: text (an answer, the over-budget
+note, the shared-session note) needs the summary effectively on there (turned on and
+not refused, `_effectively_on`), and a blank needs it off or the field to show another
+definition's text, so a reply that arrives after **Turn off** is dropped and a turn-on
+racing the clean-up keeps its answer. Each record carries the definition that wrote it
+(`data.definition`), so the record itself says whose answer it is, after a restart too.
+A field showing text of an off summary, of another definition (the name kept with a new
+prompt or source), or of no noted definition (an older record) is blanked on the next
+pass (`_clear_answers`), with no model call; one pass runs per Bot at a time, so no
+answer of its own lands between the read and the blank. Until then the page does not
+show it: the live page's one value reader (`LivePage._values`, the first paint and every
+frame) withholds a field bound into a summary's record whose `data.definition` is not
+the page's definition of that summary, so it reads as missing; the blank is still
+written for the other readers of the fold (an agent's `read_fields`). Each pass of a page that has
+summaries reads the fold once, already built (`cold=False`), as the refresh bar does.
+
+| State \ event | Turn on | Turn off | Reply arrives | Gateway stops | Policy changes |
+|---|---|---|---|---|---|
+| Off | yes saved; a pass writes once its inputs are there, a call is left and the Bot is not paused | nothing | (none in flight) | nothing | stays off |
+| On | nothing | yes dropped; a pass blanks | written with its definition | the record keeps its definition | off: next pass blanks |
+| Refused | yes saved; nothing runs | yes dropped; blanked | (none in flight) | nothing | allowed: runs, as On, if yes saved |
+| Reply in flight | its permit stays void | permit void: not sent, or not written | written only if on | lost; nothing written | not sent (another policy) or not written |
+| Shared-session notice | nothing | next pass blanks | (no call) | the record keeps its definition | next pass blanks |
+| Name kept, new definition on | runs; the old text is blanked first | old text blanked | an old definition's is dropped | old text blanked once | as Off or Refused |
+| Name kept, new definition off | as Off | old text blanked once | (none in flight) | old text blanked once | stays off |
+| Record with no noted definition | as On | blanked once | written with its definition | blanked once, then its own answer | blanked once |
+
+Each cell that writes is a test in `test/test_dashboard_page_summaries_states.py`, or in
+`test/test_dashboard_page_summaries.py` where one already pinned it.
+
+**Call limit.** A Bot's summaries make at most `CALLS_PER_HOUR` (24) model calls in any
+`WINDOW_S` (one hour), 576 a day, counted for the Bot and not per summary name, so a
+renamed summary adds none. Each call takes its place in the book before the prompt is
+sent (`_book_call`, in `run_bg_oneliner`'s `confirm_session`, off the loop), counted
+from the latest the prompt can go out (`TIMEOUT_S` after, since that bounds the drive,
+the send permit's wait included), so a slow send adds none and nothing is settled
+after the call; a prompt then refused by the send gate gives its place back
+(`_unbook_call`). A failed call keeps its place. A time ahead of the clock (it stepped
+back) still counts, and one further ahead than any place is taken for counts as that
+far and is kept so, so a clock that was years ahead stops summaries an hour at most. A known limit: a clock
+corrected forward by more than an hour drops the earlier places, which allows at most one
+more hour's calls early. A
+rejected model's fallback is off (`retry_rejected_model=False`): one place sends at most
+one prompt. An answer cut at a token or request cap is a failed call
+(`limits_fail=True`), never recorded as the summary of those inputs. An over-budget note (inputs over `MAX_INPUT_CHARS`, 8000 JSON characters,
+never cut) spends no call and is not held by the limit.
+
+**A conversation of its own.** No Bot's data goes into a conversation another Bot's
+summary, or any other caller, reads. On a backend with no multiplexed runtime
+(`_bg_backend_supports_runtime`) every background call shares one provider-backed
+session, so no session is had at all: each summary's field reads `SHARED_SESSION_TEXT`
+("Not summarized: this backend shares one background session."), written once however
+its data moves, with no call and no place taken (`_say_shared`); the note is about the
+backend, not the data, so once the backend has sessions of its own the summary is due
+again (`due` never takes the note for current). On the multiplexed runtime each call is
+its own session, destroyed with its transcript after the call; a call that still gets
+the shared session (the runtime fell back to it) is refused before anything is sent
+(`shares_background_conversation`), writes the note and keeps its place, so such
+refusals, each of which recycles the shared session, are held to the hourly limit.
+
+**What is written.** The answer lands as `custom.latest.<name>` (`data.text`, writer
+`gateway:summary`, and `data.inputs_digest`, the inputs it was made from), so a page
+shows it with its own `at`. A result is written only while its definition is still in
+force, checked under the page's write lock (`instance.write_lock`) together with the
+append (`_record_if_current`); the model call is never under it. The append can wait
+up to 5 s for the crew-log writer under that lock, so an apply or rollback of the same
+page waits that long at most; that wait is accepted. Data that changed
+during the call does not drop the answer: it is kept with its own time and digest, and
+the next run finds it behind and redoes it. A blank reply writes nothing. Every summary
+record is scrubbed and capped at the one door it goes through (`page_summaries._record`),
+masked on the text as the model wrote it before its lines are joined, through the
+platform redactor (`redact_via_context`). A summary's inputs are each source's data as
+the page may show it (`_page_safe`: session keys dropped, strings redacted), and a row a
+summary wrote is never read as a source's data. Each summary after the first in one
+pass reads the fold again.
+
+**When nothing is sent.** With the Crew Dashboard off (`crew_panel_enabled`) or
+crew-log recording off, no run starts and no answer is written (`_may_reach_model`). A
+paused Bot starts no summary call: its pause is read on its DM binding's slot
+(`_pause_key`), the key the pause is held under, which is not always the page's slot. A
+binding that is there and cannot be read, or that cannot even be looked at (any `lstat`
+error but a missing file), leaves the pause unknown (`None`), and no call is made.
+The switch, the pause, the definition and the sources' digest are checked again once
+the background session is had (`confirm_session`), and a memory-only `prompt_gate`
+stops the send when the Bot was paused, recording turned off or the Crew Dashboard
+switched off while another turn held the send permit (read from the live config
+watcher's snapshot). A summary whose name, prompt or a source it reads today's redactor refuses
+(`refused_by_policy`) is refused at save; one saved before a policy change is off,
+over-budget note included,
+while its page opens (the stored read checks shape only, `parse_package`) and its other
+summaries run.
+
+**The book** (`_dashboard-summary-book.json` in the gateway-only `crew-panels` directory, beside the turned-on list; it starts with `_`, which no slug does,
+written by the gateway alone and masked from every sandbox, since its call times are the
+hourly limit) holds each Bot's call times alone, never text, under a file lock beside a thread lock (`dashboard/book_lock`), since
+`kirocrew agent delete` writes it from another process. Only a missing book reads as
+empty: one that cannot be read or parsed runs no summary, is left as it is and is
+logged once, with no disk read on the loop. A bad row in a readable book (not an object,
+or call times that are not a list of numbers) is dropped and the run goes on, as is any
+other key an older book kept; deleting a Bot drops its row (`page_summaries.forget`). A summary
+never builds or waits for the `custom` fold, as the refresh bar does not:
+`latest_records` reads only what is already folded (`cold=False`) and answers `{}`
+otherwise, and the next record or Heartbeat ticks again once the page's own read built it. A tick that arrives during a Bot's
+run makes that run read the fold once more when it ends.
+
+## A stale page gets one upgrade hint
+
+On a Heartbeat, `page_upgrade.note_for` names each agentic field of the page in force
+that goes stale (`stale_after_seconds` above 0) and whose name says a fold or a refresh
+script could feed it (`stale_prone_fields`, a word table that only suggests). The hint
+rides the Heartbeat's own turn, with no wake or model call of its own, while the Crew
+Dashboard is on and the operator has not switched `kirocrew-panel` off for that Bot,
+whole or one tool, as the panel mount does (`member_has_page_tools`), and while no
+Slack thread or DM mirrors the Heartbeat's reply (`mate_thread_wakes._mirrored`): the
+question is the owner's, in the Bot chat. It asks the Bot to leave the page as it is and ask its owner
+once in its chat, with an `[OPTIONS: ...]` line, whether to make one new page version;
+only their yes leads to a save and apply, which one `dashboard_rollback` undoes. So it has
+no switch. A default page never adopted (version 0) and a page that changed during the
+read carry none. A wake that started notes the version (the turn block's page,
+`dashboard_agentic.page_in_force`) in `BOOK_NAME` in `crew-panels`, or in memory when
+the book cannot be written, named with a leading
+`_` so no panel record can share it; the book is read strictly (unreadable: no hint, said
+once) and written under `book_lock`, as the Bot's delete (`forget`) is. Off in an LTS
+build. Bolin's ruling: `docs/decisions/2026-12-24-a-stale-bot-page-gets-one-heartbeat-hint.md`.
 
 ## Four states, derived
 

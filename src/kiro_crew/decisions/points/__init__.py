@@ -40,6 +40,7 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew.credential_cut import MARK, cut_head, cut_tail, without_unread_keys
 from kiro_crew.decisions.gate import MAX_UNCLIPPED_SCAN_CHARS
+from kiro_crew.decisions.scan_text import readable
 
 logger = logging.getLogger(__name__)
 
@@ -79,11 +80,14 @@ def clip_message(text: str | None, limit: int) -> str:
     so a start cut short before a key gives its room to the end. A *limit* with no room
     for the join keeps the start alone.
 
+    A run escaped too deep to read is left out first (``scan_text.readable``), so neither
+    cut can end inside one.
+
     ``cut_tail`` reads all the text it is given. A message longer than the gate reads
     (``gate.MAX_UNCLIPPED_SCAN_CHARS``) is refused unsent, so only that much of its end is
     read.
     """
-    text = text or ""
+    text = readable(text or "")
     if len(text) <= limit:
         return text
     if limit <= len(MESSAGE_JOIN):

@@ -40,6 +40,7 @@ import typing
 from pathlib import Path
 
 import pytest
+import source_corpus
 import yaml
 from source_corpus import repo_root
 
@@ -107,7 +108,7 @@ _BASE_NAMES = frozenset("""
     _search_deny_target _should_carry_xattr _spawn_policy_denial _tool_matches
     _unc_agents_root _unc_agents_root_cache _unc_data_home_root _unc_data_home_root_cache
     _validated_name_holds asdict audit_bash_exfiltration computer_use_action_classes
-    computer_use_action_from_title contextmanager current_context dataclass
+    contextmanager current_context dataclass
     dataclasses_replace edit_target_candidates effective_denied_regexes_from_config
     emit_internal_read_audit event_is_spawn_run field fire_tool_hooks get_global_hook_store
     hook_gate_kwargs hooks_config_from_config_dict identity_grant_covers_child is_edit_call
@@ -192,7 +193,12 @@ _LATER_MOVES: dict[str, dict[str, str]] = {
         "_fail_closed_on_gate_crash": "def (judge: 'Any') -> 'Any'",
         "HookManager": "class",
     },
-    "tool_identity": {"_cu_read_only_auto_approve": "def (tool_name: 'str') -> 'bool'"},
+    "tool_identity": {
+        "_cu_read_only_auto_approve": (
+            "def (mcp_tool_name: 'str', mcp_server_name: 'str', *, "
+            "mcp_identity_trusted: 'bool') -> 'bool'"
+        )
+    },
 }
 
 _FIRST_SPLIT = frozenset(name for names in _BASE_OWNERS.values() for name in names)
@@ -200,7 +206,7 @@ _MOVED = _FIRST_SPLIT | {name for names in _LATER_MOVES.values() for name in nam
 
 #: Definitions added to the owners after the split, by owner. Kept apart from
 #: ``_BASE_OWNERS`` because the base names and shapes are a frozen record of the
-#: one-module file; these are the tool gate's tiers (``gate_tiers``), the table's own
+#: one-module file; these are the tool gate's tiers (``gate_tiers``, ``gate_spec_tiers``), the table's own
 #: checks (``gate_table``) and its typed input (``ToolCall``, beside the extraction it
 #: absorbed).
 _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
@@ -209,6 +215,13 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _rule_sensitive_bash _rule_exfil _tier_param_paths _tier_write_protected
         _tier_deny_rules _tier_mcp_auto_deny _tier_search_target _tier_governance
         _tier_app_own_server _tier_operator_grants _tier_read_only
+        """.split()),
+    "gate_spec_tiers": tuple("""
+        _spec_builtin_names _spec_command_granted _spec_write_granted _spec_read_granted
+        _spec_command_composed _command_matches_any _tier_spec_shell_allowlist
+        _command_is_read_only _is_spec_write_call _write_target_uncovered
+        _tier_spec_write_allowlist _tier_spec_denies _tier_spec_unjudged_denies
+        _tier_spec_builtin_grant grant_spec_builtin
         """.split()),
     "gate_table": ("shell_rules", "gate_tier_problems"),
     "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
@@ -280,7 +293,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``safe_read_file_bytes_nolink`` takes a keyword-only ``opened_path_allowed=None``
 #: (the dashboard save's ``view_file`` asks the read ceiling of the opened
 #: descriptor), so its callers fit too.
-_BASE_SHAPE_DIGEST = "3760ae5ca1a2b520148f62a4afc4c2eca4ce6acfb076a59921bbaf027f5f4c5c"
+#: ``_script_hooks_capability_denied`` and ``_audit_governance_hook_decision`` take a
+#: trailing ``agent=""`` (the hook's own agent), and the first a trailing
+#: ``spec_origin=""`` (its spec's origin), so every existing caller still fits.
+_BASE_SHAPE_DIGEST = "f6e1fdbe1c198a43a2f81d3191dc85763dd1a6586c81d65d670eda0cd1087d60"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
@@ -297,8 +313,8 @@ _FACADE_DEFS = (
     "FileTooLargeError",
     "ScriptHook",
     # The ``app-browser-sites`` gate row: a thin row whose body is imported at call time
-    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` is at its line cap
-    # and a new owner module would add one to every MCP listing's import count.
+    # from ``apps.browser_sites``. It stays here because ``gate_tiers`` was at its line
+    # cap then and a new owner module would add one to every MCP listing's import count.
     "_tier_app_browser_sites",
     # The ``app-own-tools`` gate row, kept here for the same two reasons: its body is
     # imported at call time from ``apps.own_agent_tools``.
@@ -1282,10 +1298,12 @@ def test_the_patch_target_reader_sees_every_spelling(source: str, expected: set[
     assert _facade_writes(source) == expected
 
 
+@source_corpus.untraced()
 def _patched_facade_names() -> set[str]:
     return {name for _, text in _test_sources() for name in _facade_writes(text)}
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_hooks_composition_contract")
 def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:
     """Non-vacuity on the real corpus, not only on synthetic sources."""
     patched = _patched_facade_names()
@@ -1310,7 +1328,6 @@ def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:
         "sel",
         "_governance_denial",
         "persisted_hook_store",
-        "_cu_read_only_auto_approve",
     } <= patched, sorted(patched)
     assert sorted(name for name in patched if not hasattr(hooks_mod, name)) == []
 
@@ -1370,6 +1387,7 @@ def _runtime_shadows(source: str) -> dict[str, list[int]]:
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_hooks_composition_contract")
 def test_no_owner_binds_a_name_the_tests_patch_on_the_facade() -> None:
     """The seam the whole technique rests on. A patch of ``hooks.<name>`` reaches a
     moved call site only while that site reads the name out of the facade's globals, so

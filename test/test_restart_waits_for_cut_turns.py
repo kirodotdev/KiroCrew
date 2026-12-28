@@ -176,3 +176,57 @@ async def test_a_restart_never_cancels_or_outwaits_a_hung_turn(
         assert not restart.turn.done(), "a hung turn must be left to the exit, not cancelled"
     finally:
         restart.turn.cancel()
+
+
+def _marks_saved(restart: _Restart) -> Callable[[object], Awaitable[None]]:
+    """Stands in for ``save_at_exit``; any later turn of the loop shows in the order."""
+
+    async def _save(state: object) -> None:
+        assert state is restart.state
+        restart.order.append("marks saved")
+        asyncio.get_running_loop().call_soon(restart.order.append, "the loop ran")
+
+    return _save
+
+
+@_RESTARTS
+@pytest.mark.asyncio
+async def test_a_restart_saves_who_wrote_in_each_chat_with_nothing_after_it(
+    run, ends_with, monkeypatch, _first_save_skipped
+):
+    """A turn that opened after the save would come back as if nobody had written it."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    restart = _Restart()
+    restart.turn.set_result(None)
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _marks_saved(restart))
+    await asyncio.wait_for(run(restart, monkeypatch), timeout=30)
+    assert restart.order[restart.order.index("marks saved") + 1] == ends_with, restart.order
+
+
+@pytest.mark.asyncio
+async def test_a_refused_exec_takes_the_saved_marks_back(monkeypatch, _first_save_skipped):
+    """The loop runs again until the process exits, so a mark could change after the save."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    restart = _Restart()
+    restart.turn.set_result(None)
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _marks_saved(restart))
+
+    async def _withdraw() -> None:
+        restart.order.append("marks taken back")
+
+    async def _exit(_target) -> None:
+        restart.order.append("exit")
+
+    monkeypatch.setattr(kept_wake_marks, "withdraw", _withdraw)
+    monkeypatch.setattr(updates, "exit_after_failed_restart_exec", _exit)
+
+    def _refuse(*_a, **_k) -> None:
+        raise OSError("exec format error")
+
+    restarting = _dashboard_restart(restart, monkeypatch)
+    monkeypatch.setattr(updates, "reexec_python_module", _refuse)
+    await asyncio.wait_for(restarting, timeout=30)
+    left = [step for step in restart.order if step != "the loop ran"]
+    assert left[-3:] == ["marks saved", "marks taken back", "exit"], restart.order

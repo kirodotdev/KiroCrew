@@ -75,8 +75,8 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
       fetch('/api/models?backend=' + encodeURIComponent(backend)).then(j) as Promise<
         { model_name: string; display_name?: string; description?: string }[]
       >,
-    chatSlotSelectionCapabilities: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/selection-capabilities').then(j) as Promise<{
+    chatSlotSelectionCapabilities: (slot: string, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/selection-capabilities', signal ? { signal } : undefined).then(j) as Promise<{
         known: boolean
         backend?: string
         /** `null` before a session reports, where only a live session on its harness can say. */
@@ -111,8 +111,8 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         pin_row?: { pin: string; row: string }
       }>,
     /** The steering files this chat receives, read-only (`handlers/chat_steering.py`). */
-    chatSlotSteering: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/steering').then(j) as Promise<ChatSteering>,
+    chatSlotSteering: (slot: string, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/steering', signal ? { signal } : undefined).then(j) as Promise<ChatSteering>,
     /** Switch one row's file off (or back on) for this chat; answers the list as it now reads. */
     chatSlotSteeringSwitch: (slot: string, path: string, off: boolean) =>
       put('/api/chat/slots/' + encodeURIComponent(slot) + '/steering', { path, off }).then(j) as Promise<ChatSteering>,
@@ -147,15 +147,15 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  `harness_managed` names the backend when the session compacts on its
      *  own (KAS); there the global threshold is left to the backend, and an
      *  override or agent default compacts sooner. */
-    chatSlotAutocompact: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact').then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; min: number; max: number }>,
+    chatSlotAutocompact: (slot: string, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', signal ? { signal } : undefined).then(j) as Promise<{ pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null; harness_managed?: string | null; min: number; max: number }>,
     /** Set (number) or clear (null) this slot's auto-compact threshold override. */
     setChatSlotAutocompact: (slot: string, pct: number | null) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/autocompact', { pct }).then(j) as Promise<{ ok?: boolean; pct: number | null; global_pct: number; agent_pct?: number | null; agent?: string | null }>,
     /** This slot's own turn time limit in seconds (null = follows the global
      *  `agent.chat_turn_timeout_secs`, reported as `global_secs`). */
-    chatSlotTurnTimeout: (slot: string) =>
-      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/turn-timeout').then(j) as Promise<SlotTurnTimeout>,
+    chatSlotTurnTimeout: (slot: string, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/turn-timeout', signal ? { signal } : undefined).then(j) as Promise<SlotTurnTimeout>,
     /** Give this slot its own turn time limit (whole seconds), or null to follow the global. */
     setChatSlotTurnTimeout: (slot: string, secs: number | null) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/turn-timeout', { secs }).then(j) as Promise<SlotTurnTimeout & { ok?: boolean }>,
@@ -194,21 +194,21 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/auto-mode', { enabled: false }).then(j) as Promise<{ ok: boolean; auto_mode: boolean }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =
      *  this machine) plus the configured profiles to choose from. Owner-only. */
-    chatSlotEnvironment: (slot: string) =>
-      isLookPreviewFrame() ? Promise.resolve(lookPreviewSlotEnvironment()) : get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment').then(jSlotEnvironment) as Promise<SlotEnvironment>,
+    chatSlotEnvironment: (slot: string, signal?: AbortSignal) =>
+      isLookPreviewFrame() ? Promise.resolve(lookPreviewSlotEnvironment()) : get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment', undefined, signal).then(jSlotEnvironment) as Promise<SlotEnvironment>,
     /** Read-only view of a REMOTE session's workspace: list a directory or read a
      *  file, relative to the profile's working directory. Owner-only. */
-    chatSlotEnvironmentList: (slot: string, path: string) =>
-      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=list&path=' + encodeURIComponent(path)).then(j) as Promise<RemoteDirListing>,
-    chatSlotEnvironmentRead: (slot: string, path: string) =>
-      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=read&path=' + encodeURIComponent(path)).then(j) as Promise<RemoteFileContent>,
+    chatSlotEnvironmentList: (slot: string, path: string, signal?: AbortSignal) =>
+      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=list&path=' + encodeURIComponent(path), undefined, signal).then(j) as Promise<RemoteDirListing>,
+    chatSlotEnvironmentRead: (slot: string, path: string, signal?: AbortSignal) =>
+      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=read&path=' + encodeURIComponent(path), undefined, signal).then(j) as Promise<RemoteFileContent>,
     /** State and machine metrics of a remote session's workspace (never starts it). */
-    chatSlotEnvironmentHealth: (slot: string) =>
-      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/health').then(j) as Promise<RemoteEnvironmentHealth>,
+    chatSlotEnvironmentHealth: (slot: string, signal?: AbortSignal) =>
+      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/health', undefined, signal).then(j) as Promise<RemoteEnvironmentHealth>,
     /** Read-only git view of a remote session's workspace root. `from` is a
      *  renamed file's old path, so its diff reads the HEAD side there. */
-    chatSlotEnvironmentGit: (slot: string, op: 'git_status' | 'git_log' | 'git_diff', path = '.', from?: string) =>
-      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=' + op + '&path=' + encodeURIComponent(path) + (from ? '&from=' + encodeURIComponent(from) : '')).then(j) as Promise<RemoteGitResult>,
+    chatSlotEnvironmentGit: (slot: string, op: 'git_status' | 'git_log' | 'git_diff', path = '.', from?: string, signal?: AbortSignal) =>
+      get('/api/chat/slots/' + encodeURIComponent(slot) + '/environment/browse?op=' + op + '&path=' + encodeURIComponent(path) + (from ? '&from=' + encodeURIComponent(from) : ''), undefined, signal).then(j) as Promise<RemoteGitResult>,
     /** Read-only readiness check: Coder sign-in, each profile's template, git logins. */
     sessionEnvironmentsCheck: () =>
       post('/api/session-environments/check').then(j) as Promise<SessionEnvironmentsCheck>,

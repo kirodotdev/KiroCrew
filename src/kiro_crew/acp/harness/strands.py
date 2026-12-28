@@ -72,7 +72,9 @@ from kiro_crew.acp.harness.strands_presets import (
     strands_preset_flags,
 )
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
+from kiro_crew.acp.mcp_relay_note import NOTES_ENV
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
@@ -824,6 +826,9 @@ def strands_mcp_config(elements: list[Any]) -> dict[str, Any] | None:
             for pair in element.get("env") or []
             if isinstance(pair, dict) and isinstance(pair.get("name"), str)
         }
+        if isinstance(args, list) and RELAY_MODULE in args:
+            # The CLI passes a server few of its own variables, and fills this in from them.
+            env[NOTES_ENV] = f"${{{NOTES_ENV}}}"
         servers[name] = {
             "command": command,
             "args": [str(arg) for arg in args] if isinstance(args, list) else [],
@@ -1433,10 +1438,19 @@ class StrandsLaunch(ProcessAdapter):
         self._state_dir = _state_dir(ctx.home)
         await asyncio.to_thread(os.makedirs, self._state_dir, 0o700, True)
         try:
+            # A relaunch sees ``_model`` after the prior launch replaced a foreign
+            # pin with its fallback. Keep judging the original pin recorded by that
+            # launch, so retries, respawns and reconnects cannot erase the refusal.
+            requested = getattr(session, "model_pin_scoped_out", "") or ctx.model or session._model
             model_args = await asyncio.to_thread(
-                strands_launch_model_args, ctx.model or session._model, _strands_configured_model
+                strands_launch_model_args, requested, _strands_configured_model
             )
             picked = strands_launched_model(model_args)
+            # A pin is launched verbatim or not at all, so any other pick means this
+            # launch left the pin off: recorded for a sub-agent that named it.
+            session.model_pin_scoped_out = (
+                requested if requested and requested not in (DEFAULT_MODEL, picked) else ""
+            )
             entry = await asyncio.to_thread(_strands_provider_entry_for, picked)
             if entry is None:
                 self._preset_flags, self._entry_names, self._entry_id = {}, {}, ""

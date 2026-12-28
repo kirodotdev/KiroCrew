@@ -7,10 +7,11 @@
  * with `waiting_until`), so stubbing that response renders the real page: real
  * classes, real Tailwind output, real theme tokens.
  *
- * Three scenes: `rows` is the job list with one job waiting to start, one
- * executing and one idle; `panel` is the job panel's banner in the waiting and
- * the executing state; `backoff` is the job list with two failing jobs, one
- * whose failure delay ends while the page is open and one still delayed.
+ * Four scenes: `rows` is the job list with one job waiting to start, one
+ * executing, one waiting for an approval and one idle; `panel` is the banner
+ * of the first three; `backoff` is the job list with two failing jobs, one
+ * whose failure delay ends while the page is open and one still delayed;
+ * `missed` is a paused one-shot whose time passes while the page is open.
  *
  * Theme via query string: ?theme=dark|light
  */
@@ -68,9 +69,12 @@ const failing = { last_status: 'error', last_run_ts: NOW - 540, consecutive_fail
 const JOBS = scene === 'backoff' ? [
   job('back0001', 'delay-just-ended', { ...failing, failure_backoff_until: NOW + 1, next_run_ts: NOW + 240 }),
   job('back0002', 'delay-still-ahead', { ...failing, failure_backoff_until: NOW + 1800, next_run_ts: NOW + 1860 }),
+] : scene === 'missed' ? [
+  job('miss0001', 'book-the-room', { enabled: false, user_paused: true, cron_expr: null, schedule: 'at 09:00 AM UTC', at: NOW + 1, next_run_ts: null }),
 ] : [
   job('wait0001', 'nightly-export', { is_running: true, running_since: DUE, waiting_until: STARTS_AT }),
   job('run00001', 'nightly-backup', { is_running: true, running_since: DUE }),
+  job('appr0001', 'nightly-deploy', { is_running: true, running_since: DUE, command: '', message: 'Deploy the docs' }),
   job('idle0001', 'nightly-digest', { last_status: 'ok', last_run_ts: DUE - 86400 + 600 }),
 ]
 
@@ -85,7 +89,8 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   if (path === '/api/crons') return json({ jobs: JOBS, server_tz: 'UTC', default_tz: 'UTC', host_tz: 'UTC' })
   if (path === '/api/cron-folders') return json([])
   if (path.startsWith('/api/crons/') && path.includes('/history')) return json({ runs: [], total: 0 })
-  if (path.startsWith('/api/')) return json({})
+  if (path === '/api/approvals') return json([{ id: 'req-1', source: 'cron', job_id: 'appr0001', ts: DUE + 60 }])
+  if (path.startsWith('/api/') || path.startsWith('/v1/')) return json({})
   return realFetch(input as RequestInfo, init)
 }) as typeof globalThis.fetch
 
@@ -101,6 +106,7 @@ function Scene() {
       <div data-testid="scene-panel" className="flex flex-col gap-4 bg-bg p-6 text-text" style={{ width: 640 }}>
         <JobLogsView jobId="wait0001" isRunning runningSince={DUE} waitingUntil={STARTS_AT} onCancel={() => {}} />
         <JobLogsView jobId="run00001" isRunning runningSince={DUE} waitingUntil={null} onCancel={() => {}} />
+        <JobLogsView jobId="appr0001" isRunning runningSince={DUE} waitingUntil={null} onCancel={() => {}} />
       </div>
     )
   }

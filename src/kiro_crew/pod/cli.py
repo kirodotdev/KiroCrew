@@ -72,6 +72,46 @@ def _die(msg: str) -> NoReturn:
 
 
 @contextlib.contextmanager
+def _expected_checkout(
+    cfg: PodConfig, name: str, args: argparse.Namespace, verb: str
+) -> Iterator[None]:
+    """Run a verb's action under pod *name*'s lock, only while its pin is ``--expect-checkout``.
+
+    The one guard of every verb that acts on a pod by name for a caller that owns only one
+    checkout's pod (``restart``, ``logs``, ``api``, ``token``, ``url``; ``down`` makes the
+    same compare in ``cli_down``): the pin is read and compared under
+    :func:`rt.pod_name_mutex` (:func:`read_json.pin_refusal`), and the action runs inside
+    that same lock, so no ``down`` and ``up`` of another checkout can take the name between
+    the compare and the act. A refusal prints one ``{name, outcome, pin, checkout, refused,
+    error}`` object (``outcome`` ``failed``, ``refused`` ``expect_checkout``) and exits 1
+    with nothing done. Without the option the verb runs as it always did.
+    """
+    expected = getattr(args, "expect_checkout", None)
+    if expected is None:
+        yield
+        return
+    with rt.pod_name_mutex(cfg, name):
+        pinned = read_json.pin(cfg, name)
+        refusal = read_json.pin_refusal(cfg, name, expected, pinned)
+        if refusal:
+            _audit(f"pod.{verb}", "denied", f"name={name}", error=refusal)
+            print(
+                json.dumps(
+                    {
+                        "name": name,
+                        "outcome": "failed",
+                        "pin": pinned.get("pin"),
+                        "checkout": pinned.get("checkout"),
+                        "refused": "expect_checkout",
+                        "error": refusal,
+                    }
+                )
+            )
+            _die(f"{name}: {refusal}; nothing was done")
+        yield
+
+
+@contextlib.contextmanager
 def _stdout_to_stderr() -> Iterator[None]:
     """Re-print on stderr whatever the block prints on stdout, for a ``--json`` verb.
 
@@ -481,6 +521,8 @@ def _require_up_user_bus(name: str, verb: str = "up") -> None:
         return
     try:
         rt.require_backend()
+        if rt.detached.selected():
+            rt.detached.require_unsandboxed()
     except rt.PodError as exc:
         _audit(f"pod.{verb}", "failure", f"name={name}", error=str(exc)[:120])
         raise
@@ -518,6 +560,8 @@ def _limit_updates(name: str, args: argparse.Namespace) -> dict[str, str]:
             "the pod's Job object keeps the resource_limits ceilings.",
             file=sys.stderr,
         )
+    elif rt.detached.selected():
+        print(rt.detached.LIMITS_NOTE, file=sys.stderr)
     return updates
 
 
@@ -543,6 +587,12 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # Before any build, so a pod pinned elsewhere costs no provisioning; the
         # check under the lock below is the one that decides.
         _refuse_a_repin(cfg, name, checkout)
+    if rt.detached.selected():
+        # Before the pin, the port claim and any build: nothing is left to undo.
+        old = rt.detached.old_checkout_refusal(name, str(checkout))
+        if old:
+            _audit("pod.up", "denied", f"name={name}", error="checkout predates detached pods")
+            _die(old)
 
     scenario = ""
     if args.seed and rt.is_scenario_ref(args.seed):
@@ -553,16 +603,22 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
             _die(str(exc))
         scenario = args.seed
 
-    # Graduated, teaching errors + auto-provisioning. The venv is cheap and
-    # idempotent so we build it on demand; the dist is the slow SPA build, so we
-    # only run it under explicit --provision consent and otherwise fail loud.
+    # Only a direct CLI builds a venv on demand. The slow dist build needs --provision.
     if getattr(args, "provision", False):
         with _provision_lock(cfg, name):
             if not prov.provision(checkout, build=True):
                 _die(f"provisioning {name!r} failed (see output above)")
     else:
-        if not prov.has_venv(checkout) and not prov.ensure_venv(checkout):
-            _die(f"could not build venv for {name!r} (see output above)")
+        if not prov.has_venv(checkout):
+            if os.environ.get(prov.NO_BUILD_ENV) == "1":
+                _audit("pod.up", "denied", f"name={name}", error="no current venv")
+                _die(
+                    f"{name!r} has no current venv. The gateway-side pod CLI does not build one. "
+                    "Build it in the app's sandbox first. For a worktree of this name, run: "
+                    f"kirocrew pod provision {name} --venv-only"
+                )
+            if not prov.ensure_venv(checkout):
+                _die(f"could not build venv for {name!r} (see output above)")
         if not prov.has_dist(checkout):
             _die(
                 f"no built dist for {name!r}.\n"
@@ -1133,7 +1189,14 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         print(f"  limits   : {_limits_of(cfg, name).label()}")
         if token:
             print(f"  token    : {token}")
-            print(f"  open     : {base}/?token={token}")
+            from kiro_crew.pod.link import browser_origin
+
+            # The browser link: never the dashboard's host (pod.link). Asked after the
+            # mint, so it reads the generation that minted the token.
+            try:
+                print(f"  open     : {browser_origin(cfg, name, port)}/?token={token}")
+            except rt.PodError as exc:
+                print(f"  open     : (withheld: {exc})")
         elif getattr(args, "no_token", False):
             print("  token    : (skipped by request: --no-token)")
         else:
@@ -1176,6 +1239,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                 **read_json.identity(cfg, n),
                 "provisioned": read_json.provisioned(cfg, n),
                 **read_json.sign_in(cfg, n),
+                **read_json.backend_limits(),
             }
             if usage is not None:
                 row["usage"] = usage.get(n)
@@ -1232,7 +1296,7 @@ def _held_by_systemd(cfg: PodConfig, orphans: list[str]) -> dict[str, str]:
     form only, one ``systemctl show`` per orphan; the ``--json`` documents are not
     judged here.
     """
-    if rt.IS_MACOS or rt.IS_WINDOWS:
+    if not rt.uses_systemd():
         return {}
     held: dict[str, str] = {}
     for n in orphans:
@@ -1327,8 +1391,9 @@ def _limits_of(cfg: PodConfig, name: str) -> pod_limits.PodLimits:
 def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Restart a pod in place: stop it, keep its home, start it from its env file.
 
-    ``--memory`` / ``--cpu`` are recorded first, so the restart is how a new
-    ceiling reaches a running pod. Needs a pod that has been ``up`` before (its
+    ``--memory`` / ``--cpu`` are recorded once every refusal has passed and the pod
+    is stopped (``restart_pod``), so the restart is how a new ceiling reaches a
+    running pod and a refused restart records nothing. Needs a pod that has been ``up`` before (its
     env file pins the checkout); ``down`` deletes that file, so a pod that was
     torn down is brought back with ``up`` instead. No token is minted: the home,
     and with it the pod's secret and any open dashboard session, is kept, and
@@ -1337,7 +1402,7 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
     _require_up_user_bus(name, "restart")
     limit_updates = _limit_updates(name, args)
-    with rt.pod_name_mutex(cfg, name):
+    with _expected_checkout(cfg, name, args, "restart"), rt.pod_name_mutex(cfg, name):
         env_data = rt.read_env_file(cfg, name)
         if not env_data.get("CHECKOUT"):
             _audit("pod.restart", "denied", f"name={name}", error="no pinned checkout")
@@ -1345,15 +1410,13 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"pod {name!r} has no env file pinning its checkout, so there is "
                 f"nothing to restart. Start it with `kirocrew pod up {name}`."
             )
-        if limit_updates:
-            rt.write_env_file(cfg, name, limit_updates)
         port = rt.derive_port(cfg, name)
         if port == cfg.live_port:
             _audit("pod.restart", "denied", f"name={name}", error="port is the live plane")
             _die(f"refusing: pod port is the live plane :{cfg.live_port}")
         superseded = rt.published_credential(cfg, name, port)
         refusal_mark = _refusal_stamp(cfg, name)
-        cp = rt.restart_pod(cfg, name)
+        cp = rt.restart_pod(cfg, name, limit_updates)
         if cp.returncode != 0:
             _audit("pod.restart", "failure", f"name={name} port={port}", error="restart failed")
             _die(f"restarting pod {name} failed: {(cp.stderr or cp.stdout or '').strip()}")
@@ -1453,20 +1516,24 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "build": read_json.build(cfg, name, pinned),
                     "backend_present": backend_present,
                     **read_json.sign_in(cfg, name),
+                    **read_json.backend_limits(),
+                    **read_json.process(cfg, name),
                 }
             )
         )
     else:
+        died = not up and read_json.process(cfg, name).get("process") == "died"
         print(
             f"{name}: {'up' if up else 'down'}  port={port}  health={_health_label(code)}  "
-            f"{limits.label()}"
+            f"{limits.label()}" + ("  (its process died: `pod up` starts it again)" if died else "")
         )
 
 
 def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
     try:
-        tok = rt.mint_token(cfg, name, args.ttl)
+        with _expected_checkout(cfg, name, args, "token"):
+            tok = rt.mint_token(cfg, name, args.ttl)
     except rt.PodError as exc:
         _audit("pod.token", "failure", f"name={name}", error="mint failed")
         _die(str(exc))
@@ -1476,7 +1543,23 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    document = read_json.url(name, rt.derive_port(cfg, name))
+    with _expected_checkout(cfg, name, args, "url"):
+        document = read_json.url(name, rt.derive_port(cfg, name))
+        if getattr(args, "expect_checkout", None) is not None:
+            # Read under the same lock: whether the pod the pin was judged for is up.
+            up = read_json.running(cfg, name)
+            if up:
+                # A host job opens a browser forward to this port, and the forward reaches
+                # whichever loopback family answers there: the pod must hold both, as a
+                # local pod's link requires (``pod.link.browser_origin``).
+                from kiro_crew.pod.link import browser_origin
+
+                try:
+                    browser_origin(cfg, name, document["port"])
+                except rt.PodError as exc:
+                    _audit("pod.url", "failure", f"name={name}", error="link not held")
+                    _die(str(exc))
+            document = {**document, "status": "up" if up else "down"}
     print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
@@ -1543,13 +1626,23 @@ def _api_envelope(name: str, method: str, path: str, status: int, ok: bool, body
 
 
 def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
+    """``pod api``: :func:`_api_call`, under :func:`_expected_checkout` when it is asked for."""
+    if getattr(args, "expect_checkout", None) is None:
+        _api_call(cfg, args)
+        return
+    with _expected_checkout(cfg, rt.validate_name(str(args.name)), args, "api"):
+        _api_call(cfg, args)
+
+
+def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Make one authenticated pod request and print a stable JSON document.
 
     Every exit from this function is the envelope. The request, the decode and
     the render all sit inside one guarded region whose handlers cover any
     Exception, so a failure mode nobody enumerated degrades the body rather than
     escaping as a traceback on stdout — which an agent parsing this output reads
-    as a protocol violation, not as an error it can act on.
+    as a protocol violation, not as an error it can act on. The one exception is
+    ``--expect-checkout``'s refusal (:func:`_api`), printed before any request.
     """
     name = str(args.name)
     method = str(args.method).upper()
@@ -1560,7 +1653,8 @@ def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
     error = ""
     try:
         name = rt.validate_name(name)
-        normalized = rt.api_path(args.path)
+        path = sys.stdin.readline().strip() if getattr(args, "path_stdin", False) else args.path
+        normalized = rt.api_path(path)
         status, raw = rt.pod_api(
             cfg,
             name,
@@ -1578,7 +1672,10 @@ def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
     except Exception as exc:
         body = f"pod api failed ({type(exc).__name__})"
         error = type(exc).__name__
-    resources = f"name={name} method={method} path={normalized} status={status}"
+    # The row names the path without its query, as the gateway's rows do: a search's
+    # words are the pod's own text.
+    recorded = normalized.split("?", 1)[0]
+    resources = f"name={name} method={method} path={recorded} status={status}"
     if method not in rt.API_READ_METHODS:
         resources += " write=1"
     _audit("pod.api", "allowed" if ok else "failure", resources, error=error)
@@ -1589,15 +1686,20 @@ def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
+    with _expected_checkout(cfg, name, args, "logs"):
+        _logs_of(cfg, args, name)
+
+
+def _logs_of(cfg: PodConfig, args: argparse.Namespace, name: str) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()
     if getattr(args, "json", False):
         print(json.dumps(read_json.logs(cfg, name, args.lines)))
         return
-    if rt.IS_MACOS or rt.IS_WINDOWS:
-        # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
-        # wrapper route stdout/stderr to files and recent_journal tails them.
+    if not rt.uses_systemd():
+        # Only systemd has a journal; launchd, the Windows .cmd wrapper and a detached
+        # pod route stdout/stderr to files, and recent_journal tails them.
         print(rt.recent_journal(cfg, name, args.lines))
         return
     try:
@@ -1669,6 +1771,10 @@ def _provision(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _run_internal(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Hidden: ExecStart body. Boots the pod's gateway (does not return on success)."""
+    if not rt.detached.start_gate_open():
+        # A detached starter that ended before writing the run record: no pod to boot.
+        print("kirocrew-pod: the start was not recorded, so the pod does not boot")
+        sys.exit(1)
     # Audit BEFORE boot — boot() exec()s the gateway and never returns on success.
     _audit("pod.boot", "allowed", f"name={args.name}")
     rc = rt.boot(cfg, args.name)

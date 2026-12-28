@@ -255,6 +255,17 @@ def star_default_template_due(
     return kiro
 
 
+def resolved_default_row(stored: object, rows: object) -> str:
+    """The roster default a load uses: *stored* when it names a row of *rows*, else
+    ``"default"`` when that row exists or there are no rows, else the first row."""
+    known = rows if isinstance(rows, dict) else {}
+    if isinstance(stored, str) and stored and stored in known:
+        return stored
+    if "default" in known or not known:
+        return "default"
+    return next(iter(known))
+
+
 def star_default_template_due_on(document: dict) -> str | None:
     """:func:`star_default_template_due` read off one ``config.json`` document."""
     section = document.get("agent")
@@ -302,7 +313,7 @@ def base_shared_access_verify_due(path: Path) -> bool:
 
     try:
         raw = json.loads(read_config_text(path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(raw, dict) and shared_access_verify_due(raw) is not None
 
@@ -400,17 +411,11 @@ def apply_document_migrations(
     # document's OWN agents (after any seeding above), so a concurrent writer's
     # newly added agent is a valid target rather than something we overwrite.
     if MIGRATE_DEFAULT_AGENT in pending:
-        stored_agents = data.get("agents")
-        known = stored_agents if isinstance(stored_agents, dict) else {}
         stored_default = data.get("default_agent")
-        if not isinstance(stored_default, str) or not stored_default or stored_default not in known:
-            if "default" in known:
-                data["default_agent"] = "default"
-            elif known:
-                data["default_agent"] = next(iter(known))
-            else:
-                data["default_agent"] = "default"
-            changed = data["default_agent"] != stored_default or changed
+        resolved = resolved_default_row(stored_default, data.get("agents"))
+        if resolved != stored_default:
+            data["default_agent"] = resolved
+            changed = True
 
     # Carry a pre-rule star pick into ``agent.default_agent``. Re-detected on
     # *data*: a document another writer already seeded, or wrote with its own

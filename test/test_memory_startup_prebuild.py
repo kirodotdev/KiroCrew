@@ -198,6 +198,8 @@ def _kick(monkeypatch, state, *, preparing, prepared=lambda: True) -> None:
         server._kick_knowledge_orphan_reclaim(state)
         while state._background_tasks:
             await asyncio.gather(*list(state._background_tasks))
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     asyncio.run(run())
 
@@ -258,6 +260,8 @@ def test_the_prebuild_waits_for_memory_preparation(monkeypatch) -> None:
         server._kick_knowledge_orphan_reclaim(state)
         while state._background_tasks:
             await asyncio.gather(*list(state._background_tasks))
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     asyncio.run(run_with_preparation())
     assert order == ["knowledge", "preparation", "memory"]

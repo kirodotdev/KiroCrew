@@ -332,7 +332,7 @@ class TestRebuildSurvival:
         from kiro_crew import agent
 
         monkeypatch.setattr(
-            "kiro_crew.apps.manager.list_apps", lambda: [{"name": "mochi"}], raising=False
+            "kiro_crew.apps.manager.installed_app_names", lambda: ["mochi"], raising=False
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
         monkeypatch.setattr(
@@ -348,7 +348,7 @@ class TestRebuildSurvival:
         from kiro_crew import agent
 
         monkeypatch.setattr(
-            "kiro_crew.apps.manager.list_apps", lambda: [{"name": "mochi"}], raising=False
+            "kiro_crew.apps.manager.installed_app_names", lambda: ["mochi"], raising=False
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: False, raising=False)
 
@@ -365,8 +365,8 @@ class TestRebuildSurvival:
             return _manifest({"srv": {"command": "ok"}})
 
         monkeypatch.setattr(
-            "kiro_crew.apps.manager.list_apps",
-            lambda: [{"name": "broken"}, {"name": "good"}],
+            "kiro_crew.apps.manager.installed_app_names",
+            lambda: ["broken", "good"],
             raising=False,
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
@@ -385,7 +385,7 @@ class TestRebuildSurvival:
         from kiro_crew import agent
 
         monkeypatch.setattr(
-            "kiro_crew.apps.manager.list_apps", lambda: [{"name": "companion"}], raising=False
+            "kiro_crew.apps.manager.installed_app_names", lambda: ["companion"], raising=False
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
         monkeypatch.setattr(
@@ -410,7 +410,7 @@ class TestRebuildSurvival:
         from kiro_crew import agent
 
         monkeypatch.setattr(
-            "kiro_crew.apps.manager.list_apps", lambda: [{"name": "hosted"}], raising=False
+            "kiro_crew.apps.manager.installed_app_names", lambda: ["hosted"], raising=False
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
         monkeypatch.setattr(

@@ -22,11 +22,13 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_reply_limit import limited, page_limit
 from kiro_crew.mcp_tools.catalog.skills import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import SKILL_READ_CAPACITY, SkillReadRefusal
+from kiro_crew.skills_body_reads import key_of_row_file
 from kiro_crew.validation import (
     SKILL_DISCOVER_SCHEMA,
     SKILL_FETCH_SCHEMA,
@@ -149,8 +151,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             try:
                 incomplete = False
                 if action == "read":
+                    skill_key = key_of_row_file(loader, key)
                     outcome = loader.read_scoped_skill_page(
-                        key,
+                        skill_key,
                         offset=offset if paging else None,
                         limit=page_limit,
                         capacity=capacity,
@@ -162,8 +165,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
                         refusal = outcome._asdict()
                     else:
                         match: dict[str, Any] = {
-                            "key": key,
-                            "name": key,
+                            "key": skill_key,
+                            "name": skill_key,
                             "description": outcome.description,
                             "content": outcome.content,
                         }
@@ -217,7 +220,7 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             if worker_scope and (refusal or {}).get("reason") == "outside_scope":
                 refused += _WORKER_SCOPE_NOTE
             return refused
-        return _render_read(key, matches[0], offset)
+        return _render_read(str(matches[0].get("key") or key), matches[0], offset)
     if not matches and action == "list":
         end = "End of this agent's available skill list."
         return end + _WORKER_SCOPE_NOTE if worker_scope else end
@@ -250,7 +253,8 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
             if "content" in s
             else f"load: skill_search(action='read', key='{s['key']}') or `${s['key']}`"
         )
-        lines.append(f"- **{s['name']}** (`{s['key']}`): {desc}\n  {load}")
+        note = _USER_ONLY_NOTE if s.get("user_only") else ""
+        lines.append(f"- **{s['name']}** (`{s['key']}`): {note}{desc}\n  {load}")
     if incomplete:
         lines.insert(
             1,
@@ -262,6 +266,9 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
         lines.append(_WORKER_SCOPE_NOTE.strip())
     return "\n".join(lines)
 
+
+#: On a row whose author reserved the skill for the user (``frontmatter.user_only``).
+_USER_ONLY_NOTE = "[Only when the user asks for this skill by name] "
 
 _DESCRIPTION_MAX = 300
 
@@ -284,7 +291,8 @@ def _read_capacity(key: str, offset: int) -> int:
     lines to the cut while the next offset already counted them as delivered.
     So the page is sized for the wrapped response: the framing is rendered with
     an empty body and the widest numbers a page can carry, and its length comes
-    off ``SKILL_READ_CAPACITY``, which remains the ceiling. The framing repeats
+    off ``SKILL_READ_CAPACITY``, which remains the ceiling, or off the calling engine's
+    smaller one (``mcp_reply_limit``). The framing repeats
     the key, so a longer key leaves a smaller page; the delivered-bytes figure is
     the one number an empty rendering understates, and its widest form is added.
     The description is not known until the read returns, so the frame carries
@@ -308,7 +316,8 @@ def _read_capacity(key: str, offset: int) -> int:
         },
         offset,
     )
-    return max(1, SKILL_READ_CAPACITY - len(frame) - len(f"{SKILL_READ_CAPACITY:,}"))
+    ceiling = page_limit() if limited() else SKILL_READ_CAPACITY
+    return max(1, ceiling - len(frame) - len(f"{ceiling:,}"))
 
 
 def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
@@ -329,7 +338,7 @@ def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
         return (
             f"Error: the exact key `{key}` is outside this agent's scope: no skill here "
             "has it. Use a full key as skill_search prints it (search or action='list'); "
-            "a leaf name or a file path is not a key."
+            "a leaf name is not a key."
         )
     if reason == "unreadable":
         return (

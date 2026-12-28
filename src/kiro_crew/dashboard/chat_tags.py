@@ -1109,6 +1109,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _commit_tags_snapshot,
         _reconcile_failed_tag_create,
         _tag_by_id,
+        _tag_by_name,
         _valid_color,
         _write_tags_snapshot,
         create_tag_definition,
@@ -1120,6 +1121,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.chat_tags_vocabulary import (  # noqa: F401
         _audit_tag_update_denied,
         _project_agent_tag,
+        _refuse_non_owner_session,
         api_chat_tag_adopt,
         api_chat_tag_create,
         api_chat_tag_delete,
@@ -1153,6 +1155,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
+    )
+    from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+        hold_for_every_chat,
     )
     from kiro_crew.dashboard.snapshot_commit import (  # noqa: F401
         VocabularyDeleteCancellations,

@@ -79,23 +79,27 @@ const EXCHANGE_TIMEOUT_MS = 10_000;
  * signed-in request that carries `?token=`, so that same request for the page is
  * sent once as a plain fetch through the window's own session, whose cookie jar
  * the page then loads with. A failed exchange still loads the bare URL; the
- * token is never put back. A given `mayLoad` is asked after the exchange, and a
- * false answer leaves the page unloaded. Returns once the load has started, with
- * its promise as `loading` (wrapped, so awaiting this never waits for the page).
+ * token is never put back. A given `mayLoad` is asked after the exchange, with
+ * the page the gateway answered it with (its `text` and content security
+ * `policy`), or null when the exchange failed; a false answer leaves the page
+ * unloaded. Returns once the load has started, with its promise as `loading`
+ * (wrapped, so awaiting this never waits for the page).
  */
 async function loadDashboardWithToken(webContents, url, token, mayLoad) {
+  let served = null;
   if (token) {
     const exchange = new URL(url);
     exchange.searchParams.set("token", token);
     try {
       const signal = AbortSignal.timeout(EXCHANGE_TIMEOUT_MS);
       const response = await webContents.session.fetch(exchange.toString(), { signal });
-      await response.arrayBuffer();
+      const text = await response.text();
+      if (response.ok) served = { text, policy: response.headers.get("content-security-policy") };
     } catch {
       // The bare load below then shows the signed-out page.
     }
   }
-  if (mayLoad && !(await mayLoad())) return {};
+  if (mayLoad && !(await mayLoad(served))) return {};
   return webContents.isDestroyed() ? {} : { loading: webContents.loadURL(url) };
 }
 

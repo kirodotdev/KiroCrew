@@ -55,19 +55,23 @@ def _refused_spawn_pin(info: SubagentInfo, client: object) -> str:
     default in its place keeps working as before. A refusal of another model
     (the default a foreign pin fell back to) is not this pin's either.
 
-    A pin another harness's model list owns is reported too, as the pin itself:
-    every start path scopes such a pin out and inherits the harness default
-    without recording a refusal (:func:`_spawn_pin_out_of_scope`). Never raises.
+    A pin another harness's model list owns is reported too: a start that scoped
+    it out before the session listed its models records it in
+    ``model_pin_scoped_out`` (the factory's selection on the shared cache, a
+    shared runtime's selection, a Strands launch), and one judged against the
+    session's own list is asked again here (:func:`_spawn_pin_out_of_scope`).
+    Never raises.
     """
     pinned = str(info.model or "").strip()
     if not pinned or pinned == DEFAULT_MODEL:
         return ""
-    try:
-        refused = getattr(client, "model_pin_refused", "")
-    except Exception:
-        return ""
-    if isinstance(refused, str) and _names_one_model(refused, pinned):
-        return refused
+    for record in ("model_pin_refused", "model_pin_scoped_out"):
+        try:
+            dropped = getattr(client, record, "")
+        except Exception:
+            return ""
+        if isinstance(dropped, str) and _names_one_model(dropped, pinned):
+            return dropped
     return pinned if _spawn_pin_out_of_scope(pinned, client) else ""
 
 
@@ -80,7 +84,8 @@ def _spawn_pin_out_of_scope(pinned: str, client: object) -> bool:
     session's advertised list, and none of them records the drop in
     ``model_pin_refused``, because for a configured pin inheriting is the intended
     outcome. A harness that takes the model as a launch argument (Strands) advertises
-    no model list, so ``pin_applies`` has no evidence against its pin and it passes.
+    no model list, so ``pin_applies`` has no evidence against its pin here; its
+    launch records a pin it leaves off in ``model_pin_scoped_out`` instead.
     An unreadable backend is no evidence. Never raises.
     """
     from kiro_crew import model_scope
@@ -229,10 +234,12 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
     model for the kind of work the spawn names, else the sub-agent role model,
     else a routed tier, the same value a dedicated start hands the provider
     factory. It goes through the factory's own selection
-    (``acp_effective_model``: pin scope, then the id spelling of the backend
+    (``acp_model_selection``: pin scope, then the id spelling of the backend
     *runtime* serves) and then through the one function that applies a start's
     model (``apply_configured_model``), so a pin is judged the same on either
-    arm. An unpinned run sends nothing and keeps the model the harness picked.
+    arm. A pin the selection scopes out is recorded on *handle*
+    (``model_pin_scoped_out``), as the factory records it on a dedicated start.
+    An unpinned run sends nothing and keeps the model the harness picked.
 
     Never raises: the session is live and owned by now, so a model that cannot
     be resolved or sent leaves it on the model it has, as a failed write does on
@@ -242,12 +249,12 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
     if not pin or pin == DEFAULT_MODEL:
         return
 
-    def _resolve() -> str:
+    def _resolve() -> tuple[str, str]:
         from kiro_crew.agent_sdk.capabilities import capabilities_for
         from kiro_crew.config.loader import KiroCrewConfig
 
         template = info.agent or getattr(info.execution_context, "template_id", "")
-        return KiroCrewConfig.load().acp_effective_model(
+        return KiroCrewConfig.load().acp_model_selection(
             template or None,
             pin,
             namespace=capabilities_for(runtime.acp_backend).model_id_namespace,
@@ -257,7 +264,7 @@ async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: 
 
     try:
         # Off the loop: the selection reads the named agent's file.
-        model = await asyncio.to_thread(_resolve)
+        model, handle.model_pin_scoped_out = await asyncio.to_thread(_resolve)
         await apply_configured_model(handle, model, backend=runtime.acp_backend)
     except Exception:
         logger.warning(

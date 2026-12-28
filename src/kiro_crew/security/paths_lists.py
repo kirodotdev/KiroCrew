@@ -298,9 +298,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # stub before linking it into place. Classified as the whole DIRECTORY so the
     # in-flight temp is never a visible, linkable name: a second hard link to that
     # inode would be an unmasked path to the bytes the gateway executes. Only the
-    # gateway process writes here.
+    # gateway process writes here; the restore also keeps its launchd launcher record here.
     "live-target-staging",
-    # The AWS Control builtin's app data directory. ``backup.json`` in here holds
+    # The AWS Control app's data directory. ``backup.json`` in here holds
     # ``nightly``, the bit that AUTHORIZES the app's startup loop to upload the
     # gateway's memory and workspace to S3 unattended, so a prompt-injected agent
     # that could write it would schedule an owner-billed export the owner never
@@ -331,20 +331,21 @@ _CREW_SECRET_LEAVES: list[str] = [
     # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
-    # above until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, fenced
+    # exactly as above.
     "aws-control-staging",
     # Kiro Space store sign-ins, one folder per added store. Only the gateway and the
     # CLI child it runs open them; an agent that could write one could swap in another
     # person's credential. Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
     "market-registries",
-    # Quarantine markers for auto-improvement clones whose rollback and retirement both
+    # Quarantine markers for Auto-Improvement app clones whose rollback and retirement both
     # failed. A marker is the only durable record that a clone carrying a refused, unscanned
     # commit must not be reused, and an agent that could write or delete one could certify
     # its own poisoned clone. Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`), since a
     # spawned shell's `open()` never routes through this gate.
     "quarantined-clones",
     "vouched-executions",  # member-store vouches; also sandbox-masked
+    "tailnet-tls",  # the direct tailnet listener's TLS key; also sandbox-masked
     "browser-cookies.txt",
     "playwright-storage-state.json",
     # The refused-inbound spool (messaging/inbound_spool.py). Not a secret: it is
@@ -447,10 +448,10 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
-    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
-    # its install record and private home, setup progress and the desktop check record
-    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
-    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
+    # ``computer_use.check_record.LEAF``: the desktop check record a native driver's check
+    # writes, and the files an older release's downloaded driver left there until the gateway
+    # removes them (``computer_use.driver_removal_migration``). As ``browser-harness``: READONLY
+    # in-sandbox and fenced from file tools, so nothing sandboxed can record a check as passed.
     "computer-use",
     # The private desktop's cookie copy, bus sockets and app home; sandbox-masked too.
     "computer-use-desktop",
@@ -458,6 +459,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
     "browser-harness-ipc",
+    # The attach lane's ssh control sockets: a connect is a shell on the attached
+    # machine, so only the gateway's ssh children may; also sandbox-masked.
+    "ssh-attach",
     # Kiro's Chromium profile. Cookies from a takeover login live here, and the
     # agent must never read them as a file; also sandbox-masked.
     "browser-profile",
@@ -583,6 +587,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # gateway opens the path.
     "tag-grants",
     "pinned-order",  # person-only sidebar order; mirror: sandbox._CREW_HIDDEN_LEAVES
+    "owner-action-grants",  # owner-action standing grants; mirror: sandbox._CREW_HIDDEN_LEAVES
     # Crewmate teams (``crew_teams.py``): the owner's grouping of the roster. Not
     # a secret, but it decides which team view a crewmate's questions and work
     # roll up into, and a crewmate must not be able to move itself or a sibling.
@@ -733,6 +738,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # agent that could write it would consent to its own egress. The owner's
     # ``PUT /api/memory/provider`` is the only writer and opens the path directly.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # The owner's Shared Crew preview switch. The record is what AUTHORIZES the
     # Crew to open to other people on the next start, so an agent that could
     # write it would share the owner's machine on the owner's behalf. The
@@ -790,6 +797,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
     # to authorize its own origin. Only the gateway and owner CLI open it, directly.
     "secret-request-policy",
+    # Earlier versions of config.json, retired secrets included (``config.config_history``).
+    "config-history",
     ".local_secret",
     # Durable channel transport state: Teams' conversation -> serviceUrl and
     # identity -> conversation maps, and Telegram's getUpdates cursor. Two shapes of
@@ -840,6 +849,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     "webhooks",
     # Holder records carry server-defined URIs and choose restored session/server pairs.
     "mcp-resource-subscriptions",
+    # Event rows choose restored session/server holders; holder Registers carry launch env.
+    "events",
     # The retired installer-provenance record: nothing in the tree reads or writes
     # it. A build that reads it lets it authorize an executable to receive staged
     # Kiro identity credentials, so the file tools neither read a copy a backup
@@ -1249,6 +1260,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
     #   memory_provider_migrations / memory_provider_bench: ledgers that drive
     #     rollback deletes and bench store resets.
     #   channel-host: channel state.
+    #   deployed-hosts: the CloudFront hosts a webapp card may frame.
     f"{prefix}/{leaf}"
     for prefix in _CREW_HOME_PREFIXES
     for leaf in (
@@ -1257,6 +1269,7 @@ _WRITE_PROTECTED_HOME_PATHS += [
         "memory_provider_migrations",
         "memory_provider_bench",
         "channel-host",
+        "deployed-hosts",
     )
 ]
 
@@ -1458,11 +1471,12 @@ _WRITE_PROTECTED_HOME_PATHS += [_KIRO_AGENTS_DIR]
 # specs in the agents-dir format, fenced like it. Only gateway handlers write it, directly.
 _KIRO_MATE_AGENTS_DIR = ".kiro/mates/agents"
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_MATE_AGENTS_DIR]
-# Its siblings: who owns each crewmate file, revoked approvals, the tool-access
-# record and the migration ledger. Only gateway handlers write them.
+# Its siblings: who owns each crewmate file, revoked approvals and their journal,
+# the tool-access record and the migration ledger. Only gateway handlers write them.
 _KIRO_MATE_STATE_LEAVES: tuple[str, ...] = (
     ".kiro/mates/owners.json",
     ".kiro/mates/revoked-approvals.json",
+    ".kiro/mates/revoked-approvals.next.json",
     ".kiro/mates/tool-access.json",
     ".kiro/mates/migrated.json",
 )

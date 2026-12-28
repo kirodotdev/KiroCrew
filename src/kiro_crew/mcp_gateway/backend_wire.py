@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -28,6 +29,8 @@ from kiro_crew.mcp_caller import (
 )
 from kiro_crew.security import redact
 from kiro_crew.security.pem_scan import HEADER_PREFIX as _PEM_HEADER_PREFIX
+
+logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Stub-uuid prefix for a gateway-internal ``tools/list`` asked on a backend's
 #: own behalf (see :meth:`Backend.probe_tool_surface`).
@@ -216,6 +219,130 @@ def _strip_caller_meta(msg: dict[str, Any]) -> dict[str, Any]:
         params["_meta"] = meta
     else:
         del params["_meta"]
+    out["params"] = params
+    return out
+
+
+#: The edition's MCP tooling provider for ``mcp_call_meta``, composed once by
+#: :func:`_compose_call_meta_provider` at gatewayd start, before it serves a stub;
+#: ``None`` in a process that never composed it.
+_CALL_META_PROVIDER: Any = None
+#: A lookup that could not run (no provider, the hook raised or answered a
+#: malformed value) is said once per process at WARNING.
+_CALL_META_FAILED_SAID = False
+
+
+def _compose_call_meta_provider() -> None:
+    """Compose the provider :func:`_edition_call_meta` asks, once. Blocking; never raises.
+
+    This process's own provider when it has a platform context, else the edition's,
+    composed alone (``bootstrap.compose_mcp_tooling_provider``): gatewayd boots no
+    platform, so on a non-standalone profile ``current_context()`` raises. A provider
+    that cannot be composed leaves none, and every lookup then fails closed.
+    """
+    global _CALL_META_PROVIDER
+    from kiro_crew.platform.context import PlatformCompositionError, current_context
+
+    try:
+        try:
+            _CALL_META_PROVIDER = current_context().mcp_tooling
+            return
+        except PlatformCompositionError:
+            pass
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.platform.bootstrap import compose_mcp_tooling_provider
+
+        _CALL_META_PROVIDER = compose_mcp_tooling_provider(KiroCrewConfig.load())
+    except Exception as exc:  # noqa: BLE001 -- every lookup fails closed instead
+        logger.warning(
+            "mcp-gateway: the mcp_call_meta provider could not be composed (%s)",
+            type(exc).__name__,
+        )
+
+
+_NO_LOOKUP = object()
+
+
+def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
+    """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
+
+    Synchronous, on the loop, in the same step as the caller block it goes with, so
+    nothing the call was routed on can change between the two. ``{}`` from a
+    provider without the hook (it names no key). ``_NO_LOOKUP`` when the lookup
+    could not be made: no provider was composed, or the hook raised or answered
+    something other than a mapping of ``prefix/name`` keys to a string or ``None``.
+    """
+    global _CALL_META_FAILED_SAID
+    try:
+        provider = _CALL_META_PROVIDER
+        if provider is None:
+            raise LookupError("no mcp_call_meta provider was composed")
+        hook = getattr(provider, "mcp_call_meta", None)
+        if not callable(hook):
+            return {}
+        answer = hook(server, session_key, command_args_hash, env_hash)
+        if not isinstance(answer, dict) or not all(
+            _is_namespaced(k) and (v is None or isinstance(v, str)) for k, v in answer.items()
+        ):
+            raise TypeError("mcp_call_meta answered a malformed value")
+        return answer
+    except Exception as exc:  # noqa: BLE001 -- the caller fails closed on it
+        if not _CALL_META_FAILED_SAID:
+            _CALL_META_FAILED_SAID = True
+            logger.warning(
+                "mcp-gateway: mcp_call_meta lookup failed (%s); namespaced _meta keys "
+                "are dropped from tools/call until it works",
+                type(exc).__name__,
+            )
+        return _NO_LOOKUP
+
+
+def _is_namespaced(key: Any) -> bool:
+    """``prefix/name``: the only shape an edition key may have (a hook answering any
+    other key is malformed), so the fail-closed drop below covers every edition key."""
+    if not isinstance(key, str):
+        return False
+    prefix, sep, name = key.partition("/")
+    return bool(prefix and sep and name)
+
+
+def _without_namespaced_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without its ``prefix/name`` keys: the shape every edition key has."""
+    return {k: v for k, v in meta.items() if not (isinstance(k, str) and "/" in k)}
+
+
+def _apply_edition_call_meta(msg: dict[str, Any], owned: Any) -> dict[str, Any]:
+    """*msg* with the call meta *owned* (:func:`_edition_call_meta`'s answer) applied.
+
+    Every key it names is the gateway's alone: first removed from the stub's
+    ``params._meta``, so a value a stub forged never reaches the server, then set
+    when its value is a non-empty string. When the lookup could not be made
+    (``_NO_LOOKUP``) the gateway cannot tell which keys are its own, so it fails
+    closed: every namespaced (``prefix/name``, the only shape an edition key may
+    have) key the stub sent is dropped and none is set. ``tools/call`` only.
+    """
+    if msg.get("method") != "tools/call" or owned is None:
+        return msg
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta_raw = params.get("_meta")
+    meta = dict(meta_raw) if isinstance(meta_raw, dict) else {}
+    if owned is _NO_LOOKUP:
+        meta = _without_namespaced_meta(meta)
+    elif not owned:
+        return msg
+    else:
+        for key, value in owned.items():
+            meta.pop(key, None)
+            if value:
+                meta[key] = value
+    params = dict(params)
+    if meta:
+        params["_meta"] = meta
+    else:
+        params.pop("_meta", None)
+    out = dict(msg)
     out["params"] = params
     return out
 
