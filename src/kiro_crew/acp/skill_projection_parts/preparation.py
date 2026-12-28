@@ -462,6 +462,17 @@ def _pinned_source(
     return claim.path.name if claim.pinned else ""
 
 
+def _recordable_source(source: Path) -> str:
+    """*source*'s absolute path as valid Unicode, for the alias digest and its record.
+
+    A file name that is not valid UTF-8 reaches Python with surrogates, which a
+    strict UTF-8 encode refuses. Those bytes are spelled as ``\\xNN`` escapes
+    instead, so the string stays stable per path; a valid name is returned as is.
+    """
+    path = source.absolute().as_posix()
+    return path.encode("utf-8", "surrogatepass").decode("utf-8", "backslashreplace")
+
+
 def prepare_native_skill_projection(
     work_dir: Path,
     *,
@@ -776,7 +787,7 @@ def prepare_native_skill_projection(
             if search:
                 search_agents.add(agent.name)
             specs[agent.name] = view
-            sources[agent.name] = source.absolute().as_posix()
+            sources[agent.name] = _recordable_source(source)
 
     _warn_on_display_text(display_sizes)
     try:
