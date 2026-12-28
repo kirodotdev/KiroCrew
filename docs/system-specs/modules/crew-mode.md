@@ -3577,8 +3577,13 @@ view: a stage opened for another of its sessions closes the older one.
   readings to fit the record's size cap (`record_too_large`: the Bot's own write
   sets `member_goals.NO_PRUNE`, because the card's Undo never brings a dropped
   reading back), a card store without room for the completed card
-  (`card_store_full`: its after state and Undo plan are reserved before the
-  goal changes, and `change_cards._write_locked` never saves a store past the
+  (`card_store_full`: room for its after state and Undo plan is kept from before the
+  goal changes until that card is saved or refused, `dashboard/card_store_room.py`,
+  `test_member_self_apply_room.py`; meanwhile a new proposal that would take the room
+  is refused 429 `too_many_cards` before it changes anything, the owner's Undo, Decline
+  or Apply of another card is measured but never refused, and a goal whose kept room is
+  gone right before the write is not changed; the room is memory only; and
+  `change_cards._write_locked` never saves a store past the
   size it reads back), or a refused write puts the card back to `pending`
   (with a second, non-critical row naming why); `capabilities.bot_self_apply`
   off has the same effect. So does a request cut off (a gateway stopping) or an
