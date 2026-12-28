@@ -20,11 +20,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kiro_crew.apps.builtin_adoption_fetch import (
-    AdoptionRefused,
-    adoption_dir,
-    stage_pin,
-)
+from kiro_crew.apps.builtin_adoption_fetch import AdoptionRefused, adoption_dir, stage_pin
 from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
 from kiro_crew.apps.builtin_adoption_state import (
     AdoptionLedger,
