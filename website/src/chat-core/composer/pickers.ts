@@ -149,7 +149,9 @@ export function useComposerPickers({ source, project, onFileSelect, typedCommand
   const applyPickedToken = useCallback((tokenRe: RegExp, token: string): boolean => {
     const selection = composerControl()?.getSelection()
     const caret = selection?.start ?? value.length
-    if (!tokenRe.test(value.slice(0, caret))) return false
+    // Nothing to replace: still hand focus back, as every pick did before.
+    // (Only the focus: the old no-op `onChange` of the same text is gone.)
+    if (!tokenRe.test(value.slice(0, caret))) { placeCaret(caret, caret, { focus: true }); return false }
     const next = replaceTokenAtCaret(value, caret, tokenRe, token)
     onChange(next.value)
     placeCaret(next.caret, next.caret, { focus: true })
