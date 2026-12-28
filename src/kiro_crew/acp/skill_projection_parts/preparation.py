@@ -462,15 +462,15 @@ def _pinned_source(
     return claim.path.name if claim.pinned else ""
 
 
-def _recordable_source(source: Path) -> str:
-    """*source*'s absolute path as valid Unicode, for the alias digest and its record.
+def _recordable(text: str) -> str:
+    """*text* as valid Unicode, for the alias digest and the alias's record.
 
     A file name that is not valid UTF-8 reaches Python with surrogates, which a
-    strict UTF-8 encode refuses. Those bytes are spelled as ``\\xNN`` escapes
-    instead, so the string stays stable per path; a valid name is returned as is.
+    strict UTF-8 encode refuses. Those code points are spelled as ``\\xNN``
+    escapes instead, so the string stays stable per path; valid text is
+    returned as is.
     """
-    path = source.absolute().as_posix()
-    return path.encode("utf-8", "surrogatepass").decode("utf-8", "backslashreplace")
+    return text.encode("utf-8", "surrogatepass").decode("utf-8", "backslashreplace")
 
 
 def prepare_native_skill_projection(
@@ -730,6 +730,15 @@ def prepare_native_skill_projection(
         for agent in [*rows, *mate_rows]:
             if not agent.filename:
                 continue
+            if _recordable(agent.name) != agent.name:
+                # A nameless spec is named by its file's stem, so an undecodable file
+                # name gives it a name kiro-cli cannot be sent. Only that agent loses
+                # its view; every other agent keeps its own.
+                errors[agent.name] = (
+                    "its name, taken from its file name, is not valid UTF-8; rename the "
+                    "file or give the spec a name"
+                )
+                continue
             if agent.scope == scope_mates:
                 source_dir = mate_dir
             elif agent.scope == SCOPE_PROJECT:
@@ -787,7 +796,7 @@ def prepare_native_skill_projection(
             if search:
                 search_agents.add(agent.name)
             specs[agent.name] = view
-            sources[agent.name] = _recordable_source(source)
+            sources[agent.name] = _recordable(source.absolute().as_posix())
 
     _warn_on_display_text(display_sizes)
     try:
