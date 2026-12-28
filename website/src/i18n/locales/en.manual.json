@@ -8406,7 +8406,7 @@
         "always_allow_refused_set_elsewhere": "Always allow is managed by a local settings file on this computer, so it can't be changed here.",
         "always_allow_refused_crew_owned": "{{productName}}'s own tools always ask.",
         "always_allow_refused_other": "These tools can't be always allowed right now.",
-        "ask_refused_not_added_here": "This server was not added here, so its always allowed tools can't be set to Ask.",
+        "ask_refused_allowed_elsewhere": "Another setting allows this server's tools, so Ask can't be chosen here.",
         "share_refused_one": "{{count}} server set to share is not shared: {{names}}. Each chat launches its own MCP server.",
         "share_refused_other": "{{count}} servers set to share are not shared: {{names}}. Each chat launches its own MCP server.",
         "share_refused_review": "Open Sharing",

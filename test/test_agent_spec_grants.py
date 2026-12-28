@@ -50,10 +50,7 @@ def env(tmp_path, monkeypatch) -> dict[str, Path]:
     monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "kiro-cli-mcp.json")
     monkeypatch.setattr(agent_mod, "_CC_MCP_JSON", tmp_path / "absent-cc.json")
     monkeypatch.setattr(bridges, "_mcp_json_path", lambda: spec_path)
-    monkeypatch.setattr(
-        "kiro_crew.mcp_discovery_probe_state.probe_metadata",
-        lambda name: types.SimpleNamespace(tools=list(_TOOLS)),
-    )
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: list(_TOOLS))
     return {"spec": spec_path, "store": home / "mcp.json", "home": home}
 
 
@@ -137,8 +134,8 @@ async def test_a_grant_the_rebuild_would_write_back_offers_no_ask(env):
         listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
         resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
         code = (await resp.json())["code"]
-    assert (listed["agentAllows"], listed["askRefusal"]) == (["*"], "not_added_here")
-    assert (resp.status, code) == (409, "not_added_here")
+    assert (listed["agentAllows"], listed["askRefusal"]) == (["*"], "allowed_elsewhere")
+    assert (resp.status, code) == (409, "allowed_elsewhere")
     assert env["spec"].read_bytes() == before
 
 
@@ -175,9 +172,110 @@ def test_a_wider_pattern_is_split_into_the_other_tools_it_covered(env):
     spec["allowedTools"] = ["fs_read", "@notes/*d", "@other/add"]
     env["spec"].write_text(json.dumps(spec), encoding="utf-8")
     assert agent_spec_grants.allowed_tools("notes") == ["*d"]
-    agent_spec_grants._ask_in_spec("notes", "add", ["read", "word"])
+    assert agent_spec_grants._ask_in_spec("notes", "add", _TOOLS + ["old"], lambda: True) is False
     kept = json.loads(env["spec"].read_text(encoding="utf-8"))["allowedTools"]
-    assert kept == ["fs_read", "@other/add", "@notes/read", "@notes/word"]
+    assert kept == ["fs_read", "@other/add", "@notes/read", "@notes/word", "@notes/old"]
+
+
+def test_a_grant_that_stays_is_not_copied_into_single_tools(env):
+    """Removing the pattern by hand later must still take its tools' grant away."""
+    from kiro_crew.dashboard import agent_spec_grants
+
+    _add(env)
+    spec = json.loads(env["spec"].read_text(encoding="utf-8"))
+    spec["allowedTools"] = ["@notes/add", "@notes/*d*"]
+    env["spec"].write_text(json.dumps(spec), encoding="utf-8")
+    agent_spec_grants._ask_in_spec("notes", "word", _TOOLS, lambda: True)
+    kept = json.loads(env["spec"].read_text(encoding="utf-8"))["allowedTools"]
+    assert kept == ["@notes/add", "@notes/read"]
+
+
+@pytest.mark.asyncio
+async def test_ask_without_a_tool_list_writes_nothing(env, monkeypatch):
+    """Which other tools to keep allowed is not known, so none of them may start to ask."""
+    _add(env)
+    monkeypatch.setattr("kiro_crew.agent_sdk.cached_mcp_tool_names", lambda name: None)
+    monkeypatch.setattr("kiro_crew.mcp_tool_names_store.remembered_tool_names", lambda name: [])
+    before = env["store"].read_bytes(), env["spec"].read_bytes()
+    async with _client() as client:
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert resp.status == 500
+        assert (env["store"].read_bytes(), env["spec"].read_bytes()) == before
+        # The list the last check left on disk serves after a restart.
+        monkeypatch.setattr(
+            "kiro_crew.mcp_tool_names_store.remembered_tool_names", lambda name: list(_TOOLS)
+        )
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert resp.status == 200
+    assert _allowed(env) == ["@notes/read", "@notes/word"]
+
+
+@pytest.mark.asyncio
+async def test_a_tool_the_entry_approves_itself_is_not_said_to_ask(env, monkeypatch):
+    monkeypatch.setitem(_ENTRY, "autoApprove", ["add"])
+    _add(env)
+    before = env["spec"].read_bytes()
+    async with _client() as client:
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert (resp.status, (await resp.json())["code"]) == (409, "allowed_elsewhere")
+        assert env["spec"].read_bytes() == before
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/read"})
+        assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_spec_is_an_error_and_not_an_empty_grant_list(env):
+    _add(env)
+    env["spec"].write_text("{", encoding="utf-8")
+    async with _client() as client:
+        listed = await client.get("/api/security/tool-grants?server=notes")
+        asked = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        assert (listed.status, asked.status) == (500, 500)
+        assert (await asked.json())["code"] == "agent_spec_unreadable"
+
+
+@pytest.mark.asyncio
+async def test_a_card_grant_goes_though_another_setting_allows_the_tool(env):
+    (env["home"] / "config.json").write_text(
+        json.dumps({"hooks": {"auto_approve_tool_identities": ["@notes/add"]}}), encoding="utf-8"
+    )
+    _add(env)
+    env["store"].write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    async with _client() as client:
+        resp = await client.post("/api/security/tool-grants/remove", json={"ref": "@notes/add"})
+        body = await resp.json()
+    assert resp.status == 200, body
+    assert (body["grants"], body["agentAllows"]) == ([], ["*"])
+
+
+@pytest.mark.asyncio
+async def test_a_deny_rule_that_keeps_the_other_tools_granted_offers_no_ask(env):
+    (env["home"] / "config.json").write_text(
+        json.dumps({"hooks": {"auto_deny_tools": ["@notes/word"]}}), encoding="utf-8"
+    )
+    _add(env)
+    async with _client() as client:
+        listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
+    assert sorted(listed["agentAllows"]) == ["add", "read"]
+    assert listed["askRefusal"] == "allowed_elsewhere"
+
+
+def test_the_spec_is_edited_under_the_lock_its_other_writers_take(env, monkeypatch):
+    from kiro_crew.agent_parts import spec_files
+    from kiro_crew.dashboard import agent_spec_grants
+    from kiro_crew.dashboard.agent_admin import agent_config
+
+    _add(env)
+    held: list[bool] = []
+    write = agent_config._write_installed_config
+
+    def _write(path, cfg):
+        held.append(bool(spec_files._HELD_SPEC_LOCKS.__dict__.get("paths")))
+        write(path, cfg)
+
+    monkeypatch.setattr(agent_config, "_write_installed_config", _write)
+    agent_spec_grants._ask_in_spec("notes", "add", _TOOLS, lambda: True)
+    assert held == [True]
 
 
 def test_an_entry_the_ceiling_withholds_is_not_reported(env, monkeypatch):

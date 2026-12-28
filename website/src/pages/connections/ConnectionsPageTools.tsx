@@ -12,7 +12,7 @@ import { fmtNumber } from '../../i18n/format'
 import { reportForError } from '../../utils/errorReport'
 import type { ConnectionServerRow } from './connectionsPageApi'
 import { McpToolOffInFile } from '../overview/McpDisabledWhere'
-import { revokeToolGrant, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
+import { revokeToolGrant, toolGrantErrorText, toolGrantRef, toolGrantState, toolGrantsKey, toolGrantsNote, useToolGrants } from '../overview/McpToolAlwaysAllow'
 
 type ToolChoice = 'always' | 'ask' | 'off'
 
@@ -79,7 +79,11 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
       // so a half-done change never leaves a tool freer than the user asked.
       // Before a tool that is off comes back with Ask, the permissions are read again:
       // one given in another tab would let it run without asking.
-      if (next === 'ask' && off) await revokeToolGrant(server.name, tool)
+      if (next === 'ask' && off) {
+        const left = await revokeToolGrant(server.name, tool)
+        // Another setting still allows it: switched on, it would run without asking.
+        if (toolGrantState(left, server.name, tool).granted) throw new Error(toolGrantsNote(left))
+      }
       else if (canAsk && (next === 'ask' ? granted : next === 'off' && onlyListed)) await api.mcpToolGrantSet(ref, false)
       const followed = (next === 'off') === off || await applyTool(server.name, tool, next !== 'off')
       if (!granted && next === 'always') await api.mcpToolGrantSet(ref, true)
@@ -114,7 +118,7 @@ function ToolRow({ server, tool }: { server: ConnectionServerRow; tool: string }
       {offInFile && <McpToolOffInFile />}
       {/* No hand-off: an unsaved setup draft on this page would be lost. */}
       {set.isError && (
-        <ErrorNotice variant="inline" message={t('pages.connectionsPage.tool_change_failed', { tool })} report={reportForError(set.error)} className="mt-1" />
+        <ErrorNotice variant="inline" message={toolGrantErrorText(set.error, t('pages.connectionsPage.tool_change_failed', { tool }))} report={reportForError(set.error)} className="mt-1" />
       )}
       {set.data === false && <AgentSpecNotRewrittenNotice askAgent={false} className="mt-1" />}
     </div>

@@ -41,7 +41,7 @@ export function toolGrantState(data: McpToolGrants | undefined, server: string, 
     /** Only the grant list allows it, not the default agent. */
     onlyListed: listed && !byAgent,
     /** Whether Ask can take the grant away. */
-    canAsk: !!ref && !(listed && data?.refusal === 'set_elsewhere') && !(byAgent && data?.askRefusal),
+    canAsk: !!ref && (listed ? data?.refusal !== 'set_elsewhere' : !data?.askRefusal),
   }
 }
 
@@ -53,6 +53,12 @@ function allows(pattern: string, tool: string): boolean {
 /** The one reason above a tool list: why Ask, or else Always allow, is not on offer. */
 export function toolGrantsNote(data: McpToolGrants | undefined): string {
   return refusalText(data?.askRefusal || data?.refusal)
+}
+
+/** What a failed grant change says: the server's reason when trying again cannot help. */
+export function toolGrantErrorText(error: unknown, otherwise: string): string {
+  const code = apiErrorCode(error)
+  return code === 'set_elsewhere' || code === 'allowed_elsewhere' ? refusalText(code) : otherwise
 }
 
 /** Take a tool's Always allow away, going by what the gateway holds now: another tab
@@ -135,7 +141,6 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
     },
     onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
   })
-  const code = apiErrorCode(off.error)
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 min-w-0">
       <code id={refId} className="text-[12px] font-mono break-all">{grantRef}</code>
@@ -154,7 +159,7 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
       {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
       {off.isError ? <span className="col-span-2"><ErrorNotice
         variant="inline"
-        message={code === 'set_elsewhere' ? refusalText(code) : i18nT('pages.overview.mcpTab.always_allow_failed')}
+        message={toolGrantErrorText(off.error, i18nT('pages.overview.mcpTab.always_allow_failed'))}
         report={reportForError(off.error)}
         askAgent={!handoffWouldLoseEdits}
         handoffHint={handoffHint}

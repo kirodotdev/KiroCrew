@@ -49,8 +49,18 @@ def _snapshot(server: str) -> dict:
     return out
 
 
+def _spec_unreadable() -> web.Response:
+    logger.warning("the default agent's spec could not be read", exc_info=True)
+    return web.json_response(
+        {"error": "the agent spec could not be read", "code": "agent_spec_unreadable"}, status=500
+    )
+
+
 async def _grants_response(server: str = "") -> web.Response:
-    return web.json_response(await asyncio.to_thread(_snapshot, server))
+    try:
+        return web.json_response(await asyncio.to_thread(_snapshot, server))
+    except OSError:
+        return _spec_unreadable()
 
 
 async def api_tool_grants_list(request: web.Request) -> web.Response:
@@ -131,7 +141,8 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
     spec grants the tool (``agent_spec_grants.ask_first``). ``hooks.auto_approve_tools``
     and wider patterns an operator wrote there are not this control's to touch. Refused
     with 409 ``set_elsewhere`` while ``config.local.json`` owns the effective list, and
-    ``not_added_here`` when the spec's grant would come back on the next rebuild.
+    ``allowed_elsewhere`` when the tool would run unasked all the same; an entry of the
+    grant list goes even then.
     """
     op = "security.tool_grants.remove"
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
@@ -143,7 +154,11 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
     if isinstance(ref, web.Response):
         return ref
     server, _, tool = ref[1:].partition("/")
-    held = await asyncio.to_thread(_snapshot, server)
+    try:
+        held = await asyncio.to_thread(_snapshot, server)
+        own = await asyncio.to_thread(agent_spec_grants.auto_approved, server, tool)
+    except OSError:
+        return _spec_unreadable()
     listed = any(grant["ref"].lower() == ref.lower() for grant in held["grants"])
     by_agent = agent_spec_grants.covers(held["agentAllows"], tool)
     refusal = held["refusal"] if listed or not by_agent else ""
@@ -151,12 +166,13 @@ async def api_tool_grant_remove(request: web.Request) -> web.Response:
         return always_allow_tool.refuse(
             request, op, refusal, "this tool grant is controlled elsewhere", 409, ref=ref
         )
-    if by_agent:
-        refused = await _ask_first(request, op, ref, held["askRefusal"])
-        if refused is not None:
-            return refused
+    elsewhere = agent_spec_grants.ASK_REFUSAL_ALLOWED_ELSEWHERE if own else held["askRefusal"]
     if listed or not by_agent:
         refused = await always_allow_tool.save_grant(request, ref, add=False, operation=op)
+        if refused is not None:
+            return refused
+    if by_agent and not (listed and elsewhere):
+        refused = await _ask_first(request, op, ref, elsewhere)
         if refused is not None:
             return refused
     return await _grants_response(server)
@@ -172,7 +188,7 @@ async def _ask_first(request: web.Request, op: str, ref: str, refusal: str) -> w
             request,
             op,
             refusal,
-            "this server's grant is not the MCP page's to change",
+            "another setting allows this tool",
             409,
             ref=ref,
         )

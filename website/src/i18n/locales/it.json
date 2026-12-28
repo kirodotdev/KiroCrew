@@ -14878,7 +14878,7 @@
         "always_allow_refused_set_elsewhere": "Consenti sempre è gestito da un file di impostazioni locale su questo computer, quindi non si può modificare qui.",
         "always_allow_refused_crew_owned": "Gli strumenti di {{productName}} chiedono sempre.",
         "always_allow_refused_other": "Questi strumenti non possono essere sempre consentiti in questo momento.",
-        "ask_refused_not_added_here": "Questo server non è stato aggiunto qui, quindi per i suoi strumenti sempre consentiti non puoi scegliere “Chiedi”.",
+        "ask_refused_allowed_elsewhere": "Un’altra impostazione consente gli strumenti di questo server, quindi qui non puoi scegliere “Chiedi”.",
         "share_refused_one": "{{count}} server che vuoi condividere non è condiviso: {{names}}. Ogni chat avvia il proprio server MCP.",
         "share_refused_many": "{{count}} server che vuoi condividere non sono condivisi: {{names}}. Ogni chat avvia il proprio server MCP.",
         "share_refused_other": "{{count}} server che vuoi condividere non sono condivisi: {{names}}. Ogni chat avvia il proprio server MCP.",

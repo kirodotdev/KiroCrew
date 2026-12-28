@@ -5242,12 +5242,17 @@ change card, and the server is written to the template's additions record
   governance ceiling withholds, and a server a Connection bridges, are left out. Choosing
   Ask for one tool (`/remove`, `dashboard/agent_spec_grants.py` `ask_first`) stamps the
   store entry `x-kirocrew-mount-only`, replaces the bare grant with one `@server/tool`
-  entry for each other tool the last check named, and rebuilds; a tool the server gains
-  later asks. Those entries live in the spec only: switching the server off drops them, so
-  every tool asks after it is switched on again. Where the store does not install the server
-  (Kiro Crew's own, an app's, one from another config file) a rebuild would write the bare
-  grant back, so `askRefusal` is `not_added_here`, Ask is greyed out with that reason, and
-  the route answers 409 and writes nothing. The lists read `allowedTools` only: an entry's
+  entry for each other tool the last check named (the remembered list after a restart; with
+  no list at all nothing is written), and rebuilds; a tool the server gains later asks. Those
+  entries live in the spec only: switching the server off drops them, so after it is switched
+  on again its tools ask, except one the grant list holds. Where something else allows the
+  tools, a rebuild would write the grant back or the tool would run all the same: a server
+  the store does not install (Kiro Crew's own, an app's, one from another config file) or one
+  whose other tools an `auto_deny_tools` rule keeps granted. Then `askRefusal` is
+  `allowed_elsewhere`, Ask is greyed out with that reason, and the route answers 409, as it
+  does for a tool the entry's own `autoApprove` names; an entry of the grant list still goes.
+  The route answers 500 when the spec cannot be read or the tool would still run after the
+  rebuild. The lists read `allowedTools` only: an entry's
   own `autoApprove`, and another agent's grants, are not shown there.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page

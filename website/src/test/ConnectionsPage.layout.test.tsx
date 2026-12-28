@@ -474,6 +474,21 @@ describe('the panel', () => {
     expect(gateway.mcpToolGrantSet.mock.invocationCallOrder[0]).toBeLessThan(gateway.mcpApply.mock.invocationCallOrder[0])
   })
 
+  it('leaves a tool off when another setting would still let it run without asking', async () => {
+    setServers([row('notion', { tools: ['search'], disabledTools: ['search'] })])
+    const allowed = { grants: [{ ref: '@notion/search' }], agentAllows: ['*'], askRefusal: 'allowed_elsewhere' }
+    gateway.mcpToolGrants.mockResolvedValue(allowed)
+    gateway.mcpToolGrantSet.mockResolvedValue({ ...allowed, grants: [] })
+    mount()
+    const panel = await openPanel('notion')
+    const search = await within(panel).findByRole('combobox', { name: 'Approval for search' })
+    await waitFor(() => expect(within(search).getByRole('option', { name: 'Ask' })).toBeEnabled())
+    fireEvent.change(search, { target: { value: 'ask' } })
+    expect(await within(panel).findByRole('alert')).toBeInTheDocument()
+    expect(gateway.mcpToolGrantSet.mock.calls).toEqual([['@notion/search', false]])
+    expect(gateway.mcpApply).not.toHaveBeenCalled()
+  })
+
   it('names the file that switches a tool off, and offers no choice that cannot turn it on', async () => {
     setServers([row('notion', { tools: ['search', 'fetch'], disabledTools: ['search', 'fetch'], disabledToolsShared: ['search'] })])
     mount()

@@ -14878,7 +14878,7 @@
         "always_allow_refused_set_elsewhere": "« Toujours autoriser » est géré par un fichier de réglages local sur cet ordinateur et ne peut pas être modifié ici.",
         "always_allow_refused_crew_owned": "Les outils de {{productName}} demandent toujours.",
         "always_allow_refused_other": "Ces outils ne peuvent pas être toujours autorisés pour l’instant.",
-        "ask_refused_not_added_here": "Ce serveur n’a pas été ajouté ici, donc « Demander » ne peut pas être choisi pour ses outils toujours autorisés.",
+        "ask_refused_allowed_elsewhere": "Un autre réglage autorise les outils de ce serveur, donc « Demander » ne peut pas être choisi ici.",
         "share_refused_one": "{{count}} serveur que tu veux partager n'est pas partagé : {{names}}. Chaque chat lance son propre serveur MCP.",
         "share_refused_many": "{{count}} serveurs que tu veux partager ne sont pas partagés : {{names}}. Chaque chat lance son propre serveur MCP.",
         "share_refused_other": "{{count}} serveurs que tu veux partager ne sont pas partagés : {{names}}. Chaque chat lance son propre serveur MCP.",
