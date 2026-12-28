@@ -7,10 +7,12 @@ is reported as not recognised, never as harmless.
 from __future__ import annotations
 
 import ast
+import collections
 import warnings
 from typing import Any, NamedTuple
 
-_DEFERRED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+#: Names and attributes that can rebind a name without spelling a store of it.
+_REBINDERS = frozenset({"globals", "locals", "vars", "exec", "eval", "setattr", "__dict__"})
 
 
 class Effect(NamedTuple):
@@ -160,21 +162,40 @@ def _effect(
     return Effect("unknown", {"name": name or "?"}, 4, unchecked=True)
 
 
-def _stored(node: ast.AST) -> set[str]:
-    """Every name *node* may give a new value."""
-    names: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load):
-            names.add(child.id)
-        elif isinstance(child, ast.arg):
-            names.add(child.arg)
-        elif isinstance(child, ast.alias):
-            names.add(child.asname or child.name.split(".")[0])
-        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(child.name)
-        elif isinstance(child, ast.ExceptHandler) and child.name:
-            names.add(child.name)
-    return names
+def _constants(tree: ast.Module) -> dict[str, tuple[int, str]]:
+    """Names given a value exactly once, by a top-level assignment: its end line and text.
+
+    Such a name cannot hold anything else later, inside a function included.
+    """
+    stores: collections.Counter[str] = collections.Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if node.id in _REBINDERS:
+                return {}
+            stores[node.id] += not isinstance(node.ctx, ast.Load)
+        elif isinstance(node, ast.Attribute) and node.attr in _REBINDERS:
+            return {}
+        elif isinstance(node, ast.arg):
+            stores[node.arg] += 1
+        elif isinstance(node, ast.alias):
+            if node.name == "*":
+                return {}
+            stores[node.asname or node.name.split(".")[0]] += 1
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            stores.update(node.names)
+        else:
+            # A def, a class, an ``except ... as`` or a match capture.
+            name = getattr(node, "name", None) or getattr(node, "rest", None)
+            if isinstance(name, str):
+                stores[name] += 1
+    out: dict[str, tuple[int, str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = _text(node.value, {name: text for name, (_, text) in out.items()})
+            if value and isinstance(target, ast.Name) and stores[target.id] == 1:
+                out[target.id] = (node.end_lineno or node.lineno, value)
+    return out
 
 
 def read_python(source: str) -> list[Statement] | None:
@@ -183,7 +204,7 @@ def read_python(source: str) -> list[Statement] | None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(source)
-        constants: dict[str, str] = {}
+        fixed = _constants(tree)
         defined = frozenset(
             n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
         )
@@ -200,30 +221,13 @@ def read_python(source: str) -> list[Statement] | None:
             effects: list[Effect] = []
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 effects.append(Effect("import", {}, 1))
-            simple = isinstance(node, (ast.Assign, ast.AnnAssign, ast.Expr)) and not any(
-                isinstance(child, ast.NamedExpr) for child in ast.walk(node)
-            )
-            stored = _stored(node)
-            if not simple:
-                # Inside a loop or a function the earlier value may not hold.
-                for name in stored:
-                    constants.pop(name, None)
+            # A value counts only after its assignment has run.
+            known = {name: text for name, (line, text) in fixed.items() if line < node.lineno}
             for child in ast.walk(node):
                 if isinstance(child, ast.Call):
-                    # A function runs later, when a name may hold something else.
-                    known = {} if isinstance(node, _DEFERRED) else constants
                     effect = _effect(child, known, defined, imported)
                     if effect is not None and effect not in effects:
                         effects.append(effect)
-            value = (
-                _text(node.value, constants)
-                if isinstance(node, ast.Assign) and len(node.targets) == 1
-                else ""
-            )
-            for name in stored:
-                constants.pop(name, None)
-            if value and isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-                constants[node.targets[0].id] = value
             effects.sort(key=lambda e: -e.rank)
             decorators: list[Any] = getattr(node, "decorator_list", [])
             first = min([node.lineno, *(d.lineno for d in decorators)])

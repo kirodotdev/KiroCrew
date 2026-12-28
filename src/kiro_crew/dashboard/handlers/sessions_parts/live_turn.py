@@ -35,6 +35,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
+from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -68,8 +69,8 @@ async def api_approvals(request: web.Request) -> web.Response:
 async def api_approval_reading(request: web.Request) -> web.Response:
     """GET /api/approvals/reading/{id} — what a waiting card's command does.
 
-    Read by the card of a native or a state-level approval. The owner's dashboard
-    only, as the list above: the answer carries script text.
+    Read by the card of a native or a state-level approval. A Shared Crew teammate
+    gets a reading made from the command alone, never one that looked at a host file.
     """
     if str(request.get("app") or ""):
         return web.json_response(
@@ -79,7 +80,7 @@ async def api_approval_reading(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     reading = kept_reading(request.match_info["id"])
-    if reading is None:
+    if reading is None or (reading.get("host_files") and is_shared_crew_teammate(request)):
         return web.json_response(
             {"error": "not found", "code": "approval_reading_not_found"}, status=404
         )

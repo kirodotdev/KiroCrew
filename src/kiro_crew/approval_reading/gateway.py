@@ -14,6 +14,7 @@ import logging
 import os
 import secrets
 import shutil
+import stat
 from typing import Any, TypedDict
 
 from kiro_crew.hooks import (
@@ -69,11 +70,20 @@ def read_script(path: str, cwd: str) -> Script:
         if screened is None:
             return Script(None, "not_regular")
         expanded = str(screened)
+    # A linked leaf may point at a share: refuse it before anything follows it.
+    try:
+        leaf = os.lstat(expanded)
+    except OSError:
+        pass
+    else:
+        reparse = getattr(leaf, "st_file_attributes", 0) & getattr(
+            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0
+        )
+        if stat.S_ISLNK(leaf.st_mode) or reparse:
+            return Script(None, "not_regular")
     real = os.path.realpath(expanded)
     if is_sensitive_path(expanded) or is_sensitive_path(real):
         return Script(None, "protected")
-    if os.path.islink(expanded):
-        return Script(None, "not_regular")
     if not os.path.exists(real):
         return Script(None, "missing")
     # The check that counts is made on the opened file, so a swap after the ones
@@ -103,7 +113,9 @@ def build(command: str, cwd: str) -> dict[str, Any]:
     files: dict[str, Script] = {}
     for index, path in enumerate(files_run(command)):
         files[path] = read_script(path, cwd) if index < MAX_SCRIPTS else Script(None, "too_many")
-    return analyze(command, files, shutil.which)
+    reading = analyze(command, files, shutil.which)
+    reading["host_files"] = bool(files)
+    return reading
 
 
 async def keep_reading(command: str, *, cwd: str = "", why: str = "") -> str:

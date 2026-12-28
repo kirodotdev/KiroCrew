@@ -89,6 +89,12 @@ _DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 #: Builtins after which a variable's earlier value may not hold.
 _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
+#: Before an assignment, any of these means it may not run, or not in this shell.
+_NOT_FLAT = re.compile(r"&|\||\(|\{|\b(?:if|while|until|case|for|function|select)\b")
+#: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
+_VALUELESS = re.compile(
+    r"-[dfiqnvuxX]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete|mirror)"
+)
 
 
 class Script(NamedTuple):
@@ -187,6 +193,27 @@ def _value(word: ShellWord, reading: _Reading) -> str | None:
         name = text[1:].strip("{}")
         return reading.variables.get(name)
     return text
+
+
+def _fixed(name: str, source: str, start: int) -> bool:
+    """Whether the assignment at *start* gives *name* its one value in *source*.
+
+    Every other mention must be a plain ``$name`` or ``${name}``. The writers of a
+    shell variable are too many to list, so any other mention leaves it unknown.
+    """
+    if _NOT_FLAT.search(source[:start]):
+        return False
+    assigned = 0
+    for match in re.finditer(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", source):
+        before, after = source[: match.start()], source[match.end() :]
+        if before.endswith("$") and not before.endswith("$$"):
+            continue
+        if before.endswith("${") and after.startswith("}"):
+            continue
+        if match.start() != start or not after.startswith("="):
+            return False
+        assigned += 1
+    return assigned == 1
 
 
 def _shown(word: ShellWord, reading: _Reading) -> str:
@@ -322,8 +349,7 @@ class _Shell:
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
         if argv and argv[0].raw in _REBINDS:
-            for word in argv[1:2] if argv[0].raw == "for" else argv[1:]:
-                reading.variables.pop(word.raw.partition("=")[0], None)
+            reading.variables.clear()
         if argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
@@ -335,15 +361,12 @@ class _Shell:
             if name in ("PATH", "BASH_ENV", "LD_PRELOAD", "PYTHONPATH"):
                 reading.path_changed = True
                 step.say("s.path_changed", _PROGRAM, "warn", name=name)
+            if argv:
+                continue
             value = _value(word, reading)
-            if name.endswith("+"):
-                reading.variables.pop(name[:-1], None)
-            if not argv and value is not None:
+            if value is not None and _fixed(name, self.source, word.start):
                 reading.variables[name] = value.partition("=")[2]
-                step.say("s.define", 10, name=name)
-            elif not argv:
-                reading.variables.pop(name, None)
-                step.say("s.define", 10, name=name)
+            step.say("s.define", 10, name=name)
         self._redirects(command, argv, step)
         if argv:
             self._program(command, argv, step, wrapped=False)
@@ -401,7 +424,11 @@ class _Shell:
         if name in reading.aliases:
             return ("u.alias", name)
         if "/" in name:
-            return None if posixpath.dirname(name) in rules()["normal_dirs"] else ("u.local_program", name)
+            return (
+                None
+                if posixpath.dirname(name) in rules()["normal_dirs"]
+                else ("u.local_program", name)
+            )
         if name in _BUILTINS:
             return None
         if reading.path_changed:
@@ -551,19 +578,13 @@ class _Shell:
             step.say("s.define_alias", _PROGRAM, "warn")
         elif base in ("source", ".", "eval"):
             reading.path_changed = True
+            reading.variables.clear()
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
         elif base == "export":
             for value in values:
-                variable, assigns, given = value.partition("=")
-                if variable.endswith("+"):
-                    reading.variables.pop(variable[:-1], None)
-                elif assigns:
-                    if "$" in given or "`" in given or SUBST in given:
-                        reading.variables.pop(variable, None)
-                    else:
-                        reading.variables[variable] = given
+                variable = value.partition("=")[0].rstrip("+")
                 if variable in ("PATH", "BASH_ENV", "LD_PRELOAD"):
                     reading.path_changed = True
                     step.say("s.path_changed", _PROGRAM, "warn", name=variable)
@@ -684,8 +705,12 @@ class _Shell:
             for f in flags
         )
         own = values[: values.index("--")] if "--" in values else values
-        dry = sub in ("push", "clean") and any(
-            f == "--dry-run" or _DRY_RUN.fullmatch(f) for f in own
+        own = own[own.index(sub) + 1 :] if sub in own else []
+        given = [f for f in own if f.startswith("-")]
+        dry = (
+            sub in ("push", "clean")
+            and all(_VALUELESS.fullmatch(f) for f in given)
+            and any(f == "--dry-run" or _DRY_RUN.fullmatch(f) for f in given)
         )
         if dry:
             reading.unread(step, "u.unknown", name=f"git {sub} --dry-run")
@@ -800,7 +825,9 @@ class _Shell:
         if self.depth >= 2:
             self.reading.unread(step, "u.nested")
             return
-        saved = dict(self.reading.variables), self.reading.folder
+        # A child does not see the parent's unexported variables.
+        saved = self.reading.variables, self.reading.folder
+        self.reading.variables = {}
         inner = _Shell(code, self.reading, self.depth + 1, Numbering())
         entries = inner.steps()
         self.reading.variables, self.reading.folder = saved
@@ -961,12 +988,13 @@ class _Shell:
             return
         # The script runs in its own process: what it defines ends with it.
         saved = (
-            dict(reading.variables),
+            reading.variables,
             set(reading.functions),
             set(reading.aliases),
             reading.path_changed,
             reading.folder,
         )
+        reading.variables = {}
         losses_before = dict(reading.losses)
         unchecked_before = reading.unchecked
         reading.unchecked = False

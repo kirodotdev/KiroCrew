@@ -115,10 +115,10 @@ def test_what_is_not_followed_is_not_checked(command: str) -> None:
     assert analyzer.analyze(command)["unchecked"]
 
 
-def test_an_exported_value_replaces_the_earlier_one() -> None:
+def test_an_exported_value_does_not_leave_the_earlier_one() -> None:
     reading = analyzer.analyze("dest=old; export dest=new; rm $dest")
 
-    assert "'path': 'new'" in str(reading["steps"])
+    assert "'path': 'old'" not in str(reading["steps"])
 
 
 def test_a_network_share_is_refused_without_touching_it(tmp_path, monkeypatch) -> None:
@@ -223,7 +223,60 @@ def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
     assert gateway.read_script(str(script), "").text is None
 
 
-def test_a_teammate_is_refused_the_reading() -> None:
-    from kiro_crew.shared_crew.teammate_rules import owner_rule_for
+def test_a_reading_says_whether_it_looked_at_a_host_file(tmp_path) -> None:
+    assert gateway.build("git status", str(tmp_path))["host_files"] is False
+    assert gateway.build("bash task.sh", str(tmp_path))["host_files"] is True
 
-    assert owner_rule_for("GET", "/api/approvals/reading/abc") is not None
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "dest=report; dest+=.bak; rm $dest",
+        "dest=report; read dest; rm $dest",
+        "dest=report; ((dest++)); rm $dest",
+        "false && dest=report; rm $dest",
+        "dest=report; bash -c 'rm $dest'",
+    ],
+)
+def test_a_variable_with_more_than_one_possible_value_is_not_substituted(command: str) -> None:
+    assert "'path': 'report'" not in str(analyzer.analyze(command)["steps"])
+
+
+@pytest.mark.parametrize("name", ["PATH", "BASH_ENV"])
+def test_an_appended_export_still_changes_what_runs(name: str) -> None:
+    reading = analyzer.analyze(f"export {name}+=evil.sh; bash task.sh")
+
+    assert reading["unchecked"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'p="draft"\nif 1:\n    def f():\n        os.unlink(p)\np="other"\nf()',
+        'p="draft"\nf=lambda: os.unlink(p)\np="other"\nf()',
+        'p="draft"\nglobals()["p"]="other"\nos.unlink(p)',
+    ],
+)
+def test_a_python_name_that_may_change_is_not_substituted(code: str) -> None:
+    reading = analyzer.analyze(f"python3 -c 'import os\n{code}'")
+
+    assert "draft" not in str([step.get("title") for step in reading["steps"]])
+
+
+@pytest.mark.parametrize(
+    "command", ["git clean -fd -e -n", "git push --force -o -n", "git clean -fde -n"]
+)
+def test_an_option_value_is_not_taken_for_a_dry_run(command: str) -> None:
+    assert analyzer.analyze(command)["losses"]
+
+
+def test_a_linked_script_is_refused_before_it_is_followed(tmp_path, monkeypatch) -> None:
+    link = tmp_path / "l.sh"
+    link.symlink_to(tmp_path / "gone.sh")
+
+    def fail(*args, **kwargs):
+        raise AssertionError("followed")
+
+    monkeypatch.setattr(gateway.os.path, "realpath", fail)
+
+    assert gateway.read_script(str(link), "").reason == "not_regular"

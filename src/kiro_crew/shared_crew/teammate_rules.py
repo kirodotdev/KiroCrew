@@ -119,13 +119,6 @@ _CHANNELS = (
 )
 
 OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
-    # The answer holds the text of scripts read from the owner's machine.
-    OwnerRule(
-        "approval_readings.read",
-        Reason.SECURITY,
-        ("/api/approvals/reading/{id}",),
-        methods=ANY,
-    ),
     # -- who reaches this Crew ---------------------------------------------------
     OwnerRule(
         "people.manage",

@@ -34,7 +34,9 @@ def test_a_protected_path_is_refused_before_opening(tmp_path, monkeypatch):
     (tmp_path / "secret.sh").write_text("echo hi\n", encoding="utf-8")
     opened: list[str] = []
     monkeypatch.setattr(gateway, "is_sensitive_path", lambda path: True)
-    monkeypatch.setattr(gateway, "safe_read_file_bytes_nolink", lambda path, **kw: opened.append(path))
+    monkeypatch.setattr(
+        gateway, "safe_read_file_bytes_nolink", lambda path, **kw: opened.append(path)
+    )
     assert gateway.read_script("secret.sh", str(tmp_path)).reason == "protected"
     assert opened == []
 
