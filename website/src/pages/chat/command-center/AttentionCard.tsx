@@ -30,7 +30,7 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
-import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { approveLabel, asNamed, isIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../../components/HighRiskLine'
 import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../../../components/approval-reading/ConfirmLabel'
 import { ReadingView } from '../../../components/approval-reading/ReadingView'
@@ -399,12 +399,12 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
           {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>}
           {!bare && <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>}
-          <SessionRiskLine sessionAllow={item.approval.session_allow} />
+          <SessionRiskLine sessionAllow={item.approval.session_allow} softConfirm={item.approval.soft_confirm} />
           {beforeActions}
           {/* No `data-answer-actions` (a host card's sticky foot): these buttons
               authorize the request above, so they never stay in view without it. */}
           <div className="flex gap-2">
-            <Btn primary={!coversIrreversible(item.approval.session_allow)} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}><ConfirmLabel id={item.approval.reading_id} scoped={!!sessionAllowLabel(item.approval.session_allow)}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</ConfirmLabel></Btn>
+            <Btn primary={!isIrreversible(item.approval.soft_confirm, item.approval.session_allow)} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}><ConfirmLabel id={item.approval.reading_id} scoped={!!sessionAllowLabel(item.approval.session_allow)}>{approveLabel(item.approval.soft_confirm, item.approval.session_allow, t('commandCenter.approve'))}</ConfirmLabel></Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

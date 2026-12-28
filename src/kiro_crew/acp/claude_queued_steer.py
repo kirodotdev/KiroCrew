@@ -111,16 +111,35 @@ def _result(msg: JsonRpcMessage) -> dict[str, Any]:
     return msg.result if isinstance(msg.result, dict) else {}
 
 
-def _note_unbilled(client: AcpClient, result: dict[str, Any]) -> None:
+def _note_unbilled(client: AcpClient, turn: _ConcurrentSteerTurn, result: dict[str, Any]) -> None:
     """Count an answer with no token counts (an error, a Stop, a turn settled over its
     background calls): the other answers' counts are then not all the turn used.
 
-    An ``end_turn`` that counts zeros is whole. The adapter gives one where Claude Code took
-    the next message in, and the result that covers both comes with the later answer.
+    An ``end_turn`` that counts zeros is whole while a later answer is due. The adapter gives
+    one where Claude Code took the next message in, and the result that covers both comes with
+    that answer. As the last answer it is uncounted: the adapter gives the same one when Claude
+    Code's stream closed before the result.
     """
     counts = parse_prompt_token_usage(result)
-    folded = counts is not None and result.get("stopReason") == STOP_REASON_END_TURN
+    folded = (
+        counts is not None
+        and result.get("stopReason") == STOP_REASON_END_TURN
+        and bool(_outstanding(turn))
+    )
     if not folded and not any(counts or ()):
+        client.last_prompt_stats.unbilled_answers += 1
+
+
+def _note_left_behind(client: AcpClient, turn: _ConcurrentSteerTurn, reason: Any) -> None:
+    """Count the steers unanswered as an answer with *reason* ends the turn.
+
+    The adapter can have started the next prompt after any answer, a refusal too, and that
+    prompt's answer is read only after this turn's figures are. Only a Stop answered
+    ``cancelled`` drops the queued prompts as well. Every written steer counts: a Stop does not
+    wait for a write to return, and a write that failed can have reached the adapter.
+    """
+    dropped = client._cancelled and reason == STOP_REASON_CANCELLED
+    if not dropped and turn.raw.keys() - turn.answers.keys():
         client.last_prompt_stats.unbilled_answers += 1
 
 
@@ -271,10 +290,11 @@ def _own_answer(
     req_id: int,
 ) -> tuple[str, JsonRpcMessage, tuple[AcpEvent, ...]]:
     result = _result(msg)
-    _note_unbilled(client, result)
+    _note_unbilled(client, turn, result)
     reason = result.get("stopReason")
     runs_on = reason in (STOP_REASON_END_TURN, STOP_REASON_MAX_TOKENS)
     if client._cancelled or not runs_on or not _outstanding(turn):
+        _note_left_behind(client, turn, reason)
         return action, msg, _NO_EVENTS
     client._track_prompt_usage(result)
     turn.handed_off = True
@@ -309,7 +329,7 @@ async def _steer_answer(
         await _writes_settled(client, turn)
     turn.answers[rid] = (msg, False)
     result = _result(msg)
-    _note_unbilled(client, result)
+    _note_unbilled(client, turn, result)
     reason = result.get("stopReason") if msg.error is None else None
     receipt = turn.reported.get(rid)
     if receipt is not None and receipt.message_id:
@@ -338,4 +358,5 @@ async def _steer_answer(
     if msg.error is not None:
         # The turn's work failed: its caller needs the error, a sign-in failure included.
         return "error", JsonRpcMessage(id=req_id, error=msg.error), events
+    _note_left_behind(client, turn, reason)
     return "complete", JsonRpcMessage(id=req_id, result=result), events

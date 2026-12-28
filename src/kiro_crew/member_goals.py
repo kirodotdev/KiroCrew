@@ -70,10 +70,21 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import dashboard_frame, member_goals_hours, member_records, platform_compat
+from kiro_crew import member_goals_hours, member_records, platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import data_home
+from kiro_crew.member_goals_bounds import (  # noqa: F401 - the bounds, served here too
+    GOAL_TEXT_MAX_CHARS,
+    KR_READING_MAX_CHARS,
+    KR_TEXT_MAX_CHARS,
+    KR_VALUE_MAX_CHARS,
+    LONG_TERM_MAX_CHARS,
+    NOTES_MAX_CHARS,
+    REPORT_HTML_MAX_BYTES,
+    REPORT_MAX_CHARS,
+    REPORT_TITLE_MAX_CHARS,
+)
 from kiro_crew.member_goals_check_ins import kept_check_ins, no_goals_left, restore_check_ins
 
 logger = logging.getLogger(__name__)
@@ -81,30 +92,6 @@ logger = logging.getLogger(__name__)
 #: Directory under ``member-records/`` holding one ``<slug>.json`` per member.
 GOALS_DIR_NAME = "member-goals"
 
-#: Bounds. The record is injected into every session of the crewmate, so each
-#: part is capped on WRITE (refused, never truncated) and the whole stays small.
-#: One goal's text. There is no cap on how many goals or key results a record
-#: holds: the crewmate is guided toward a small set, the user decides, and the
-#: whole record stays inside :data:`_RECORD_MAX_BYTES`.
-LONG_TERM_MAX_CHARS = 2000
-GOAL_TEXT_MAX_CHARS = LONG_TERM_MAX_CHARS
-KR_TEXT_MAX_CHARS = 200
-#: A target: a number ("27", "80%") or a word ("yes").
-KR_VALUE_MAX_CHARS = 40
-#: A reading: free text, a number or a short qualitative note.
-KR_READING_MAX_CHARS = 120
-#: One saved weekly or monthly report: its title and its Markdown body.
-REPORT_TITLE_MAX_CHARS = 200
-REPORT_MAX_CHARS = 40_000
-#: A report saved as a whole HTML page, in bytes of UTF-8: the crewmate
-#: Dashboard page's own ceiling, since the viewer opens a report in that page's
-#: sandbox (``dashboard_frame.MAX_PAGE_BYTES``).
-REPORT_HTML_MAX_BYTES = dashboard_frame.MAX_PAGE_BYTES
-
-#: The crewmate's notes (``save_notes``): what its briefing injects, which is
-#: ``members.MEMBER_BRIEFING_MAX_CHARS`` (spelled here because this module
-#: imports no ``members``; a test pins the two equal).
-NOTES_MAX_CHARS = 4000
 #: The record file's read cap: a hand-edited file past it is unreadable, not loaded whole.
 _RECORD_MAX_BYTES = 64 * 1024
 #: True for a write no owner watches: it is refused rather than lose a reading.

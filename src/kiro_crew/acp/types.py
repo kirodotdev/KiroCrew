@@ -1013,6 +1013,8 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
+    job_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names

@@ -118,6 +118,10 @@ LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
 #: first one's private stand-in stage while its masks were being placed.
 _LAUNCH_ATTEMPTS = 2
 
+#: How many times a file the gateway saves is sealed at most: again only when the name's
+#: file was replaced during the try.
+_SEAL_ATTEMPTS = 3
+
 
 class _StageRemoved(Exception):
     """A mount failed because the host removed the private stand-in stage mid-setup.
@@ -1000,6 +1004,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _mount_ids_at,
     _mount_points_below,
     _mount_private_tmpfs,
+    _name_reaches,
     _open_unreadable_stand_in,
     _pin_below_mask,
     _pin_over_themselves,
@@ -1010,6 +1015,7 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _record_sealed_source,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
+    _seal_once,
     _seal_path,
     _sealed_mounts_under,
     _ssh_include_matches,

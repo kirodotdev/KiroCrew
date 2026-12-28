@@ -60,7 +60,9 @@ RESUME_TASK = (
     "[system] The gateway restarted while you were working on this task, which "
     "cut your last turn short. Your conversation so far is intact. The last tool "
     "call you started may or may not have finished: check the current state "
-    "before repeating it, and do not redo work that already completed. Continue "
+    "before repeating it, and do not redo work that already completed. An "
+    "approval card that was open is closed now and its call did not run: make "
+    "the call again if you still need it, which asks anew. Continue "
     "the task from where you stopped and finish it."
 )
 

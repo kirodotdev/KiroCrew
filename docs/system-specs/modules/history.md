@@ -3368,7 +3368,11 @@ no longer destroy older turns.
   its identity anywhere on disk is re-appended, keeping the row's `mid` and
   `sendId`, its attachment lists, its `injectKind` and the marks that say whose
   text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
-  `author`), each re-checked, and never the person-typed `human` mark or a
+  `author`) and the inbox deliveries the turn took (`inboxDeliveryId`, one id or a
+  list), so the webhook inbox and a channel server's inbox find the row and do not
+  deliver its message a second time (when the line cannot take the copy of such a turn, too
+  long or its write failed, admission saves the rows before the model gets the message, and a save that fails ends the
+  turn with an error), each re-checked, and never the person-typed `human` mark or a
   directive flag. A Shared Crew restart note finds that row by its `sendId` and
   adds no second user row, nor a second note when the reconcile's row already
   follows it. Unless the newest turn already
