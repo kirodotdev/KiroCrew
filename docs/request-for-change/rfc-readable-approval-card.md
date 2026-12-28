@@ -63,12 +63,12 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 1. On a 390 px wide phone, the first screen answers the four questions, in that order, and the steps start below them.
 2. A person who knows no shell commands can follow the steps and check any of them.
-3. Every statement is computed from the bytes being approved, the files they run as read when the card was raised, the gateway's own records, or its own decision. A missing fact is shown as missing.
+3. Every statement is computed from the bytes being approved, the files they run as the card read them, the gateway's own records, or its own decision. A missing fact is shown as missing.
 4. The command is on the card twice: without its comments in Visual, and as sent in Raw.
 
 ## Non-goals
 
-- Changing which calls ask, how often, or in which mode. The decision that [only the owner adds an approval card](../decisions/2026-12-22-only-the-owner-adds-an-approval-card.md) stands unchanged.
+- Changing which calls ask, how often, or in which mode, with one exception the owner decided: [a press asks again when a script changed](../decisions/2026-12-27-an-approval-card-asks-again-when-a-script-it-read-changed.md).
 - Telling a person that a command or a script is safe, or approving anything from the card's analysis.
 - A full shell or Python interpreter. What cannot be read is shown as not checked, with the reason.
 - A model-written explanation (see Alternatives).
@@ -89,7 +89,7 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 **Why descriptions sit outside the code.** The agent writes the command, so it can write text that imitates the card. Everything the card says is product UI: the normal UI font, no "#", never on the code background. Everything inside a code block comes from the command or script.
 
-**Comments are not shown in Visual.** A comment does nothing when the code runs, and the agent can use one to argue for approval. The card leaves out every comment in the command, in a heredoc body it reads as code, and in script text. Only a comment that the parser for that language identifies is left out. A "#" inside a string, or in heredoc data that is not code, stays. A first-line "#!" is not a comment here, because it picks the program that runs, so it stays. Where no parser can tell, the text stays. Line numbers count the lines shown.
+**Comments are not shown in Visual.** A comment does nothing when the code runs, and the agent can use one to argue for approval. The card leaves out every comment in the command, in a heredoc body it reads as code, and in script text. Only a comment that the parser for that language identifies is left out. A "#" inside a string, or in heredoc data that is not code, stays. A comment that changes how a file is run or read is not left out: a first-line "#!" picks the program, and a Python coding declaration on line 1 or 2 (PEP 263) changes how the file is decoded. Both stay. Where no parser can tell, the text stays. Line numbers count the lines shown.
 
 For scripts and code, "every step" means every recognised action.
 
@@ -204,15 +204,21 @@ A file is read only when all of these hold: its path is literal in the command; 
 
 A script's text goes through the same redaction and `showInvisible` as the input before it reaches the card, and draws as inert monospace. A credential file or other protected path is never opened, so its content never appears. Redaction matches known secret shapes; a secret of another shape written inside a script would be shown to the person approving. Comments are left out as described above.
 
+A relative path is read from the folder the call starts in: the call's `working_dir` when it names one, else the session's working folder. A literal `cd` chained with `&&` before the script moves that folder. The opened script shows the full path that was read. The step says "Not checked" when the folder is not certain: no known starting folder, a `cd` to a value decided at run time or followed by anything but `&&`, `pushd` or `popd`, a `CDPATH` set in the command, or a directory change inside a function or subshell.
+
 Otherwise the step shows "Not checked" and one reason: the path is decided at run time; the file is on another machine or in another environment; it is protected; it is too large; it is missing or not a regular file; or scripts are nested too deeply.
 
 ### What the card reads, and when
 
-The card shows each script as it was read when the card was raised, and opening a script sends that same text; a later change to the file is not asked about again. A card relayed to another chat or channel shows what the gateway that runs the tool read.
+The card shows each script as it was read when the card was raised, and opening a script sends that same text. For each script file it shows, the gateway keeps the full path and a hash of the bytes, or the fact that it could not be read. A card relayed to another chat or channel shows what the gateway that runs the tool read.
+
+**Allow reads the files again.** Every answer that would run the command does this, a Trust answer included. The gateway that runs the tool reads each recorded file under the rules above. If a file changed, was removed or can no longer be read, that press does not run the command. The old card's buttons stop working and a new card shows the current content and says which file changed and why it is asking again. A file that was already unreadable and still is counts as unchanged; one that can now be read counts as changed. This repeats for as long as the files keep changing. A call that shows no card is not affected.
+
+**The window that remains.** A file can still change between this second read and the moment the command opens it. The gateway does not control how long that is, and anything else that can write the file can use it, an earlier step of the same command included.
 
 The reading has other limits, and the RFC does not hide them:
 
-- An earlier step of the same command can change a later script in ways the card cannot see.
+- An earlier step of the same command can change a later script in ways the card cannot see. When an earlier step is not recognised, or writes to the script's path with content that is not in the command, the later script's heading says it may change before it runs.
 - Imported modules, sourced files past the depth limit, and programs a script starts are not read.
 - "Recognised actions" is not every action. Code can hide what it does.
 
@@ -269,11 +275,12 @@ Settings choices, install consent and forms that ask for input are not tool appr
 ## Security considerations
 
 - The agent can write text that imitates the card, in a comment or a string. Visual shows no comments, and Raw shows them as plain text with nothing around them that looks like the card. System descriptions never appear inside a code block, and code text never takes system styling.
-- The analysis is a reading aid. No gate or grant reads it. It adds no gate effect.
+- The analysis is a reading aid. No gate or grant reads it. The one gate effect is the second read on Allow, which compares file bytes and not the analysis.
 - Reading a file that a command names is new gateway file access. The rules under Reading the scripts apply before any byte is read.
 - The main risk is a wrong card: a person approves because a destructive action was not marked. Mitigations: missing facts are shown as missing, nothing is marked safe, the command is on the card, and a test corpus requires every catalog row in each wrapper form to produce a delete or cloud mark, or "Not checked".
 - Redaction runs before the card is built, so it never shows bytes the card's input hides.
 - Showing script text sends file content to every surface that draws the card. A script's text is sent only when the script is opened, and only to surfaces that may already see the command.
+- A chat app card is a message in the conversation that asked. Everyone who can read that conversation can read the card, including its paths and headings, though only the people allowed to answer can press its buttons. A chat app card therefore never posts the text of a script file; the person opens it in the dashboard.
 
 ## Rollout
 
@@ -282,7 +289,7 @@ Steps 1 to 5 apply to the first five rows of the web and desktop table in Where 
 1. Fix the card defects above.
 2. Put the reason for the card on every card form (closes #57182 for the relayed cards).
 3. Add the analyzer and its rule table, the editor view with its buttons, the risk line and the named confirm button.
-4. Read inline and local scripts, show their text line by line.
+4. Read inline and local scripts, show their text line by line, and read the files again on Allow.
 5. Add the owner answer and the "why this run" rules.
 6. Move the other web and desktop surfaces to the large or compact card, and the browser script card off the question card.
 7. Then chat apps and the CLI.
@@ -305,4 +312,5 @@ Steps 1 to 5 apply to the first five rows of the web and desktop table in Where 
 
 ## Decided
 
+- **A script that changed after the card read it is asked about again** (maintainer ruling, [decision](../decisions/2026-12-27-an-approval-card-asks-again-when-a-script-it-read-changed.md)).
 - **A chat's YOLO should cover the background chats it creates.** A separate change does that, not this RFC. The "Why asked" sentence therefore states only the mode of the chat that asks, and never says that another chat's YOLO cannot reach it.
