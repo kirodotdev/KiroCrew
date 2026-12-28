@@ -30,7 +30,7 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.service import live_target
-from kiro_crew.service.macos import render_live_program
+from kiro_crew.service.macos import _plain_launcher
 
 _FILENAME = "installer-launcher.json"
 _VERSION = 1
@@ -49,8 +49,9 @@ def installer_bin(content: str) -> str | None:
     """The binary *content* execs when it is exactly the installer's launcher, else None.
 
     The installer renders ``render_live_program(<bin>)`` with no working directory and
-    no PATH; a cutover always adds both. Re-rendering the parsed binary and comparing
-    the whole text rejects anything else, a Make Live launcher included.
+    no PATH, with or without the app step; a cutover always adds both. Re-rendering the
+    parsed binary and comparing the whole text rejects anything else, a Make Live
+    launcher included.
     """
     lines = content.splitlines()
     if not lines:
@@ -66,7 +67,8 @@ def installer_bin(content: str) -> str | None:
         return None
     if not os.path.isabs(target):
         return None
-    return target if render_live_program(target) == content else None
+    plain = _plain_launcher(content)
+    return target if plain is not None and plain[0] == target else None
 
 
 def _inside_a_checkout(binary: str) -> bool:
