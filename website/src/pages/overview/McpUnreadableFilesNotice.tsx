@@ -39,6 +39,7 @@ export default function McpUnreadableFilesNotice({
       <ErrorNotice
         className={className}
         message={i18nT('pages.overview.mcpTab.unreadable_files_failed')}
+        read
         askAgent={!stagedChanges}
         testId="mcp-unreadable-files-error"
       />
