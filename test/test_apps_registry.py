@@ -17,6 +17,7 @@ import asyncio
 import importlib.machinery
 import importlib.util
 import json
+import os
 import sys
 from typing import Any
 from unittest.mock import MagicMock
@@ -1559,7 +1560,7 @@ def _fake_which(present):
     """A ``shutil.which`` that honours ``path=`` and finds *name* in the *present* dirs."""
 
     def _which(name, path=None):
-        for d in (path or "").split(":"):
+        for d in (path or "").split(os.pathsep):
             if d in present:
                 return f"{d}/{name}"
         return None
@@ -1594,7 +1595,7 @@ def test_wsl_backend_lookup_keeps_searching_past_a_windows_npm(monkeypatch):
 
     monkeypatch.setattr(backend, "_resolve_nvm_path", lambda name: None)
     monkeypatch.setattr(env, "augmented_path", lambda base: "")
-    monkeypatch.setenv("PATH", "/mnt/c/nodejs:/opt/linux")
+    monkeypatch.setenv("PATH", os.pathsep.join(["/mnt/c/nodejs", "/opt/linux"]))
     monkeypatch.setattr(backend.shutil, "which", _fake_which({"/mnt/c/nodejs", "/opt/linux"}))
 
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
@@ -1611,6 +1612,7 @@ def test_wsl_npm_child_path_drops_windows_drives(monkeypatch):
     from kiro_crew.apps import backend
 
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
-    assert backend._npm_child_path("/opt/node/bin/node", "/mnt/c/nodejs:/usr/bin") == (
-        "/usr/bin:/opt/node/bin"
+    child = backend._npm_child_path(
+        "/opt/node/bin/node", os.pathsep.join(["/mnt/c/nodejs", "/usr/bin"])
     )
+    assert child == os.pathsep.join(["/usr/bin", "/opt/node/bin"])
