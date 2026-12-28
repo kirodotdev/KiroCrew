@@ -133,8 +133,9 @@ def ordered(slot: Any) -> list[dict[str, Any]]:
 
 def metadata_value(slot: Any) -> dict[str, Any] | None:
     """The ``participants`` value a save writes, or ``None`` to write nothing. A list of
-    dropped people alone is written too: it still counts who wrote."""
-    entries = _entries(slot)
+    dropped people alone is written too: it still counts who wrote. The order is by id,
+    so a person writing again changes nothing but a time (``history_turn_state``)."""
+    entries = sorted(_entries(slot), key=lambda e: e["principal"]["id"])
     ids, more = _dropped(slot)
     if not entries and not ids and not more:
         return None

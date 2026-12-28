@@ -1,9 +1,10 @@
 """The turn-in-flight marker a restart reads back.
 
-``_save_slot_to_history`` writes ``turn_in_flight_generation`` (and a copy of the
-turn's opening row, ``turn_in_flight_prompt``) while a local turn sits between
-admission and teardown, and clears both otherwise -- by omitting them from a full
-save, and as ``0`` / ``None`` in an empty-window merge. This module owns what a restore
+``_save_slot_to_history`` records ``turn_in_flight_generation`` and the rows the turn
+is anchored to beside the transcript (``history_turn_state``) while a local turn sits
+between admission and teardown, and removes both otherwise. An earlier release kept the
+generation and a copy of the turn's opening row (``turn_in_flight_prompt``) on the
+metadata line, and a restore still reads those. This module owns what a restore
 makes of a marker that outlived its process: the bounded, field-by-field
 validation of the stored copy, and the reconcile that re-appends a lost opener and
 lands one interruption row at the tail. Every restore path calls the reconcile
@@ -143,9 +144,7 @@ _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel", "webhookLabel")
 #: this gateway produced. An out-of-bounds copy is dropped whole, never
 #: truncated: the restore re-appends it as the user's own transcript row, and a
 #: shortened row would misstate what they sent. A dropped copy leaves the
-#: generation alone to flag the turn. The writers of the metadata line also drop
-#: a copy past ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES``, the room the line's
-#: bounded readers and the pins leave it, so an opener over about 48 KB is not kept on disk.
+#: generation alone to flag the turn.
 _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS = ATTACHMENT_LIST_MAX_ITEMS
 _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS = ATTACHMENT_PATH_MAX_LEN
 _LOCAL_TURN_PROMPT_MAX_BYTES = 128 * 1024 + 2 * ATTACHMENT_LIST_MAX_ITEMS * (
@@ -337,8 +336,14 @@ def _reconcile_local_turn_marker(
     prompt: Mapping[str, object] | None = None,
     *,
     persisted: Iterable[Mapping[str, object]] | None = None,
+    anchor: object = None,
 ) -> bool:
     """Turn a local-turn marker that outlived its process into the interruption row.
+
+    *anchor* names the rows a turn kept in ``history_turn_state`` belongs to. When
+    they say the turn is over, or ran in another copy of this transcript, nothing
+    is added and only the marker is cleared. A marker an earlier release left on the
+    metadata line has no anchor; it may carry *prompt* instead.
 
     Returns whether a marker was present, so the startup restore can avoid
     layering the remote-relay notice on top of metadata that claims both kinds
@@ -372,14 +377,27 @@ def _reconcile_local_turn_marker(
     """
     if generation <= 0:
         return False
+    named: Mapping[str, object] = anchor if isinstance(anchor, Mapping) else {}
+    if named:
+        # Lazy import, as below.
+        from kiro_crew import history_turn_state
+
+        if not history_turn_state.anchor_holds(
+            named, slot.messages if persisted is None else persisted
+        ):
+            # The next save removes it.
+            slot._dirty = True
+            return False
+    elif prompt is not None:
+        meta = prompt.get("meta")
+        named = {"ts": prompt.get("ts"), "mid": meta.get("mid") if isinstance(meta, dict) else ""}
     # The dispatcher's evidence, kept past the clear below for a reader that runs
     # later (a code channel's restart resume): the cut turn's generation and the
-    # identity of the row the turn was started from, when the copy names one.
-    prompt_meta_in = prompt.get("meta") if prompt is not None else None
+    # identity of the row the turn was started from, when the marker names one.
     slot._restored_turn_marker = {
         "generation": generation,
-        "ts": str(prompt.get("ts") or "") if prompt is not None else "",
-        "mid": str(prompt_meta_in.get("mid") or "") if isinstance(prompt_meta_in, dict) else "",
+        "ts": str(named.get("ts") or ""),
+        "mid": str(named.get("mid") or ""),
     }
     if prompt is not None and not _window_holds_row(
         slot.messages if persisted is None else persisted, prompt
@@ -419,5 +437,6 @@ def _reconcile_local_turn_marker(
         )
     slot._turn_in_flight_generation = 0
     slot._turn_in_flight_prompt = None
+    slot._turn_in_flight_anchor = None
     slot._dirty = True
     return True

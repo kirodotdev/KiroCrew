@@ -47,8 +47,7 @@ MAX_DURABLE_QUEUE_ENTRIES = 32
 #: ONE metadata line, which export, pins and ``/note`` read only up to
 #: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
 #: keeps the queue alone under that ceiling with 16 KiB left for the line's other
-#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
-#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: fields and a pin. Entries are admitted front-first until the budget
 #: is spent; a prompt is never truncated, because a shortened prompt replayed as the
 #: user's own words is worse than one reported as not carried.
 MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024

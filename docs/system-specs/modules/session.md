@@ -6567,8 +6567,7 @@ so absence clears it.
   budget is `TRANSCRIPT_HEADER_MAX_BYTES` less 16 KiB, because the value rides the
   one metadata line that export, pins and `/note` read only up to that ceiling: it
   keeps the queue ALONE under the ceiling, with 16 KiB left for the line's other
-  fields and a pin, the reserve the in-flight prompt copy (`turn_in_flight_prompt`)
-  also keeps. The two fields together, or a queue with large pins, can still pass
+  fields and a pin. The queue with the line's other fields, or a queue with large pins, can still pass
   the ceiling while they last, which the readers refuse (fail closed) until enough
   of those fields clears. A prompt past the budget is
   reported (the accept warning, the card's label) rather than written past the
@@ -8066,7 +8065,8 @@ a trust root on its own; publication therefore also writes a
   opened the old inode re-opens the name after its own acquire
   (`history.md`, `_try_acquire_named_sidecar`); on Windows it is closed first and
   the unlink fails while any process has the name open. Only direct children of
-  the sessions directory are examined.
+  the sessions directory and of its `.turn-state` directory are examined; there a
+  `<stem>.json` unmodified for 1 h goes too when its transcript is gone.
 - **Shell audit log cap** (`SessionCleanup._sweep_shell_audit_log` →
   `shell_audit_log.rotate_shell_audit_log`): the bundled `postToolUse` hook in
   `config/defaults.json` records every `execute_bash` call as ONE

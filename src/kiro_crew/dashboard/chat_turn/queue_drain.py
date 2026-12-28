@@ -506,19 +506,28 @@ def _mark_turn_end(slot: _ChatSlot) -> None:
     The newest row that stays takes the same mark (``meta.turn_end``, read by the page's live cards
     in ``endsRunTurn``). No row of the turn's own can say it: one of any kind, an error
     too, may be written while a turn goes on, and a reply's footer is also written on a
-    turn whose own recovery then takes it up again.
+    turn whose own recovery then takes it up again. A turn that landed has the mark
+    already (``turn_marker.land_turn_end``). A turn whose in-flight marker is kept did
+    not end: the process is going away, and the next start says it was cut.
     """
     slot.push_wire_frame(TURN_END_WIRE_CLS, "")
-    row = _turn_end_row(slot)
-    meta = row.get("meta") if row is not None else None
-    meta = meta if isinstance(meta, dict) else {}
-    if row is None:
+    if slot._turn_in_flight_generation > 0 or _stamp_turn_end(slot) is None:
         return
+    if slot._queue:
+        _tell_turn_end(slot)
+
+
+def _stamp_turn_end(slot: _ChatSlot) -> "dict | None":
+    """Put the mark on the newest row that stays, and return that row."""
+    row = _turn_end_row(slot)
+    if row is None:
+        return None
+    meta = row.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
     if not meta.get("turn_end"):
         row["meta"] = {**meta, "turn_end": True}
         slot._dirty = True
-    if slot._queue:
-        _tell_turn_end(slot)
+    return row
 
 
 def _tell_turn_end(slot: _ChatSlot) -> None:
@@ -528,15 +537,18 @@ def _tell_turn_end(slot: _ChatSlot) -> None:
     hands the slot on with no ``chat_done``. A repeated patch changes nothing.
     """
     row = _turn_end_row(slot)
-    if row is None or not (row.get("meta") or {}).get("turn_end"):
-        return
+    if row is not None and (row.get("meta") or {}).get("turn_end"):
+        _patch_turn_end(slot, row, True)
+
+
+def _patch_turn_end(slot: _ChatSlot, row: dict, ended: bool) -> None:
     mid = row["meta"].get("mid") or ""
     patch = {"slot": slot.key, "ts": str(row.get("ts") or ""), "mid": mid}
     state = getattr(getattr(slot, "_on_message", None), "__self__", None)
     if state is None or not (patch["ts"] or patch["mid"]):
         return
     try:
-        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": True}})
+        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": ended}})
     except Exception:
         # The stored row holds it; an open page reads it with its next refresh.
         logger.debug("a turn's end was not sent for slot %s", slot.key, exc_info=True)

@@ -375,6 +375,9 @@ def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path)
     os.link(outside, sessions / "hard.txt")
     (sessions / "dirlink").symlink_to(tmp_path, target_is_directory=True)
     (homes["cli"] / "x.json").write_text(f'{{"t": "{SECRET}"}}')
+    # What this gateway is running now is no part of a copy, nor counted as left out.
+    (sessions / ".turn-state").mkdir()
+    (sessions / ".turn-state" / "a.json").write_text("{}")
 
     result = _sdk(homes).sessions()
     members = _members(result["path"])
