@@ -477,6 +477,59 @@ async def test_check_live_ids_before_async_version_is_published(wire, active):
     assert staged_ids == {"x", "y"}
 
 
+class Account:
+    """The BFF as the live comparison calls it, holding *count* live records."""
+
+    def __init__(self, monkeypatch, count: int, *, fits: int = 100) -> None:
+        self.ids = [f"record-{index}" for index in range(count)]
+        self.fits = fits
+        self.asked: list[tuple[int, str]] = []
+        monkeypatch.setattr(kiro_calls, "call_kiro_as_crew", self)
+
+    async def __call__(self, operation, payload, *, signed=None, upstream=None):
+        if operation == "GetMemory":
+            return {"memory": registration()}
+        if operation == "ListMemoryChanges":
+            return {"namespace": NAMESPACE, "from": VERSION, "to": VERSION, "changes": []}
+        assert operation == "ListMemories" and payload["namespace"] == NAMESPACE
+        size, start = payload["maxResults"], int(payload.get("nextToken", "0"))
+        self.asked.append((size, payload.get("nextToken", "")))
+        if size > self.fits:
+            raise kiro_calls.ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
+        page = self.ids[start : start + size]
+        more = {"nextToken": str(start + size)} if start + size < len(self.ids) else {}
+        return {"memories": [{"memoryId": key, "status": "active"} for key in page], **more}
+
+
+async def test_a_page_too_large_to_read_is_asked_for_again_with_fewer_records(wire, monkeypatch):
+    signed = await remote.RestoreRemote.from_login()
+    account = Account(monkeypatch, 60, fits=30)
+
+    await signed.verify_unchanged(ID, VERSION, record_revisions=dict.fromkeys(account.ids, 0))
+
+    assert account.asked == [(100, ""), (50, ""), (25, ""), (25, "25"), (25, "50")]
+
+
+async def test_a_snapshot_of_more_rows_than_one_erase_listing_is_still_compared(wire, monkeypatch):
+    """Upload has no row cap of its own; the comparison follows every row a snapshot may hold."""
+    signed = await remote.RestoreRemote.from_login()
+    account = Account(monkeypatch, cloud.MAX_LIST_PAGES * cloud.MEMORIES_PAGE_SIZE + 1)
+
+    await signed.verify_unchanged(ID, VERSION, record_revisions=dict.fromkeys(account.ids, 0))
+
+    assert len(account.asked) == cloud.MAX_LIST_PAGES + 1
+
+
+async def test_a_live_listing_longer_than_a_snapshot_may_be_is_given_up(wire, monkeypatch):
+    monkeypatch.setattr(remote, "MAX_ROWS", 300)
+    signed = await remote.RestoreRemote.from_login()
+    account = Account(monkeypatch, 500)
+
+    with pytest.raises(cloud.CloudError, match="unavailable"):
+        await signed.verify_unchanged(ID, VERSION, record_revisions=dict.fromkeys(account.ids, 0))
+    assert len(account.asked) == 4
+
+
 async def test_unbound_or_deleted_registration_never_mints_a_session(wire):
     signed = await remote.RestoreRemote.from_login()
     wire.replies = [bff({"__type": "ResourceNotFoundException"}, 404)]

@@ -12,8 +12,10 @@ from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync.instance import MAX_NAME_CHARS
 
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024  # Files' download cap
-# The live comparison pages 100 IDs at a time, at most 200 pages.
-MAX_ROWS = 20_000
+# The byte cap above is the one that limits a snapshot: it admits about this many
+# of the smallest rows. The count bounds the live comparison's listing, which
+# spends one slot for each row (restore_remote.verify_unchanged).
+MAX_ROWS = 200_000
 _MAX_LINE = 2 * 1024 * 1024  # covers JSON escaping of bounded fields
 _VERSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _TIMESTAMP = re.compile(

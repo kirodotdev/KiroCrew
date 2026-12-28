@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +46,8 @@ LIST_PAGE_SIZE = 1000
 MAX_LIST_PAGES = 200
 # Count both writes and removals, including duplicates, before retaining a page.
 MAX_LIST_IDS = 200_000
+#: Records one ``ListMemories`` page asks for: the most the API takes.
+MEMORIES_PAGE_SIZE = 100
 
 #: The sign-in cannot be used: nothing more is sent until the person signs in.
 KIND_SIGN_IN = "sign_in"
@@ -64,6 +66,8 @@ KIND_THROTTLED = "throttled"
 #: The service refused the request's shape; sending it again changes nothing.
 KIND_INVALID = "invalid"
 KIND_UNAVAILABLE = "unavailable"
+#: The reply was larger than the transport reads. A listing asks again for fewer.
+KIND_TOO_LARGE = "reply_too_large"
 
 #: Kinds after which a pass sends nothing more.
 STOPPING_KINDS = frozenset(
@@ -258,7 +262,7 @@ def _kind_of(exc: Exception) -> str:
     from kiro_crew.apps.kiro_calls import ReplyTooLarge
 
     if isinstance(exc, ReplyTooLarge):
-        return "reply_too_large"
+        return KIND_TOO_LARGE
     code = getattr(exc, "code", "")
     if code in _SIGN_IN_CODES:
         return KIND_SIGN_IN
@@ -270,6 +274,48 @@ def _kind_of(exc: Exception) -> str:
         return by_type
     status = upstream.get("status")
     return _KIND_BY_STATUS.get(status if isinstance(status, int) else 0, KIND_UNAVAILABLE)
+
+
+async def memory_pages(
+    send: Call, namespace: str, *, slots: int
+) -> AsyncGenerator[list[Any], None]:
+    """Each ``ListMemories`` page of *namespace*, in order, until the listing ends.
+
+    *send* is the caller's request, which raises :class:`CloudError`. A reply larger
+    than the transport reads (:data:`KIND_TOO_LARGE`) is asked for again at the same
+    cursor with half as many records, down to one; the smaller size is kept for the
+    rest of the listing. The cursor moves only after a page was checked.
+
+    *slots* bounds the listing, so a service that keeps answering a ``nextToken``
+    is not followed forever: each page spends the number of records it asked for,
+    and a listing that has not ended when they are spent raises ``unavailable``.
+    A caller that has read enough stops iterating.
+    """
+    size = MEMORIES_PAGE_SIZE
+    payload: dict[str, Any] = {"namespace": namespace, "maxResults": size}
+    tokens: set[str] = set()
+    while slots > 0:
+        try:
+            page = await send("ListMemories", payload)
+        except CloudError as exc:
+            if exc.kind != KIND_TOO_LARGE or size <= 1:
+                raise
+            size = max(1, size // 2)
+            payload["maxResults"] = size
+            continue
+        slots -= size
+        rows = page.get("memories") if isinstance(page, dict) else None
+        if not isinstance(rows, list) or len(rows) > size:
+            raise CloudError("ListMemories", KIND_INVALID)
+        yield rows
+        if "nextToken" not in page:
+            return
+        token = page["nextToken"]
+        if not isinstance(token, str) or not 0 < len(token) <= 4096 or token in tokens:
+            raise CloudError("ListMemories", KIND_INVALID)
+        tokens.add(token)
+        payload["nextToken"] = token
+    raise CloudError("ListMemories", KIND_UNAVAILABLE)
 
 
 class CloudMemory:
@@ -368,7 +414,7 @@ class CloudMemory:
                         answer = await self._send("ListMemoryChanges", payload)
                         break
                     except CloudError as exc:
-                        if exc.kind != "reply_too_large" or size <= 1:
+                        if exc.kind != KIND_TOO_LARGE or size <= 1:
                             raise
                         size = max(1, size // 2)
                         payload["maxResults"] = size

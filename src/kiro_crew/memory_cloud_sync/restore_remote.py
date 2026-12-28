@@ -24,15 +24,16 @@ from kiro_crew.apps import kiro_calls
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.memory_cloud_sync import cloud, control, records
 from kiro_crew.memory_cloud_sync.instance import MAX_NAME_CHARS
-from kiro_crew.memory_cloud_sync.restore_snapshot import MAX_SNAPSHOT_BYTES
+from kiro_crew.memory_cloud_sync.restore_snapshot import MAX_ROWS, MAX_SNAPSHOT_BYTES
 
 # The Files CLI's production API edge serves IAD. There is no verified Files edge for the
 # other BFF regions. Never fall back to IAD, even for a sign-in the BFF itself would accept.
 _FILES_ORIGINS = {"us-east-1": "https://kirokura.kiro.dev"}
 _SNAPSHOT_PATH_PREFIX = "/v1/me/crew-memory-snapshots/"
 _SNAPSHOT_MEDIA = "application/x-ndjson"
-_PAGE_SIZE = 100  # ListMemories maximum; also the ListMemoryChanges minimum.
-_MAX_PAGE_TOKEN = 4096
+_PAGE_SIZE = cloud.MEMORIES_PAGE_SIZE  # also the ListMemoryChanges minimum.
+#: Record slots the catalog's listing spends at most (:func:`.cloud.memory_pages`).
+_CATALOG_SLOTS = cloud.MAX_LIST_PAGES * _PAGE_SIZE
 _MAX_VERSION = 64
 _MAX_SESSION_BYTES = 64 * 1024
 _CHUNK_BYTES = 64 * 1024
@@ -251,35 +252,14 @@ class RestoreRemote:
         except kiro_calls.KiroCallError as exc:
             raise cloud.CloudError(operation, cloud._kind_of(exc)) from None
 
-    async def _memory_pages(self, namespace: str) -> AsyncIterator[list[Any]]:
-        payload: dict[str, Any] = {
-            "namespace": namespace,
-            "maxResults": _PAGE_SIZE,
-        }
-        tokens: set[str] = set()
-        for _ in range(cloud.MAX_LIST_PAGES):
-            page = await self._bff("ListMemories", payload)
-            rows = page.get("memories")
-            if not isinstance(rows, list) or len(rows) > _PAGE_SIZE:
-                raise cloud.CloudError("ListMemories", cloud.KIND_INVALID)
-            yield rows
-            if "nextToken" not in page:
-                return
-            token = page["nextToken"]
-            if (
-                not isinstance(token, str)
-                or not 0 < len(token) <= _MAX_PAGE_TOKEN
-                or token in tokens
-            ):
-                raise cloud.CloudError("ListMemories", cloud.KIND_INVALID)
-            tokens.add(token)
-            payload["nextToken"] = token
-        raise cloud.CloudError("ListMemories", cloud.KIND_UNAVAILABLE)
+    def _memory_pages(self, namespace: str, slots: int) -> AsyncIterator[list[Any]]:
+        """The namespace's live records a page at a time (:func:`.cloud.memory_pages`)."""
+        return cloud.memory_pages(self._bff, namespace, slots=slots)
 
     async def catalog(self) -> dict[str, tuple[str, int | None]]:
         """Registered instance ids with label and last sync; never a partial catalog."""
         found: dict[str, tuple[str, int | None]] = {}
-        async for rows in self._memory_pages(records.INSTANCES_NAMESPACE):
+        async for rows in self._memory_pages(records.INSTANCES_NAMESPACE, _CATALOG_SLOTS):
             for row in rows:
                 entry = _registration(row)
                 if entry is not None:
@@ -367,7 +347,8 @@ class RestoreRemote:
         owner = await self.registered_owner(instance_id)
         namespace = records.namespace_for_instance(instance_id)
         remaining = dict(record_revisions)
-        async for rows in self._memory_pages(namespace):
+        # One page more than a snapshot's rows: the listing may end on an empty page.
+        async for rows in self._memory_pages(namespace, MAX_ROWS + _PAGE_SIZE):
             for row in rows:
                 memory_id = row.get("memoryId") if isinstance(row, dict) else None
                 if not isinstance(memory_id, str) or row.get("status") != "active":

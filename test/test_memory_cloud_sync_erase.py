@@ -3,9 +3,10 @@
 ``memory_cloud_sync.erase.erase_step`` is what a removed Crew runs when its owner
 chose to delete its memory from the account. It must delete only the records of this
 home's own instance, only for the sign-in the service confirms as the owner, in
-bounded and paced steps that can be repeated after a failure; it must leave the
-registration and this machine as they were, and delete nothing when the policy
-forbids account memory, no sign-in is stored or the owner cannot be confirmed.
+bounded and paced steps that can be repeated after a failure and that empty a
+namespace of any size; it must leave the registration and this machine as they
+were, and delete nothing when the policy forbids account memory, the Crew is no
+longer a personal one, no sign-in is stored or the owner cannot be confirmed.
 """
 
 from __future__ import annotations
@@ -111,8 +112,9 @@ def test_steps_delete_every_record_and_nothing_else(account) -> None:
 
     answers = [account.step(), account.step(), account.step()]
 
+    # ``remaining`` counts what a step listed: the first read one page of 100.
     assert answers == [
-        _answer(erase.MORE, erase.STEP_DELETES, erase.STEP_DELETES + 20),
+        _answer(erase.MORE, erase.STEP_DELETES, 100 - erase.STEP_DELETES),
         _answer(erase.MORE, erase.STEP_DELETES, 20),
         _answer(erase.DONE, 20, 0),
     ]
@@ -153,6 +155,67 @@ def test_a_listing_that_comes_in_pages_is_followed_to_its_end(account, monkeypat
 
     assert account.step() == _answer(erase.DONE, 25, 0)
     assert pages == [0, 10, 20, 0] and account.left() == 0
+
+
+def test_a_step_lists_no_further_than_the_records_it_needs(account) -> None:
+    account.fill(3 * cloud.MEMORIES_PAGE_SIZE)
+
+    assert account.step()["state"] == erase.MORE
+    assert len(account.sent("ListMemories")) == 1
+
+
+def test_a_namespace_too_large_for_one_listing_is_emptied_a_step_at_a_time(account) -> None:
+    """More records than a listing follows: a step still deletes its share."""
+    held = cloud.MAX_LIST_PAGES * cloud.MEMORIES_PAGE_SIZE + 1
+    account.fill(held)
+
+    first = account.step()
+
+    assert (first["state"], first["deleted"]) == (erase.MORE, erase.STEP_DELETES)
+    assert account.left() == held - erase.STEP_DELETES
+    assert account.step()["deleted"] == erase.STEP_DELETES
+
+
+def _too_large_above(monkeypatch, account, fits: int) -> list[tuple[int, str]]:
+    """Refuse a ``ListMemories`` reply of more than *fits* records as too large to read."""
+    from kiro_crew.apps.kiro_calls import ReplyTooLarge
+
+    whole = account.bff.__call__
+    asked: list[tuple[int, str]] = []
+
+    async def bounded(self, operation, payload):
+        if operation == "ListMemories":
+            asked.append((payload["maxResults"], payload.get("nextToken", "")))
+            if payload["maxResults"] > fits:
+                raise ReplyTooLarge(502, "kiro_bad_reply", "The Kiro reply is too large.")
+        return await whole(operation, payload)
+
+    monkeypatch.setattr(FakeBff, "__call__", bounded)
+    return asked
+
+
+def test_a_page_too_large_to_read_is_asked_for_again_with_fewer_records(
+    account, monkeypatch
+) -> None:
+    account.fill(60)
+    asked = _too_large_above(monkeypatch, account, fits=30)
+
+    assert account.step() == _answer(erase.MORE, erase.STEP_DELETES, 10)
+    # Halved at the same cursor until the reply fits, then kept for the next pages.
+    assert asked == [(100, ""), (50, ""), (25, ""), (25, "25"), (25, "50")]
+    assert account.step() == _answer(erase.DONE, 10, 0)
+    assert account.left() == 0
+
+
+def test_one_record_too_large_to_read_stops_the_step_with_nothing_deleted(
+    account, monkeypatch
+) -> None:
+    account.fill(3)
+    asked = _too_large_above(monkeypatch, account, fits=0)
+
+    assert account.step() == _answer(erase.STOPPED, reason=cloud.KIND_TOO_LARGE)
+    assert [size for size, _ in asked] == [100, 50, 25, 12, 6, 3, 1]
+    assert account.left() == 3 and account.sent("DeleteMemory") == []
 
 
 def test_done_requires_a_fresh_empty_live_listing(account, monkeypatch) -> None:
@@ -261,6 +324,39 @@ def test_a_policy_that_forbids_account_memory_stops_it_before_the_vault_is_read(
 
     assert account.step() == _answer(erase.STOPPED, reason=control.OFF_POLICY)
     _nothing_was_sent(account)
+
+
+def test_a_crew_that_became_shared_deletes_nothing_from_its_owners_account(
+    account, monkeypatch
+) -> None:
+    """It keeps the owner's sign-in and a finished registration; neither is used."""
+    account.fill(3)
+    monkeypatch.setattr(service, "_shared_crew", lambda: True)
+    monkeypatch.setattr(service, "_sign_in", lambda: pytest.fail("a refused erase read the vault"))
+    monkeypatch.setattr(
+        erase.sync_instance_id, "recorded", lambda _: pytest.fail("the registration was read")
+    )
+
+    assert account.step() == _answer(erase.STOPPED, reason=erase.REASON_SHARED)
+    _nothing_was_sent(account)
+
+
+def test_a_crew_that_becomes_shared_between_two_deletes_stops_the_next_one(
+    account, monkeypatch
+) -> None:
+    account.fill(3)
+    whole = account.bff.__call__
+
+    async def share_after_the_first_delete(self, operation, payload):
+        answer = await whole(operation, payload)
+        if operation == "DeleteMemory":
+            monkeypatch.setattr(service, "_shared_crew", lambda: True)
+        return answer
+
+    monkeypatch.setattr(FakeBff, "__call__", share_after_the_first_delete)
+
+    assert account.step() == _answer(erase.STOPPED, 1, 0, erase.REASON_SHARED)
+    assert account.left() == 2
 
 
 def test_a_refusal_by_the_policy_is_written_to_the_security_log(account, home, monkeypatch) -> None:

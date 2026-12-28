@@ -13,7 +13,7 @@ import pytest
 from test_memory_cloud_sync_restore_stores import _fact, _lesson, _read_in_fresh_crew
 
 from kiro_crew.memory_cloud_sync import cloud, records, restore
-from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
+from kiro_crew.memory_cloud_sync.restore_snapshot import MAX_ROWS, InvalidSnapshot
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="exclusive staged POSIX install")
 SOURCE = "c" * 32
@@ -126,7 +126,7 @@ def test_separate_installs_get_separate_ids_and_stores(tmp_path):
         _jsonl([], version="latest"),
         _jsonl([], version=VERSION.replace("7000", "4000")),
         _jsonl([], count=False),
-        _jsonl([], count=20001),
+        _jsonl([], count=MAX_ROWS + 1),
         _jsonl([], generatedAt="yesterday"),
         _jsonl([], format="kiro-crew-memory/2"),
         _jsonl([], unexpected=True),
