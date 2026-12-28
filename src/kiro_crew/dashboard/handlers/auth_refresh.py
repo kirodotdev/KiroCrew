@@ -240,8 +240,8 @@ def _chain_rate_limited(chain_id: str) -> bool:
 
 # Refresh calls holding a shared-executor job at once, before any bucket is
 # charged: the tailnet identity check and the wait for a duplicate's pending
-# rotation. A valid call is no longer charged to the peer address before
-# these, so this cap is what keeps retries from queuing work there.
+# rotation. A valid call is charged only to its chain, after these, so this
+# cap is what keeps retries from queuing work there.
 # shortcut: one process-wide number, not per caller; make it per peer if a
 # real deployment ever needs more than this many refreshes waiting at once.
 _REFRESH_WORKER_SLOTS_MAX = 8
