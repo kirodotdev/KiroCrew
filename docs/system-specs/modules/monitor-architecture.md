@@ -1748,9 +1748,12 @@ The limits a registrant must design for:
 - Owner credentials follow the fail-closed built-in rule by default: never from
   a channel-created monitor, and from a dashboard one only through the recorded
   grant. A dashboard directive records that grant only when the authenticated
-  owner started that turn; non-owner dashboard users and unattended turns
-  receive none, and a later owner-started update can rebind only an exact grant
-  the monitor already held. A registration may set `channel_owner_credentials=True` to take the
+  owner typed that turn into this dashboard's own composer
+  (`_turn_direct_owner_sent`, set by the send handler for a request the pane
+  relay did not forward and cleared by any steer it did not send); non-owner
+  dashboard users, a relayed pane, the owner's post in a Bot's home channel, a
+  slot an app owns (`slot._app`) and unattended turns receive none, and a later
+  such update can rebind only an exact grant the monitor already held. A registration may set `channel_owner_credentials=True` to take the
   GitHub/GitLab rule instead (owner credentials on every creation surface); the
   controller reads it from the registered plugin on each probe. A registrant may
   set it only when the provider's reads use the owner's own local sign-in, never a

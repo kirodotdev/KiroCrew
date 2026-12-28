@@ -366,10 +366,14 @@ async def apply_session_directive_outcome(
             producer_wake_loop_id=producer_wake_loop_id,
         )
 
+    # Only the owner's own composer turn records a credential grant: not a relayed
+    # pane (the grant would outlive the pane capability), a channel, or a slot an app
+    # owns (the app reads the transcript the credentialed watch reports into).
     grant_owner_provider_credentials = bool(
         producer_is_user_facing
         and not producer_is_channel
-        and getattr(slot, "_turn_owner_sent", False) is True
+        and getattr(slot, "_turn_direct_owner_sent", False) is True
+        and not str(getattr(slot, "_app", "") or "")
     )
     try:
         if producer_is_self_wake and kind in _ARMING_DIRECTIVES:

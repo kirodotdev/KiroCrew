@@ -407,6 +407,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # with it, and whatever the previous turn left in `_turn_owner_sent` is
         # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        slot._turn_direct_owner_sent = (
+            turn._directive_direct_owner is True and slot._turn_owner_sent
+        )
         # A Shared Crew teammate's turn holds the owner's turn rights in a session,
         # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
         # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).

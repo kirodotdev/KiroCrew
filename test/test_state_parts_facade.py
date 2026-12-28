@@ -804,6 +804,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_replaced_turn_started_wall": ("value", "None"),
     "_run_started_wall": ("value", "None"),
     "_turn_owner_sent": ("value", "False"),
+    "_turn_direct_owner_sent": ("value", "False"),
     "_turn_teammate_sent": ("value", "False"),
     "_turn_teammate_who": ("value", "()"),
     "_turn_contributors": ("value", "()"),

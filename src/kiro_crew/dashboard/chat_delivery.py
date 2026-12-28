@@ -410,6 +410,7 @@ async def steer_into_running_turn(
     user_origin: bool = False,
     channel_origin: bool = False,
     owner_origin: bool = False,
+    direct_owner: bool = False,
     teammate_origin: Senders = (),
     admission: dict | None = None,
     decision_strip: dict | None = None,
@@ -765,6 +766,10 @@ async def steer_into_running_turn(
     # Same lockstep again: the requeue reads this for the entry's
     # ``directive_owner_origin`` and a definite False is what fails it closed.
     slot._steer_owner_origin[message] = bool(owner_origin)
+    if not direct_owner:
+        # Words the owner did not type into this composer (a relayed pane, a
+        # peer, a channel) end the turn's claim to a monitor credential grant.
+        slot._turn_direct_owner_sent = False
     slot._steer_teammate_origin[message] = merge_senders(teammate_origin)
     # Sound is fail-open toward the person: one steer not established as
     # automation makes the run chime, and later automation cannot silence it.

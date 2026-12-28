@@ -8765,12 +8765,14 @@ The controller passes credential authority through the provider protocol on ever
 probe. Each monitor persists its descriptive creation surface (`dashboard`,
 `channel`, or fail-closed `unknown`) separately from its storage binding. The surface
 does not grant credentials: the owner-authenticated dashboard mutation boundary,
-either the REST owner gate or the owner mark on a user-origin session directive,
+either the REST owner gate or, on a user-origin session directive, the mark that the
+owner typed the turn into this dashboard's own composer (`_turn_direct_owner_sent`),
 reserves an exact loop id and prepares a pending grant in the sandbox-hidden
 encrypted-vault directory before persistence, then activates that grant only after
-the monitor commit. Non-owner dashboard users, channel turns, and unattended turns
+the monitor commit. Non-owner dashboard users, a relayed pane, channel turns (the
+owner's home-channel post included), a slot an app owns, and unattended turns
 cannot record a grant. Updates rebind the grant to the exact provider kind and target
-only when the owner started the turn and the monitor already held the exact prior
+only on such an owner turn and only when the monitor already held the exact prior
 grant; deletion or replacement revokes it. Revocation first persists the id in a
 separate protected tombstone record and only then removes the active grant. A failed
 grant cleanup therefore remains denied after restart; an unreadable or malformed

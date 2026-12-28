@@ -121,6 +121,7 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
+    _directive_direct_owner: "bool"
     _directive_teammate_origin: "Senders"
     _directive_rests_on: "Senders"
     _commands_off: "bool"
@@ -598,6 +599,7 @@ class _ChatTurn:
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
         _directive_teammate_origin: "Senders" = (),
+        _directive_direct_owner: "bool" = False,
         _directive_rests_on: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
@@ -658,6 +660,7 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        self._directive_direct_owner = _directive_direct_owner
         self._directive_teammate_origin = _directive_teammate_origin
         self._directive_rests_on = _directive_rests_on
         self._commands_off = _commands_off

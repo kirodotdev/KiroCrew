@@ -1130,6 +1130,10 @@ async def _run_chat(
     # starts takes it with it, and one that does not declare starts from False.
     # Adopted into `_turn_owner_sent` only for a turn the person sent.
     _directive_owner_origin: bool = False,
+    # Whether the owner typed this turn into this dashboard's own composer: the
+    # send handler's `_directive_owner_origin` for a request the pane relay did not
+    # forward. Only that handler declares it; every other dispatch starts from False.
+    _directive_direct_owner: bool = False,
     # Who, when a Shared Crew teammate's own dashboard request dispatched it (the
     # owner gate admitted it, the machine owner did not send it): their
     # ``turn_sender.Senders``, empty for none. Declared by the same handlers, carried
@@ -1259,6 +1263,7 @@ async def _run_chat(
         _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
         _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        _directive_direct_owner=_directive_direct_owner and not _app_wrote,
         _directive_teammate_origin=() if _app_wrote else _directive_teammate_origin,
         _directive_rests_on=_directive_rests_on,
         # Nor is its first word a dashboard command, nor do its mentions name the

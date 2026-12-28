@@ -570,6 +570,12 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # session reads (`handlers_instances_crew_reads`), whose peer transcripts
     # only the owner may see.
     self._turn_owner_sent = False
+    # Whether the owner typed the RUNNING turn into this dashboard's own composer,
+    # not through another person's pane relay or a channel. Implies
+    # `_turn_owner_sent`; set only by `turn_entry` from the turn's own call, cleared
+    # by every steer the composer did not send directly and on every turn exit.
+    # Read by the monitor directives, whose owner-credential grant outlives the turn.
+    self._turn_direct_owner_sent = False
     # Whether the RUNNING turn is a Shared Crew teammate's in a session (not a
     # Bot's chat): it gets the owner's turn rights (`deny_override.turn_is_owners`,
     # the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session")

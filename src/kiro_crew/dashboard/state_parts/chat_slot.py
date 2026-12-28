@@ -438,6 +438,7 @@ class _ChatSlot:
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_direct_owner_sent",
         "_turn_teammate_sent",
         "_turn_teammate_who",
         "_turn_contributors",
@@ -905,6 +906,7 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    _turn_direct_owner_sent: bool
     _turn_teammate_sent: bool
     #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
     #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).

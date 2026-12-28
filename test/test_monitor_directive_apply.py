@@ -42,14 +42,35 @@ from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
         "producer_is_user_facing",
         "producer_is_channel",
         "turn_owner_sent",
+        "turn_direct_owner_sent",
+        "slot_app",
         "creation_surface",
     ),
     [
         pytest.param(
-            True, False, False, MonitorCreationSurface.DASHBOARD, id="non_owner_dashboard"
+            True,
+            False,
+            False,
+            False,
+            "",
+            MonitorCreationSurface.DASHBOARD,
+            id="non_owner_dashboard",
         ),
-        pytest.param(True, True, True, MonitorCreationSurface.CHANNEL, id="linked_channel"),
-        pytest.param(False, False, True, MonitorCreationSurface.DASHBOARD, id="unattended"),
+        pytest.param(
+            True, True, True, True, "", MonitorCreationSurface.CHANNEL, id="linked_channel"
+        ),
+        pytest.param(
+            False, False, True, True, "", MonitorCreationSurface.DASHBOARD, id="unattended"
+        ),
+        # The owner's words through another person's pane relay, or from the
+        # owner's post in a Bot's home channel: owner-sent, never direct.
+        pytest.param(
+            True, False, True, False, "", MonitorCreationSurface.DASHBOARD, id="not_direct"
+        ),
+        # The owner typing into a slot an app owns: the app reads the transcript.
+        pytest.param(
+            True, False, True, True, "some-app", MonitorCreationSurface.DASHBOARD, id="app_slot"
+        ),
     ],
 )
 async def test_non_owner_origins_get_no_monitor_owner_credentials(
@@ -58,6 +79,8 @@ async def test_non_owner_origins_get_no_monitor_owner_credentials(
     producer_is_user_facing,
     producer_is_channel,
     turn_owner_sent,
+    turn_direct_owner_sent,
+    slot_app,
     creation_surface,
 ):
     monkeypatch.setattr(trust, "data_home", lambda: tmp_path)
@@ -73,7 +96,12 @@ async def test_non_owner_origins_get_no_monitor_owner_credentials(
     ):
         result = await apply_session_directive(
             state,
-            SimpleNamespace(key="chat-1", _app="", _turn_owner_sent=turn_owner_sent),
+            SimpleNamespace(
+                key="chat-1",
+                _app=slot_app,
+                _turn_owner_sent=turn_owner_sent,
+                _turn_direct_owner_sent=turn_direct_owner_sent,
+            ),
             "dashboard:chat-1",
             "monitor_watch",
             {
@@ -418,7 +446,9 @@ async def test_watch_update_and_stop_are_authoritative_and_owned(tmp_path):
         sessions=None,
         channel_transports={},
     )
-    slot = SimpleNamespace(key="chat-1", _app="", _turn_owner_sent=True)
+    slot = SimpleNamespace(
+        key="chat-1", _app="", _turn_owner_sent=True, _turn_direct_owner_sent=True
+    )
     audit = MagicMock()
     load_hosts = AsyncMock(return_value=frozenset())
     with (

@@ -313,7 +313,9 @@ on the monitor. A merged queue batch retains channel provenance when any consume
 came from a channel; dashboard input in the same batch cannot widen the entire turn.
 Credential authority therefore follows the producer surface and the authenticated
 owner mark rather than the storage slot key. A dashboard turn can record a grant only
-when the owner started it; non-owner dashboard users and unattended turns cannot.
+when the owner typed it into this dashboard's own composer; non-owner dashboard users,
+a relayed pane, the owner's home-channel post, a slot an app owns and unattended
+turns cannot.
 Linking a channel thread to a dashboard chat cannot promote that channel-created
 monitor to dashboard owner credentials.
 No-change, record-only, provider-retry, and terminal decisions therefore call

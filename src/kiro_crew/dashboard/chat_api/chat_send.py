@@ -339,6 +339,13 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     _owner_sent = _person_send and _sp.is_owner_dashboard_request(request)
     _host_owner_sent = _person_send and _sp.is_host_owner_dashboard_request(request)
+    # The owner typed it HERE, not through another person's pane relay and not as a
+    # program's launch text (`launch_origin`): the one mark
+    # a monitor directive's owner-credential grant accepts, since that grant outlives
+    # the turn and a relayed pane may not leave standing grants behind.
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    _direct_owner_sent = _host_owner_sent and not relayed_by_pane(request) and not _text_injected
     # A teammate's send names them: each tool call asks again whether they are admitted.
     from kiro_crew.shared_crew.turn_sender import NO_SENDER, sender_of
 
@@ -1077,6 +1084,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # Stated rather than defaulted, because the default fails closed.
                 user_origin=_person_send,
                 owner_origin=_host_owner_sent,
+                direct_owner=_direct_owner_sent,
                 teammate_origin=_teammate_sent,
                 # Captured HERE, before the RPC suspends, for the same reason the peer
                 # path captures it: the requeue runs in the turn's teardown and a slot
@@ -1822,6 +1830,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # starts takes it with it (``turn_entry``). Without it a person's turn takes
         # no chat mode (``deny_override.opener_is_outside``).
         _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
+        _turn_kwargs["_directive_direct_owner"] = _direct_owner_sent
         _turn_kwargs["_directive_teammate_origin"] = _teammate_sent
         if _sender_outside:
             _turn_kwargs["_outside_text"] = True
@@ -1831,6 +1840,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # nor the owner's directive authority a typed owner send carries.
             _turn_kwargs["_directive_user_origin"] = False
             _turn_kwargs["_directive_owner_origin"] = False
+            _turn_kwargs["_directive_direct_owner"] = False
             _turn_kwargs["_directive_teammate_origin"] = NO_SENDER
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
