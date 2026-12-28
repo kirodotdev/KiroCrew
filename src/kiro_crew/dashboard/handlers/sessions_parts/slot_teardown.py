@@ -342,8 +342,9 @@ async def _release_channel_links(
 
     A closed channel chat's session outlives its tab, so a session existing under the key
     proves nothing. The link is kept when a slot owns the key, when a turn is running or
-    starting on it, when its generation moved after the claim, or when the row holds another binding
-    than the claim read: a successor holds it then. *destroyed* is the session this delete
+    starting on it, when its generation moved after the claim, or when the row holds another
+    binding than the claim read: a successor holds it then. It is also kept while the other
+    transcript whose chat could own the row exists. *destroyed* is the session this delete
     tore down, whose generation that teardown advanced once. The checks and the clear have
     no ``await`` between them. Only the link goes; the row's settings stay.
 
@@ -374,6 +375,12 @@ async def _release_channel_links(
             )
 
         try:
+            if (
+                link.other_transcript
+                and state.conversation_log is not None
+                and await asyncio.to_thread(state.conversation_log.has_log, link.other_transcript)
+            ):
+                continue
             if await state.sessions.clear_mirror_row_if(
                 link.row_key,
                 link.binding,

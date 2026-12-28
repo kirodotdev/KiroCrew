@@ -80,7 +80,6 @@ class _Sessions:
         self.origin_links: dict[str, ChannelLink] = {}
         self.mirror_links: dict[str, ChannelLink] = {}
         self.inbound_keys: set[str] = set()
-        self.nonces: dict[str, str] = {}
         self.mirror_opt_outs: set[str] = set()
         self.queued: list[tuple[str, str, dict[str, Any]]] = []
         self.flushed: list[dict[str, ChannelLink]] = []
@@ -126,7 +125,6 @@ class _Sessions:
         *,
         accepts_inbound: bool = False,
         reason: str = UNBIND_REASON_UNSPECIFIED,
-        nonce: str | None = None,
     ) -> None:
         rivals = [
             other
@@ -136,7 +134,6 @@ class _Sessions:
         if rivals and (accepts_inbound or any(other in self.inbound_keys for other in rivals)):
             raise ConversationOwnershipConflict("conversation already held")
         self.mirror_links[key] = link
-        self.nonces[key] = "minted" if nonce is None else nonce
         if accepts_inbound:
             self.inbound_keys.add(key)
         else:
@@ -154,9 +151,6 @@ class _Sessions:
             for key, candidate in self.mirror_links.items()
             if candidate == link and (not inbound_only or key in self.inbound_keys)
         ]
-
-    def mirror_link_nonce(self, key: str) -> str:
-        return self.nonces[key] if key in self.mirror_links else ""
 
     def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
         return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)

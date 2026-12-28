@@ -377,7 +377,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_idle_hold": ("function", False, "8750949c3dba", "sweeps"),
     "set_injection_probe": ("function", False, "f6fd6f250ecd", "sweeps"),
     "set_lifecycle_turn_active": ("function", False, "3656499fe52f", "claims"),
-    "set_mirror_link": ("function", False, "baef931640c9", "links"),
+    "set_mirror_link": ("function", False, "e65f668f550c", "links"),
     "set_mirror_opt_out": ("function", False, "5248122f7adc", "links"),
     "set_mirror_paused": ("function", False, "1293ad7be097", "links"),
     "set_origin_link": ("function", False, "97790037e57a", "links"),

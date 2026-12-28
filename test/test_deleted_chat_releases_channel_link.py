@@ -23,6 +23,7 @@ from kiro_crew import session_map, session_map_store
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_mirror import api_chat_slot_mirror_link
+from kiro_crew.dashboard.handlers import sessions as sessions_handlers
 from kiro_crew.dashboard.handlers.sessions import api_session_delete, api_sessions_clear
 from kiro_crew.dashboard.handlers.sessions_parts import delete_claim, slot_teardown
 from kiro_crew.history import transcript_stem
@@ -73,11 +74,13 @@ def _open_linked_chat(env, key: str) -> str:
     return slot.key
 
 
-def _move_link_to_the_older_spelling(env) -> str:
-    """Store the channel chat's link as an install from before link nonces holds it."""
+def _move_link_to_the_older_spelling(env, *, nonce: str = "") -> str:
+    """Store the channel chat's link as an older install holds it."""
     data = env.sessions._session_map._data
     row, legacy = data[CHANNEL_KEY], legacy_dashboard_mirror_key(CHANNEL_KEY)
     data[legacy] = {"sid": "", "mirror": row.pop("mirror"), "mirror_accepts_inbound": True}
+    if nonce:
+        data[legacy]["mirror_nonce"] = nonce
     for field in ("mirror_nonce", "mirror_accepts_inbound"):
         row.pop(field, None)
     return legacy
@@ -374,31 +377,18 @@ async def test_the_links_are_read_off_the_event_loop(env, route, monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_dashboard_chat_named_like_a_channel_chat_keeps_its_link(env) -> None:
-    """Its name reads as the channel chat's older spelling; its link's nonce says otherwise."""
-    own_key = legacy_dashboard_mirror_key(CHANNEL_KEY)
-    log = env.state.conversation_log
-    await asyncio.to_thread(log.append, CHANNEL_KEY, "user", "hello")
-    await asyncio.to_thread(log.append, own_key, "user", "a chat of its own")
-    env.sessions.set_mirror_link(own_key, LINK, accepts_inbound=True)
-
-    async with TestClient(TestServer(env.app)) as client:
-        await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
-        assert env.sessions.get_mirror_link(own_key) == LINK
-
-        await _ok(await client.delete(f"/api/sessions/{transcript_stem(own_key)}"))
-        assert env.sessions.get_mirror_link(own_key) is None
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
 @pytest.mark.parametrize("first", ["channel", "dashboard"])
+@pytest.mark.parametrize("nonce", ["", "minted"], ids=["no-nonce", "nonce"])
 async def test_a_link_either_of_two_chats_could_own_goes_with_the_last_one(
-    env, closed, first
+    env, closed, first, nonce
 ) -> None:
-    """From before nonces: the channel chat's own link, or a dashboard chat's of that name."""
+    """The channel chat's own link, or that of a dashboard chat of that name.
+
+    A nonce proves neither: a failed ``/unlink`` puts the channel chat's link back with one.
+    """
     slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
-    legacy = _move_link_to_the_older_spelling(env)
+    legacy = _move_link_to_the_older_spelling(env, nonce=nonce)
     await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
     order = [transcript_stem(CHANNEL_KEY), transcript_stem(legacy)]
     if first == "dashboard":
@@ -415,7 +405,7 @@ async def test_a_link_either_of_two_chats_could_own_goes_with_the_last_one(
 
 @pytest.mark.asyncio
 async def test_a_failed_unlink_does_not_change_whose_link_it_is(env, monkeypatch) -> None:
-    """Its rollback puts the old link back; with a nonce it would pass for the other chat's."""
+    """Its rollback puts the old link back, with a nonce it did not have before."""
     slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     legacy = _move_link_to_the_older_spelling(env)
     await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
@@ -437,15 +427,28 @@ async def test_a_failed_unlink_does_not_change_whose_link_it_is(env, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_deleting_that_dashboard_chat_first_frees_its_own_link(env) -> None:
-    own_key = legacy_dashboard_mirror_key(CHANNEL_KEY)
-    log = env.state.conversation_log
-    await asyncio.to_thread(log.append, CHANNEL_KEY, "user", "hello")
-    await asyncio.to_thread(log.append, own_key, "user", "a chat of its own")
-    env.sessions.set_mirror_link(own_key, LINK, accepts_inbound=True)
+async def test_two_overlapping_deletes_still_free_that_link(env, monkeypatch) -> None:
+    """Each claim reads the link while the other chat's transcript is still there."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    legacy = _move_link_to_the_older_spelling(env)
+    await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
+    claim_links, claimed, both = sessions_handlers._claim_channel_links, [], asyncio.Event()
 
+    async def claim_with_the_other(state, key, claim):
+        result = await claim_links(state, key, claim)
+        claimed.append(key)
+        if len(claimed) == 2:
+            both.set()
+        await await_until(both, what="the other delete's claim")
+        return result
+
+    monkeypatch.setattr(sessions_handlers, "_claim_channel_links", claim_with_the_other)
     async with TestClient(TestServer(env.app)) as client:
-        await _ok(await client.delete(f"/api/sessions/{transcript_stem(own_key)}"))
+        await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+        for response in await asyncio.gather(
+            *(client.delete(f"/api/sessions/{transcript_stem(k)}") for k in (CHANNEL_KEY, legacy))
+        ):
+            await _ok(response)
 
         assert await _connect_new_bot(client) == 200
 

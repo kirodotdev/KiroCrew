@@ -5880,19 +5880,18 @@ unreadable, the route returns 503 `session_map_unreadable` and keeps the transcr
 A bulk clear lists the affected rows in `undeletable`.
 
 The cleanup clears the link only (`clear_mirror_row_if`, reason `session_destroyed`).
-The entry and its settings stay. If a batch writer holds the map lock, the clear and
-the flush wait for it in a worker. Once the loop acquires the lock without blocking,
-it checks session ownership and clears the matching binding in one critical section.
-The link is kept when the entry holds another binding than the claim read, the
-generation moved other than by the delete's own teardown, a turn is running or starting
-on the key, or a live slot owns it. A session that merely exists is no proof of a successor: a
+The entry and its settings stay. If a batch writer holds the map lock, the clear and the
+flush wait for it in a worker. Once the loop acquires the lock without blocking, it
+checks session ownership and clears the matching binding in one critical section. The
+link is kept when the entry holds another binding than the claim read, the generation
+moved other than by the delete's own teardown, a turn is running or starting on the key,
+or a live slot owns it. A session that merely exists is no proof of a successor: a
 channel chat's session outlives its tab. A `dashboard:<channel stem>` entry can be the
-channel chat's older spelling or a dashboard chat of that name. While transcripts of
-both names exist, a binding with a nonce goes with the dashboard chat's own transcript,
-since a channel chat's link is made under its channel key only. One without a nonce
-could be either's, so it stays until the last of the two is deleted. A rollback that
-puts a binding back restores its nonce, or its lack of one (`set_mirror_link(nonce=)`),
-so it never changes whose link it is. Closing a chat never releases its link.
+channel chat's older spelling or a dashboard chat of that name, and nothing stored tells
+them apart (a nonce does not: a rollback that puts a link back mints one). So its link
+goes with the last of the two transcripts. The claim records the other transcript, and
+the cleanup looks for it after the unlink, so of two overlapping deletes the later one
+releases the link. Closing a chat never releases its link.
 
 Removing a deleted chat's link, alone or with its session row, queues the removal with
 the first snapshot ticket that can contain it. A destroyed row that holds no link is not

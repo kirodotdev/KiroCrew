@@ -557,14 +557,8 @@ def set_mirror_link(
     *,
     accepts_inbound: bool = False,
     reason: str = UNBIND_REASON_UNSPECIFIED,
-    nonce: str | None = None,
 ) -> None:
     """Bind (or clear, when *link* is None) a session's mirror target.
-
-    ``nonce`` is for a rollback that puts back a binding it cleared: the value
-    :meth:`mirror_link_nonce` gave before the clear, ``""`` for a binding from before
-    nonces existed. A new nonce would make the restored row read as a newer binding,
-    and a permanent delete tells by it whose link a legacy row holds.
 
     ``accepts_inbound`` marks a non-Slack mirror as a session-resume binding:
     messages arriving from that exact channel location may be routed back to
@@ -629,11 +623,7 @@ def set_mirror_link(
     # for, not where it is -- is still the same binding.
     previous = entry.get("mirror")
     same_target = isinstance(previous, dict) and ChannelLink.from_dict(previous) == link
-    if nonce is not None:
-        entry["mirror_nonce"] = nonce
-        if not nonce:
-            del entry["mirror_nonce"]
-    elif not same_target or not entry.get("mirror_nonce"):
+    if not same_target or not entry.get("mirror_nonce"):
         entry["mirror_nonce"] = self._new_binding_nonce()
     entry["mirror"] = stored
     if accepts_inbound:

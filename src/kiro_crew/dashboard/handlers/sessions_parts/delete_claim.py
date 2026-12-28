@@ -402,6 +402,9 @@ class _ChannelLinkClaim(NamedTuple):
     generation: int
     #: The stored binding (``SessionMap.mirror_rows``). Only this one is cleared.
     binding: dict[str, Any]
+    #: The other transcript whose chat could own the row, or ``""``: the link stays while
+    #: that transcript exists (:func:`_read_channel_links`).
+    other_transcript: str
 
 
 @dataclass(frozen=True)
@@ -533,45 +536,36 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
 
 def _read_channel_links(
     state: DashboardState, key: str, session_key: str | None
-) -> list[tuple[str, str, dict[str, Any]]]:
-    """``(row key, owning session key, binding)`` per link of the transcript named *key*.
+) -> list[tuple[str, str, dict[str, Any], str]]:
+    """``(row key, owning session key, binding, other transcript)`` per link of *key*.
 
-    Blocking (the map lock, transcript probes): call it off the event loop, before the
-    unlink. Rows are matched on the filename stem of the row's own key, never on the
-    transcript's metadata, which an agent can write.
+    Blocking (the map lock): call it off the event loop, before the unlink. Rows are
+    matched on the filename stem of the row's own key, never on the transcript's
+    metadata, which an agent can write.
 
     ``dashboard:telegram_…`` is either the legacy spelling of a channel chat's row
     (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
-    name. While transcripts of both names exist, only the binding's nonce can tell them
-    apart. A channel chat's link is made under its channel key only, so one with a nonce
-    here is a dashboard chat's own and goes with that chat's transcript. One without could
-    be either's, so it stays until the last of the two transcripts goes: a link kept too
-    long can be unlinked by hand, one taken from a surviving chat stops its messages.
+    name, and nothing stored tells them apart. So its link goes with the last of the two
+    transcripts: a link kept too long can be unlinked by hand, one taken from a surviving
+    chat stops its messages. The release looks for the other transcript after the unlink,
+    so of two overlapping deletes the later one still frees the conversation.
     """
     stems = set(transcript_stems(key))
-    log = state.conversation_log
-
-    def has_transcript(name: str) -> bool:
-        return log is not None and log.has_log(name)
-
     links = []
     for row_key, binding in state.sessions.mirror_rows().items():
         row_stem = transcript_stem(row_key)
         channel_stem = _orphan_target_stem(row_stem)
         if stems.isdisjoint({row_stem, channel_stem}):
             continue
-        owner = row_key
+        owner, other = row_key, channel_stem or ""
         if channel_stem in stems:
-            if has_transcript(row_key):
-                continue
+            other = row_stem
             # The claim's own session first: reading its id can prune the channel row.
             if session_key and transcript_stem(session_key) == channel_stem:
                 owner = session_key
             else:
                 owner = state.sessions.channel_key_for_stem(channel_stem) or row_key
-        elif channel_stem and not binding.get("mirror_nonce") and has_transcript(channel_stem):
-            continue
-        links.append((row_key, owner, binding))
+        links.append((row_key, owner, binding, other))
     return links
 
 
@@ -595,8 +589,10 @@ async def _claim_channel_links(
         return replace(
             claim,
             channel_links=tuple(
-                _ChannelLinkClaim(row, owner, state.sessions.session_generation(owner), binding)
-                for row, owner, binding in links
+                _ChannelLinkClaim(
+                    row, owner, state.sessions.session_generation(owner), binding, other
+                )
+                for row, owner, binding, other in links
             ),
         )
     except Exception as exc:

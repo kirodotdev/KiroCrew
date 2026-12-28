@@ -156,7 +156,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "set_agent_override": ("function", False, "f98e4973c29b", "session_map_selection"),
     "set_flag": ("function", False, "d2eaf01aaf84", "session_map"),
     "set_link": ("function", False, "97790037e57a", "session_map_links"),
-    "set_mirror_link": ("function", False, "baef931640c9", "session_map_links"),
+    "set_mirror_link": ("function", False, "e65f668f550c", "session_map_links"),
     "set_mirror_paused": ("function", False, "1293ad7be097", "session_map_links"),
     "set_native_fork": ("function", False, "5266421a6a05", "session_map"),
     "set_project_override": ("function", False, "b5eb8905539f", "session_map_selection"),

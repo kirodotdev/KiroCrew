@@ -539,7 +539,6 @@ class FakeSessions:
         *,
         accepts_inbound: bool = False,
         reason: str = UNBIND_REASON_UNSPECIFIED,
-        nonce: str | None = None,
     ) -> None:
         # Interface parity with the real SessionMap: a conversation is exclusive
         # once it is inbound-committed — this claim is inbound-capable, or an
@@ -600,9 +599,6 @@ class FakeSessions:
             for key, candidate in self.mirror_links.items()
             if candidate == link and (not inbound_only or key in self.inbound_mirror_keys)
         ]
-
-    def mirror_link_nonce(self, key: str) -> str:
-        return ""
 
     def inbound_mirror_owners(self, link: Any) -> dict[str, bool]:
         return dict.fromkeys(self.find_mirror_sessions(link, inbound_only=True), False)

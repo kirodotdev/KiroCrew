@@ -325,7 +325,6 @@ class TestTelegramSessionPicker:
             *,
             accepts_inbound: bool = False,
             reason: str = UNBIND_REASON_UNSPECIFIED,
-            nonce: str | None = None,
         ) -> None:
             if key == "dashboard:chat-1" and accepts_inbound:
                 raise OSError("simulated bind failure")
@@ -334,7 +333,6 @@ class TestTelegramSessionPicker:
                 candidate,
                 accepts_inbound=accepts_inbound,
                 reason=reason,
-                nonce=nonce,
             )
 
         sessions.set_mirror_link = _fail_selected  # type: ignore[method-assign]
@@ -354,24 +352,20 @@ class TestTelegramSessionPicker:
         assert not any("NOT processed" in text for text, _ in client.sent[sent_before:])
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("held_by", ["native", "picked"])
     async def test_batch_write_failure_rolls_back_claim_and_expectation(
-        self, tmp_path: Any, held_by: str
+        self, tmp_path: Any
     ) -> None:
         dispatcher, client, sessions, _ = _dispatcher(tmp_path)
         link = dispatcher._session_resume.link_for(7, None)
         native_key = dispatcher._session_key(("direct", "7"))
-        holder = native_key if held_by == "native" else "dashboard:chat-1"
-        # A link from before nonces existed: a delete later tells by that whose it is.
-        sessions.set_mirror_link(holder, link, accepts_inbound=False, nonce="")
+        sessions.set_mirror_link(native_key, link, accepts_inbound=False)
         sessions.batch_failures = 1
 
         await dispatcher.handle_message(_dm("/session launch"))
         data, message_id = _picker_button(client)
         await dispatcher.on_callback(_callback(data, message_id=message_id))
 
-        assert sessions.mirror_links == {holder: link}
-        assert sessions.mirror_link_nonce(holder) == ""
+        assert sessions.mirror_links == {native_key: link}
         assert sessions.inbound_keys == set()
         expectation = await dispatcher._session_resume.expectations.get("chat:7")
         assert expectation is not None and expectation.retired
