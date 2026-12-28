@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Callable
 
 from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
+        _MAX_BODY_BYTES,
         ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
@@ -16,6 +18,8 @@ if TYPE_CHECKING:
         MODEL_PICKER_HIDDEN_MODEL_ID_RE,
         MODEL_PICKER_HIDDEN_MODELS_MAX,
         PREFERRED_LANGUAGES,
+        SESSION_FAVORITES_MAX,
+        SESSION_FAVORITES_MAX_JSON_BYTES,
         SESSION_FOLDER_ROOT_MAX_CHARS,
         VALID_MEMORY_MODES,
         _body_err_code,
@@ -35,6 +39,9 @@ if TYPE_CHECKING:
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
+        session_favorite_from_raw,
+        session_favorite_key,
+        session_favorites_unchanged,
         teammate_access_ended,
         teammate_admission,
         validate_session_folder_root,
@@ -79,8 +86,12 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         )
         raise
     if request.method == "PUT":
-        # Default cap: the body is a fixed set of dashboard toggles and numbers.
-        body, body_err = await read_bounded_json(request)
+        # The toggles and numbers fit the shared cap; a favorites save adds two
+        # lists (the new one and the `session_favorites_base` it was built on),
+        # each up to the largest the validator accepts.
+        body, body_err = await read_bounded_json(
+            request, max_bytes=_MAX_BODY_BYTES + 2 * SESSION_FAVORITES_MAX_JSON_BYTES
+        )
         if body_err is not None:
             _sel().log_tool_invocation(
                 session_key="dashboard",
@@ -107,6 +118,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "fork_inherits_pin",
             "link_previews",
             "link_patterns",
+            "session_favorites",
+            "session_favorites_base",
             "mcp_app_panel",
             "auto_open_git_panel",
             "side_panel_always_open",
@@ -405,6 +418,61 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["link_patterns"] = cleaned
+        if "session_favorites" in body:
+            val = body["session_favorites"]
+            # Refused, not dropped: this path serves the settings editor, and a
+            # favorite dropped with a 200 would read as saved. The loader's
+            # validator, so a save that succeeds is one the next load keeps.
+            failed = "" if isinstance(val, list) and len(val) <= SESSION_FAVORITES_MAX else "list"
+            favorites: list[dict[str, str]] = []
+            # A favorite is kept once: the editor finds a row again by value, so a
+            # second identical row would let a change meant for one land on the other.
+            seen: set[tuple[str, ...]] = set()
+            if not failed:
+                for position, entry in enumerate(val):
+                    favorite, field_name = session_favorite_from_raw(entry)
+                    if favorite is not None and session_favorite_key(favorite) in seen:
+                        favorite, field_name = None, "duplicate"
+                    if favorite is None:
+                        failed = f"{position}.{field_name}"
+                        break
+                    seen.add(session_favorite_key(favorite))
+                    favorites.append(asdict(favorite))
+            if failed:
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": (
+                            f"session_favorites must be a list of at most {SESSION_FAVORITES_MAX}"
+                            f" favorites; invalid: {failed}"
+                        ),
+                        "code": "invalid_session_favorites",
+                        "field": failed,
+                    },
+                    status=400,
+                )
+            updates["session_favorites"] = favorites
+        # The list a favorites write was built on. The write replaces the whole
+        # list, so it lands only while that list is still the stored one, checked
+        # under the config locks below; otherwise 409 and the editor rebuilds its
+        # change on the list as saved now.
+        favorites_base: object = body.get("session_favorites_base")
+        if "session_favorites_base" in body and (
+            "session_favorites" not in body or not isinstance(favorites_base, list)
+        ):
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+            )
+            return web.json_response(
+                {
+                    "error": "session_favorites_base must be a list sent with session_favorites",
+                    "code": "invalid_session_favorites",
+                    "field": "base",
+                },
+                status=400,
+            )
         if "verbosity" in body:
             # An older client may still send the retired ``ultra``; store
             # what it now means instead of rejecting the write. Spelled out
@@ -815,6 +883,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
 
         ended_at_write = False
         committed = False
+        favorites_changed: list[bool] = []
 
         def _apply_dashboard_updates(data: dict) -> dict | None:
             nonlocal ended_at_write
@@ -834,6 +903,12 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 if "dashboard" in data:
                     fresh = dashboard_replacing_non_object(fresh)
                 section = data["dashboard"] = fresh
+            if favorites_base is not None and not session_favorites_unchanged(
+                section.get("session_favorites"), favorites_base
+            ):
+                # None writes nothing, so the other save's favorite survives.
+                favorites_changed.append(True)
+                return None
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []
@@ -865,7 +940,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         def _write_and_audit() -> None:
             nonlocal committed, synced
             update_config_locked(mutate=_apply_dashboard_updates, fsync=durable)
-            committed = not ended_at_write
+            committed = not ended_at_write and not favorites_changed
             if committed and durable and default_writer is not None:
                 # In the worker, with the write: the record of a teammate's committed
                 # change does not depend on the HTTP wait.
@@ -958,6 +1033,21 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 finally:
                     # Released even when a cancel lands in the restore.
                     move_lock.release()
+        if favorites_changed:
+            # Another save changed the favorites after this one read them.
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="session_favorites_changed",
+            )
+            return web.json_response(
+                {
+                    "error": "the saved favorites changed since they were read",
+                    "code": "session_favorites_changed",
+                },
+                status=409,
+            )
         if synced:
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
@@ -1016,6 +1106,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     # enforcement point. Resolved off-thread (profile resolution may read from
     # disk); every decision is SEL-audited by the probe itself.
     from kiro_crew.dashboard import social_share
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.decisions.capability import denied_sides
 
     social_share_denied = await asyncio.to_thread(social_share.is_share_denied)
@@ -1042,6 +1133,14 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     browse_denied = await browse_denied_async(audit=False)
     knowledge_ceiling = knowledge_ceiling_bytes(
         cfg.dashboard.upload_max_mb, float(cfg.knowledge.max_ingest_file_mb)
+    )
+    # Saved favorites can name projects and templates from other chats. A pane
+    # presents its owner's session, so check the relay marker as well as the caller.
+    can_read_favorites = (
+        "state" in request.app
+        and request.app["state"] is not None
+        and not relayed_by_pane(request)
+        and is_owner_dashboard_request(request)
     )
     return web.json_response(
         {
@@ -1124,5 +1223,10 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "link_patterns": [
                 {"pattern": rule.pattern, "url": rule.url} for rule in cfg.dashboard.link_patterns
             ],
+            "session_favorites": (
+                [asdict(favorite) for favorite in cfg.dashboard.session_favorites]
+                if can_read_favorites
+                else []
+            ),
         }
     )

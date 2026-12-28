@@ -1220,6 +1220,8 @@ platform from the host. The macOS shards were skipped on that pull request. Afte
 the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
 was red on macOS shard 12 of unrelated pull requests (#61051).
 
+AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -3436,7 +3438,8 @@ tests; the classes below are what the rest was made of.
   (`executors.submit_crew_stream` resolves the home as it is called): a cancel ends
   only the caller's wait, and the startup stream sweep of one
   test's app, run late on that pool, read the next test's grant record, so a credential
-  that test never stored read as revoked.
+  that test never stored read as revoked. The product side of this class is a line of
+  the `recurring-defect-patterns` rule in `AUTOSDE.yaml`.
   Pinning the home was not enough there: the late sweep, on the earlier test's home,
   rebound the process-wide `gateway_instance_log()` away from the next test's, so that
   test's route built a fresh log beside the one it held (#60843). So the teardown floor
