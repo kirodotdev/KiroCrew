@@ -75,8 +75,10 @@ export function useFailedInstall(): boolean {
     queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity,
   })
   if (live?.state === 'error' && live.phase === 'install') return true
-  // Another version on offer: nobody tried that one yet. Other states carry the
-  // running version, which says nothing about an offer.
-  const offered = live && OFFER_STATES.has(live.state) ? live.version : undefined
+  // Another version on offer, or one that did not download: nobody tried to
+  // install that one yet. Other states carry the running version, which says
+  // nothing about an offer.
+  const offers = live && (OFFER_STATES.has(live.state) || (live.state === 'error' && live.phase === 'download'))
+  const offered = offers ? live.version : undefined
   return !!failed && !(offered && offered !== failed)
 }

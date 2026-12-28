@@ -70,6 +70,13 @@ describe('UpdatePill', () => {
     await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
   })
 
+  it('a newer version that did not download is not a failed install', async () => {
+    const { queryClient } = await mount({ status: { update_available: true }, state: { state: 'error', phase: 'download', version: '3.0.0', message: 'offline' } })
+    await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
+    expect(pill()).toBeInTheDocument()
+    expect(pill()).not.toHaveTextContent(i18nT('components.updatePill.did_not_install'))
+  })
+
   it('an install undone without a restart shows too', async () => {
     await mount({ state: { state: 'error', phase: 'install', message: 'rejected' } })
     await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.did_not_install')))
