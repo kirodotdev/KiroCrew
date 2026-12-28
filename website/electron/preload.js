@@ -621,7 +621,9 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("fileOpenAPI", {
 // `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark,
 // whether its page drew its own header, or its close, as
 // `{ type, endpointId, index, dark, header }` and nothing more, and returns its
-// unsubscribe. `header` is true only for a `header` event that said so. An
+// unsubscribe. `header` is true only for a `header` event that said so.
+// `inbox` reads and answers what waits on the person on an open pane's Crew, and
+// `setPaneDnd` tells its page this dashboard's Do Not Disturb. An
 // `openPane` from another dashboard window is handed to the main window's
 // dashboard, which hears it through `onOpenRequest(cb)` (the endpoint ID only)
 // while it is subscribed; one subscriber at a time, the newest.
@@ -636,6 +638,10 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
   setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),
   setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),
   closePane: (endpointId) => ipcRenderer.invoke("relay-crew:pane-close", String(endpointId || "")),
+  // What waits on the person on an open pane's Crew, for the bell: one request from a
+  // closed list main checks. Resolves { status, body }, never a token or an address.
+  inbox: (endpointId, method, path, body) => ipcRenderer.invoke("relay-crew:inbox", String(endpointId || ""), String(method || ""), String(path || ""), body),
+  setPaneDnd: (endpointId, until, manual) => ipcRenderer.invoke("relay-crew:pane-dnd", String(endpointId || ""), until, manual === true),
   // This shell sends a pane's `loaded` event, so the dashboard may wait for it.
   paneLoadEvents: true,
   onPaneEvent: (cb) => {

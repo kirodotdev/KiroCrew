@@ -3,7 +3,7 @@
  * is read through the hub, listed with this gateway's, named by its crew, and answered
  * there by routes this page builds. Real hook, list and card; only the wire is faked.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -13,13 +13,15 @@ import { ApiError } from '../../api/apiError'
 import '../../i18n/all'
 import { MC_NOTIFICATION_EVENT } from '../../hooks/notificationEvent'
 import { sseConnected, sseSlots, sseSlotsPartial } from '../../store/dashboardSlice'
+import { relayPaneClosed, relayPaneOpened } from '../../store/instancesSlice'
 import { selectUnacknowledgedNotificationCount } from '../../surfaces/builtins'
 import { createTestStore } from '../../test/helpers'
 import type { ChatSlot } from '../../types'
 import { InboxWithCard } from './InboxWithCard.testHarness'
 import { isSegment, remoteItem } from './remoteInboxModel'
+import * as nativeNotify from '../../lib/nativeNotify'
 import { NOTIFICATION_DND_KEY } from '../../hooks/useNotificationDnd'
-import { REMOTE_INBOX_MS, remoteInboxKey } from './useRemoteInbox'
+import { forgetRelayInbox, REMOTE_INBOX_MS, remoteDrafts, remoteInboxKey } from './useRemoteInbox'
 import { useNotificationInbox } from './useNotificationInbox'
 import fixture from '../../../../test/fixtures/notification_inbox_response.json'
 
@@ -76,6 +78,7 @@ const read = vi.fn(async () => ({ enabled: true, items }) as unknown)
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  vi.resetAllMocks()
   items = []
   openCrew.mockReset()
   read.mockReset().mockImplementation(async () => ({ enabled: true, items }))
@@ -303,6 +306,130 @@ describe('what a crew sends is not trusted', () => {
     const read = fixture.items.map(raw => remoteItem(CREW, raw))
     expect(read.every(Boolean)).toBe(true)
     expect(read.filter(i => i!.remote.answer).length).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('a relay Crew loaded in this window', () => {
+  const RELAY = { id: 'abcdefghij0123456789', name: 'Team Crew' }
+  const relayRead = vi.fn(async () => ({ status: 200, body: { enabled: true, items } as unknown }))
+  const answered = vi.fn(async (..._args: unknown[]) => ({ status: 200, body: { ok: true } as unknown }))
+  const inbox = vi.fn((_id: string, method: string, path: string, body?: object) => method === 'GET' && path === 'api/notifications/inbox?whole=1' ? relayRead() : answered(method, path, body))
+  const relaySetup = (bridge: object = { inbox }) => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { openPane: vi.fn(), onPaneEvent: () => () => {}, ...bridge }
+    onTestFinished(() => { delete (window as { relayCrewAPI?: unknown }).relayCrewAPI })
+    const own = setup({ state: 'disconnected' })
+    act(() => { own.store.dispatch(relayPaneOpened(RELAY)) })
+    return { ...own, rereadRelay: () => act(async () => { await own.client.invalidateQueries({ queryKey: remoteInboxKey(RELAY.id) }) }) }
+  }
+
+  it('is listed by its name and answered through the desktop app, never the proxy', async () => {
+    items = [COORDINATOR]
+    relaySetup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    // The link brings its tab forward, not one chat, so it does not say "Open chat".
+    expect(card().getByRole('button', { name: 'Open Team Crew' })).toBeInTheDocument()
+    expect(card().queryByRole('button', { name: 'Open chat' })).toBeNull()
+    fireEvent.click(card().getByRole('button', { name: 'Approve once' }))
+    await waitFor(() => expect(answered).toHaveBeenCalledWith('POST', 'api/approvals/cron%3Asweep/approve?origin=coordinator&slot=s1&instance=i1', {}))
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    expect(post).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it.each([[503, 'proxy_peer_not_connected'], [409, 'session_loading']])('a read that failed with %i %s says so and is tried again', async (status, code) => {
+    items = [ASK]
+    relayRead.mockResolvedValueOnce({ status, body: { code } })
+    const { rereadRelay } = relaySetup()
+    expect(await screen.findByTestId('notification-inbox-crew-gap')).toHaveTextContent('Team Crew')
+    await rereadRelay()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+  })
+
+  it('leaves the sound to its own page', async () => {
+    const rung: Event[] = []
+    const onRing = (e: Event) => { rung.push(e) }
+    window.addEventListener(MC_NOTIFICATION_EVENT, onRing)
+    onTestFinished(() => window.removeEventListener(MC_NOTIFICATION_EVENT, onRing))
+    items = []
+    const { rereadRelay } = relaySetup()
+    await waitFor(() => expect(relayRead).toHaveBeenCalled())
+    items = [ASK]
+    await rereadRelay()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    expect(rung).toHaveLength(0)
+  })
+
+  it.each([['its pane closed', ''], ['its access ended', 'relay_access_ended'], ['this gateway needs a sign-in', 'relay_local_sign_in']])('an answer typed and not sent is gone once %s', async (_how, code) => {
+    items = [ASK]
+    const { store, client, rereadRelay } = relaySetup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    const typed = () => card().getByPlaceholderText<HTMLInputElement>('Or type a custom answer...')
+    fireEvent.change(typed(), { target: { value: 'mine alone' } })
+    expect([...remoteDrafts.keys()]).toHaveLength(1)
+    if (!code) act(() => { store.dispatch(relayPaneClosed(RELAY.id)); forgetRelayInbox(client, RELAY.id) })
+    else {
+      relayRead.mockResolvedValueOnce({ status: code === 'relay_local_sign_in' ? 401 : 403, body: { code } })
+      await rereadRelay()
+    }
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    expect([...remoteDrafts.keys()]).toEqual([])
+  })
+
+  it('lists nothing once its access ended, and keeps its list through an outage', async () => {
+    items = [ASK]
+    const { rereadRelay } = relaySetup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    relayRead.mockResolvedValueOnce({ status: 503, body: { code: 'proxy_peer_not_connected' } })
+    await rereadRelay()
+    expect(await screen.findByTestId('notification-inbox-crew-gap')).toBeInTheDocument()
+    expect(listed()).toHaveLength(1)
+    relayRead.mockResolvedValueOnce({ status: 403, body: { code: 'relay_access_ended' } })
+    await rereadRelay()
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    expect(screen.getByTestId('notification-inbox-crew-gap')).toHaveTextContent('Team Crew')
+  })
+
+  it('forgets what a closed pane listed', async () => {
+    items = [ASK]
+    const { store, client } = relaySetup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    act(() => { store.dispatch(relayPaneClosed(RELAY.id)); forgetRelayInbox(client, RELAY.id) })
+    await waitFor(() => expect(listed()).toHaveLength(0))
+    expect(client.getQueriesData({ queryKey: remoteInboxKey(RELAY.id) })).toEqual([])
+    // Opened again under another sign-in: the old rows never come back.
+    relayRead.mockReturnValueOnce(new Promise(() => {}))
+    act(() => { store.dispatch(relayPaneOpened(RELAY)) })
+    expect(listed()).toHaveLength(0)
+  })
+
+  it('a recorded question that names no open reply is answered in its own page', async () => {
+    items = [{ ...LEDGER, options_ts: '' }]
+    relaySetup()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    expect(card().queryByRole('button', { name: 'Send answer' })).toBeNull()
+    expect(card().getAllByRole('button', { name: 'Open Team Crew' }).length).toBeGreaterThan(0)
+  })
+
+  it.each([[true, 0], [false, 1]])('with its window in use %s it posts %i desktop notifications', async (windowFocused, posted) => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    vi.spyOn(nativeNotify, 'nativeNotificationPermitted').mockReturnValue(true)
+    const native = vi.spyOn(nativeNotify, 'postNativeNotification').mockImplementation(() => undefined as never)
+    items = []
+    const { rereadRelay } = relaySetup({ inbox: async (...args: Parameters<typeof inbox>) => ({ ...await inbox(...args), windowFocused }) })
+    await waitFor(() => expect(relayRead).toHaveBeenCalled())
+    await rereadRelay()
+    items = [ASK]
+    await rereadRelay()
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    expect(native).toHaveBeenCalledTimes(posted)
+  })
+
+  it('an older desktop app lists none', async () => {
+    items = [ASK]
+    const { store } = relaySetup({})
+    await waitFor(() => expect(store.getState().instances.relayTabs).toHaveLength(1))
+    expect(relayRead).not.toHaveBeenCalled()
+    expect(listed()).toHaveLength(0)
   })
 })
 

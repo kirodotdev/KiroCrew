@@ -835,6 +835,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/redaction/allowed-hosts"),
         ("POST", "/api/relay-viewer/browser-open"),
         ("POST", "/api/relay-viewer/crews/seen"),
+        ("POST", "/api/relay-viewer/redact"),
         ("POST", "/api/remote-artifacts/{provider}/clone"),
         ("POST", "/api/remote-artifacts/{provider}/fork"),
         ("POST", "/api/remote-artifacts/{provider}/{external_id}/comments"),
