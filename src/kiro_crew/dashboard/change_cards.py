@@ -1512,6 +1512,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FIND_STOPWORDS,
         _FIND_TAILS,
         _FINDING_RANK,
+        _FORMER_NAMES,
         _KIROCREW_STORE,
         _REGISTRY_PATH,
         _SENSITIVE_SEGMENTS,
