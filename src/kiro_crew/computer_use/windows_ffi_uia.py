@@ -853,7 +853,7 @@ def walk_bounded(
                     result.pending = len(frontier) - read + len(next_frontier)
                     break
                 children, capped, failed = _cached_children(
-                    parent, cache, max_children_per_node, scratch
+                    parent, cache, max_children_per_node, scratch, scan_until=deadline
                 )
                 if capped or failed:
                     # A provider failure means this parent's subtree was never
@@ -917,9 +917,13 @@ def walk_bounded(
 
 
 def _cached_children(
-    parent: Any, cache: Any, limit: int, scratch: list[Any]
+    parent: Any, cache: Any, limit: int, scratch: list[Any], *, scan_until: "float | None" = None
 ) -> "tuple[list[Any], bool, bool]":
     """Children of *parent* via one cached refresh. ``(children, capped, failed)``.
+
+    At most *limit* of them: the first ones, except that with *scan_until* given, a child
+    past the limit that is in *parent*'s view takes the place of one that is not
+    (:func:`_with_children_in_view`), until ``time.monotonic()`` reaches it.
 
     ``capped`` is detected as ``count >= limit`` rather than by re-reading the
     array for a true count: re-reading would reintroduce the cost the cap exists
@@ -996,9 +1000,73 @@ def _cached_children(
                 out.append(child)
             else:
                 missed = True
+        if scan_until is not None and total > limit:
+            out = _with_children_in_view(out, arr, total, parent, limit, scan_until)
         return out, capped, missed
     finally:
         release(arr)
+
+
+#: How long one read looks for the rows in view of a list past its cap. A row took 0.07 ms,
+#: so this reaches about 28,000 rows and leaves the rest of the window its share of
+#: :data:`MAX_WALK_SECS`.
+_VIEW_SCAN_SECS = 2.0
+
+
+def _with_children_in_view(
+    first: list[Any], arr: Any, total: int, parent: Any, limit: int, until: float
+) -> list[Any]:
+    """*first*, with the children past it that *parent* shows now in place of hidden ones.
+
+    A list box lists every row it holds, so the first *limit* rows of a long one never
+    include those it was scrolled to, and nothing could read or click them. The ones past
+    *limit* are read from the cache already fetched, with no call into the app, and
+    *parent*'s own rectangle from the cache of the walk's level above, so the window's own
+    children, whose parent no level read, stay the first ones. The hidden children given up
+    are the last of *first*, so the order stays the app's and the result holds at most
+    *limit*. A child that cannot be read is passed over: the caller has the read marked as
+    cut already.
+    """
+    view = cached_prop(parent, UIA_BoundingRectanglePropertyId)
+    hidden = [
+        child
+        for child in reversed(first)
+        if not _overlaps(cached_prop(child, UIA_BoundingRectanglePropertyId), view)
+    ]
+    until = min(until, time.monotonic() + _VIEW_SCAN_SECS)
+    shown: list[Any] = []
+    for i in range(limit, total):
+        if len(shown) >= len(hidden) or time.monotonic() >= until:
+            break
+        child = ctypes.c_void_p()
+        hr = int(vcall(arr, "IUIAutomationElementArray", "GetElement")(arr, i, ctypes.byref(child)))
+        if hr != S_OK or not child:
+            continue
+        if _overlaps(cached_prop(child, UIA_BoundingRectanglePropertyId), view):
+            shown.append(child)
+        else:
+            release(child)
+    given_up = hidden[: len(shown)]
+    ids = {id(child) for child in given_up}
+    kept = [child for child in first if id(child) not in ids]
+    release_all(given_up)
+    return kept + shown
+
+
+def _overlaps(rect: object, view: object) -> bool:
+    """Whether UIA's ``[left, top, width, height]`` *rect* has an area inside *view*."""
+    if not (isinstance(rect, (list, tuple)) and isinstance(view, (list, tuple))):
+        return False
+    if len(rect) != 4 or len(view) != 4:
+        return False
+    left, top, width, height = rect
+    x, y, w, h = view
+    return (
+        min(left + width, x + w) > max(left, x)
+        and min(top + height, y + h) > max(top, y)
+        and width > 0
+        and height > 0
+    )
 
 
 def _any_has_children(frontier: "Sequence[Any]", cache: Any, scratch: list[Any]) -> bool:

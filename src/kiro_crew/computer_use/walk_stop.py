@@ -49,7 +49,8 @@ _NOTES = {
     ),
     CHILDREN: (
         "[tree truncated at {count} nodes: an element lists more children than one "
-        "read takes, so the rest of that list is not shown]"
+        "read takes, so the rest of that list is not shown. Scroll the list with "
+        "computer_scroll to read other rows]"
     ),
     UNREAD: (
         "[tree truncated at {count} nodes: the app did not list the children of an "

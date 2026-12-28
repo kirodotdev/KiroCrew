@@ -75,7 +75,8 @@ logger = logging.getLogger(__name__)
 #: Per-node child cap, the Windows twin of ``snapshot_macos.MAX_CHILDREN_PER_NODE``
 #: and the same value for the same reason: it bounds ONE pathological container (a
 #: data grid with 100k rows) before the global node budget notices, so a single
-#: element cannot make one walk materialise a huge list of COM pointers.
+#: element cannot make one walk materialise a huge list of COM pointers. Of a longer
+#: list the walk takes the first children and the ones in view, wherever it is scrolled.
 #:
 #: Declared here rather than imported from the macOS module: importing that module
 #: on Windows would pull in the whole Accessibility surface, and the two walks are

@@ -267,7 +267,7 @@ class TestWalkBoundedHonoursItsBudgets:
     def _tree(monkeypatch, fanout: int, depth_limit: int) -> None:
         """Install a synthetic infinite-ish tree: every node has *fanout* children."""
 
-        def children(parent, cache, limit, scratch):
+        def children(parent, cache, limit, scratch, **_scan):
             # (children, capped, failed) — a genuine leaf did not FAIL.
             level = getattr(parent, "level", 0)
             if level >= depth_limit:
@@ -385,7 +385,7 @@ class TestWalkBoundedHonoursItsBudgets:
         produces exactly this.
         """
 
-        def failing(parent, cache, limit, scratch):
+        def failing(parent, cache, limit, scratch, **_scan):
             # Root yields one child; that child's read FAILS.
             if getattr(parent, "name", "") == "root":
                 child = _FakeElement("root.0")
@@ -540,6 +540,73 @@ class TestCachedChildrenDistinguishesALeafFromAFailure:
         assert calls == [0, 1, 2], "every child must still be attempted"
         assert len(children) == 2, "the failed child is not in the list"
         assert failed is True, "a short child list must not report success"
+
+    @staticmethod
+    def _list_of(monkeypatch, total: int, shown: range, *, view: object = (0, 0, 100, 60)) -> list:
+        """A list box of *total* rows whose rows in *shown* are inside its view.
+
+        A row's pointer is ``0x3000`` plus its place. Returns the places released.
+        """
+        released: list[int] = []
+
+        def vcall(ptr, iface, method):
+            def call(*args):
+                if method == "BuildUpdatedCache":
+                    args[-1]._obj.value = 0x1000
+                if method == "GetCachedChildren":
+                    args[-1]._obj.value = 0x2000
+                if method == "get_Length":
+                    args[-1]._obj.value = total
+                if method == "GetElement":
+                    args[-1]._obj.value = 0x3000 + args[1]
+                return ffi.S_OK
+
+            return call
+
+        def cached_prop(elem, prop_id):
+            assert prop_id == ffi.UIA_BoundingRectanglePropertyId
+            if isinstance(elem, _FakeElement):
+                return view
+            row = elem.value - 0x3000
+            return [0, 20 * (row - shown.start), 100, 20] if row in shown else [0, 0, 0, 0]
+
+        def release(ptr) -> None:
+            if ptr.value >= 0x3000:
+                released.append(ptr.value - 0x3000)
+
+        monkeypatch.setattr(ffi, "vcall", vcall)
+        monkeypatch.setattr(ffi, "cached_prop", cached_prop)
+        monkeypatch.setattr(ffi, "release", release)
+        monkeypatch.setattr(ffi, "release_all", lambda ptrs: [release(p) for p in ptrs])
+        return released
+
+    @staticmethod
+    def _rows(limit: int, *, scan_until: "float | None" = float("inf")) -> list[int]:
+        children, capped, failed = ffi._cached_children(
+            _FakeElement(), None, limit, [], scan_until=scan_until
+        )
+        assert (capped, failed) == (True, False)
+        return [child.value - 0x3000 for child in children]
+
+    def test_the_rows_a_long_list_was_scrolled_to_are_read(self, monkeypatch) -> None:
+        released = self._list_of(monkeypatch, 40, range(30, 33))
+        assert self._rows(8) == [0, 1, 2, 3, 4, 30, 31, 32]
+        assert sorted(released) == [*range(5, 30), *range(33, 40)], "one reference each"
+
+    def test_the_first_rows_stay_while_the_list_is_at_its_top(self, monkeypatch) -> None:
+        self._list_of(monkeypatch, 40, range(0, 3))
+        assert self._rows(8) == list(range(8))
+
+    def test_rows_in_view_on_both_sides_of_the_cap_are_all_read(self, monkeypatch) -> None:
+        self._list_of(monkeypatch, 40, range(6, 9))
+        assert self._rows(8) == [0, 1, 2, 3, 4, 6, 7, 8]
+
+    def test_no_row_past_the_cap_is_looked_at_without_time_or_a_view(self, monkeypatch) -> None:
+        self._list_of(monkeypatch, 40, range(30, 33))
+        assert self._rows(8, scan_until=None) == list(range(8))
+        assert self._rows(8, scan_until=0.0) == list(range(8))
+        self._list_of(monkeypatch, 40, range(30, 33), view=None)
+        assert self._rows(8) == list(range(8))
 
     def test_a_genuine_leaf_is_not_a_failure(self, monkeypatch) -> None:
         """The call SUCCEEDED and reported no child array: the normal terminal case.

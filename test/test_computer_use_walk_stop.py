@@ -249,7 +249,7 @@ class TestTheWindowsWalkRecordsItsReason:
     ) -> None:
         """Every node has *fanout* children down to *depth_limit*; *fail*'s read fails."""
 
-        def children(parent, cache, limit, scratch):
+        def children(parent, cache, limit, scratch, **_scan):
             if parent.name == fail:
                 return [], False, True
             if parent.level >= depth_limit:
