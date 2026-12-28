@@ -1106,7 +1106,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 continue
             if npm_run.returncode != 0:
                 logger.warning(
-                    "Failed to install npm deps for app %s in %s: npm exited %s",
+                    "Failed to install npm deps for app %s in %s: npm exited %s. This install "
+                    "does not read ~/.npmrc: for a private registry, see \"Private package "
+                    "registries\" in the Apps guide",
                     app_name, pkg_dir, npm_run.returncode,
                 )
 
