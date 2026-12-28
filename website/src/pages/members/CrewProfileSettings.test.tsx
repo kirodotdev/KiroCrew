@@ -1128,7 +1128,7 @@ describe('CrewProfileSettings harness', () => {
     readout({ acp_backend: 'kas', harness: 'kas' })
     mockApi.harnessModels.mockImplementation(async (h: string) => (h === 'claude'
       ? [{ model_name: 'auto' }, { model_name: 'sonnet-cc' }]
-      : h === 'codex' ? [{ model_name: 'auto' }]
+      : h === 'codex' ? [{ model_name: 'auto' }, { model_name: 'gpt-x', description: 'Configured default' }]
         : [{ model_name: 'auto' }, { model_name: 'sonnet-cc' }, { model_name: 'claude-opus-5' }]))
     setup(member({ model: 'sonnet-cc', worker_model: 'claude-opus-5' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
@@ -1138,8 +1138,8 @@ describe('CrewProfileSettings harness', () => {
     expect(claude).toHaveTextContent('Worker model goes back to Same as oncall.')
     // Inherited always resets both pins.
     expect(within(options).getByRole('radio', { name: /Inherited/ })).toHaveTextContent('Model goes back to Inherited.')
-    // A cold list (auto only) says nothing about the pins; the current harness neither.
-    expect(within(options).getByRole('radio', { name: /OpenAI Codex/ })).not.toHaveTextContent('Keeps')
+    // A cold list (auto and the added default) says nothing about the pins; the current harness neither.
+    expect(within(options).getByRole('radio', { name: /OpenAI Codex/ })).not.toHaveTextContent(/Keeps|goes back/)
     expect(within(options).getByRole('radio', { name: /^Kiro Agent/ })).not.toHaveTextContent('Keeps')
   })
 

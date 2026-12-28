@@ -100,7 +100,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   const pinOf = (bot: MemberRosterRow) => (Object.hasOwn(pins, bot.name) ? pins[bot.name] : USE_DEFAULT)
   /** What "Use default" gives a Bot, picked or not: its own settings can keep it on Kiro Agent. */
   const inherited = (bot: MemberRosterRow) =>
-    (readout.inherits_kas ?? readout.kept_on_kas)?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
+    readout.inherits_kas?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
   const pick = async (bot: MemberRosterRow, harness: string, opener: string) => {
     if (save.isPending || harness === pinOf(bot)) return
     // "Use default" never asks: that harness was accepted when it became the default.

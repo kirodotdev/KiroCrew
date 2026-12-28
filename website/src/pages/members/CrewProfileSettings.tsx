@@ -21,7 +21,7 @@ import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
 import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
-import { modelKey, modelPinsToClear } from '../../components/crew/crewHarnessSave'
+import { modelKey, modelPinsToClear, servedModels } from '../../components/crew/crewHarnessSave'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
 import { botChannelsQueryKey } from './BotChannelsSection'
@@ -409,7 +409,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   })
   // What picking *h* does to the model pins, in the same words as the save:
   // a pin the harness serves is kept, any other goes back to its default.
-  // Nothing is said while a list is loading, failed or cold (`auto` only).
+  // Nothing is said while a list is loading, failed or cold (`servedModels`).
   const harnessEffect = (h: string) => {
     if (h === harness) return undefined
     const pinnedModel = value('model')
@@ -417,13 +417,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     const modelPinned = pinnedModel !== INHERIT_MODEL
     const workerPinned = pinnedWorker !== SAME_AS_CREWMATE && pinnedWorker !== WORKER_AUTO
     if (!modelPinned && !workerPinned) return undefined
-    let served: Set<string>
-    if (h === INHERIT_HARNESS) served = new Set()
-    else {
-      const names = (optionModels[offeredHarnesses.indexOf(h)]?.data || []).map((m) => m.model_name).filter(Boolean)
-      if (!names.some((n) => n !== 'auto')) return undefined
-      served = new Set(names.map(modelKey))
-    }
+    const served = h === INHERIT_HARNESS
+      ? new Set<string>()
+      : servedModels(optionModels[offeredHarnesses.indexOf(h)]?.data || [])
+    if (!served) return undefined
     return joinSentences([
       modelPinned ? (served.has(modelKey(pinnedModel))
         ? t('pages.membersPage.profile_harness_keeps_model', { model: pinnedModel })

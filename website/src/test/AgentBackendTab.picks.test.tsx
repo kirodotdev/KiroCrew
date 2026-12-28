@@ -235,7 +235,7 @@ describe('Bot harnesses', () => {
 
   it('names what each bot really gets, and keeps a pick that cannot run here', async () => {
     saved = 'claude'
-    readout = { ...readout, harness: 'claude', settings_harness: 'claude', kept_on_kas: ['atlas'], pins: { nova: 'goose' } }
+    readout = { ...readout, harness: 'claude', settings_harness: 'claude', kept_on_kas: ['atlas'], inherits_kas: ['atlas'], pins: { nova: 'goose' } }
     await ready()
     expect(shows('atlas')).toBe('Use default (Kiro Agent)')
     expect(shows('nova')).toBe('goose (unavailable)')

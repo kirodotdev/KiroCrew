@@ -10,23 +10,28 @@ export const modelKey = (m: string) => m.trim().toLowerCase()
 const ADDED_DEFAULT = 'Configured default'
 
 /**
- * The model names *harness* serves, read raw from that harness's own list. A list
+ * The models a harness's own list names, as `modelKey`s. `null` for a cold catalog (no
+ * session has advertised yet): it holds `auto` and the default model the server adds
+ * itself, so it is not proof a pin is gone.
+ */
+export function servedModels(rows: { model_name: string; description?: string }[]): Set<string> | null {
+  if (!rows.some((m) => m.model_name && m.model_name !== 'auto' && m.description !== ADDED_DEFAULT)) return null
+  return new Set(rows.map((m) => m.model_name).filter(Boolean).map(modelKey))
+}
+
+/**
+ * The models *harness* serves, read raw from that harness's own list. A list
  * that cannot be read throws, so a save stops and no pin is cleared on a guess.
  * Inherited (`''`) serves nothing here: the server judges an unpinned Bot's models
  * on a route the page cannot see, so its pins go back to Inherited, which the server
- * always accepts. `null` for a cold catalog (no session has advertised yet): it holds
- * `auto` and the default model the server adds itself, so it is not proof the pins
- * are gone.
+ * always accepts.
  */
 async function harnessServes(qc: QueryClient, harness: string): Promise<Set<string> | null> {
   if (!harness) return new Set()
-  const rows = await qc.fetchQuery({
+  return servedModels(await qc.fetchQuery({
     queryKey: ['available-models', 'harness', harness],
     queryFn: () => api.harnessModels(harness),
-  })
-  if (!rows.some((m) => m.model_name && m.model_name !== 'auto' && m.description !== ADDED_DEFAULT)) return null
-  const names = rows.map((m) => m.model_name).filter(Boolean)
-  return new Set(names.map(modelKey))
+  }))
 }
 
 /**
