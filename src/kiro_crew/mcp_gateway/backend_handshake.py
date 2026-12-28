@@ -343,24 +343,6 @@ async def _init_deadline(self: Backend, timeout: float) -> None:
         await self.shutdown()
 
 
-def _with_list_changed(result: dict[str, Any]) -> dict[str, Any]:
-    """*result* with ``capabilities.tools.listChanged`` on, when the server has tools.
-
-    The gateway itself sends ``notifications/tools/list_changed`` when it replaces a
-    backend whose tools changed (``daemon.replacement``), and a client ignores that
-    notification from a server that did not declare it. Only the copy a stub gets
-    says so: ``_init_result`` keeps the server's own words.
-    """
-    capabilities = result.get("capabilities")
-    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
-    if not isinstance(capabilities, dict) or not isinstance(tools, dict):
-        return result
-    return {
-        **result,
-        "capabilities": {**capabilities, "tools": {**tools, "listChanged": True}},
-    }
-
-
 async def _deliver_cached_initialize(
     self: Backend,
     stub_uuid: str,
@@ -369,10 +351,9 @@ async def _deliver_cached_initialize(
 ) -> None:
     """Synthesize a cached-initialize response and drop it into the stub's
     inbox. The stub sees a reply shaped exactly like one from a real
-    backend — same ``result`` (but see :func:`_with_list_changed`), the stub's
-    own ``id`` restored.
+    backend — same ``result`` object, the stub's own ``id`` restored.
     """
-    response = {"jsonrpc": "2.0", "id": original_id, "result": _with_list_changed(cached_result)}
+    response = {"jsonrpc": "2.0", "id": original_id, "result": cached_result}
     async with self._inbox_lock:
         inbox = self._stub_inboxes.get(stub_uuid)
     if inbox is not None:

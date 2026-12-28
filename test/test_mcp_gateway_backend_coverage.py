@@ -633,19 +633,6 @@ class TestUpstreamInitializeResolution:
         assert (await _drain(inbox2))["id"] == 2
 
     @pytest.mark.asyncio
-    async def test_the_client_is_told_the_tool_list_can_change(self) -> None:
-        """A client drops ``tools/list_changed`` from a server that did not declare it."""
-        backend = _make_backend()
-        inbox = await backend.attach_stub("s1")
-        backend._init_pending = [("s1", 1)]
-        result: dict[str, Any] = {"capabilities": {"tools": {"x": 1, "listChanged": False}}}
-        await backend._on_upstream_initialize({"jsonrpc": "2.0", "id": "gw-1", "result": result})
-        told = (await _drain(inbox))["result"]
-        assert told == {"capabilities": {"tools": {"x": 1, "listChanged": True}}}
-        # The server's own words stay as they came.
-        assert backend._init_result == {"capabilities": {"tools": {"x": 1, "listChanged": False}}}
-
-    @pytest.mark.asyncio
     async def test_capability_absent_leaves_flag_false(self) -> None:
         backend = _make_backend()
         await backend._on_upstream_initialize({"result": {"capabilities": {}}})
