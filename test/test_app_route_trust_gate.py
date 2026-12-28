@@ -54,7 +54,8 @@ _SETTLE = 5.0
 _NO_GRANT = {
     "error": (
         'App "plain-app" cannot approve tool requests, answer question cards or change '
-        "approval modes in chat sessions: its installed app.json does not declare "
+        "approval modes in chat sessions, or answer a channel agent's tool request: its "
+        "installed app.json does not declare "
         'permissions.sessionApproval. To fix this, add "sessionApproval": true to '
         "permissions in the app's app.json and install that version with kirocrew app "
         "update plain-app. An app that registers itself registers its new manifest again "
