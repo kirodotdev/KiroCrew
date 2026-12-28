@@ -61,6 +61,8 @@ when no discovery-capable provider is available. With an available discovery
 provider, the page keeps its scroll axis and the saved masonry uses a bounded
 60vh viewport. Chat documents and remote lists stay in normal page flow, so
 expanding a section cannot compress the toolbar or hide later provider rows.
+The page keeps its scroll axis, with the same 60vh gallery, while its
+[page guide](learn-cron-dashboard.md#page-guides) shows.
 Provider capability selects the layout, not the result of a remote fetch.
 Loading, empty results, filtering, and read errors therefore keep the same mode.
 
