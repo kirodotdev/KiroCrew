@@ -18,12 +18,9 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook, run_script_hook
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _IS_WINDOWS = platform.system() == "Windows"
-
-#: Only a backstop: each run here ends through a forced timeout or a cancel.
-_HOOK_TIMEOUT_SECS = 60
 
 _SHELL_PID = 4242
 
@@ -34,7 +31,7 @@ def _hook(command: str) -> ScriptHook:
         name="tree-job",
         event=HOOK_EVENT_USER_PROMPT_SUBMIT,
         command=command,
-        timeout=_HOOK_TIMEOUT_SECS,
+        timeout=FALLBACK_TIMEOUT_SECS,
         enabled=True,
     )
 
@@ -108,7 +105,7 @@ async def test_the_tree_job_ends_when_the_shell_already_exited(monkeypatch, stop
 
         monkeypatch.setattr(hooks_mod, "_communicate_capped", timed_out)
         result = await run_script_hook(_hook('start /b "" child.exe'), "ctx")
-        assert result.error == f"Timed out after {_HOOK_TIMEOUT_SECS}s"
+        assert result.error == f"Timed out after {FALLBACK_TIMEOUT_SECS}s"
     else:
         started = asyncio.Event()
         never = asyncio.Event()
@@ -119,10 +116,10 @@ async def test_the_tree_job_ends_when_the_shell_already_exited(monkeypatch, stop
 
         monkeypatch.setattr(hooks_mod, "_communicate_capped", read_forever)
         run = asyncio.create_task(run_script_hook(_hook('start /b "" child.exe'), "ctx"))
-        await asyncio.wait_for(started.wait(), timeout=30)
+        await asyncio.wait_for(started.wait(), timeout=FALLBACK_TIMEOUT_SECS)
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(run, timeout=30)
+            await asyncio.wait_for(run, timeout=FALLBACK_TIMEOUT_SECS)
 
     assert len(flags) == 1 and flags[0] & win_suspended
     assert jobs_started == [shell]
@@ -193,7 +190,7 @@ async def test_a_start_b_child_ends_with_the_hook_on_windows(tmp_path, monkeypat
                 await run
         else:
             reached.set()
-            assert (await run).error == f"Timed out after {_HOOK_TIMEOUT_SECS}s"
+            assert (await run).error == f"Timed out after {FALLBACK_TIMEOUT_SECS}s"
         await async_wait_until(lambda: not platform_compat.pid_exists(child), off_loop=True)
     finally:
         run.cancel()
