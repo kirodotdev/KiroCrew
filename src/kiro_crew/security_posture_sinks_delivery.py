@@ -1009,4 +1009,18 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "URL and credential redactors before it is stored in the outbox and sent to the "
         "chat's inbox.",
     ),
+    (
+        "MCP App dropped origins",
+        "mcp_app_csp.py",
+        "An entry an MCP App declared in _meta.ui.csp and that was dropped, as the server's "
+        "details on the MCP Servers page and the mcp-app-origins.json report show it: "
+        "the active redaction policy (redact_via_context) on the entry's text before it is cut.",
+    ),
+    (
+        "MCP App dropped origins as shown",
+        "mcp_app_origins.py",
+        "Each dropped entry the MCP Servers page reads from mcp-app-origins.json, "
+        "through the active redaction policy again (redact_via_context), since the "
+        "policy may name more than the one in force when the entry was stored.",
+    ),
 )

@@ -551,10 +551,9 @@ function McpAppBridgeFrame({ payload, fitView, recoverable, onSpent }: {
   const appDoc = useMemo(() => buildMcpAppSrcdoc(payload), [payload])
   // The app document is stashed and loaded by URL (see NOT SRCDOC above). Until
   // that URL lands no frame is mounted, so the first `load` the bridge counts is
-  // still the app's own. The stashed document's CSP header keeps what this
-  // frame grants (the app's connect and base-uri origins, form submission); the
-  // generic header would send `connect-src 'none'` and `base-uri 'none'`, which
-  // the app's own meta policy cannot widen.
+  // still the app's own. The stashed document's CSP header is the app's whole
+  // policy, built by the server from the origins it declared (checked when the
+  // render was sent), with form submission granted to match this frame.
   const stashPolicy = useMemo(() => mcpAppStashPolicy(payload.csp), [payload.csp])
   const stashed = useSandboxDoc(appDoc, stashPolicy)
   // A stashed document URL is single-use, so the frame takes it through

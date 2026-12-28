@@ -4,8 +4,8 @@
 function name) points the render spool at a fresh directory under ``tmp_path``;
 ``_hex`` mints a marker id, ``_write_spool`` writes a spool record with its schema
 version defaulted, and ``_FakeState`` records every ``broadcast_ws`` call.
-``test_mcp_apps_render.py`` and ``test_mcp_apps_render_claim_recovery.py`` import
-them.
+``test_mcp_apps_render.py``, ``test_mcp_apps_render_claim_recovery.py`` and
+``test_mcp_apps_render_csp.py`` import them.
 """
 
 from __future__ import annotations

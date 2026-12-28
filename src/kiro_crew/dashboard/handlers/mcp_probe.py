@@ -308,8 +308,15 @@ def _annotate_agent_drops(rows: list[dict[str, Any]]) -> None:
     also declares for another server, which the agent therefore does not run.
     A row the user switched off gets neither note: the record may predate the switch,
     because a toggle runs no rebuild.
+
+    The same pass puts ``appOrigins`` on each row whose MCP Apps were shown
+    (``mcp_app_origins.annotate_app_origins``), so every caller of this pass reads
+    both from disk in its one ``to_thread``.
     """
+    from kiro_crew.mcp_app_origins import annotate_app_origins
     from kiro_crew.mcp_dropped_servers import load_dropped, load_unused_own
+
+    annotate_app_origins(rows)
     from kiro_crew.mcp_utils import mcp_server_alias
 
     drops = load_dropped()

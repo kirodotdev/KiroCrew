@@ -1,4 +1,4 @@
-// MCP App (SEP-1865) document builder + CSP hardening for the sandboxed iframe.
+// MCP App (SEP-1865) document builder for the sandboxed iframe.
 //
 // SECURITY MODEL
 // ==============
@@ -8,28 +8,26 @@
 // allow-forms", NO allow-same-origin) so it cannot touch the parent DOM,
 // cookies, or storage. The app document is embedded verbatim — we do NOT
 // re-parse/re-serialize it (that would risk mangling a 400KB+ author-tuned
-// document); the only things we synthesize and inject are (1) the per-app CSP
-// <meta> tag, whose value is fully sanitized here, and (2) a tiny trusted
+// document); the only thing we synthesize and inject is a tiny trusted
 // bridge-guard <script> (contains no secret; signals navigation-start so the
 // host retires the callback bridge, and answers the host's alive ping — see
 // buildMcpAppSrcdoc).
 //
-// CSP CAVEAT (honest note): a <meta http-equiv="Content-Security-Policy">
-// tag is WEAKER than a header-delivered CSP — it cannot use some directives
-// (frame-ancestors, sandbox, report-uri) and only binds from the point it is
-// parsed. We therefore emit the meta BEFORE every untrusted byte of the app
-// document (see buildMcpAppSrcdoc), so no author markup can parse ahead of
-// the policy. The document is served from a /sandbox-doc/ URL whose header
-// adds the frame's sandbox and the app's connect and base-uri grants
-// (handlers/sandbox_doc.py), but the per-app resource policy lives here, in
-// the meta, as in the widgetSrcdoc.ts model. The hard isolation boundary is the
-// sandboxed null-origin iframe, not the CSP; the CSP is defense-in-depth on
-// top of that boundary.
+// CSP: the document is served from a /sandbox-doc/ URL whose response header is
+// the WHOLE policy, built by the server from the origins the app declares and
+// nothing else (handlers/sandbox_doc.py, kiro_crew/mcp_app_csp.py). A header
+// binds from the first byte, so no author markup parses ahead of it, and the
+// document carries no <meta> policy of its own: a second policy could only
+// narrow the header and would have to track the server's rules. The hard
+// isolation boundary is the sandboxed null-origin iframe, not the CSP; the CSP
+// is defense-in-depth on top of that boundary.
 
+import type { SandboxDocMcpAppPolicy } from '../api/client/artifacts'
 import { FRAME_ALIVE_REPLY_BODY } from './widgetSrcdoc'
 
-/** Per-app CSP allowance sets sourced from the MCP App's resource metadata.
- * Every entry is an origin token that MUST be sanitized before use. */
+/** Per-app CSP allowance sets from the MCP App's resource metadata. The render
+ * payload carries them already checked by the server (`check_app_csp`): an
+ * entry it dropped is not here, and the sandbox-doc mint checks them again. */
 export interface McpAppCsp {
   /** Extra hosts allowed for connect-src (fetch/XHR/WebSocket). */
   connectDomains?: string[]
@@ -104,98 +102,17 @@ export function mcpAppTabTitle(
   return `${[...title].slice(0, MAX_APP_TAB_TITLE - 1).join('')}…`
 }
 
-// A CSP source token we accept: https:// only, an optional single `*.`
-// wildcard-subdomain prefix, a DNS host (labels of [a-z0-9-], not starting or
-// ending with a hyphen), and an optional :port. No path, no query, no scheme
-// other than https. Case-insensitive host.
-const DOMAIN_RE =
-  /^https:\/\/(\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/i
-
-/**
- * Sanitize a single CSP source token. Returns the trimmed token if it is a
- * safe `https://[*.]host[:port]` origin, else null. This is the CSP-injection
- * hardening boundary: any token containing a semicolon, quote, backtick,
- * comma, or whitespace (all of which could break out of one directive and
- * inject another) is rejected outright, and the remainder must match the
- * strict origin grammar above.
- */
-export function sanitizeCspDomain(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  // Reject CSP-structural / quoting / whitespace characters before the grammar
-  // check so a token like `https://ok.com ;script-src *` can never slip an
-  // extra directive into the serialized policy.
-  if (/[;'"`,\s]/.test(trimmed)) return null
-  if (!DOMAIN_RE.test(trimmed)) return null
-  return trimmed
-}
-
-/** Sanitize a domain list, dropping anything that fails validation. */
-function sanitizeDomains(list: string[] | undefined): string[] {
-  if (!Array.isArray(list)) return []
-  const out: string[] = []
-  for (const d of list) {
-    const s = sanitizeCspDomain(d)
-    if (s && !out.includes(s)) out.push(s)
-  }
-  return out
-}
-
-const MAX_STASH_SOURCES = 32
-
-/** The sanitized origins an app may connect to and base its URLs on: what
- *  its stashed document's CSP header keeps (`connect-src`, `base-uri`). */
-export function mcpAppStashPolicy(csp: McpAppCsp | null | undefined): { connect: string[]; base_uri: string[] } {
-  // shortcut: the stash takes at most 32 sources per list (MAX_STASH_SOURCES,
-  // `_MAX_APP_SOURCES` server-side); an app declaring more keeps the first 32.
+/** The checked origins of an app, as its sandbox-doc mint posts them: the
+ *  server builds the document's whole CSP header from these lists. */
+export function mcpAppStashPolicy(csp: McpAppCsp | null | undefined): SandboxDocMcpAppPolicy {
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
   return {
-    connect: sanitizeDomains(csp?.connectDomains).slice(0, MAX_STASH_SOURCES),
-    base_uri: sanitizeDomains(csp?.baseUriDomains).slice(0, MAX_STASH_SOURCES),
+    connect: list(csp?.connectDomains),
+    resource: list(csp?.resourceDomains),
+    frame: list(csp?.frameDomains),
+    base_uri: list(csp?.baseUriDomains),
   }
-}
-
-/**
- * Build the per-app Content-Security-Policy string from (sanitized) csp
- * metadata, following the MCP Apps SEP-1865 defaults. `resourceDomains` widen
- * script/style/img/font/media; `connectDomains` replace the default
- * `connect-src 'none'`; `frameDomains` replace `frame-src 'none'`;
- * `baseUriDomains` widen base-uri. When csp is null/omitted the strictest
- * default policy is returned.
- */
-export function buildMcpAppCsp(csp: McpAppCsp | null | undefined): string {
-  const resource = sanitizeDomains(csp?.resourceDomains)
-  const connect = sanitizeDomains(csp?.connectDomains)
-  const frame = sanitizeDomains(csp?.frameDomains)
-  const base = sanitizeDomains(csp?.baseUriDomains)
-  const join = (...parts: string[]) => parts.filter(Boolean).join(' ')
-  const directives = [
-    "default-src 'none'",
-    join("script-src 'self' 'unsafe-inline'", ...resource),
-    join("style-src 'self' 'unsafe-inline'", ...resource),
-    join("img-src 'self' data:", ...resource),
-    join("font-src 'self' data:", ...resource),
-    join("media-src 'self' data:", ...resource),
-    connect.length ? join('connect-src', ...connect) : "connect-src 'none'",
-    frame.length ? join('frame-src', ...frame) : "frame-src 'none'",
-    // Without worker-src the browser falls back to script-src, which has no
-    // blob: source, so an app's blob-URL Web Worker (common for WebGL / wasm
-    // renderers) is blocked and its canvas stays blank. A worker created from
-    // a blob: URL inherits THIS document's policy, so connect-src and the
-    // rest still bind it; it only runs code the frame could already run
-    // inline. No https origin is admitted, so a remote worker script stays
-    // blocked.
-    "worker-src 'self' blob:",
-    join("base-uri 'self'", ...base),
-    // form-action does NOT fall back to default-src, and the iframe sandbox
-    // grants allow-forms (apps may use <form> UI with JS interception).
-    // Lock submission targets to 'none' so a form can never navigate/exfil
-    // to an attacker origin. Not app-configurable in M1.
-    "form-action 'none'",
-  ]
-  // Directives are ';'-joined; the CSP string itself never contains a double
-  // quote, so it is safe to place inside content="…" without escaping.
-  return directives.join('; ') + ';'
 }
 
 /**
@@ -216,33 +133,25 @@ export function buildAllowAttribute(permissions: McpAppPermissions | null | unde
 }
 
 /**
- * Produce the document for an MCP App iframe: the synthesized per-app CSP
- * <meta> followed by the app's full HTML5 document.
+ * Produce the document for an MCP App iframe: the trusted bridge guard
+ * followed by the app's full HTML5 document.
  *
- * INJECTION-ORDER GUARANTEE: the CSP meta is emitted BEFORE every untrusted
- * byte of the app document. We never splice into the untrusted HTML —
- * injecting after `<head>` would let any markup the author places ahead of
- * `<head>` (an <img>, <script>, or auto-submitting <form>) parse and fire
- * before the policy exists. The HTML parser hoists a
- * leading <meta> into the implicit <head>, enforces the CSP from that point
- * on, and then merges the app's own <html>/<head>/<body> structure per the
- * standard tree-construction rules (head-only elements such as <title>,
- * <meta>, <link>, <style> that appear later are still re-routed into the
- * head), so the author's document keeps working.
+ * INJECTION-ORDER GUARANTEE: the guard is emitted BEFORE every untrusted byte
+ * of the app document, so its capture-phase listeners register first. We never
+ * splice into the untrusted HTML. The HTML parser hoists a leading <script>
+ * into the implicit <head> and then merges the app's own <html>/<head>/<body>
+ * structure per the standard tree-construction rules, so the author's document
+ * keeps working. The policy needs no such placement: it is the response header.
  *
- * The ONLY thing hoisted ahead of the meta is a LEADING doctype (anchored:
+ * The ONLY thing hoisted ahead of the guard is a LEADING doctype (anchored:
  * nothing but whitespace may precede it, and `[^>]*` cannot smuggle markup
  * past the closing `>`), because a doctype after other content is ignored
- * and would drop the document into quirks mode, breaking app CSS. A doctype
- * cannot load resources, so it is safe ahead of the policy.
+ * and would drop the document into quirks mode, breaking app CSS.
  */
 export function buildMcpAppSrcdoc(payload: McpAppRenderPayload): string {
-  const csp = buildMcpAppCsp(payload.csp)
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`
-  // Trusted bridge-guard bootstrap (ours, not the app's). Emitted right after
-  // the CSP meta so the policy governs it, and BEFORE any untrusted app byte
-  // so its capture-phase listeners register first. On the original document's
-  // pagehide/beforeunload — which fire at navigation START, before a
+  // Trusted bridge-guard bootstrap (ours, not the app's), BEFORE any untrusted
+  // app byte so its capture-phase listeners register first. On the original
+  // document's pagehide/beforeunload — which fire at navigation START, before a
   // navigated-to page's <head> scripts run — it signals the host to retire the
   // callback bridge, closing the pre-`load` window in which a replacement
   // document could otherwise post a tools/call with the host's capability.
@@ -250,8 +159,8 @@ export function buildMcpAppSrcdoc(payload: McpAppRenderPayload): string {
   // host can tell this document from the 404 a reload onto the spent,
   // single-use URL gets (useFrameAliveRecovery). It contains no secret and only
   // ever fires an invalidation or an alive reply; forging either is at most a
-  // self-DoS, so no nonce is needed. `script-src` includes 'unsafe-inline', so
-  // this inline script is permitted by the emitted CSP.
+  // self-DoS, so no nonce is needed. The header's `script-src` carries
+  // 'unsafe-inline' (SEP-1865's default), so this inline script is permitted.
   const bridgeGuard =
     '<script>(function(){' +
     "function n(){try{parent.postMessage({__kirocrew_nav__:1},'*')}catch(e){}}" +
@@ -264,7 +173,7 @@ export function buildMcpAppSrcdoc(payload: McpAppRenderPayload): string {
 
   const doctype = html.match(/^\s*<!doctype[^>]*>/i)
   if (doctype) {
-    return doctype[0] + meta + bridgeGuard + html.slice(doctype[0].length)
+    return doctype[0] + bridgeGuard + html.slice(doctype[0].length)
   }
-  return meta + bridgeGuard + html
+  return bridgeGuard + html
 }

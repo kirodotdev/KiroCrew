@@ -18,9 +18,9 @@ describe('useSandboxDoc connect origins', () => {
   beforeEach(() => vi.mocked(api.sandboxDocUrl).mockClear())
 
   it('passes an MCP App policy to the stash', async () => {
-    const { result } = renderHook(() => useSandboxDoc('<p>app</p>', { connect: ['https://esm.sh'], base_uri: [] }))
+    const { result } = renderHook(() => useSandboxDoc('<p>app</p>', { connect: ['https://api.example.com'], resource: ['https://cdn.example.com'], frame: [], base_uri: [] }))
     await waitFor(() => expect(result.current.url).toBe('/sandbox-doc/d1/t1'), MINT_WAIT)
-    expect(api.sandboxDocUrl).toHaveBeenCalledWith('<p>app</p>', { connect: ['https://esm.sh'], base_uri: [] })
+    expect(api.sandboxDocUrl).toHaveBeenCalledWith('<p>app</p>', { connect: ['https://api.example.com'], resource: ['https://cdn.example.com'], frame: [], base_uri: [] })
   })
 
   it('mints with the html alone when there are none', async () => {
@@ -30,7 +30,7 @@ describe('useSandboxDoc connect origins', () => {
   })
 
   it('mints once for an equal policy passed afresh each render', async () => {
-    const { result, rerender } = renderHook(() => useSandboxDoc('<p>app</p>', { connect: ['https://esm.sh'], base_uri: [] }))
+    const { result, rerender } = renderHook(() => useSandboxDoc('<p>app</p>', { connect: ['https://api.example.com'], resource: ['https://cdn.example.com'], frame: [], base_uri: [] }))
     await waitFor(() => expect(result.current.url).toBe('/sandbox-doc/d1/t1'), MINT_WAIT)
     rerender()
     expect(api.sandboxDocUrl).toHaveBeenCalledTimes(1)

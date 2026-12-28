@@ -482,6 +482,24 @@ export type McpKasChatSignIn = 'chat' | 'again'
  *  turn it on, so the row links to that setting. */
 export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
 
+/** A declared app origin that was not allowed, with why (`mcp_app_csp.REASON_*`). */
+export interface McpAppOriginDropped {
+  field: string
+  value: string
+  reason: string
+}
+
+/** What a server's apps may reach, per SEP-1865 `_meta.ui.csp` field. */
+export interface McpAppOrigins {
+  connectDomains: string[]
+  resourceDomains: string[]
+  frameDomains: string[]
+  baseUriDomains: string[]
+  rejected: McpAppOriginDropped[]
+  /** Dropped entries past the ones `rejected` lists (it keeps the first 32). */
+  rejectedOmitted?: number
+}
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
@@ -618,6 +636,11 @@ export interface McpServer {
    *  agent, so its tools never reach a chat. `command` is the declared command
    *  that was not found. Absent when the server was mounted. */
   agentDropped?: { command: string; reason: 'command_not_found' }
+  /** The origins this server's MCP Apps were given when the dashboard showed
+   *  them (`kiro_crew.mcp_app_origins`), the union over its tools, and the
+   *  declared entries that were dropped. Read-only: nothing approves them.
+   *  Absent until one of its apps declared an origin. */
+  appOrigins?: McpAppOrigins
   /** Set when the user's own MCP file declares another server under this name,
    *  which the agent does not run: this build ships a server of the same name,
    *  and that one wins. `file` is the user's file (home shown as `~`), `command`

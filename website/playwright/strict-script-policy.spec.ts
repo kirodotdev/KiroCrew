@@ -133,7 +133,11 @@ async function probe(context: BrowserContext): Promise<Violation[]> {
     if (route.request().resourceType() !== 'document') return route.fallback()
     const response = await route.fetch()
     const headers = response.headers()
-    if (!/(^|;)\s*script-src[^;]*'unsafe-inline'/.test(headers['content-security-policy'] ?? '')) {
+    const policy = headers['content-security-policy'] ?? ''
+    // An MCP App's served document carries its own policy and nothing of the shell's
+    // (`default-src 'none'`, see EXPECTED): the target is the shell's, not the app's.
+    const appPolicy = route.request().url().includes('/sandbox-doc/') && /(^|;)\s*default-src 'none'/.test(policy) && !policy.includes(',')
+    if (appPolicy || !/(^|;)\s*script-src[^;]*'unsafe-inline'/.test(policy)) {
       return route.fulfill({ response })
     }
     return route.fulfill({ response, headers: { ...headers, 'content-security-policy-report-only': target } })
@@ -168,7 +172,7 @@ async function settleAll(targets: Array<Page | Frame>, seen: Violation[]): Promi
 
 // The script hosts a widget or MCP App document may name. Each is answered here, so
 // a document that loads one runs offline and the report names the host.
-const SCRIPT_HOSTS = ['https://cdn.jsdelivr.net', 'https://esm.sh']
+const SCRIPT_HOSTS = ['https://cdn.jsdelivr.net', 'https://esm.sh', 'https://d111111abcdef8.cloudfront.net']
 
 async function stubScriptHosts(context: BrowserContext) {
   for (const host of SCRIPT_HOSTS) {
@@ -250,12 +254,11 @@ const EXPECTED: Record<string, string[]> = {
   // Mochi's openWidgetExternal(): the blob: page carries no script of its own and
   // holds the widget as a served /sandbox-doc/ document.
   'Mochi widget pop-out': [],
-  // McpAppFrame.tsx: the app is a served /sandbox-doc/ document, but its header's second
-  // policy is the shell's own (sandbox_doc._inherited_dashboard_policy), so the bridge
-  // guard, the app's own module and the host its metadata names still follow the shell's
-  // script-src. The change that drops 'unsafe-inline' freezes that copy and deletes this
-  // entry; skipping /sandbox-doc/ here instead would hide the policy it has to change.
-  'MCP App': ['page script-src-elem https://esm.sh', 'page script-src-elem inline'],
+  // McpAppFrame.tsx: the app is a served /sandbox-doc/ document whose header is the
+  // app's own SEP-1865 policy alone, built from the origins it declares
+  // (mcp_app_csp.app_document_policy), with none of the shell's. Its 'unsafe-inline' is
+  // the spec's default for an app, not the shell's, so {@link probe} leaves it alone.
+  'MCP App': [],
 }
 
 // The service worker answers the shell from its cache, around this spec's routes.
@@ -458,6 +461,68 @@ test('an MCP App runs under the strict script policy', async ({ page }) => {
   expect(framesAt(page, 'about:srcdoc'), 'no app document is inline').toEqual([])
   const found = await settleAll([page, ...served], seen)
   expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['MCP App'])
+})
+
+// An app's declared API host, answered here as the script hosts are. Not a script host:
+// the app reaches it with fetch, under connect-src.
+const APP_API = 'https://api.probe.example'
+
+test('an MCP App reaches the origins it declares and nothing else', async ({ page }) => {
+  const context = page.context()
+  await stubScriptHosts(context)
+  await context.route(`${APP_API}/**`, (route) => route.fulfill({
+    contentType: 'text/plain',
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    body: 'declared',
+  }))
+  const socket = await gatewaySocket(page)
+  const slot = await openNewChat(page)
+  const composer = page.getByPlaceholder(/message/i)
+  await expect(composer).not.toHaveAttribute('placeholder', /offline/i)
+  await composer.fill('[[TOOL]] draw it')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => socket.frames.some((f) => f.type === 'chat_done' && f.data?.slot === slot), { timeout: 30_000 }).toBe(true)
+  const call = socket.frames.find((f) => f.type === 'tool_call' && f.data?.slot === slot && f.data?.tool_call_id)
+  expect(call, 'the fake backend made a tool call').toBeTruthy()
+  // A declared script host the shell's policy does not name (a CloudFront bundle, as the
+  // AWS MCP Server's apps use), then an undeclared one; a fetch to the declared API host
+  // and one to an undeclared host. Modules run in order, so the last host that ran wins.
+  const html = [
+    '<!doctype html><html><head></head><body>',
+    '<div id="probe-app">not run</div>',
+    '<script type="module" src="https://d111111abcdef8.cloudfront.net/app.js"></script>',
+    '<script type="module" src="https://cdn.jsdelivr.net/npm/undeclared@1/x.js"></script>',
+    '<script type="module">',
+    'const el = document.getElementById("probe-app");',
+    'const get = (u) => fetch(u).then((r) => r.text()).catch(() => "blocked");',
+    `Promise.all([get("${APP_API}/data"), get("https://cdn.jsdelivr.net/npm/undeclared@1/data")])`,
+    '.then(([a, b]) => { el.textContent = [document.documentElement.dataset.probeHost, a, b].join(" | ") });',
+    '</script>',
+    '</body></html>',
+  ].join('')
+  const served = page.waitForResponse((r) => r.url().includes('/sandbox-doc/') && r.request().resourceType() === 'document')
+  socket.send('mcp_app_render', {
+    session_key: slot,
+    tool_call_id: call?.data?.tool_call_id,
+    server: 'probe',
+    tool: 'draw',
+    html,
+    csp: {
+      connectDomains: [APP_API],
+      resourceDomains: ['https://d111111abcdef8.cloudfront.net'],
+      frameDomains: [],
+      baseUriDomains: [],
+    },
+    permissions: null,
+    spool_id: 'spool-declared-origins',
+    callback_secret: 'probe-secret',
+  })
+  await expect(page.frameLocator('iframe[title="probe / draw"][src*="/sandbox-doc/"]').locator('#probe-app'))
+    .toHaveText('https://d111111abcdef8.cloudfront.net | declared | blocked', { timeout: 15_000 })
+  const policy = (await served).headers()['content-security-policy'] ?? ''
+  expect(policy, 'the app policy is the only one').not.toContain(',')
+  expect(policy).toContain("default-src 'none'")
+  expect(policy).not.toContain('esm.sh')
 })
 
 async function hoverProbeLink(page: Page) {

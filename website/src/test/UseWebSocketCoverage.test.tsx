@@ -1537,4 +1537,12 @@ describe('useWebSocket frame router', () => {
     expect(stored).toHaveLength(1)
     expect(stored[0].tool_call_id).toBe('tc-app')
   })
+
+  it("refetches the MCP Servers rows when a shown app's origins change", () => {
+    const { ws } = mount()
+    const invalidateSpy = vi.spyOn(testQueryClient, 'invalidateQueries')
+    act(() => { ws.simulateMessage({ type: 'mcp_app_origins', data: { server: 'example-apps' } }) })
+    // Exact: the chat header's per-agent ['mcp-servers', agent, slot] lists are left alone.
+    expect(invalidateSpy.mock.calls.map(([filters]) => filters)).toContainEqual({ queryKey: ['mcp-servers'], exact: true })
+  })
 })

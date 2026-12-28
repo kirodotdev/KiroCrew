@@ -1,9 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
-  buildMcpAppCsp,
   buildMcpAppSrcdoc,
   buildAllowAttribute,
-  sanitizeCspDomain,
+  mcpAppStashPolicy,
   mcpAppTabTitle,
   type McpAppRenderPayload,
 } from '../lib/mcpAppSrcdoc'
@@ -23,100 +22,32 @@ function payload(over: Partial<McpAppRenderPayload> = {}): McpAppRenderPayload {
   }
 }
 
-describe('sanitizeCspDomain', () => {
-  it('accepts a plain https host', () => {
-    expect(sanitizeCspDomain('https://esm.sh')).toBe('https://esm.sh')
-  })
-  it('accepts a wildcard subdomain and a port', () => {
-    expect(sanitizeCspDomain('https://*.example.com')).toBe('https://*.example.com')
-    expect(sanitizeCspDomain('https://api.example.com:8443')).toBe('https://api.example.com:8443')
-  })
-  it('trims surrounding whitespace on an otherwise-valid host', () => {
-    expect(sanitizeCspDomain('  https://esm.sh  ')).toBe('https://esm.sh')
-  })
-  it('rejects non-https schemes', () => {
-    expect(sanitizeCspDomain('http://evil.com')).toBeNull()
-    expect(sanitizeCspDomain('javascript:alert(1)')).toBeNull()
-  })
-  it('rejects CSP-injection payloads (semicolon / quotes / spaces / directives)', () => {
-    expect(sanitizeCspDomain("https://ok.com; script-src *")).toBeNull()
-    expect(sanitizeCspDomain('https://ok.com\'')).toBeNull()
-    expect(sanitizeCspDomain('https://ok.com"')).toBeNull()
-    expect(sanitizeCspDomain('https://ok.com script-src *')).toBeNull()
-    expect(sanitizeCspDomain('*')).toBeNull()
-    expect(sanitizeCspDomain('')).toBeNull()
-  })
-  it('rejects non-strings', () => {
-    expect(sanitizeCspDomain(null)).toBeNull()
-    expect(sanitizeCspDomain(42 as unknown)).toBeNull()
-  })
-})
-
-describe('buildMcpAppCsp', () => {
-  it('returns the strict default policy when csp is null', () => {
-    const csp = buildMcpAppCsp(null)
-    expect(csp).toContain("default-src 'none'")
-    expect(csp).toContain("script-src 'self' 'unsafe-inline'")
-    expect(csp).toContain("style-src 'self' 'unsafe-inline'")
-    expect(csp).toContain("img-src 'self' data:")
-    expect(csp).toContain("font-src 'self' data:")
-    expect(csp).toContain("media-src 'self' data:")
-    expect(csp).toContain("connect-src 'none'")
-    expect(csp).toContain("frame-src 'none'")
-    expect(csp).toContain("base-uri 'self'")
-    expect(csp.endsWith(';')).toBe(true)
-  })
-
-  it('allows blob: Web Workers and nothing remote', () => {
-    // Absent worker-src falls back to script-src, which has no blob:.
-    const directive = (csp: string) =>
-      csp.split(';').map((d) => d.trim()).find((d) => d.startsWith('worker-src'))
-    expect(directive(buildMcpAppCsp(null))).toBe("worker-src 'self' blob:")
-    // Declared resource origins widen script-src, never worker-src.
-    expect(directive(buildMcpAppCsp({ resourceDomains: ['https://cdn.example.com'] }))).toBe(
-      "worker-src 'self' blob:",
-    )
-  })
-
-  it('widens resource directives with resourceDomains', () => {
-    const csp = buildMcpAppCsp({ resourceDomains: ['https://esm.sh'] })
-    expect(csp).toContain("script-src 'self' 'unsafe-inline' https://esm.sh")
-    expect(csp).toContain("style-src 'self' 'unsafe-inline' https://esm.sh")
-    expect(csp).toContain("img-src 'self' data: https://esm.sh")
-    // resourceDomains must NOT open connect-src (stays locked to 'none').
-    expect(csp).toContain("connect-src 'none'")
-  })
-
-  it('replaces connect-src / frame-src / base-uri from their domain lists', () => {
-    const csp = buildMcpAppCsp({
-      connectDomains: ['https://api.example.com'],
-      frameDomains: ['https://frames.example.com'],
-      baseUriDomains: ['https://base.example.com'],
+describe('mcpAppStashPolicy', () => {
+  // The server checked these lists when it sent the render (check_app_csp) and
+  // builds the document's whole CSP header from what the mint posts.
+  it('posts every declared list under its stash field', () => {
+    expect(
+      mcpAppStashPolicy({
+        connectDomains: ['https://api.example.com', 'wss://stream.example.com'],
+        resourceDomains: ['https://*.cloudfront.net'],
+        frameDomains: ['https://player.example.com'],
+        baseUriDomains: ['https://cdn.example.com'],
+      }),
+    ).toEqual({
+      connect: ['https://api.example.com', 'wss://stream.example.com'],
+      resource: ['https://*.cloudfront.net'],
+      frame: ['https://player.example.com'],
+      base_uri: ['https://cdn.example.com'],
     })
-    expect(csp).toContain('connect-src https://api.example.com')
-    expect(csp).not.toContain("connect-src 'none'")
-    expect(csp).toContain('frame-src https://frames.example.com')
-    expect(csp).not.toContain("frame-src 'none'")
-    expect(csp).toContain("base-uri 'self' https://base.example.com")
   })
-
-  it('strips injection attempts from a domain before they reach the policy', () => {
-    const csp = buildMcpAppCsp({
-      resourceDomains: ['https://esm.sh', "https://evil.com;script-src *"],
-    })
-    // The valid one survives; the injection token is dropped entirely.
-    expect(csp).toContain('https://esm.sh')
-    expect(csp).not.toContain('evil.com')
-    // No extra directive was smuggled in: exactly one script-src directive.
-    expect(csp.match(/script-src/g)?.length).toBe(1)
+  it('posts empty lists for an app that declares nothing', () => {
+    const none = { connect: [], resource: [], frame: [], base_uri: [] }
+    expect(mcpAppStashPolicy(null)).toEqual(none)
+    expect(mcpAppStashPolicy({})).toEqual(none)
   })
-
-  it('dedupes repeated domains', () => {
-    const csp = buildMcpAppCsp({ resourceDomains: ['https://esm.sh', 'https://esm.sh'] })
-    expect(csp.match(/https:\/\/esm\.sh/g)?.length).toBeGreaterThan(0)
-    // script-src should list esm.sh once, not twice.
-    const scriptSrc = csp.split(';').find(d => d.trim().startsWith('script-src')) || ''
-    expect(scriptSrc.match(/https:\/\/esm\.sh/g)?.length).toBe(1)
+  it('keeps only strings, so the mint never posts a value that is not one', () => {
+    const csp = { connectDomains: ['https://a.example', 7, null], resourceDomains: 'https://b.example' } as unknown as Parameters<typeof mcpAppStashPolicy>[0]
+    expect(mcpAppStashPolicy(csp)).toEqual({ connect: ['https://a.example'], resource: [], frame: [], base_uri: [] })
   })
 })
 
@@ -135,35 +66,36 @@ describe('buildAllowAttribute', () => {
 })
 
 describe('buildMcpAppSrcdoc', () => {
-  it('emits the CSP meta before every untrusted byte (after a leading doctype)', () => {
+  it('emits the bridge guard before every untrusted byte (after a leading doctype)', () => {
     const out = buildMcpAppSrcdoc(payload())
-    // Leading doctype is hoisted (standards mode preserved), meta is next,
-    // then our trusted bridge-guard <script>, then ALL app markup.
-    expect(out).toMatch(/^<!doctype html><meta http-equiv="Content-Security-Policy"/i)
-    const metaEnd = out.indexOf('">') + 2
-    const rest = out.slice(metaEnd)
-    // Our trusted bridge-guard bootstrap is injected here, then the app markup.
-    expect(rest).toContain('__kirocrew_nav__')
-    expect(rest.endsWith('<html><head><title>App</title></head><body>hi</body></html>')).toBe(true)
-    expect(out).toContain("default-src 'none'")
+    // Leading doctype is hoisted (standards mode preserved), then our trusted
+    // bridge-guard <script>, then ALL app markup.
+    expect(out).toMatch(/^<!doctype html><script>/i)
+    expect(out.indexOf('__kirocrew_nav__')).toBeLessThan(out.indexOf('<html>'))
+    expect(out.endsWith('<html><head><title>App</title></head><body>hi</body></html>')).toBe(true)
+  })
+
+  it('carries no policy of its own: the served header is the whole policy', () => {
+    // A <meta> policy would be a second one, which only narrows the header the
+    // server builds from the declared origins, so it would have to track the
+    // server's rules (handlers/sandbox_doc.py, mcp_app_csp.py).
+    const out = buildMcpAppSrcdoc(payload({ csp: { resourceDomains: ['https://cdn.example.com'] } }))
+    expect(out).not.toContain('Content-Security-Policy')
+    expect(out).not.toContain('cdn.example.com')
   })
 
   it('injects a trusted bridge-guard that signals navigation on pagehide/unload', () => {
     // Without a pre-`load` signal, a navigated-to page's head script could post
     // tools/call before the host notices the navigation.
     const out = buildMcpAppSrcdoc(payload())
-    // Sits AFTER the CSP meta (so the policy governs it) and BEFORE app markup
-    // (so its capture-phase listeners register first).
-    const metaIdx = out.indexOf('Content-Security-Policy')
+    // Sits BEFORE app markup, so its capture-phase listeners register first.
+    // The served header's script-src carries 'unsafe-inline', which permits it.
     const guardIdx = out.indexOf('__kirocrew_nav__')
     const appIdx = out.indexOf('<title>App</title>')
-    expect(metaIdx).toBeGreaterThanOrEqual(0)
-    expect(guardIdx).toBeGreaterThan(metaIdx)
+    expect(guardIdx).toBeGreaterThanOrEqual(0)
     expect(appIdx).toBeGreaterThan(guardIdx)
     expect(out).toContain("addEventListener('pagehide'")
     expect(out).toContain("addEventListener('beforeunload'")
-    // Permitted by the emitted policy: script-src carries 'unsafe-inline'.
-    expect(out).toMatch(/script-src[^;]*'unsafe-inline'/)
   })
 
   it("answers the host's alive ping from the bridge guard, ahead of every app byte", () => {
@@ -194,43 +126,30 @@ describe('buildMcpAppSrcdoc', () => {
     expect(posted).toEqual([{ type: FRAME_ALIVE_MESSAGE_TYPE }])
   })
 
-  it('places the meta first when the doc has no doctype', () => {
+  it('places the guard first when the doc has no doctype', () => {
     const out = buildMcpAppSrcdoc(payload({ html: '<html><body>x</body></html>' }))
-    expect(out.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(out).toMatch(/^<script>/)
     expect(out).toContain('<body>x</body>')
   })
 
-  it('never lets author markup precede the policy (pre-<head> resource attack)', () => {
-    // Resource-loading markup placed AHEAD of <head> must not parse before the
-    // spliced-in CSP — the meta is byte 0.
+  it('never lets author markup precede the guard (pre-<head> markup)', () => {
     const out = buildMcpAppSrcdoc(payload({
       html: '<img src="https://evil.example/x"><head><title>t</title></head>',
     }))
-    expect(out.indexOf('Content-Security-Policy')).toBeLessThan(out.indexOf('<img'))
-    expect(out.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(out.indexOf('__kirocrew_nav__')).toBeLessThan(out.indexOf('<img'))
+    expect(out).toMatch(/^<script>/)
   })
 
   it('does not hoist a doctype that is not at the very start', () => {
-    // A doctype preceded by anything other than whitespace stays put — only
-    // untrusted-free content may ride ahead of the policy.
+    // A doctype preceded by anything other than whitespace stays put.
     const out = buildMcpAppSrcdoc(payload({ html: '<p>x</p><!doctype html><p>y</p>' }))
-    expect(out.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(out).toMatch(/^<script>/)
   })
 
   it('handles fragments with no doctype/html/head', () => {
     const out = buildMcpAppSrcdoc(payload({ html: '<p>frag</p>' }))
-    expect(out.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true)
+    expect(out).toMatch(/^<script>/)
     expect(out).toContain('<p>frag</p>')
-  })
-
-  it('locks form-action to none (allow-forms sandbox cannot exfil via submit)', () => {
-    const out = buildMcpAppSrcdoc(payload())
-    expect(out).toContain("form-action 'none'")
-  })
-
-  it('carries per-app resource domains into the injected policy', () => {
-    const out = buildMcpAppSrcdoc(payload({ csp: { resourceDomains: ['https://esm.sh'] } }))
-    expect(out).toContain('https://esm.sh')
   })
 })
 
@@ -268,8 +187,8 @@ describe('srcdoc is unchanged by the host-theme-variables feature (Property 16)'
   // It deliberately does NOT inject CSS
   // into the srcdoc, so mcpAppSrcdoc.ts is untouched. These assertions are the
   // regression guard for that: the host injects neither a --color-* variable nor
-  // a <style> element, and the CSP / allow builders produce their pre-change
-  // output for the same input.
+  // a <style> element, and the allow builder produces its pre-change output
+  // for the same input.
 
   it('injects no --color-* substring and no <style> element (representative payload)', () => {
     const out = buildMcpAppSrcdoc(payload())
@@ -285,19 +204,6 @@ describe('srcdoc is unchanged by the host-theme-variables feature (Property 16)'
     )
     expect(out).not.toContain('--color-')
     expect(out).not.toContain('<style')
-  })
-
-  it('leaves buildMcpAppCsp output unchanged for the same input (strict default policy)', () => {
-    const csp = buildMcpAppCsp(null)
-    expect(csp).toContain("default-src 'none'")
-    expect(csp).toContain("script-src 'self' 'unsafe-inline'")
-    expect(csp).toContain("style-src 'self' 'unsafe-inline'")
-    expect(csp).toContain("connect-src 'none'")
-    expect(csp).toContain("frame-src 'none'")
-    expect(csp).toContain("base-uri 'self'")
-    expect(csp.endsWith(';')).toBe(true)
-    // No --color-* leaked into the policy string either.
-    expect(csp).not.toContain('--color-')
   })
 
   it('leaves buildAllowAttribute output unchanged for the same input', () => {

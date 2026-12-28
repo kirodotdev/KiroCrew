@@ -16,9 +16,13 @@ import { isOwnerOnlyRefusal } from '../crewApiError'
 import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
-/** What an MCP App's stashed document keeps from its inline frame's CSP. */
+/** An MCP App's checked origins (SEP-1865 `connectDomains`, `resourceDomains`,
+ *  `frameDomains`, `baseUriDomains`): its stashed document's CSP header is built
+ *  from these alone. */
 export interface SandboxDocMcpAppPolicy {
   connect: readonly string[]
+  resource: readonly string[]
+  frame: readonly string[]
   base_uri: readonly string[]
 }
 
@@ -259,9 +263,9 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
      *  `Content-Security-Policy: sandbox`, so the document keeps an opaque origin
      *  even opened top-level. See dashboard/handlers/sandbox_doc.py.
      */
-    /** `mcpApp`: an MCP App's sanitized connect and base-uri origins. The
-     *  stashed document's CSP then keeps what the app's inline frame grants
-     *  (those origins and form submission) instead of the generic policy. */
+    /** `mcpApp`: an MCP App's checked origins. The stashed document's CSP is
+     *  then built from them alone (and grants form submission) instead of the
+     *  generic policy. */
     sandboxDocUrl: (html: string, mcpApp?: SandboxDocMcpAppPolicy) =>
       post('/api/sandbox-doc', mcpApp ? { html, mcp_app: mcpApp } : { html }).then(j) as Promise<{ url: string }>,
     /** Stash a file the page built and get back a same-origin URL that downloads

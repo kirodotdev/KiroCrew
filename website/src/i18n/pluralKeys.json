@@ -534,6 +534,7 @@
   "components.notifications.notificationInbox.clear_items",
   "pages.mcpServers.tools_count",
   "pages.mcpServers.checks_stopped",
+  "pages.mcpServers.app_origins_dropped_more",
   "pages.mcpServers.in_connections",
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",

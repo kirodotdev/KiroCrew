@@ -8,6 +8,7 @@ import { i18nT } from '../../i18n/t'
 import type { McpGlobalScope, McpScopePresence, McpServer } from '../../types'
 import { SECRETS_GUIDE_ROUTING_URL } from '../../utils/docsLink'
 import { timeAgo } from '../../utils/timeAgo'
+import McpAppOrigins from './McpAppOrigins'
 import McpDisabledWhere from './McpDisabledWhere'
 import McpLastFailure from './McpLastFailure'
 import McpPolicyNote from './McpPolicyNote'
@@ -196,6 +197,11 @@ export default function McpServerDetail({ server: s, kind, plan, connectionsUi, 
             (docs/architecture/agent-mcp-and-skill-reach.md,
             docs/decisions/2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md). */}
         {!builtinLocked && <Fact label={i18nT('pages.mcpServers.fact_bots')}>{i18nT('pages.mcpServers.bots_note')}</Fact>}
+        {s.appOrigins && (
+          <Fact label={i18nT('pages.mcpServers.fact_app_origins')} tip={i18nT('pages.mcpServers.app_origins_hint')}>
+            <McpAppOrigins origins={s.appOrigins} />
+          </Fact>
+        )}
       </dl>
       <McpRowClientSecret server={s} linked={linked} onDraftChange={onSecretDraft} />
       {listsTools && s.tools && (

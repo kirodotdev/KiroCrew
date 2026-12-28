@@ -23,6 +23,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers import sandbox_doc as sd
+from kiro_crew.mcp_app_csp import AppCsp
 
 
 @pytest.fixture(autouse=True)
@@ -790,11 +791,23 @@ async def test_a_plain_document_reaches_nothing_and_has_no_forms() -> None:
         {"connect": [42]},
         {"connect": ["https://" + "a" * 400 + ".example"]},
         {"connect": [f"https://h{i}.example" for i in range(33)]},
-        {"frame": ["https://ok.example"]},
+        {"connect": ["https://*.com"]},
+        {"connect": ["https://127.0.0.1:5476"]},
+        {"resource": ["https://localhost"]},
+        {"resource": [f"https://{i:02d}-" + "a" * 90 + ".example" for i in range(20)]},
+        {"resource": ["https://*"]},
+        {"frame": ["https://*.co.uk"]},
+        {"resource": ["wss://stream.example"]},
+        {"resource": "https://ok.example"},
+        {"script": ["https://ok.example"]},
         ["https://ok.example"],
     ],
 )
 async def test_a_malformed_mcp_app_policy_refuses_the_mint(policy: object) -> None:
+    # Posted the way the current dashboard posts: every list present. (A tab from
+    # before this release posts two; test_a_tab_from_before_this_release_*.)
+    if isinstance(policy, dict) and "resource" not in policy and "frame" not in policy:
+        policy = {"resource": [], **policy}
     resp = await sd.api_stash_sandbox_doc(_mint_req({"html": "<p>app</p>", "mcp_app": policy}))
     assert resp.status == 400
     assert json.loads(resp.body)["code"] == "bad_mcp_app_policy"
@@ -823,35 +836,128 @@ async def test_two_large_mcp_apps_minted_together_both_fit() -> None:
 def test_the_stash_bound_counts_a_policy_too() -> None:
     # Every field the stash retains counts against the same byte bound.
     long_source = "https://" + "a" * 280 + ".example"
-    policy = sd.McpAppPolicy((long_source,) * 32, ())
-    assert policy.size() == 32 * len(long_source)
+    policy = sd.McpAppPolicy(AppCsp((long_source,) * 32, (long_source,), (), ()), True)
+    assert policy.size() == 33 * len(long_source)
     body = open(sd.__file__ or "", encoding="utf-8").read()
     assert (
         "len(html) + (p.size() if p else 0)" in body
     ), "the stash's byte bound no longer counts a retained MCP App policy"
 
 
-@pytest.mark.asyncio
-async def test_a_stashed_mcp_app_is_capped_by_the_policy_its_inline_frame_inherits() -> None:
-    # An inline MCP App frame inherits the dashboard document's own CSP, and the
-    # stricter policy wins per directive. The stashed app carries that policy
-    # as a second one, so a declared origin the dashboard does not admit stays
-    # blocked when stashed, exactly as it was inline.
-    resp = await sd.api_stash_sandbox_doc(
-        _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": ["https://api.example.com"]}})
-    )
+async def _served_app_policy(mcp_app: dict) -> str:
+    resp = await sd.api_stash_sandbox_doc(_mint_req({"html": "<p>app</p>", "mcp_app": mcp_app}))
+    assert resp.status == 200, resp.body
     doc_id, token = _split(json.loads(resp.body)["url"])
     served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
-    first, second = served.headers["Content-Security-Policy"].split(", ", 1)
-    assert "connect-src https://api.example.com;" in first
-    assert "connect-src 'self' ws://localhost:* ws://127.0.0.1:* https://esm.sh" in second
-    assert "script-src 'self'" in second and "frame-ancestors" not in second
+    return served.headers["Content-Security-Policy"]
+
+
+def _directive(policy: str, name: str) -> str:
+    found = [d.strip() for d in policy.split(";") if d.strip().split(" ")[0] == name]
+    assert len(found) == 1, (name, policy)
+    return found[0]
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_app_reaches_the_origins_it_declares_and_nothing_else() -> None:
+    # The app's policy is the whole header: no dashboard policy rides along to
+    # cap a declared origin, and an origin it did not declare is in no directive.
+    csp = await _served_app_policy(
+        {
+            "connect": ["https://api.example.com", "wss://stream.example.com"],
+            "resource": ["https://*.cloudfront.net"],
+            "frame": ["https://player.example.com"],
+            "base_uri": ["https://cdn.example.com"],
+        }
+    )
+    assert ", " not in csp, "a second policy came back; the stricter one would cap the app"
+    assert _directive(csp, "default-src") == "default-src 'none'"
+    assert _directive(csp, "connect-src") == (
+        "connect-src https://api.example.com wss://stream.example.com"
+    )
+    for name, defaults in (
+        ("script-src", "'self' 'unsafe-inline'"),
+        ("style-src", "'self' 'unsafe-inline'"),
+        ("img-src", "'self' data:"),
+        ("font-src", "'self' data:"),
+        ("media-src", "'self' data:"),
+    ):
+        assert _directive(csp, name) == f"{name} {defaults} https://*.cloudfront.net"
+    assert _directive(csp, "frame-src") == "frame-src https://player.example.com"
+    assert _directive(csp, "base-uri") == "base-uri 'self' https://cdn.example.com"
+    # Nothing of the dashboard's own policy: its CDNs, esm.sh, loopback sockets.
+    for undeclared in ("esm.sh", "jsdelivr", "tailwindcss", "ws://localhost", "wasm-unsafe-eval"):
+        assert undeclared not in csp
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_app_that_declares_nothing_gets_the_spec_default() -> None:
+    # SEP-1865's restrictive default, with the frame's own grants around it.
+    csp = await _served_app_policy({"connect": [], "resource": [], "frame": [], "base_uri": []})
+    assert csp.startswith("sandbox allow-scripts allow-forms; default-src 'none'; ")
+    assert _directive(csp, "script-src") == "script-src 'self' 'unsafe-inline'"
+    assert _directive(csp, "img-src") == "img-src 'self' data:"
+    assert _directive(csp, "connect-src") == "connect-src 'none'"
+    assert _directive(csp, "frame-src") == "frame-src 'none'"
+    assert _directive(csp, "object-src") == "object-src 'none'"
+    assert _directive(csp, "base-uri") == "base-uri 'self'"
+    assert _directive(csp, "form-action") == "form-action 'none'"
+    assert _directive(csp, "worker-src") == "worker-src 'self' blob:"
+    assert "allow-same-origin" not in csp and "allow-top-navigation" not in csp
+    assert "frame-ancestors 'self'" in csp
+
+
+@pytest.mark.asyncio
+async def test_a_tab_from_before_this_release_gets_the_header_it_got_before() -> None:
+    # An older tab posts only connect and base_uri, and its document's own <meta>
+    # policy names resources the gateway never checked. Its header is the one it
+    # got before this release, the dashboard's policy included as the ceiling.
+    csp = await _served_app_policy(
+        {"connect": ["https://api.example.com"], "base_uri": ["https://cdn.example.com"]}
+    )
+    first, second = csp.split(", default-src", 1)
+    assert first.startswith(
+        "sandbox allow-scripts allow-forms; connect-src https://api.example.com; "
+        "object-src 'none'; base-uri 'self' https://cdn.example.com; form-action 'none'; "
+        "frame-ancestors "
+    )
+    assert second.startswith(" 'self'; script-src 'self'") and "frame-ancestors" not in second
+
+
+@pytest.mark.asyncio
+async def test_a_tab_from_before_this_release_drops_an_entry_now_refused() -> None:
+    # Its client accepted entries the new rule refuses (a local address); they
+    # are dropped, not granted, and the rest of its app still opens.
+    csp = await _served_app_policy(
+        {"connect": ["https://api.example.com", "https://localhost"], "base_uri": []}
+    )
+    assert "connect-src https://api.example.com;" in csp and "localhost;" not in csp.split(",")[0]
+
+
+@pytest.mark.asyncio
+async def test_a_tab_from_before_this_release_is_not_held_to_the_new_budget() -> None:
+    # Its two lists were never budgeted, and each appears once in its header.
+    long_list = [f"https://h{i:02d}-" + "a" * 60 + ".example" for i in range(20)]
+    csp = await _served_app_policy({"connect": long_list, "base_uri": []})
+    assert "connect-src " + " ".join(long_list) + ";" in csp
+
+
+@pytest.mark.asyncio
+async def test_a_plain_document_keeps_its_policy_exactly() -> None:
+    # Only an MCP App's document changed: a widget, preview or artifact still
+    # gets the generic header and nothing of an app's.
+    doc_id, token = await _mint("<p>widget</p>")
+    served = await sd.serve_sandbox_doc(_serve_req(doc_id, token))
+    assert served.headers["Content-Security-Policy"] == (
+        "sandbox allow-scripts; connect-src 'none'; object-src 'none'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", ["https://a.example\n", "https://\u017f.example"])
 async def test_an_mcp_app_source_must_match_the_grammar_in_full(bad: str) -> None:
     resp = await sd.api_stash_sandbox_doc(
-        _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": [bad]}})
+        _mint_req({"html": "<p>app</p>", "mcp_app": {"connect": [bad], "resource": []}})
     )
     assert resp.status == 400

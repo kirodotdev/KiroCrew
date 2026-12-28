@@ -807,6 +807,11 @@ export function useWebSocket() {
             // tool_call_id; ToolCallLine mounts an McpAppFrame below the row.
             dispatch(sseMcpAppRender(data as Parameters<typeof sseMcpAppRender>[0]))
             break
+          case 'mcp_app_origins':
+            // A shown app's declared origins changed what a server's details
+            // list (mcp_app_origins.py): the MCP Servers rows are refetched.
+            void queryClient.invalidateQueries({ queryKey: ['mcp-servers'], exact: true })
+            break
           case 'question_card':
             queryClient.invalidateQueries({ queryKey: ['command-center', 'questions'] })
             cards.onQuestionCard(data, reconnectingRef.current)

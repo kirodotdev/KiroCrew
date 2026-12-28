@@ -170,6 +170,27 @@ class TestRebuildFrame:
 
         assert mcp_apps_render.rebuild_frame(record, sid, "dashboard:s1", "m-1") is None
 
+    def test_the_rebuilt_frame_carries_the_checked_origins(self, spool):
+        """As the live send does: the kept lists, never the raw declaration, so a
+        dropped entry cannot reach the sandbox-doc mint, which would refuse it."""
+        sid = uuid.uuid4().hex
+        record = _record(spool, sid, "dashboard:s1")
+        record["csp"] = {
+            "connectDomains": ["https://api.example.com", "http://plain.example.com"],
+            "resourceDomains": ["https://cdn.example.com"],
+        }
+        _claim(spool, sid, {"slot_key": "dashboard:s1", "rows": [], "row_ids": ["m-1"]})
+
+        frame = mcp_apps_render.rebuild_frame(record, sid, "dashboard:s1", "m-1")
+
+        assert frame is not None
+        assert frame["csp"] == {
+            "connectDomains": ["https://api.example.com"],
+            "resourceDomains": ["https://cdn.example.com"],
+            "frameDomains": [],
+            "baseUriDomains": [],
+        }
+
     def test_the_rebuild_takes_no_claim(self, spool):
         sid = uuid.uuid4().hex
         record = _record(spool, sid, "dashboard:s1")

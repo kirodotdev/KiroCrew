@@ -261,9 +261,9 @@ def test_the_doc_csp_is_always_opaque():
 
 
 def test_the_doc_csp_keeps_every_policy_of_a_multi_policy_header():
-    # A stashed MCP App carries the dashboard's own policy as a second one; a
-    # split on ';' alone would let the dropped frame-ancestors swallow the
-    # second policy's first directive.
+    # A remote crew on an older release serves a stashed MCP App with the
+    # dashboard's own policy as a second one; a split on ';' alone would let the
+    # dropped frame-ancestors swallow the second policy's first directive.
     from kiro_crew.dashboard.instance_pane_doc_relay import doc_csp
 
     out = doc_csp(
