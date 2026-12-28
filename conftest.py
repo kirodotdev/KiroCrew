@@ -1496,8 +1496,6 @@ def _determinism_floors_end(item) -> AssertionError | None:
     seen, state.seen = state.seen, {}
     _check_zone_drift(item)
     _check_pool_leftovers(item)
-    if (written := state.settings_write_error(seen)) is not None:
-        return written
     refused = []
     for (floor, detail), count in seen.items():
         if floor == "network" and state.network_ok:
@@ -1507,7 +1505,7 @@ def _determinism_floors_end(item) -> AssertionError | None:
         if floor == "network" and state.strict_net and not detail.startswith("udp-route-probe"):
             refused.append(detail)
     if not refused:
-        return None
+        return state.settings_write_error(seen)
     return AssertionError(
         f"this test reached past loopback under {_NET_STRICT_ENV}=1: "
         + "; ".join(refused)
