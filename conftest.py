@@ -508,6 +508,7 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
 
 

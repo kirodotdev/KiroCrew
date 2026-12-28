@@ -254,9 +254,9 @@ def _store(tmp_path: Path) -> Any:
 
 def _wakes_on(store: Any, state: Any = None, cron: Any = None) -> Any:
     """A real chat wakes object whose inbox store is *store*: the one reader path."""
-    from kiro_crew.scheduling.chat_wakes import ChatWakes
+    from kiro_crew.channel_host.wake_receiver import build
 
-    wakes = ChatWakes(SimpleNamespace(dashboard_state=state), {"path": "w.db", "account": "a"})
+    wakes = build(SimpleNamespace(dashboard_state=state), {"path": "w.db", "account": "a"})
     wakes._port = store
     wakes.cron = cron
     return wakes
@@ -278,7 +278,7 @@ async def test_a_send_is_stored_in_the_bots_inbox_and_read_by_the_one_reader(
     await handler.send(BOT, {"id": "evt_1_a", "type": "kiro.event.match", "data": {}})
     # A resend is the same delivery.
     await handler.send(BOT, {"id": "evt_1_a", "type": "kiro.event.match", "data": {}})
-    await asyncio.gather(*wakes._tasks.values())
+    await asyncio.gather(*wakes.reader._tasks.values())
     (box,) = store.backlog()["inboxes"]
     assert box["key"] == BOT and box["waiting"] == 1
     # The chat wakes' own reader ran it, and handed it to the Bot handler.
@@ -286,7 +286,7 @@ async def test_a_send_is_stored_in_the_bots_inbox_and_read_by_the_one_reader(
     with pytest.raises(Fault):
         await handler.send(CHAT.inbox, {"id": "e"})
     await handler.stop()
-    assert wakes._kinds == {}
+    assert wakes.reader._kinds == {}
 
 
 @pytest.mark.asyncio
@@ -347,7 +347,7 @@ def test_the_tools_offer_bot_as_a_target() -> None:
 async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.scheduling import wake_batch
+    from kiro_crew.channel_host import wake_batch
     from kiro_crew.testing.wait import await_until
 
     monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
@@ -380,8 +380,8 @@ async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     await handler.start()
     await await_until(handler._join, what="the handler joins the chat wakes")
     # A fresh reader after the start: the row is put back and wakes the Bot once.
-    wakes._watch(BOT, box)
-    reader = wakes._tasks[BOT]
+    wakes.reader.watch(BOT, box)
+    reader = wakes.reader._tasks[BOT]
     try:
         await await_until(reader, what="the reader ends once the Bot took its event")
     finally:
@@ -389,7 +389,7 @@ async def test_rows_a_crash_left_set_aside_wake_the_bot_with_no_new_event(
     assert started == ["evt_evs_1_occ"]
     assert store.backlog()["inboxes"][0]["waiting"] == 0
     assert store.backlog()["inboxes"][0]["parked"] == 0
-    assert BOT not in wakes._tasks
+    assert BOT not in wakes.reader._tasks
 
 
 @pytest.mark.asyncio
@@ -409,30 +409,30 @@ async def test_joining_finds_only_bot_inboxes_with_rows_and_never_reads_one_as_a
     # With no Bot reader joined (MCP event subscriptions off), a full look reads no Bot
     # inbox, and never as a chat.
     wakes = _wakes_on(store, cron=object())
-    await wakes._find_waiting()
-    assert wakes._tasks == {}
+    await wakes.reader._find_waiting()
+    assert wakes.reader._tasks == {}
     handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
     assert handler._join_now() is wakes
-    await asyncio.gather(*wakes._ends)
-    await asyncio.gather(*wakes._tasks.values())
+    await asyncio.gather(*wakes.reader._ends)
+    await asyncio.gather(*wakes.reader._tasks.values())
     assert reads == [BOT]
     # The engine never started: nothing was ever stored, so joining looks for nothing.
     quiet = _wakes_on(store)
     BotInbox(SimpleNamespace(dashboard_state=None), lambda: quiet)._join_now()
-    assert quiet._ends == set() and quiet._kinds
+    assert quiet.reader._ends == set() and quiet.reader._kinds
 
 
 def test_bot_readers_and_chat_readers_are_counted_apart() -> None:
-    from kiro_crew.scheduling import chat_wakes
+    from kiro_crew.channel_host import wake_receiver
 
     wakes = _wakes_on(None)
     handler = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
-    wakes._kinds[bot_inbox.PREFIX] = handler
-    wakes._tasks = {address_of(f"b{n}"): None for n in range(3)}  # type: ignore[misc]
-    wakes._tasks[CHAT] = None  # type: ignore[assignment]
-    assert wakes._readers(CHAT) == 1
-    assert wakes._readers(BOT) == 3
-    assert chat_wakes.CHATS_MAX > 3
+    wakes.reader._kinds[bot_inbox.PREFIX] = handler
+    wakes.reader._tasks = {address_of(f"b{n}"): None for n in range(3)}  # type: ignore[misc]
+    wakes.reader._tasks[CHAT] = None  # type: ignore[assignment]
+    assert wakes.reader._readers(CHAT) == 1
+    assert wakes.reader._readers(BOT) == 3
+    assert wake_receiver.CHATS_MAX > 3
 
 
 @pytest.mark.asyncio
@@ -495,14 +495,14 @@ async def test_a_reader_for_a_gone_bot_removes_its_inbox_and_ends(
     wakes = _wakes_on(store, state)
     handler = BotInbox(SimpleNamespace(dashboard_state=state), lambda: wakes)
     handler._join_now()
-    wakes._watch(BOT, box)
-    reader = wakes._tasks[BOT]
+    wakes.reader.watch(BOT, box)
+    reader = wakes.reader._tasks[BOT]
     try:
         await await_until(reader, what="the reader of a gone Bot ends")
     finally:
         reader.cancel()
     assert store.backlog()["inboxes"] == []
-    assert BOT not in wakes._tasks and BOT not in wakes._news
+    assert BOT not in wakes.reader._tasks and BOT not in wakes.reader._news
 
 
 @pytest.mark.asyncio
@@ -524,7 +524,7 @@ async def test_a_send_with_no_chat_wakes_yet_stays_owed() -> None:
 
 
 def _owner_names() -> set[str]:
-    from kiro_crew.scheduling.wake_batch import Owner
+    from kiro_crew.channel_host.wake_batch import Owner
 
     named = {name for name in vars(Owner) if not name.startswith("__")}
     # The Protocol's own bookkeeping is not an ask.
@@ -534,7 +534,7 @@ def _owner_names() -> set[str]:
 def test_every_owner_call_of_the_batcher_is_in_its_interface_and_both_owners_answer_it() -> None:
     import ast
 
-    from kiro_crew.scheduling import wake_batch
+    from kiro_crew.channel_host import wake_batch
     from kiro_crew.scheduling.chat_wakes import ChatWakes
 
     tree = ast.parse(Path(wake_batch.__file__).read_text(encoding="utf-8"))
@@ -561,7 +561,7 @@ def test_every_owner_call_of_the_batcher_is_in_its_interface_and_both_owners_ans
 async def test_a_signed_event_goes_through_the_real_batcher_to_the_bots_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.scheduling import wake_batch
+    from kiro_crew.channel_host import wake_batch
 
     monkeypatch.setattr(wake_rights, "_key", lambda label: b"k" * 32)
     store = _store(tmp_path)
@@ -591,9 +591,9 @@ async def test_a_signed_event_goes_through_the_real_batcher_to_the_bots_thread(
     assert store.backlog()["inboxes"][0]["waiting"] == 0
     assert handler.news_for(thread) is None  # No chat wakes: nothing to mark.
     wakes = _wakes_on(store)
-    wakes._news[BOT] = asyncio.Event()
+    wakes.reader._news[BOT] = asyncio.Event()
     joined = BotInbox(SimpleNamespace(dashboard_state=None), lambda: wakes)
-    assert joined.news_for(thread) is wakes._news[BOT]
+    assert joined.news_for(thread) is wakes.reader._news[BOT]
 
 
 @pytest.mark.asyncio
