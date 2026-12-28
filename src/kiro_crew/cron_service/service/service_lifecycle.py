@@ -30,6 +30,7 @@ from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
+from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -144,6 +145,9 @@ async def stop(self: CronService) -> None:
     and a notice still in flight then reaches no one; one still running after
     the bound is cancelled.
 
+    A script or command run's child is a process of its own, which no task cancel ends, so
+    ``cron_script.end_children`` ends them beside the cancels.
+
     A caller's bound that cuts this stop cancels again only the runs still in
     their callback; a run already in its ``finally`` settles for as long as the
     loop runs, and one the process ends first keeps its in-flight marker, which
@@ -164,6 +168,15 @@ async def stop(self: CronService) -> None:
         self._timer_task = None
     claims = [claim for claim in self._claims.values() if claim.task is not None]
     tasks = [claim.task for claim in claims if claim.task is not None]
+    children: asyncio.Future[None] | None = None
+    if claims:
+        from kiro_crew import cron_script
+
+        for claim in claims:
+            claim.stopped = True
+        children = asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), cron_script.end_children, list(self._claims)
+        )
     for claim in claims:
         # One already in its finally is settling its own outcome: a cancel there
         # would end it at its marker clear, before its row and its merge.
@@ -182,6 +195,12 @@ async def stop(self: CronService) -> None:
                 if not claim.settling and claim.task is not None:
                     claim.task.cancel()
             raise
+    if children is not None:
+        try:
+            # Shielded: a cut leaves the thread to send its SIGKILL.
+            await asyncio.shield(children)
+        except Exception:
+            logger.warning("Cron: could not end the running scripts at the stop", exc_info=True)
     self._claims.clear()
     # A record or a removal the store lock refused is held in memory only; save it before
     # this process goes, or the next one finds the job due again.

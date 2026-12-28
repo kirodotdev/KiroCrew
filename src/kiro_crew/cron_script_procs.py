@@ -66,6 +66,11 @@ _SPAWNING_JOBS: set[str] = set()
 
 _KILL_ESCALATION_GRACE_SECS = 5.0
 
+#: How long a child may take to end on SIGTERM when the cron service stops. Shorter than
+#: a cancel's: the stop of a planned restart is cut after ``cron._RESTART_STOP_SECS``.
+_CHILD_STOP_GRACE_SECS = 2.0
+_CHILD_STOP_POLL_SECS = 0.05
+
 
 def _begin_spawn(job_id: str | None) -> bool:
     """Claim the spawn slot for *job_id*. False means REFUSED, do not proceed.
@@ -288,6 +293,35 @@ def kill_running_process(job_id: str) -> bool:
     threading.Thread(target=_escalate, name=f"cron-cancel-{job_id}", daemon=True).start()
     logger.info("Cancel: sent SIGTERM to subprocess group of cron %s (pid %d)", job_id, proc.pid)
     return True
+
+
+def end_children(job_ids: list[str], grace: float = _CHILD_STOP_GRACE_SECS) -> None:
+    """End the children of *job_ids*' runs, before the gateway that started them exits.
+
+    Each runs in a session (and, under systemd, a scope) of its own, so it outlives the
+    gateway unless it is ended here. SIGTERM to each group as a cancel sends it, then
+    SIGKILL to what still runs after *grace* seconds: ``kill_running_process``'s own
+    escalation comes later than a gateway exit. Blocks until every child was collected or
+    that SIGKILL was sent, so call it off the loop.
+    """
+    deadline = time.monotonic() + grace
+    asked: set[str] = set()
+    while True:
+        with _PROCS_LOCK:
+            running = {j: _RUNNING_PROCS.get(j) for j in job_ids if j in _RUNNING_PROCS}
+            live = [*running, *(j for j in job_ids if j in _SPAWNING_JOBS)]
+        if not live:
+            return
+        for job_id in live:
+            if job_id not in asked:
+                asked.add(job_id)
+                kill_running_process(job_id)
+        if time.monotonic() >= deadline:
+            for proc in running.values():
+                if proc is not None and proc.returncode is None:
+                    _kill_proc_group(proc)
+            return
+        time.sleep(_CHILD_STOP_POLL_SECS)
 
 
 def _kill_proc_group(proc: subprocess.Popen, *, pgid: int | None = None) -> None:
