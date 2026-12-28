@@ -1337,6 +1337,15 @@ def test_manual_accessibility_sets_the_boolean_true(fakes: _Fakes):
     ]
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_attribute_is_written_as_the_boolean_asked_for(fakes: _Fakes, value):
+    sent: list[int] = []
+    fakes.cf.kCFBooleanFalse = _H_BOOL + 1
+    fakes.ax.AXUIElementSetAttributeValue = _FakeFn(lambda _e, _k, v: sent.append(_addr(v)) or 0)
+    assert macos_ffi.ax_set_bool(fakes.new_element(), "AXHidden", value) == 0
+    assert sent == [_H_BOOL if value else _H_BOOL + 1]
+
+
 def test_cannot_complete_triggers_the_opt_in_and_exactly_one_retry(fakes: _Fakes):
     """``-25204`` -> set ``AXManualAccessibility`` -> retry ONCE.
 

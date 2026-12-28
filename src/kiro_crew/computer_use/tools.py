@@ -1152,8 +1152,9 @@ def _perform(
         # and accessibility paths never move the physical cursor, so animating one
         # there would show a gesture that is not happening. Off by default, non-blocking,
         # and never a permit (both pointer permits were checked upstream).
-        # A window on another Space refuses one, so none is shown over what is here.
-        if request.moves_pointer and request.point is not None and not target.other_space:
+        # A window the person does not see refuses one, so none is shown over what is here.
+        seen = not (target.other_space or target.off_screen)
+        if request.moves_pointer and request.point is not None and seen:
             overlay.show_pointer_motion(
                 request.point[0], request.point[1], request.count, window_id=target.window_id
             )
@@ -1163,7 +1164,7 @@ def _perform(
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
-        if request.moves_pointer and not target.other_space:
+        if request.moves_pointer and not (target.other_space or target.off_screen):
             overlay.show_pointer_motion(
                 request.start[0], request.start[1], window_id=target.window_id
             )
