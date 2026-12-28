@@ -34,13 +34,13 @@ from kiro_crew.dashboard.slack_reconnect_wait import (
     slack_reply_client,
     wait_for_slack_reconnect,
 )
-from kiro_crew.dashboard.steer_supersedes_approval import SUPERSEDED_REJECTION_REASON
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_TIMEOUT,
     DENY_CAUSE_APPROVAL_UNDELIVERABLE,
     DENY_CAUSE_BATCH_CASCADE,
 )
+from kiro_crew.dashboard.steer_supersedes_approval import SUPERSEDED_REJECTION_REASON
 from kiro_crew.dashboard.turn_dispatch import (
     APPROVAL_EXPIRED_NOTE_TITLE,
     format_approval_expired_note,
