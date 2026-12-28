@@ -290,11 +290,13 @@ def test_a_spelled_key_keeps_the_text_after_its_value(key: str) -> None:
         assert redact(text)[0] == f"Open https://h.example.test/cb?{key}={TAG}{tail}", tail
 
 
-def test_a_short_or_flag_like_value_of_a_spelled_key_is_masked_as_a_listed_one_is() -> None:
-    for key in ("access_token", "auth_token", "accessToken"):
-        for value in ("1", "true", "abc"):
+def test_a_short_or_flag_like_value_stays_under_a_spelled_key_and_under_auth_token() -> None:
+    for value in ("1", "true", "abc"):
+        text = f"https://h.example.test/cb?access_token={value}&a=1"
+        assert redact(text)[0] == f"https://h.example.test/cb?access_token={TAG}&a=1", value
+        for key in ("auth_token", "accessToken"):
             text = f"https://h.example.test/cb?{key}={value}&a=1"
-            assert redact(text)[0] == f"https://h.example.test/cb?{key}={TAG}&a=1", (key, value)
+            assert redact(text)[0] == text, (key, value)
     for value in ("", "${token}", TAG):
         text = f"https://h.example.test/cb?authToken={value}&a=1"
         assert redact(text)[0] == text, value

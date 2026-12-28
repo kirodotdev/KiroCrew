@@ -33,6 +33,7 @@ _PERMALINK_KINDS = frozenset({"commit", "blob", "tree"})
 _PERMALINK_READ = 512
 _ALNUM_SET = frozenset(ALNUM)
 _LOWER_DIGITS = frozenset(LOWER + DIGITS)
+_DIGITS = frozenset(DIGITS)
 # Query and fragment parameter separators (RFC 3986 and form encoding).
 _PARAM_STOPS = "?#&"
 _HEXDIGITS = frozenset(DIGITS + "abcdefABCDEF")
@@ -52,6 +53,30 @@ def _is_tag(text: str, i: int) -> bool:
     is read.
     """
     return any(text.startswith(tag, i) for tag in PLAN_TAGS)
+
+
+def _is_example(text: str, start: int, end: int) -> bool:
+    """Whether ``text[start:end]``, a URL value or path segment a row reads, is what a
+    document writes where the credential goes, not a credential.
+
+    Fewer than four characters is one (a flag: ``1``). Otherwise it holds no digit, as
+    a generated value does, and is a placeholder (:func:`is_placeholder`:
+    ``YOUR_CLIENT_SECRET``, ``xxxx``, ``true``, ``$TOKEN``), a template that opens with
+    ``{`` or ``${`` (``{webhook.token}``; the end of a URL may cut its ``}``), or letters
+    alone that open with ``your`` (``YOUR_HOOK_ID`` as a channel draws it, with its ``_``
+    read as emphasis). A credential with no digit that is written as one of these reads
+    as one.
+    """
+    value = text[start:end]
+    if len(value) < 4:
+        return True
+    if not _DIGITS.isdisjoint(value):
+        return False
+    return (
+        text.startswith(("{", _TEMPLATE_HEAD), start)
+        or is_placeholder(value)
+        or (ascii_lower(value[:4]) == "your" and value.isascii() and value.isalpha())
+    )
 
 
 def _by_kind(rows: tuple[StructureRow, ...]) -> dict[str, StructureRow]:
@@ -235,7 +260,8 @@ def _secret_param_hits(
         if eq != -1 and eq + 1 < stop and 0 < eq - key <= raw_max:
             raw = text[key:eq]
             row = keys.get(_decoded_key(raw))
-            if row is None and (raw != ascii_lower(raw) or "-" in raw or "%" in raw):
+            spelled = row is None and (raw != ascii_lower(raw) or "-" in raw or "%" in raw)
+            if spelled:
                 # Not a key as written: its camel-case or dashed spelling may be one. Only
                 # a capital or a dash, plain or percent-encoded, makes that spelling differ.
                 row = keys.get(_snake_key(_decoded(raw)))
@@ -245,6 +271,7 @@ def _secret_param_hits(
                 and value_end > eq + 1
                 and not _is_tag(text, eq + 1)
                 and not text.startswith(_TEMPLATE_HEAD, eq + 1)
+                and not ((spelled or row.examples) and _is_example(text, eq + 1, value_end))
             ):
                 # Decided by the exact key of a parsed URL: it names a span it shares
                 # with a looser reader (a label glued after ``&``).
@@ -338,7 +365,11 @@ def _path_secret_hits(
             pos = slash + 1
         seg_end = text.find("/", pos, path_end)
         seg_end = path_end if seg_end == -1 else seg_end
-        if seg_end > pos and not _is_tag(text, pos):
+        if (
+            seg_end > pos
+            and not _is_tag(text, pos)
+            and not (row.examples and _is_example(text, pos, seg_end))
+        ):
             hits.append(
                 Hit(pos, seg_end, row.id, row.tier, "url_path_secret", "known_key", anchor=anchor)
             )
