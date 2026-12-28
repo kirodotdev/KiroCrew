@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from off_loop_helpers import off_loop
 
 from kiro_crew import crew_pause, mate_worker
 from kiro_crew import members as members_mod
@@ -77,7 +78,9 @@ def woken(monkeypatch):
     )
 
     def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
-        turns.append((slot.key, prompt, store.load(store.record_path())))
+        # Read off the loop, as the writer does: a read on the loop gets one attempt, which
+        # on Windows can lose to the rename of another thread's removal write.
+        turns.append((slot.key, prompt, off_loop(_kept)))
 
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
