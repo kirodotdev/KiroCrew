@@ -30,7 +30,7 @@ and a policy that would have held it only logs a warning at start.
 
 ## Evidence
 
-- Pending: Zezhen's own comment on the pull request that adds this entry,
-  restating the decision. Its link replaces this line before the merge.
+- https://github.com/kirodotdev/KiroCrew/pull/60999 -- the pull request that adds
+  this entry, where Zezhen restates the decision in a comment.
 - https://github.com/kirodotdev/KiroCrew/pull/57077 -- the pull request that
   turned the preview on by default and took it out of the `channels` policy.
