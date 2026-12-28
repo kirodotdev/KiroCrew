@@ -85,8 +85,9 @@ def is_plan_handoff(harness_tool_id: str) -> bool:
     (``update_workflow`` with a ``workflowRef``); KAS then asks the chat to
     approve the plan, stamping the request ``_meta.kiro.toolId:
     "update_workflow"`` (read into ``AcpEvent.harness_tool_id``). Approving a
-    plan is the person deciding what the run does next, so no approval mode,
-    Trust included, answers it for them.
+    plan is the person deciding what the run does next, so an interactive or
+    read-only approval mode asks them. Under YOLO, ``auto`` or Trust the plan goes
+    ahead like any other request (:func:`kiro_crew.person_ask.held_past_trust`).
     """
     from kiro_crew.kas_workflows import wire
 
