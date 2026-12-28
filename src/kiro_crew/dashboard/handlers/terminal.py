@@ -84,6 +84,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
 from kiro_crew.dashboard.handlers.terminal_shell import (
     _cmd_cwd,
     _is_bash_shell,
+    _is_powershell,
     _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
@@ -688,7 +689,12 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if _is_windows_powershell(shell):
                 env = platform_compat.windows_powershell_env(env)
             cwd = await _cmd_cwd(shell, cwd)
-            argv = _windows_shell_argv(shell, cwd)
+            win_ready_token = (
+                uuid.uuid4().hex
+                if remote_argv is None and _is_powershell(shell)
+                else None
+            )
+            argv = _windows_shell_argv(shell, cwd, win_ready_token)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
@@ -713,6 +719,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 fence_shells=fence_shells, remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            if win_ready_token is not None:
+                sess.ready_marker = (
+                    f"\x1b]697;KiroCrewReady;{win_ready_token}\x07".encode("ascii")
+                )
             registry[session_id] = sess
             placeholder = False
             _sel().log_api_access(

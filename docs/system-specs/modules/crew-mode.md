@@ -145,7 +145,13 @@ and source; they do not claim a member memory binding or expose spec paths.
 
 Project discovery uses only the requesting chat's project, selected through
 `X-Session-Key`. An unscoped chat or a request without a chat key never borrows
-another slot's project. An unknown slot and an app request for a foreign slot
+another slot's project. On a read of a chat by the owner or an admitted Shared
+Crew teammate (whom `GET /api/chat/slots` already answers all three, as stored)
+the answer also carries `session_source`, that chat's `agent`, `agent_kind` and `project`
+exactly as its slot held them in the same step the scope was read ('' for
+none), so a caller can pair a template's `scope` with the agent and the
+directory it was listed for; any other reader, a relayed pane and a read with no
+chat key get none. An unknown slot and an app request for a foreign slot
 return `404 slot_not_found`. A request that names no chat may name a directory
 instead with `?project_path=` (the folder settings modal's Default agent picker,
 for a folder's own or inherited project directory); it is honoured for the owner
@@ -6987,12 +6993,16 @@ every worker the thread started before its close ended, including one held outsi
 live slot table by a close in flight, and every restored worker whose creator the
 session tree has yet to confirm as that thread. The fenced sessions are kept in the
 record file beside the reports under its own key-count and key-length bound, so a fenced worker a restart restores, still naming the
-thread as its creator, stays fenced without consuming the report cap. A send from the thread to a fenced worker
+thread as its creator, stays fenced without consuming the report cap. A hand-over whose
+fence does not fit that bound is refused, since a worker fenced in memory only would
+report to the adopting Bot after a restart. A send from the thread to a fenced worker
 (`session_send`, the creator's live witness) lifts its fence only once delivery accepts the
 message, and the lift is written before the send is acknowledged: the adopting Bot now
 drives that worker, so its later reports are held for it (`mate_thread_wakes.lift_fence`).
-A send whose lift is not kept on disk still succeeds and says so (`fence_lift_unconfirmed`),
-so the sender does not deliver the message twice. A send already in flight when its thread
+A send whose lift is not kept on disk still succeeds and says so (`fence_lift_unconfirmed`,
+carried on its broadcast row and spelled out in the `session_send` and
+`session_broadcast` replies), so the sender does not deliver the message twice. A lift's
+pending write generation is forgotten once that write lands. A send already in flight when its thread
 is handed over lifts no fence, since that fence belongs to the adopting Bot.
 A flush whose thread's reports were dropped while it read the thread's page starts
 no wake.

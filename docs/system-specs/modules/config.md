@@ -259,7 +259,11 @@ replaces after the list was read; `config_history.read` then looks for it once u
 save removed after the list was read (`config_history.gone`) is not counted as damaged. A version whose settings are
 in effect already is not written again, unless the next load would carry the default Bot's template into
 `agent.default_agent` after one of the two and not after the other (`config_put_back.same_template`; for a file
-whose `default_agent` names no row, the default Bot is the one the load picks, `migration.resolved_default_row`): the
+whose `default_agent` names no row, the default Bot is the one the load picks, `migration.resolved_default_row`), or would
+give a retired default in the settings in effect its new value and not in that version
+(`config_put_back.in_effect_as`). A restore keeps such a value when only the version's older stamp would
+retire it: it is acknowledged with the write, as an explicit save does (`ack_explicit_write`). That
+acknowledges no false `agent.kas_api_key_sign_in`, a `stamp_bounded` value, so a restore does not keep one. The
 digest leaves `meta` out, so a file from before 0.10 and a later one can share an id. When they do and those settings are
 in effect, the id names the newest file that would change that, and the list marks as in effect only a file that would not. It prints
 the command that undoes it when the replaced version was kept, and the one that uses a held edit when that
@@ -269,7 +273,9 @@ version's id, the folder its file is in (the name ends with `<id>.json`: retenti
 save renames the newest), the writer's reason, and to set the settings back by hand with `config edit`, never
 copying a refused value. When the two share an id and the next load would carry another template after the
 one than after the other, the undo is `config set agent.default_agent` with the template the replaced file
-carried, as the load would store it, or `kirocrew` when it carried none; it needs no kept file. With no room even for the new file it changes nothing and says how much to
+carried, as the load would store it, or `kirocrew` when it carried none; it needs no kept file. A name that
+`config set` would read as something other than text, such as a number, is printed as a JSON string, and on Windows, where no
+quoting of one works in both shells, as the advice to set it, given as that string, with `config edit`. With no room even for the new file it changes nothing and says how much to
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no
@@ -305,7 +311,9 @@ the notification log, because an agent can write there.
 (once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
 save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
 `config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
-A new note whose log write failed is written at the next sync. The refused-save mark goes, and the sandbox mark is
+Each settings note, those of a held edit and of a copy that could not be kept included, holds the
+record a restart knows it by from its first log row on. Only when that row cannot be written is the whole log
+written, at once and at each later sync until it lands (`notifications/settings_notes.py`). The refused-save mark goes, and the sandbox mark is
 left, only once the note is in the log, so a restart before that rings again. While the sandbox is off, only its
 newest note stays open. An ended one is saved as read and resolved in
 one row (`ack_notification(ts, fields=...)`) and stays open until that write lands.
@@ -408,7 +416,11 @@ it runs no live follow-up, an Apply of `denied_commands.json` or a computer-use 
 that a running gateway picks it up at restart, while a `config.json` Apply reaches the config
 watcher like a `kirocrew config set`, so only a restart-marked key waits for the restart. A
 heartbeat sync raises one bell note per pending version, on the unmutable `system.approval`
-channel, and acknowledges it once resolved. Every note body ends by naming `kirocrew config pending` in
+channel. Once that version is not pending, the note is saved as read and resolved in one row; until that
+write lands it is tried at each sync, and until a restart the note answers for no version, so the same edit
+going pending again rings. When a restart leaves two unresolved notes for one leaf and version, the older is
+saved as read and resolved. A resolved note that is unread is marked read at the next sync, also while the
+same edit is pending again. Every note body ends by naming `kirocrew config pending` in
 a terminal on the machine that raised it, or that machine's own Settings > Security, since a hub's
 relayed crew window refuses the config-pending routes (`config_pending._REVIEW_HINT`); the scan and the note writes together are bounded
 so a stalled disk never holds the heartbeat. A leaf not yet announced counts only once two
@@ -3109,10 +3121,13 @@ chat, a warm-pool process, or an agent-less schedule runs when nothing names
 one, and the runtime's own `kirocrew` when unset. The Custom agents tab reads
 that choice through `GET /api/config/default-agent` (see
 [learn-cron-dashboard](learn-cron-dashboard.md)). Its body is
-`{default_agent, default_template, overridden, override_path?}`:
+`{default_agent, default_template, default_template_stamp, overridden, override_path?}`:
 `default_agent` is the roster's default Bot alias; `default_template` is
 the effective template, including the managed-template fallback when a stored
-spec is gone; `overridden` says whether `config.local.json` pins
+spec is gone; `default_template_stamp` is the name an agent-less slot is
+stamped with, that template as its spec declares it (resolved off the event
+loop, as the create's own stamp is), which differs when `agent.default_agent`
+spells a file stem; `overridden` says whether `config.local.json` pins
 `agent.default_agent`; and the absolute `override_path` appears only for the
 owner so an open read cannot disclose the owner's home-directory path. The
 picker writes the template through `PUT /api/config/default-agent` with
