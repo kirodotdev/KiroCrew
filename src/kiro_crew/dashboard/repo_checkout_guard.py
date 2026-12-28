@@ -4,7 +4,9 @@ The registry itself (reservations, the waits, tracked work, prompts in flight)
 lives below the dashboard so the code that registers with it -- workflow steps,
 the ACP transports -- imports no dashboard code. What stays here reads dashboard
 objects: the folders a chat slot's work can touch (:func:`slot_folders`), whether
-a turn runs on a slot's session (:func:`slot_turn_running`), and
+a turn runs on a slot's session (:func:`slot_turn_running`), the two marks a
+turn leaves on its slot around its session claim (:func:`unplace_turn`,
+:func:`place_turn`), and
 the folders a sub-agent run works in, walked up its lineage to the chat at its
 top (:func:`subagent_folders`, :func:`live_subagent_runs`).
 """
@@ -250,3 +252,38 @@ async def wait_for_subagent_checkout(state: Any, info: Any) -> None:
         return
     for folder in folders:
         await wait_for_checkout(folder, waiter=waiter)
+
+
+async def unplace_turn(slot: Any) -> None:
+    """The branch switch's second ordering point of a turn, before its session is claimed.
+
+    Between here and the claim, where this turn's session will run is the
+    allocator's choice: the project may be repicked before the binding is
+    captured, and a resumed conversation's stored folder or a prepared member
+    project can stand in for it. So the turn is marked unplaced first -- a
+    switch's busy check then refuses in every repository -- and waits out any
+    checkout already in flight, wherever it is. :func:`place_turn` records the
+    folder the session reports and clears the mark.
+    """
+    slot._checkout_turn_unplaced = True
+    await wait_for_any_checkout(waiter=f"session {slot.key}")
+
+
+async def place_turn(slot: Any, binding_project: Any, client: Any) -> None:
+    """Record the folder a turn's claimed session runs in, and wait out a checkout of it.
+
+    The busy check reads the record (see :func:`unplace_turn` for the mark). It
+    is written and the mark cleared with no await between them; a provider that
+    reports no folder leaves the turn unplaced, so switches stay refused while
+    it runs. The turn awaits this once it holds its session, so a turn stopped
+    during the wait still releases that session.
+    """
+    folder = str(getattr(client, "cwd", "") or "")
+    slot._checkout_turn_projects = (
+        *slot._checkout_turn_projects,
+        str(binding_project or ""),
+        folder,
+    )
+    if folder:
+        slot._checkout_turn_unplaced = False
+        await wait_for_checkout(folder, waiter=f"session {slot.key}")
