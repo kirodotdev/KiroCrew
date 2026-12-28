@@ -2,10 +2,10 @@
 
 Kept dependency-free (stdlib and ``platform_compat`` only) and TTY-aware: colors
 and the live spinner degrade to plain text when stdout is not a terminal that
-acts on escape sequences (a Windows console without VT processing is not) or
-``NO_COLOR`` is set and not empty, or ``TERM`` is ``dumb``, so the same code works interactively and under
-``curl | bash`` / CI. Off a
-terminal on Windows the symbols degrade to ASCII too (see ``_ascii_only``).
+acts on escape sequences (a Windows console without VT processing is not, nor
+is ``TERM=dumb``) or ``NO_COLOR`` is set and not empty, so the same code works
+interactively and under ``curl | bash`` / CI. Off a terminal on Windows the
+symbols degrade to ASCII too (see ``_ascii_only``).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from kiro_crew.platform_compat import stdout_renders_escapes
 _ENABLE_COLOR = not os.environ.get("NO_COLOR") and stdout_renders_escapes()
 # A spinner up this long adds the elapsed time to its line, so a long wait never looks hung.
 _ELAPSED_AFTER_SECS = 30
-# Off a TTY or with NO_COLOR set, how often Spinner.status prints its changing line.
+# Off a TTY or with colour off, how often Spinner.status prints its changing line.
 _STATUS_EVERY_SECS = 60
 # Indirection so tests can drive the spinner's clock.
 _now = time.monotonic
