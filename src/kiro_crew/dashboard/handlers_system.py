@@ -821,7 +821,13 @@ def _collect_system_metrics() -> dict[str, object]:
         pass
 
     # EC2 network limits (ENA allowance counters); absent on non-ENA hosts.
-    net_limits = ena_limits.sample()
+    # Guarded like the probes above: an unexpected error here costs only this
+    # section, never the rest of the metrics response.
+    try:
+        net_limits = ena_limits.sample()
+    except Exception:
+        logger.debug("EC2 network limit counters unavailable", exc_info=True)
+        net_limits = None
     if net_limits is not None:
         data["net_limits"] = net_limits
 

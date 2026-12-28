@@ -14,10 +14,13 @@ for the same statistics through the ``SIOCETHTOOL`` ioctl:
 3. ``ETHTOOL_GSTATS``     -- their current ``u64`` values.
 
 ``ETHTOOL_GSTATS`` needs no privilege, so the gateway reads it as the owner.
-Names are resolved once; each later sample is one ioctl. Only the interface
-carrying the IPv4 default route is read, and only when its driver is ``ena``.
-Any failure turns the probe off for the life of the process, so a host
-without ENA (macOS, Windows, laptops, non-EC2 Linux) costs one failed check.
+Every sample makes all three requests, so a driver whose statistic count
+changes (``ethtool -L`` changing the queue count) is read afresh each time.
+Only the interface carrying the default route (IPv4, else IPv6) is read, and
+only when its driver is ``ena``. The interface is looked up again every
+:data:`EnaLimitsProbe.RECHECK_S` seconds, and a failed lookup or read is
+retried with a bounded backoff, so a host without ENA (non-EC2 Linux) costs a
+route-table read every few minutes. Off Linux the probe never runs.
 """
 
 from __future__ import annotations
@@ -42,6 +45,10 @@ _ETHTOOL_GSSET_INFO = 0x00000037
 _ETH_SS_STATS = 1
 _ETH_GSTRING_LEN = 32
 _IFNAMSIZ = 16
+#: Spare entries after the expected statistics. A kernel without the
+#: count-mismatch check writes as many entries as the driver now has, so a
+#: count that grew between requests lands here instead of past the buffer.
+_STATS_HEADROOM = 256
 
 #: ENA statistic name -> the key ``/api/system`` reports it under.
 #: The ``*_exceeded`` ones are monotonically increasing packet counts.
@@ -56,24 +63,101 @@ COUNTERS: dict[str, str] = {
 #: do not export it, so it is optional.
 _GAUGE = "conntrack_allowance_available"
 
-#: Most bytes read from the route table.
+#: Most bytes read from a route table.
 _ROUTE_READ_MAX = 65536
+#: ``rtentry`` flags, as /proc/net/route and /proc/net/ipv6_route print them.
+_RTF_UP = 0x0001
+_RTF_REJECT = 0x0200
 
 
-def default_route_iface(route_path: str = "/proc/net/route") -> str | None:
-    """Name of the interface carrying the IPv4 default route, or ``None``."""
+class StatsChangedError(Exception):
+    """The driver's statistic count changed between two requests of one read."""
+
+
+def _read_route_table(path: str) -> list[list[bytes]]:
+    """Rows of a /proc route table split on whitespace; empty when unreadable.
+
+    Read as bytes: an interface name is any bytes the kernel accepted, so
+    decoding the whole table could fail on a row this module never uses.
+    """
     try:
         # Bounded read: a route table is a few kB, so 64 KiB covers any real
         # host and caps a pathological one.
-        with open(route_path) as f:
-            text = f.read(_ROUTE_READ_MAX)
+        with open(path, "rb") as f:
+            raw = f.read(_ROUTE_READ_MAX)
     except OSError:
+        return []
+    return [line.split() for line in raw.splitlines()]
+
+
+def _iface_name(raw: bytes) -> str | None:
+    """``raw`` as an interface name, or ``None`` when it is not plain ASCII."""
+    try:
+        name = raw.decode("ascii")
+    except UnicodeDecodeError:
         return None
-    for line in text.splitlines()[1:]:  # first line is the header
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "00000000":
-            return parts[0]
-    return None
+    return name or None
+
+
+def _usable(flags: bytes) -> bool:
+    try:
+        value = int(flags, 16)
+    except ValueError:
+        return False
+    return bool(value & _RTF_UP) and not value & _RTF_REJECT
+
+
+def _ipv4_default(route_path: str) -> str | None:
+    """Interface of the lowest-metric IPv4 ``0.0.0.0/0`` route, or ``None``.
+
+    Columns: Iface Destination Gateway Flags RefCnt Use Metric Mask ...; the
+    destination and mask are hex, the metric decimal. Both destination AND mask
+    must be zero, so a VPN's ``0.0.0.0/1`` split route does not count.
+    """
+    best: tuple[int, str] | None = None
+    for parts in _read_route_table(route_path)[1:]:  # first row is the header
+        if len(parts) < 8 or parts[1] != b"00000000" or parts[7] != b"00000000":
+            continue
+        if not _usable(parts[3]):
+            continue
+        name = _iface_name(parts[0])
+        try:
+            metric = int(parts[6])
+        except ValueError:
+            continue
+        if name is not None and (best is None or metric < best[0]):
+            best = (metric, name)
+    return best[1] if best else None
+
+
+def _ipv6_default(route6_path: str) -> str | None:
+    """Interface of the lowest-metric IPv6 ``::/0`` route, or ``None``.
+
+    Columns (no header): dest dest_len src src_len next_hop metric refcnt use
+    flags iface, all hex. The kernel keeps reject routes on ``lo`` with the
+    same ``::/0`` shape; those are skipped by flag and by name.
+    """
+    best: tuple[int, str] | None = None
+    for parts in _read_route_table(route6_path):
+        if len(parts) < 10 or parts[0] != b"0" * 32 or parts[1] != b"00":
+            continue
+        if not _usable(parts[8]) or parts[9] == b"lo":
+            continue
+        name = _iface_name(parts[9])
+        try:
+            metric = int(parts[5], 16)
+        except ValueError:
+            continue
+        if name is not None and (best is None or metric < best[0]):
+            best = (metric, name)
+    return best[1] if best else None
+
+
+def default_route_iface(
+    route_path: str = "/proc/net/route", route6_path: str = "/proc/net/ipv6_route"
+) -> str | None:
+    """Interface carrying the default route: IPv4 first, else IPv6; or ``None``."""
+    return _ipv4_default(route_path) or _ipv6_default(route6_path)
 
 
 def iface_driver(iface: str, sys_class_net: str = "/sys/class/net") -> str | None:
@@ -89,12 +173,18 @@ def _ethtool(sock: socket.socket, iface: str, buf: array.array) -> None:
     import fcntl  # POSIX only; imported here so the module loads on Windows.
 
     addr, _ = buf.buffer_info()
-    ifreq = struct.pack(f"{_IFNAMSIZ}sQ", iface.encode()[: _IFNAMSIZ - 1], addr)
+    ifreq = struct.pack(f"{_IFNAMSIZ}sQ", iface.encode("ascii")[: _IFNAMSIZ - 1], addr)
     fcntl.ioctl(sock.fileno(), _SIOCETHTOOL, ifreq)
 
 
 def read_ena_stats(iface: str) -> dict[str, int]:
-    """All ethtool statistics of ``iface`` as ``{name: value}``. Raises ``OSError``."""
+    """All ethtool statistics of ``iface`` as ``{name: value}``.
+
+    Raises ``OSError`` when the interface cannot be read, and
+    :class:`StatsChangedError` when the driver's statistic count changed
+    between the requests (the kernel then answers a count of zero, or on an
+    older kernel the new count); that reading is unusable but the next is not.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         # struct ethtool_sset_info { u32 cmd; u32 reserved; u64 sset_mask; u32 data[1]; }
         info = array.array("B", struct.pack("IIQI", _ETHTOOL_GSSET_INFO, 0, 1 << _ETH_SS_STATS, 0))
@@ -106,9 +196,11 @@ def read_ena_stats(iface: str) -> dict[str, int]:
         strings = array.array(
             "B",
             struct.pack("III", _ETHTOOL_GSTRINGS, _ETH_SS_STATS, count)
-            + bytes(count * _ETH_GSTRING_LEN),
+            + bytes((count + _STATS_HEADROOM) * _ETH_GSTRING_LEN),
         )
         _ethtool(sock, iface, strings)
+        if struct.unpack_from("III", strings)[2] != count:
+            raise StatsChangedError("statistic names changed while reading")
         raw = strings.tobytes()[12:]
         names = [
             raw[i * _ETH_GSTRING_LEN : (i + 1) * _ETH_GSTRING_LEN]
@@ -117,8 +209,12 @@ def read_ena_stats(iface: str) -> dict[str, int]:
             for i in range(count)
         ]
         # struct ethtool_stats { u32 cmd; u32 n_stats; u64 data[]; }
-        stats = array.array("B", struct.pack("II", _ETHTOOL_GSTATS, count) + bytes(count * 8))
+        stats = array.array(
+            "B", struct.pack("II", _ETHTOOL_GSTATS, count) + bytes((count + _STATS_HEADROOM) * 8)
+        )
         _ethtool(sock, iface, stats)
+        if struct.unpack_from("II", stats)[1] != count:
+            raise StatsChangedError("statistic count changed while reading")
         values = struct.unpack_from(f"{count}Q", stats, 8)
     return dict(zip(names, values))
 
@@ -127,9 +223,12 @@ class EnaLimitsProbe:
     """Samples the ENA allowance counters and reports what changed.
 
     Per limit, a sample reports the packets throttled over the last
-    :data:`WINDOW_S` seconds (``*_delta``) and since the probe first read the
-    counters (``*_since_start``). The driver's raw totals run from boot, so
-    neither is the raw value.
+    :data:`WINDOW_S` seconds (``*_delta``) and since the probe's first reading
+    on this interface (``*_since_start``). Both come from a running total that
+    adds each increase between consecutive readings; a drop means the driver
+    was reloaded and its counters restarted from zero, so the new value is
+    added rather than subtracted. The driver's raw totals run from boot, so
+    neither figure is a raw value.
 
     ``*_delta`` is measured against a timestamped history, not against the
     previous call. ``/api/system`` has several pollers (this page, the topbar,
@@ -138,10 +237,21 @@ class EnaLimitsProbe:
     sampling at the same moment gets the same answer. ``window_s`` is the span
     actually covered: shorter than :data:`WINDOW_S` until that much history
     exists, longer when nobody sampled for a while.
+
+    The interface is looked up again every :data:`RECHECK_S` seconds; when the
+    default route moves to another ENA interface the totals start again from a
+    new first reading. A failed lookup or read turns the probe off for a
+    backoff that doubles from :data:`RETRY_MIN_S` to :data:`RETRY_MAX_S`, then
+    it tries again; the history is kept across such a gap.
     """
 
     #: Seconds a ``*_delta`` covers.
     WINDOW_S = 10.0
+    #: Seconds between default-route lookups while readings succeed.
+    RECHECK_S = 60.0
+    #: Backoff bounds after a failed lookup or read.
+    RETRY_MIN_S = 30.0
+    RETRY_MAX_S = 600.0
     #: Upper bound on kept samples; the dashboard samples at most every 2 s.
     _MAX_HISTORY = 64
 
@@ -151,9 +261,13 @@ class EnaLimitsProbe:
         self._lock = threading.Lock()
         self._clock = clock
         self._wall = wall
-        self._disabled = sys.platform != "linux"
+        self._unsupported = sys.platform != "linux"
         self._iface: str | None = None
-        self._baseline: dict[str, int] = {}
+        self._resolved_at: float | None = None
+        self._retry_at = 0.0
+        self._backoff = 0.0
+        self._last_raw: dict[str, int] = {}
+        self._totals: dict[str, int] = {}
         self._since_epoch = 0.0
         self._history: deque[tuple[float, dict[str, int]]] = deque(maxlen=self._MAX_HISTORY)
 
@@ -162,6 +276,19 @@ class EnaLimitsProbe:
         if iface is None or iface_driver(iface) != "ena":
             return None
         return iface
+
+    def _restart_counts(self) -> None:
+        self._last_raw = {}
+        self._totals = {}
+        self._history.clear()
+
+    def _fail(self, now: float, reason: str, level: int = logging.INFO) -> None:
+        """Back off after a failed lookup or read; log the first of a streak."""
+        if self._backoff == 0.0:
+            logger.log(level, "ENA limit counters unavailable, retrying later: %s", reason)
+        self._backoff = min(max(self.RETRY_MIN_S, self._backoff * 2), self.RETRY_MAX_S)
+        self._retry_at = now + self._backoff
+        self._resolved_at = None  # look the interface up again on the retry
 
     def _reference(self, now: float) -> tuple[float, dict[str, int]]:
         """The newest sample at least WINDOW_S old, else the oldest one kept."""
@@ -175,41 +302,64 @@ class EnaLimitsProbe:
             self._history.popleft()
         return ref
 
+    def _accumulate(self, current: dict[str, int]) -> None:
+        for key, value in current.items():
+            prev = self._last_raw.get(key)
+            if prev is None:  # first reading of this counter: the baseline
+                self._totals.setdefault(key, 0)
+            elif value >= prev:
+                self._totals[key] = self._totals.get(key, 0) + value - prev
+            else:  # driver reloaded: the counter restarted from zero
+                self._totals[key] = self._totals.get(key, 0) + value
+        self._last_raw = dict(current)
+
     def sample(self) -> dict[str, object] | None:
-        """One sample, or ``None`` when the host has no readable ENA counters."""
+        """One sample, or ``None`` when the host has no readable ENA counters now."""
         with self._lock:
-            if self._disabled:
+            if self._unsupported:
                 return None
-            if self._iface is None:
-                self._iface = self._resolve_iface()
-                if self._iface is None:
-                    self._disabled = True
+            now = self._clock()
+            if now < self._retry_at:
+                return None
+            if self._resolved_at is None or now - self._resolved_at >= self.RECHECK_S:
+                found = self._resolve_iface()
+                if found is None:
+                    # Kept: the same interface may carry the default route again.
+                    self._fail(now, "no default-route interface on the ena driver", logging.DEBUG)
                     return None
+                if found != self._iface:
+                    self._iface = found
+                    self._restart_counts()
+                self._resolved_at = now
+            iface = self._iface
+            if iface is None:  # pragma: no cover - set by the lookup above
+                return None
             try:
-                stats = read_ena_stats(self._iface)
+                stats = read_ena_stats(iface)
+            except StatsChangedError:
+                return None  # discard this reading only; the next one re-reads
             except (OSError, ValueError, struct.error) as exc:
-                logger.info("ENA limit counters unavailable on %s, probe off: %s", self._iface, exc)
-                self._disabled = True
+                self._fail(now, f"{iface}: {exc}")
                 return None
             current = {key: int(stats[name]) for name, key in COUNTERS.items() if name in stats}
             if not current:
-                self._disabled = True
+                self._fail(now, f"{iface}: no allowance counters")
                 return None
-            now = self._clock()
-            if not self._baseline:
-                self._baseline = dict(current)
+            self._backoff = 0.0
+            if not self._last_raw:
                 self._since_epoch = self._wall()
-            self._history.append((now, current))
+            self._accumulate(current)
+            self._history.append((now, dict(self._totals)))
             ref_ts, ref = self._reference(now)
             out: dict[str, object] = {
-                "iface": self._iface,
+                "iface": iface,
                 "window_s": round(now - ref_ts, 1),
                 "since_epoch": round(self._since_epoch, 3),
             }
-            for key, value in current.items():
-                # A driver reload resets the counters; never report a negative.
-                out[f"{key}_delta"] = max(0, value - ref.get(key, value))
-                out[f"{key}_since_start"] = max(0, value - self._baseline.get(key, value))
+            for key, total in self._totals.items():
+                if key in current:
+                    out[f"{key}_delta"] = total - ref.get(key, total)
+                    out[f"{key}_since_start"] = total
             if _GAUGE in stats:
                 out["conntrack_available"] = int(stats[_GAUGE])
             return out

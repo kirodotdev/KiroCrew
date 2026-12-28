@@ -17295,7 +17295,7 @@
       "working_directory_row": "Çalışma dizini: <value/>",
       "net_limits_heading": "EC2 network limits ({{iface}})",
       "net_limits_ok": "No throttling since {{time}}.",
-      "net_limits_hit_now": "Throttling now: this instance is over its EC2 limit for {{limits}}. Traffic is being dropped or delayed.",
+      "net_limits_hit_now": "Throttling in the last {{secs}} s: this instance went over its EC2 limit for {{limits}}, so traffic was dropped or delayed.",
       "net_limits_hit_earlier": "Throttled earlier (not in the last {{secs}} s): {{limits}}.",
       "net_limit_bw_in": "Inbound bandwidth",
       "net_limit_bw_out": "Outbound bandwidth",

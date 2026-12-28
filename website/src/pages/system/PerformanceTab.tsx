@@ -13,7 +13,7 @@ import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
 import { fmtSpeed } from '../../api/helpers'
 import { Card } from '../../components/ui'
-import { fmtBytes, fmtNumber, fmtPercent, fmtTime, fmtUnit } from '../../i18n/format'
+import { fmtBytes, fmtDateTime, fmtNumber, fmtPercent, fmtTime, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMetricNumber, metricNumber } from '../../utils/metrics'
 import type { NetLimitKey, NetLimits, SessionStorageReport, SystemData } from '../../types'
@@ -552,36 +552,50 @@ function netLimitLabel(key: NetLimitKey): string {
   }
 }
 
-/** Packets EC2 throttled per limit: over the last few seconds, and since the
- *  first reading. Throughput alone cannot show this -- an instance can hit its
- *  packets-per-second or connection limit at modest kB/s. */
+/** The first reading's time: the time alone on the viewer's current local day,
+ *  with the date otherwise, so a total that began yesterday never reads like
+ *  one that began this morning. */
+function netLimitsSince(epochMs: number): string {
+  return new Date(epochMs).toDateString() === new Date().toDateString() ? fmtTime(epochMs) : fmtDateTime(epochMs)
+}
+
+/** Packets EC2 throttled per limit: over the interval the server measured
+ *  (`window_s`: about 10 s while something polls, longer after a gap), and
+ *  since the first reading. Throughput alone cannot show this -- an instance
+ *  can hit its packets-per-second or connection limit at modest kB/s. */
 function NetLimitsStats({ limits }: { limits: NetLimits }) {
   const secs = fmtNumber(Math.round(limits.window_s))
-  const since = fmtTime(limits.since_epoch * 1000)
+  const since = netLimitsSince(limits.since_epoch * 1000)
   const present = NET_LIMIT_KEYS.filter((k) => isMetricNumber(limits[`${k}_since_start`]))
   if (present.length === 0) return null
   const now = present.filter((k) => (limits[`${k}_delta`] ?? 0) > 0)
   const earlier = present.filter((k) => (limits[`${k}_since_start`] ?? 0) > 0)
   const status = now.length > 0
-    ? { cls: 'text-danger', text: i18nT('pages.performanceTab.net_limits_hit_now', { limits: now.map(netLimitLabel).join(', ') }) }
+    ? { cls: 'text-danger', text: i18nT('pages.performanceTab.net_limits_hit_now', { secs, limits: now.map(netLimitLabel).join(', ') }) }
     : earlier.length > 0
       ? { cls: 'text-warn', text: i18nT('pages.performanceTab.net_limits_hit_earlier', { secs, limits: earlier.map(netLimitLabel).join(', ') }) }
       : { cls: 'text-muted', text: i18nT('pages.performanceTab.net_limits_ok', { time: since }) }
   // Own full-width table, not grid Stats: the 3-column stats grid squeezed
-  // "356,190 now · 8,891,189 total" onto two or three lines.
-  const num = 'py-1 pl-4 text-right font-mono tabular-nums whitespace-nowrap'
+  // "356,190 now · 8,891,189 total" onto two or three lines. Narrow-first: the
+  // numbers stay on one line while the labels and headers wrap (tighter
+  // gutters below `sm:`), and whatever still does not fit at 320px scrolls
+  // inside the table's own box instead of running out of the Network panel.
+  const num = 'py-1 pl-2 sm:pl-4 text-right align-top font-mono tabular-nums whitespace-nowrap'
+  const rowLabel = 'py-1 pr-1 text-left align-top text-[11.5px] font-normal text-muted break-words'
+  const colHead = 'py-1 pl-2 sm:pl-4 text-right align-bottom font-normal'
   return (
-    <div className="col-span-full border-t border-border pt-2 mt-1" data-testid="net-limits">
-      <div className="text-[11.5px] font-medium text-text-strong">
+    <div className="col-span-full min-w-0 border-t border-border pt-2 mt-1" data-testid="net-limits">
+      <div className="text-[11.5px] font-medium text-text-strong break-words">
         {i18nT('pages.performanceTab.net_limits_heading', { iface: limits.iface })}
       </div>
-      <div className={`text-[11.5px] mt-0.5 ${status.cls}`} data-testid="net-limits-status">{status.text}</div>
-      <table className="mt-1.5 w-full max-w-[520px] text-[12.5px]">
+      <div className={`text-[11.5px] mt-0.5 break-words ${status.cls}`} data-testid="net-limits-status">{status.text}</div>
+      <div className="mt-1.5 max-w-[520px] overflow-x-auto" data-testid="net-limits-table">
+      <table className="w-full text-[12.5px]">
         <thead>
           <tr className="text-[11px] text-muted">
-            <th scope="col" className="py-1 text-left font-normal" />
-            <th scope="col" className="py-1 pl-4 text-right font-normal whitespace-nowrap">{i18nT('pages.performanceTab.net_limit_now', { secs })}</th>
-            <th scope="col" className="py-1 pl-4 text-right font-normal whitespace-nowrap">{i18nT('pages.performanceTab.net_limit_total', { time: since })}</th>
+            <td className="py-1" aria-hidden="true" />
+            <th scope="col" className={colHead}>{i18nT('pages.performanceTab.net_limit_now', { secs })}</th>
+            <th scope="col" className={colHead}>{i18nT('pages.performanceTab.net_limit_total', { time: since })}</th>
           </tr>
         </thead>
         <tbody>
@@ -590,7 +604,7 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
             const totalV = limits[`${k}_since_start`] ?? 0
             return (
               <tr key={k} data-testid={`net-limit-${k}`}>
-                <th scope="row" className="py-1 text-left text-[11.5px] font-normal text-muted whitespace-nowrap">{netLimitLabel(k)}</th>
+                <th scope="row" className={rowLabel}>{netLimitLabel(k)}</th>
                 <td className={`${num} ${nowV > 0 ? 'text-danger' : 'text-text-strong'}`}>{fmtNumber(nowV)}</td>
                 <td className={`${num} ${totalV > 0 ? 'text-warn' : 'text-text-strong'}`}>{fmtNumber(totalV)}</td>
               </tr>
@@ -598,7 +612,7 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
           })}
           {isMetricNumber(limits.conntrack_available) && (
             <tr data-testid="net-limit-conntrack-available">
-              <th scope="row" className="py-1 text-left text-[11.5px] font-normal text-muted whitespace-nowrap">
+              <th scope="row" className={rowLabel}>
                 {i18nT('pages.performanceTab.net_limit_conntrack_available')}
               </th>
               <td colSpan={2} className={`${num} text-text-strong`}>{fmtNumber(limits.conntrack_available)}</td>
@@ -606,6 +620,7 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
           )}
         </tbody>
       </table>
+      </div>
     </div>
   )
 }

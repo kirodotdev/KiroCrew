@@ -60,8 +60,8 @@ describe('Performance › Network: EC2 network limits', () => {
       expect(screen.getByTestId('net-limits-status').textContent).toMatch(/^No throttling since \S.*\d.*\.$/)
     }, { timeout: 8000 })
     const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent)
-    expect(headers[1]).toBe('Last 10 s')
-    expect(headers[2]).toMatch(/^Since \S*\d/)
+    expect(headers[0]).toBe('Last 10 s')
+    expect(headers[1]).toMatch(/^Since \S.*\d/)
     expect(screen.getByText('EC2 network limits (eth0)')).toBeTruthy()
     for (const label of ['Inbound bandwidth', 'Outbound bandwidth', 'Packets per second', 'Tracked connections', 'Metadata / DNS / NTP']) {
       expect(screen.getByText(label)).toBeTruthy()
@@ -69,12 +69,12 @@ describe('Performance › Network: EC2 network limits', () => {
     expect(screen.getByText('Connections available')).toBeTruthy()
   })
 
-  it('names the limit being hit right now', async () => {
+  it('names the limit hit over the interval the server measured', async () => {
     system = { ...BASE, net_limits: { ...QUIET, pps_delta: 42, pps_since_start: 120 } }
     renderNetwork()
     await waitFor(() => {
       const status = screen.getByTestId('net-limits-status')
-      expect(status.textContent).toContain('Throttling now')
+      expect(status.textContent).toContain('Throttling in the last 10 s')
       expect(status.textContent).toContain('Packets per second')
       expect(status.className).toContain('text-danger')
     }, { timeout: 8000 })
@@ -84,6 +84,50 @@ describe('Performance › Network: EC2 network limits', () => {
     expect(cells[0].className).toContain('text-danger')
     // Large counters stay one value per cell, one line.
     expect(screen.getByTestId('net-limits').querySelector('table')).toBeTruthy()
+  })
+
+  it('after a polling gap the status names the longer interval, not "now"', async () => {
+    // Only the topbar polled for a minute: the reading compares against a
+    // sample 60 s old, so the status must not claim the last 10 s.
+    system = { ...BASE, net_limits: { ...QUIET, window_s: 60, pps_delta: 42, pps_since_start: 42 } }
+    renderNetwork()
+    await waitFor(() => {
+      expect(screen.getByTestId('net-limits-status').textContent).toContain('Throttling in the last 60 s')
+    }, { timeout: 8000 })
+    const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent)
+    expect(headers[0]).toBe('Last 60 s')
+  })
+
+  it('shows the date of a first reading that was not today', async () => {
+    const now = Date.now()
+    system = { ...BASE, net_limits: { ...QUIET, since_epoch: (now - 2 * 86_400_000) / 1000 } }
+    renderNetwork()
+    await waitFor(() => expect(screen.getByTestId('net-limits-status')).toBeTruthy(), { timeout: 8000 })
+    const twoDaysAgo = new Date(now - 2 * 86_400_000)
+    const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent ?? '')
+    expect(headers[1]).toContain(String(twoDaysAgo.getDate()))
+    expect(headers[1]).toContain(String(twoDaysAgo.getFullYear()))
+
+    system = { ...BASE, net_limits: { ...QUIET, since_epoch: now / 1000 } }
+    renderNetwork()
+    await waitFor(() => expect(screen.getAllByTestId('net-limits').length).toBe(2), { timeout: 8000 })
+    const today = [...screen.getAllByTestId('net-limits')[1].querySelectorAll('thead th')].map((h) => h.textContent ?? '')
+    expect(today[1]).not.toContain(String(new Date(now).getFullYear()))
+  })
+
+  it('keeps the table inside the panel on a narrow pane', async () => {
+    system = { ...BASE, net_limits: { ...QUIET, pps_delta: 1_234_567, pps_since_start: 987_654_321 } }
+    renderNetwork()
+    await waitFor(() => expect(screen.getByTestId('net-limits-table')).toBeTruthy(), { timeout: 8000 })
+    // Overflow scrolls inside the table's own box instead of leaving the panel;
+    // labels and headers may wrap, the numbers do not.
+    expect(screen.getByTestId('net-limits-table').className).toContain('overflow-x-auto')
+    const row = screen.getByTestId('net-limit-pps')
+    expect(row.querySelector('th')?.className).toContain('break-words')
+    expect(row.querySelector('th')?.className).not.toContain('whitespace-nowrap')
+    for (const th of screen.getByTestId('net-limits').querySelectorAll('thead th')) {
+      expect(th.className).not.toContain('whitespace-nowrap')
+    }
   })
 
   it('shows a multi-gigabit upload in MB/s, not a seven-digit kB/s', async () => {
