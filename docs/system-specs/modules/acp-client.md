@@ -7683,8 +7683,9 @@ after a bundle failure would make a bundle problem look like a kiro-cli one. The
 `node --experimental-wasm-modules <acp-server.js> --transport=stdio
 --auth=acp-callback --cloud-config-endpoint=<bff>`. On Windows `--require
 <kas_utf8_shell.cjs>` follows `node`: the engine runs PowerShell 5.1, which writes the
-console code page, so the preload prefixes each `-Command` with a UTF-8
-`[Console]::OutputEncoding`. The shared builder resolves
+console code page, so the preload prefixes each `-Command` with UTF-8
+`[Console]::SetOut`/`SetError` writers. It leaves `[Console]::OutputEncoding` alone, so a
+native program piped inside the command is still decoded in the console page. The shared builder resolves
 `<bff>` from the launch environment for both the harness and diagnostic argv.
 `KIRO_AUTH_PORTAL_URL` selects gamma or beta when its trimmed, trailing-slash-free
 value is that stage's exact HTTPS portal; every other portal selects production.

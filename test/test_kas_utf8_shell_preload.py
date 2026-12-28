@@ -64,14 +64,18 @@ def test_preload_sets_utf8_output_for_powershell_only():
     )
     ps, pwsh, cmd, stdin_form, script_form, *must_lead = json.loads(done.stdout)
     for args in (ps, pwsh):
-        assert "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)" in args[3]
+        assert "[Console]::SetOut(" in args[3] and "[Console]::SetError(" in args[3]
+        assert "[Text.UTF8Encoding]::new($false)" in args[3]
+        # The native-output decoder stays the console page (a pipe like
+        # `git cat-file ... | Set-Content` must not be re-decoded as UTF-8).
+        assert "OutputEncoding" not in args[3]
         assert "FullLanguage" in args[3]
         assert args[3].endswith("; ls")
     assert cmd == ["cmd.exe", "/c", "dir"]
     assert stdin_form == ["pwsh.exe", "-Command", "-"]
     assert script_form == ["pwsh.exe", "-File", "s.ps1", "-c", "settings.json"]
     for args in must_lead:
-        assert "OutputEncoding" not in args[3]
+        assert "SetOut" not in args[3]
 
 
 _REAL_SHELL = """
@@ -116,3 +120,30 @@ def test_real_windows_powershell_output_survives_as_utf8():
     if code_page != "65001":
         # The base behaviour: PowerShell answers in its console page, which mangles the text.
         assert text != expected
+
+
+_NATIVE_PIPE = """
+const { spawn } = require('child_process');
+const args = ['-NoProfile', '-Command',
+  "node -e 'process.stdout.write(Buffer.from([130, 10]))' | ForEach-Object { [int][char]$_[0] }"];
+const child = spawn('powershell.exe', args);
+const out = [];
+child.stdout.on('data', (b) => out.push(b));
+child.on('close', () => process.stdout.write(Buffer.concat(out)));
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32" or shutil.which("node") is None, reason="Windows lane")
+def test_real_windows_powershell_still_decodes_native_output_in_the_console_page():
+    """Byte 0x82 from a native program, piped into a cmdlet, decodes as without the preload."""
+    assert KAS_UTF8_SHELL_PRELOAD.is_file()
+    run = lambda *flags: subprocess.run(  # noqa: E731
+        ["node", *flags, "-e", _NATIVE_PIPE],
+        capture_output=True,
+        timeout=45,  # flake-ok: two probes stay under the 120 s test deadline
+        check=True,
+    )
+    before = run().stdout.decode("utf-8", "replace").split()
+    after = run("--require", str(KAS_UTF8_SHELL_PRELOAD)).stdout.decode("utf-8", "replace").split()
+    print("without preload:", before, "with preload:", after)
+    assert before and after == before

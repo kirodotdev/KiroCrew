@@ -7,7 +7,9 @@
 // there covers spawn, execFile and exec. Only the engine's own argv shape is
 // rewritten: `-NoProfile -Command <text>` with nothing after the text. `-File`
 // scripts, `-Command -` (stdin) and every other argument list pass through. The
-// assignment runs only in FullLanguage; Constrained Language Mode refuses it. A
+// prefix points PowerShell's stdout and stderr writers at UTF-8 and leaves
+// [Console]::OutputEncoding, the decoder for native programs, alone. It runs only
+// in FullLanguage; Constrained Language Mode refuses it. A
 // command that must open the script (`using`, `#requires`, `param(`, an attribute)
 // and one too long to take the prefix under Windows' command-line limit also pass
 // through unchanged.
@@ -15,9 +17,14 @@
 if (process.platform === "win32") {
   const { ChildProcess } = require("child_process");
   const path = require("path");
+  // Swap only the writers PowerShell answers through. [Console]::OutputEncoding
+  // would also change how PowerShell decodes a native program's output inside a
+  // pipe (`git cat-file ... | Set-Content`), so it stays the console page.
   const PREFIX =
-    "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') " +
-    "{ [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }; ";
+    "if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') { & { " +
+    "$u = [Text.UTF8Encoding]::new($false); " +
+    "$o = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $u); $o.AutoFlush = $true; [Console]::SetOut($o); " +
+    "$e = [IO.StreamWriter]::new([Console]::OpenStandardError(), $u); $e.AutoFlush = $true; [Console]::SetError($e) } }; ";
   // CreateProcess refuses a command line over 32,767 units, its terminator included.
   const MAX_LINE = 32767;
   // Comments and blank space PowerShell skips before the first statement.
