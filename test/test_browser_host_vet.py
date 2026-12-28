@@ -48,6 +48,9 @@ ANSWERS: dict[str, list[str]] = {
     "imds6.example": ["fd00:ec2::254"],  # cloud metadata outside link-local
     "ecsmeta.example": ["100.100.100.200"],
     "gcemeta6.example": ["fd20:ce::254"],
+    "eksmeta6.example": ["fd00:ec2::23"],  # AWS EKS Pod Identity over IPv6
+    "azurewire.example": ["168.63.129.16"],  # Azure wire server
+    "ocimeta.example": ["192.0.0.192"],  # OCI metadata
     "mixed.example": [PUBLIC, "10.0.0.5", "127.0.0.1"],
     # Answers real networks give for ordinary names: admitted.
     "fakeip.example": ["198.18.0.7"],  # Clash / Surge / sing-box fake-ip TUN mode
@@ -100,6 +103,9 @@ def run(coro: Any) -> Any:
         "imds6.example",
         "ecsmeta.example",
         "gcemeta6.example",
+        "eksmeta6.example",
+        "azurewire.example",
+        "ocimeta.example",
         "mixed.example",
     ],
 )
@@ -476,6 +482,35 @@ def test_the_worker_judges_an_answer_as_the_gateway_does() -> None:
     for address in shapes:
         expected = host_vet._answer_is_inward(address)
         assert helper_worker._answer_is_inward(address) is expected, address
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "fd00:ec2::23",  # AWS EKS Pod Identity over IPv6
+        "168.63.129.16",  # Azure wire server
+        "::ffff:168.63.129.16",
+        "64:ff9b::a83f:8110",
+        "192.0.0.192",  # OCI metadata
+        "::ffff:192.0.0.192",
+        "64:ff9b::c000:c0",
+    ],
+)
+def test_more_cloud_metadata_answers_are_inward_on_both_sides(address: str) -> None:
+    from kiro_crew.browser_harness import helper_worker
+
+    assert host_vet._answer_is_inward(address) is True, address
+    assert helper_worker._answer_is_inward(address) is True, address
+
+
+def test_private_cgnat_ula_and_public_answers_next_to_them_stay_admitted() -> None:
+    from kiro_crew.browser_harness import helper_worker
+
+    assert helper_worker._METADATA == host_vet._METADATA
+    for address in ("10.0.0.5", "100.64.0.1", "fd12::1", "fd00:ec2::24", "168.63.129.17"):
+        assert host_vet._answer_is_inward(address) is False, address
+    for address in ("192.0.0.191", "192.0.0.193", PUBLIC, "8.8.8.8"):
+        assert host_vet._answer_is_inward(address) is False, address
 
 
 def test_the_relay_keeps_each_tabs_document_remote_address_per_host() -> None:

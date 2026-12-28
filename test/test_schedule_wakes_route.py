@@ -48,6 +48,22 @@ class Wakes:
         self.calls.append(("cancel", job_id))
         return job_id == "j1"
 
+    def idle_every(self, job_id: str | None) -> int | None:
+        return None  # no quiet-time schedule here
+
+
+class _Port:
+    """An inbox store that takes every send under one address and one delivery id."""
+
+    def __init__(self, address: str, delivery_id: str) -> None:
+        self.address, self.delivery_id = address, delivery_id
+
+    def ensure(self, *, key: str) -> dict[str, str]:
+        return {"address": self.address, "key": key}
+
+    def send(self, *, address: str, event: dict[str, Any]) -> dict[str, str]:
+        return {"delivery_id": self.delivery_id}
+
 
 def _state(wakes: Any, *, running: bool = True) -> Any:
     loop = asyncio.get_event_loop()
@@ -271,13 +287,20 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: gone["value"])
     wakes = ChatWakes(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
+    # The fire's own send, as ``_fire`` makes it: an unsigned row settles only the send the
+    # store answered with its inbox and delivery id.
+    setattr(wakes, "_port", _Port("addr", "d1"))
+    monkeypatch.setattr(wakes, "_watch", lambda *_a: None)
+    waiter = wakes._waiter("sch_j_60")
+    await wakes.send(CHAT, event)
     message = Message("d1", "crew", event)
-    first = await wakes._receive(CHAT, message, audited={})
-    again = await wakes._receive(CHAT, message, audited={})
+    first = await wakes._receive(CHAT, message, audited={}, address="addr")
+    again = await wakes._receive(CHAT, message, audited={}, address="addr")
     assert isinstance(first, NotNow) and isinstance(again, NotNow) and len(notes) == 1
     gone["value"] = True
-    assert await wakes._receive(CHAT, message, audited={}) is None
+    assert await wakes._receive(CHAT, message, audited={}, address="addr") is None
     assert "sch_j_60" in wakes._done
+    assert waiter.result() == {"error": "the chat is gone"}
 
 
 @pytest.mark.asyncio

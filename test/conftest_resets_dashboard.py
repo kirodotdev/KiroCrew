@@ -483,6 +483,11 @@ def _forget_page_summary_runs():
     """
 
     def clear():
+        upgrade = sys.modules.get("kiro_crew.dashboard.page_upgrade")
+        if upgrade is not None:
+            # Its once-only unreadable-book note, and what it told with no book write.
+            upgrade._UNREADABLE_LOGGED.clear()
+            upgrade._TOLD.clear()
         module = sys.modules.get("kiro_crew.dashboard.page_summaries")
         if module is None:
             return

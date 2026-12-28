@@ -167,6 +167,8 @@ SCHEDULE_SCHEMA = ToolSchema(
         FieldSpec("in_seconds", int, min_val=15, max_val=365 * 86400),
         FieldSpec("cron", str, max_len=100, item_no_sanitize=True),
         FieldSpec("timezone", str, max_len=50, item_no_sanitize=True),
+        # Today's ``idle_secs`` clamp (``scheduling.idle``).
+        FieldSpec("idle_seconds", int, min_val=15, max_val=86400),
         FieldSpec("to", str, allowed=frozenset({"self"}), item_no_sanitize=True),
     ],
 )

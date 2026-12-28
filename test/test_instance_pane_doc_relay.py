@@ -135,6 +135,21 @@ async def test_a_document_is_credential_masked_and_an_oversized_one_refused(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("ctype", "want"), [("text/plain", 502), ("image/png", 206)])
+async def test_a_document_range_is_refused_when_scanned(tmp_path, monkeypatch, ctype, want):
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    # Half a token: the pass changes nothing, yet the next slice holds the rest.
+    half = github_classic()[:20].encode()
+    upstream = _FakeUpstream(status=206, headers={"Content-Type": ctype}, chunks=(half,))
+    app, cap, _mgr, _store = _doc_app(tmp_path, monkeypatch, upstream=upstream)
+    async with TestClient(TestServer(app)) as client:
+        _resp, location = await _doc_location(client, cap)
+        doc = await client.get(location)
+        assert doc.status == want
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("other", ["api/artifacts/x", "api/ws", "sandbox-doc/d2/t2", ""])
 async def test_a_doc_capability_reaches_nothing_but_its_document(tmp_path, monkeypatch, other):
     app, cap, mgr, _store = _doc_app(tmp_path, monkeypatch)
